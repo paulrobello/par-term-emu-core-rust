@@ -65,20 +65,23 @@ impl StreamingServer {
                     message: short,
                     code: Some("session_refused".to_string()),
                 };
-                self.send_bounded(&progress, async {
-                    if let Ok(bytes) = encode_server_message(&refusal) {
-                        let _ = ws_stream.send(Message::Binary(bytes.into())).await;
-                    }
-                    let _ = ws_stream
-                        .send(Message::Close(Some(
-                            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                                code: CloseCode::Iana(1013),
-                                reason: "session refused".into(),
-                            },
-                        )))
-                        .await;
-                })
-                .await;
+                let linger = self
+                    .send_bounded(&progress, async {
+                        if let Ok(bytes) = encode_server_message(&refusal) {
+                            let _ = ws_stream.send(Message::Binary(bytes.into())).await;
+                        }
+                        let _ = ws_stream
+                            .send(Message::Close(Some(
+                                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                                    code: CloseCode::Iana(1013),
+                                    reason: "session refused".into(),
+                                },
+                            )))
+                            .await;
+                    })
+                    .await;
+                drop(ws_stream);
+                Self::linger(linger).await;
                 return Err(prepare_err);
             }
         };
@@ -295,6 +298,7 @@ impl StreamingServer {
         // ST-018: the RFC 6455 close status carried by the closing
         // handshake, set by the loop arm that ends the session.
         let mut close_code: Option<(u16, &'static str)> = None;
+        let mut peer_closed = false;
         let mut subscriptions: Option<
             std::collections::HashSet<crate::streaming::protocol::EventType>,
         > = None;
@@ -399,6 +403,7 @@ impl StreamingServer {
                         }
                         None => {
                             crate::debug_info!("STREAMING", "{} {} disconnected from session {}", transport_label, client_id, session.id);
+                            peer_closed = true;
                             break;
                         }
                         }
@@ -501,6 +506,9 @@ impl StreamingServer {
                 }
 
                 _ = keepalive.tick() => {
+                    if let Some(payload) = client.take_pong() {
+                        keepalive.pong(&payload);
+                    }
                     if client.take_heard() {
                         keepalive.heard();
                     }
@@ -508,7 +516,7 @@ impl StreamingServer {
                     // client that has left a deadline's worth of pings
                     // unanswered is gone, so the slot is released now
                     // instead of at TCP's leisure.
-                    if !keepalive.ping_due() {
+                    if !keepalive.ping_due(client.accepted()) {
                         log::info!(
                             "[STREAMING] keepalive pings unanswered for {}s by {}; closing",
                             keepalive.deadline().map_or(0, |d| d.as_secs()),
@@ -517,7 +525,7 @@ impl StreamingServer {
                         close_code = Some((1000, "keepalive timeout"));
                         break;
                     }
-                    if let Err(e) = client.ping().await {
+                    if let Err(e) = client.ping(keepalive.ping_payload(client.accepted())).await {
                         crate::debug_error!("STREAMING", "Failed to ping {} {}: {}", transport_label, client_id, e);
                         break;
                     }
@@ -579,7 +587,14 @@ impl StreamingServer {
         if self.shutdown_reason().is_some() {
             close_code = Some((1001, "server shutting down"));
         }
-        if let Err(e) = client.close(close_code).await {
+        // A close the peer started has nothing left to wait for.
+        let linger = client.linger().filter(|_| !peer_closed);
+        let closed = client.close(close_code).await;
+        // Nor after a close that failed, a stalled one included.
+        if let Some(linger) = linger.filter(|_| closed.is_ok()) {
+            linger.finish().await;
+        }
+        if let Err(e) = closed {
             let text = e.to_string();
             if text.contains("Connection reset by peer") || text.contains("Broken pipe") {
                 log::debug!(
@@ -619,14 +634,17 @@ impl StreamingServer {
             // over-cap refusal is a close frame with a status, not a TCP
             // reset.
             use axum::extract::ws::Message as AxumMessage;
-            self.send_bounded(
-                &progress,
-                socket.send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1013,
-                    reason: "server full".into(),
-                }))),
-            )
-            .await;
+            let linger = self
+                .send_bounded(
+                    &progress,
+                    socket.send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1013,
+                        reason: "server full".into(),
+                    }))),
+                )
+                .await;
+            drop(socket);
+            Self::linger(linger).await;
             return Err(StreamingError::MaxClientsReached);
         }
         let prepared = self
@@ -641,18 +659,21 @@ impl StreamingServer {
                     message: refusal_reason(&prepare_err),
                     code: Some("session_refused".to_string()),
                 };
-                self.send_bounded(&progress, async {
-                    if let Ok(bytes) = encode_server_message(&refusal) {
-                        let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
-                    }
-                    let _ = socket
-                        .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1013,
-                            reason: "session refused".into(),
-                        })))
-                        .await;
-                })
-                .await;
+                let linger = self
+                    .send_bounded(&progress, async {
+                        if let Ok(bytes) = encode_server_message(&refusal) {
+                            let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
+                        }
+                        let _ = socket
+                            .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 1013,
+                                reason: "session refused".into(),
+                            })))
+                            .await;
+                    })
+                    .await;
+                drop(socket);
+                Self::linger(linger).await;
                 return Err(prepare_err);
             }
         };
@@ -660,6 +681,7 @@ impl StreamingServer {
             id: uuid::Uuid::new_v4(),
             socket,
             heard: false,
+            pong: None,
         };
         self.run_ws_session(
             transport,
@@ -672,11 +694,28 @@ impl StreamingServer {
         .await
     }
 
-    /// The stall bound for the frames sent outside the session loop.
-    pub(super) async fn send_bounded<F: std::future::Future>(&self, progress: &Progress, send: F) {
+    /// The stall bound for the frames sent outside the session loop, which
+    /// end in a Close frame. The connection must be held by the caller, which
+    /// drops it and then awaits [`Self::linger`] on the result: `None` after
+    /// a stall.
+    pub(super) async fn send_bounded<F: std::future::Future>(
+        &self,
+        progress: &Progress,
+        send: F,
+    ) -> Option<stall::Linger> {
         let limit =
             stall::send_stall_limit(Keepalive::new(self.config.keepalive_interval).deadline());
-        let _ = stall::while_progressing(send, progress, limit, &self.shutdown.subscribe()).await;
+        let linger = progress.linger();
+        stall::while_progressing(send, progress, limit, &self.shutdown.subscribe())
+            .await
+            .map(|_| linger)
+    }
+
+    /// Wait out a refused connection's input, so the refusal reaches it.
+    pub(super) async fn linger(linger: Option<stall::Linger>) {
+        if let Some(linger) = linger {
+            linger.finish().await;
+        }
     }
 }
 
@@ -693,6 +732,14 @@ fn keepalive_timing(secs: u64) -> Option<(Duration, Duration)> {
     (secs > 0).then(|| (interval, (interval * 2).max(Duration::from_secs(10))))
 }
 
+/// The slowest read rate, in bytes a second, a viewer is given time for: a
+/// ping sits behind everything the kernel already accepted.
+const MIN_READ_RATE: u64 = 64 * 1024;
+
+/// The most time unread output adds to the deadline, so that a dead viewer
+/// gives up its slot however much is queued for it.
+const MAX_BACKLOG_GRACE: Duration = Duration::from_secs(60);
+
 /// Ping schedule and liveness of one viewer.
 ///
 /// Silence is counted in unanswered pings, not elapsed time: a stall of the
@@ -701,6 +748,10 @@ pub(super) struct Keepalive {
     /// Timer, ping interval and silence deadline; `None` when disabled.
     schedule: Option<(tokio::time::Interval, Duration, Duration)>,
     unanswered: u32,
+    /// The accepted-byte count in the newest ping.
+    sent: u64,
+    /// The highest count a pong has echoed: the viewer has read that far.
+    acked: u64,
 }
 
 impl Keepalive {
@@ -714,6 +765,8 @@ impl Keepalive {
         Self {
             schedule,
             unanswered: 0,
+            sent: 0,
+            acked: 0,
         }
     }
 
@@ -737,13 +790,33 @@ impl Keepalive {
         }
     }
 
+    /// The payload of the next ping, when the socket has accepted `accepted`
+    /// bytes.
+    pub(super) fn ping_payload(&mut self, accepted: u64) -> [u8; 8] {
+        self.sent = accepted;
+        accepted.to_be_bytes()
+    }
+
+    /// Record a pong. Only the echo of a count this side sent says anything
+    /// about what the viewer has read.
+    pub(super) fn pong(&mut self, payload: &[u8]) {
+        let echoed = <[u8; 8]>::try_from(payload).map(u64::from_be_bytes);
+        if let Ok(echoed) = echoed {
+            if echoed <= self.sent {
+                self.acked = self.acked.max(echoed);
+            }
+        }
+    }
+
     /// After a [`Self::tick`]: `true` to send the ping, `false` when the
-    /// viewer has been silent for the deadline and is gone.
-    pub(super) fn ping_due(&mut self) -> bool {
-        let gone = self
-            .schedule
-            .as_ref()
-            .is_some_and(|(_, every, deadline)| every.saturating_mul(self.unanswered) >= *deadline);
+    /// viewer is gone: silent for the deadline plus the time it needs for the
+    /// `accepted` bytes it has not acknowledged.
+    pub(super) fn ping_due(&mut self, accepted: u64) -> bool {
+        let unread = accepted.saturating_sub(self.acked);
+        let grace = Duration::from_secs(unread / MIN_READ_RATE).min(MAX_BACKLOG_GRACE);
+        let gone = self.schedule.as_ref().is_some_and(|(_, every, deadline)| {
+            every.saturating_mul(self.unanswered) >= deadline.saturating_add(grace)
+        });
         self.unanswered += 1;
         !gone
     }
@@ -1074,10 +1147,64 @@ mod keepalive_tests {
         let from = tokio::time::Instant::now();
         loop {
             keepalive.tick().await;
-            if !keepalive.ping_due() {
+            if !keepalive.ping_due(0) {
                 return from.elapsed().as_secs();
             }
         }
+    }
+
+    /// [`until_gone`] with `accepted` bytes on the socket, `more` of them
+    /// added between pings.
+    async fn until_gone_behind(keepalive: &mut Keepalive, mut accepted: u64, more: u64) -> u64 {
+        let from = tokio::time::Instant::now();
+        loop {
+            keepalive.tick().await;
+            if !keepalive.ping_due(accepted) {
+                return from.elapsed().as_secs();
+            }
+            accepted += more;
+        }
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[tokio::test(start_paused = true)]
+    async fn unread_output_adds_time_up_to_the_cap() {
+        for (accepted, more, gone) in [
+            (MIB, 0, 26),
+            (100 * MIB, 0, 70),
+            (100 * MIB, 10 * MIB, 70),
+            (0, 10 * MIB, 70),
+            (0, 1024, 10),
+        ] {
+            let mut keepalive = Keepalive::new(1);
+            let took = until_gone_behind(&mut keepalive, accepted, more).await;
+            assert_eq!(took, gone, "{accepted} bytes, {more} more each ping");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_echo_of_a_sent_count_acknowledges_it() {
+        let sent = 100 * MIB;
+        let forged: [&[u8]; 4] = [
+            &u64::MAX.to_be_bytes(),
+            &(sent + 1).to_be_bytes(),
+            &sent.to_be_bytes()[1..],
+            &[],
+        ];
+        for payload in forged {
+            let mut keepalive = Keepalive::new(1);
+            keepalive.ping_payload(sent);
+            keepalive.pong(payload);
+            keepalive.heard();
+            let took = until_gone_behind(&mut keepalive, sent, 0).await;
+            assert_eq!(took, 70, "{payload:?}");
+        }
+        let mut keepalive = Keepalive::new(1);
+        let payload = keepalive.ping_payload(sent);
+        keepalive.pong(&payload);
+        keepalive.pong(&0u64.to_be_bytes());
+        assert_eq!(until_gone_behind(&mut keepalive, sent, 0).await, 10);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1091,7 +1218,7 @@ mod keepalive_tests {
     async fn a_stall_counts_as_one_ping() {
         let mut keepalive = Keepalive::new(1);
         keepalive.tick().await;
-        assert!(keepalive.ping_due());
+        assert!(keepalive.ping_due(0));
         keepalive.heard();
         tokio::time::advance(Duration::from_secs(600)).await;
         assert_eq!(until_gone(&mut keepalive).await, 10, "a full deadline");

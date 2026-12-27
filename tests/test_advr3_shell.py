@@ -45,6 +45,16 @@ def _major_minor(bash: str) -> tuple[int, int]:
 PS0_BASHES = [b for b in BASHES if _major_minor(b) >= (4, 4)]
 
 
+def _write_bash_rc(path: Path, home: Path, text: str) -> None:
+    """Write an rc for a test bash, undoing what the host's system rc did.
+
+    Debian and Ubuntu read /etc/bash.bashrc before ``--rcfile``: it may set a
+    PROMPT_COMMAND, and prints a sudo hint when HOME has no .hushlogin.
+    """
+    (home / ".hushlogin").touch()
+    path.write_text(f"unset PROMPT_COMMAND\n{text}")
+
+
 class Shell:
     """An interactive shell on a PTY, reading only the given rc text."""
 
@@ -69,7 +79,7 @@ class Shell:
             (home / ".zshrc").write_text(rc)
             argv = ["zsh", "-d", "-i"]
         else:
-            (home / "rc").write_text(rc)
+            _write_bash_rc(home / "rc", home, rc)
             argv = ["bash", "--noprofile", "--rcfile", str(home / "rc"), "-i"]
         self.pid, self.fd = pty.fork()
         if self.pid == 0:

@@ -546,8 +546,10 @@ impl StreamingServer {
         // the oldest handshake is dropped, and the viewer slot is reserved
         // only once the handshake (and its auth) succeeded.
         let evicted = self.admit_handshake();
-        let stream = ProgressIo::new(stream);
-        let progress = stream.progress();
+        let socket = stream;
+        let progress = Progress::default();
+        progress.set_socket(&socket);
+        let stream = ProgressIo::with_progress(socket, progress.clone());
         let stream = tokio::select! {
             _ = evicted => {
                 log::warn!(
@@ -675,14 +677,17 @@ impl StreamingServer {
                 addr
             );
             let mut ws_stream = ws_stream;
-            self.send_bounded(
-                &progress,
-                ws_stream.close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                    code: 1013.into(),
-                    reason: "server full".into(),
-                })),
-            )
-            .await;
+            let linger = self
+                .send_bounded(
+                    &progress,
+                    ws_stream.close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                        code: 1013.into(),
+                        reason: "server full".into(),
+                    })),
+                )
+                .await;
+            drop(ws_stream);
+            Self::linger(linger).await;
             return;
         }
         let global_guard = GlobalClientGuard { server: self };

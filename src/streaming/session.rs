@@ -2373,6 +2373,25 @@ mod tests {
         assert!(session.created_at > 0);
     }
 
+    /// The `Output` frames of a flush that is expected to produce `count`:
+    /// waits for that many, then briefly for one too many.
+    async fn output_frames(
+        rx: &mut tokio::sync::broadcast::Receiver<ServerMessage>,
+        count: usize,
+    ) -> Vec<ServerMessage> {
+        let mut frames = Vec::new();
+        let mut deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(Ok(msg)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            if matches!(msg, ServerMessage::Output { .. }) {
+                frames.push(msg);
+                if frames.len() == count {
+                    deadline = tokio::time::Instant::now() + Duration::from_millis(80);
+                }
+            }
+        }
+        frames
+    }
+
     /// Card 01a16c40: the documented `Output.timestamp` contract. The field
     /// is reserved but never populated, so every `output` frame the live
     /// broadcaster emits carries no timestamp — standalone PTY sessions and
@@ -2400,11 +2419,8 @@ mod tests {
         tx.send(OutputChunk::plain("world".to_string()))
             .await
             .expect("queued");
-        // The 16 ms batch window flushes both chunks as one frame.
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
         let mut saw_output = false;
-        while let Ok(msg) = rx.try_recv() {
+        for msg in output_frames(&mut rx, 1).await {
             if let ServerMessage::Output {
                 ref data,
                 timestamp,
@@ -3257,12 +3273,8 @@ mod tests {
         tx.send(OutputChunk::with_damage("B".into(), 6, vec![(4, 6)]))
             .await
             .expect("queued");
-        // The batch window flushes the final segment; the boundary flushes
-        // happen as each kind change arrives.
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
         let mut frames: Vec<Frame> = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
+        for msg in output_frames(&mut rx, 3).await {
             if let ServerMessage::Output {
                 data,
                 damage,
@@ -3320,10 +3332,8 @@ mod tests {
         tx.send(OutputChunk::with_damage("C".into(), 7, vec![(1, 3)]))
             .await
             .expect("queued");
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
         let mut frames: Vec<Frame> = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
+        for msg in output_frames(&mut rx, 2).await {
             if let ServerMessage::Output {
                 data,
                 damage,

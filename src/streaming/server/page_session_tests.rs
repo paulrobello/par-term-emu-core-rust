@@ -1,6 +1,8 @@
 use super::*;
 use crate::streaming::server::{StreamingConfig, StreamingServer};
-use crate::streaming::{HttpBasicAuthConfig, TlsConfig};
+use crate::streaming::HttpBasicAuthConfig;
+#[cfg(unix)]
+use crate::streaming::TlsConfig;
 use crate::terminal::Terminal;
 use parking_lot::RwLock;
 use std::sync::Arc;

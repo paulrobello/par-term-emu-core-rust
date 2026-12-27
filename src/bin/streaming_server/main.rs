@@ -385,7 +385,9 @@ mod bind_security_tests {
         let err = preflight_bind(&addr).expect_err("busy port must fail");
         let msg = format!("{err:#}").to_lowercase();
         assert!(msg.contains(&addr), "names host:port: {msg}");
-        assert!(msg.contains("in use"), "names the cause: {msg}");
+        // Windows words the same error its own way.
+        let windows = cfg!(windows) && msg.contains("only one usage of each socket address");
+        assert!(msg.contains("in use") || windows, "names the cause: {msg}");
         drop(held);
         drop(preflight_bind(&addr).expect("a freed port binds"));
     }

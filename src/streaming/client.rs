@@ -24,6 +24,8 @@ pub struct Client<S> {
     read_only: bool,
     /// A frame of any kind arrived since [`Self::take_heard`] last asked
     heard: bool,
+    /// The newest pong's payload, until [`Self::take_pong`] asks for it
+    pong: Option<Vec<u8>>,
 }
 
 impl<S> Client<S>
@@ -37,6 +39,7 @@ where
             ws,
             read_only,
             heard: false,
+            pong: None,
         }
     }
 
@@ -53,6 +56,11 @@ where
     /// Whether any frame, pongs included, arrived since the last call.
     pub(crate) fn take_heard(&mut self) -> bool {
         std::mem::take(&mut self.heard)
+    }
+
+    /// The payload of the newest pong since the last call.
+    pub(crate) fn take_pong(&mut self) -> Option<Vec<u8>> {
+        self.pong.take()
     }
 
     /// Send a message to this client using binary protobuf encoding
@@ -104,8 +112,8 @@ where
                         .map_err(|e| StreamingError::WebSocketError(e.to_string()))?;
                     // Continue loop to get next message
                 }
-                Some(Ok(Message::Pong(_))) => {
-                    // Ignore pong messages and continue loop
+                Some(Ok(Message::Pong(data))) => {
+                    self.pong = Some(data.to_vec());
                 }
                 Some(Ok(Message::Text(_))) => {
                     // Text messages are not supported in the binary protocol;
@@ -161,8 +169,13 @@ where
 
     /// Send a ping to the client
     pub async fn ping(&mut self) -> Result<()> {
+        self.ping_with(Vec::new()).await
+    }
+
+    /// [`Self::ping`] with a payload, which the peer's pong echoes.
+    pub(crate) async fn ping_with(&mut self, payload: Vec<u8>) -> Result<()> {
         self.ws
-            .send(Message::Ping(vec![].into()))
+            .send(Message::Ping(payload.into()))
             .await
             .map_err(|e| StreamingError::WebSocketError(e.to_string()))?;
         Ok(())

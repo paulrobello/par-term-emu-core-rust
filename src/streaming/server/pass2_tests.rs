@@ -17,6 +17,33 @@ struct Running {
 }
 
 fn start(change: impl FnOnce(&mut StreamingConfig)) -> Running {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    start_on(listener, change)
+}
+
+/// A response size that leaves its end held by HTTP/2 behind a full socket.
+const HELD_END: usize = if cfg!(target_os = "linux") {
+    350 * 1024
+} else {
+    600 * 1024
+};
+
+/// [`start`], on Linux with a small send buffer on every accepted socket: its
+/// default buffers take a whole response of this size.
+fn start_for_held_end(change: impl FnOnce(&mut StreamingConfig)) -> Running {
+    if !cfg!(target_os = "linux") {
+        return start(change);
+    }
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_send_buffer_size(32 * 1024).expect("buffer");
+    socket
+        .bind(([127, 0, 0, 1], 0).into())
+        .expect("bind to loopback");
+    let listener = socket.listen(16).expect("listen").into_std();
+    start_on(listener.expect("listener"), change)
+}
+
+fn start_on(listener: std::net::TcpListener, change: impl FnOnce(&mut StreamingConfig)) -> Running {
     let root = tempfile::tempdir().expect("web root");
     for (path, body) in [
         ("index.html", "<html>ROOT</html>"),
@@ -38,7 +65,6 @@ fn start(change: impl FnOnce(&mut StreamingConfig)) -> Running {
         ..StreamingConfig::default()
     };
     change(&mut config);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let server = Arc::new(StreamingServer::with_config(
         Arc::new(RwLock::new(Terminal::new(80, 24))),
@@ -1419,6 +1445,7 @@ async fn a_slowly_moving_http2_download_survives_the_stall_limit() {
 }
 
 /// The idle limit holds over TLS too.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_http2_connection_over_tls_is_closed() {
     let (tls, connector) = tls_pair();
@@ -1477,9 +1504,9 @@ async fn h2_wide_window(port: u16, path: &str) -> TcpStream {
 async fn a_paused_http2_reader_gets_the_end_of_a_response() {
     let mut set = tokio::task::JoinSet::new();
     // Sizes about what HTTP/2 and the socket hold between them.
-    for size in [450 * 1024, 600 * 1024, 750 * 1024] {
+    for size in [HELD_END * 3 / 4, HELD_END, HELD_END * 5 / 4] {
         set.spawn(async move {
-            let running = start(|_| {});
+            let running = start_for_held_end(|_| {});
             std::fs::write(running._root.path().join("big.js"), vec![b'1'; size]).expect("file");
             let mut client = h2_wide_window(running.port, "/big.js").await;
             tokio::time::sleep(Duration::from_secs(18)).await;
@@ -1497,9 +1524,8 @@ async fn a_paused_http2_reader_gets_the_end_of_a_response() {
 /// The same held end does not keep a connection whose client never reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_http2_reader_that_never_returns_is_closed() {
-    const SIZE: usize = 600 * 1024;
-    let running = start(|c| c.keepalive_interval = 8);
-    std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
+    let running = start_for_held_end(|c| c.keepalive_interval = 8);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; HELD_END]).expect("file");
     let mut client = h2_wide_window(running.port, "/big.js").await;
     tokio::time::sleep(Duration::from_secs(36)).await;
     let mut got = 0;
@@ -1565,4 +1591,177 @@ async fn a_slow_http1_download_is_complete() {
     let got = read_in_steps(&mut client, 1024 * 1024, Duration::from_secs(1)).await;
     assert!(started.elapsed() > Duration::from_secs(12), "not slow");
     assert!(got > H1_SIZE, "cut at {got}");
+}
+
+/// Read `stream` at about 100 KB/s until `until`, answering every ping.
+async fn read_slowly_and_pong(stream: &mut TcpStream, until: Duration) -> usize {
+    let started = std::time::Instant::now();
+    let (mut pending, mut chunk, mut total) = (Vec::new(), vec![0u8; 10 * 1024], 0);
+    while started.elapsed() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let read = tokio::time::timeout(Duration::from_millis(100), stream.read(&mut chunk));
+        let Ok(read) = read.await else { continue };
+        let n = read.expect("read");
+        assert!(
+            n > 0,
+            "closed after {total} bytes and {:?}",
+            started.elapsed()
+        );
+        total += n;
+        pending.extend_from_slice(&chunk[..n]);
+        // Server frames are unmasked: opcode, length, payload.
+        while pending.len() >= 2 {
+            let (header, len) = match pending[1] {
+                126 if pending.len() >= 4 => {
+                    (4, u16::from_be_bytes([pending[2], pending[3]]) as usize)
+                }
+                127 if pending.len() >= 10 => {
+                    let len = pending[2..10].try_into().expect("8 bytes");
+                    (10, u64::from_be_bytes(len) as usize)
+                }
+                len @ 0..=125 => (2, usize::from(len)),
+                _ => break,
+            };
+            if pending.len() < header + len {
+                break;
+            }
+            if pending[0] & 0x0f == 9 {
+                // A masked pong; an all-zero mask leaves the payload as it is.
+                let mut pong = vec![0x8a, 0x80 | len as u8, 0, 0, 0, 0];
+                pong.extend_from_slice(&pending[header..header + len]);
+                stream.write_all(&pong).await.expect("pong");
+            }
+            pending.drain(..header + len);
+        }
+    }
+    total
+}
+
+/// A viewer still reading what the kernel holds for it has its ping behind
+/// all of that, and is not dropped at the plain keepalive deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_viewer_behind_a_large_backlog_is_kept() {
+    for enable_http in [false, true] {
+        // The whole frame goes into the kernel at once. Linux grows its
+        // buffer that far by itself and caps an explicit one much lower.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        if !cfg!(target_os = "linux") {
+            socket
+                .set_send_buffer_size(4 * 1024 * 1024)
+                .expect("buffer");
+        }
+        socket
+            .bind(([127, 0, 0, 1], 0).into())
+            .expect("bind to loopback");
+        let listener = socket.listen(16).expect("listen").into_std();
+        let running = start_on(listener.expect("listener"), |c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 1; // a 10 s deadline
+        });
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        running
+            .server
+            .broadcast(ServerMessage::output(noise(2 * 1024 * 1024)));
+        let total = read_slowly_and_pong(&mut stream, Duration::from_secs(22)).await;
+        assert!(total > 1024 * 1024, "http={enable_http}: read {total}");
+        assert_eq!(running.server.client_count(), 1, "http={enable_http}");
+    }
+}
+
+/// The server's close code, read to a clean end of stream. A socket dropped
+/// with input unread ends in a reset instead, and a Windows client then
+/// loses the Close frame.
+async fn close_code_then_end(stream: &mut TcpStream) -> u16 {
+    let mut all = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut all))
+        .await
+        .expect("the end of the stream")
+        .expect("a clean end of stream");
+    let mut at = 0;
+    loop {
+        let (header, len) = match all[at + 1] {
+            126 => (4, u16::from_be_bytes([all[at + 2], all[at + 3]]) as usize),
+            127 => {
+                let len = all[at + 2..at + 10].try_into().expect("8 bytes");
+                (10, u64::from_be_bytes(len) as usize)
+            }
+            len => (2, usize::from(len)),
+        };
+        if all[at] & 0x0f == 8 {
+            return u16::from_be_bytes([all[at + header], all[at + header + 1]]);
+        }
+        at += header + len;
+    }
+}
+
+/// `first` and then far more pongs than the server reads at once, so that
+/// input is unread when the server closes.
+fn followed_by_input(first: &[u8]) -> Vec<u8> {
+    let mut bytes = first.to_vec();
+    for _ in 0..40_000 {
+        bytes.extend_from_slice(&[0x8a, 0x80, 0, 0, 0, 0]);
+    }
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_the_client_the_close_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws")] {
+        // An unmasked frame: a protocol violation.
+        let running = start(|c| c.enable_http = enable_http);
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        let input = followed_by_input(&[0x82, 0x01, 0x00]);
+        stream.write_all(&input).await.expect("send");
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1002, "http={enable_http} {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_the_client_the_shutdown_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws"), (true, "/stats")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.enable_system_stats = true;
+        });
+        let (head, mut stream) = open(&running, upgrade(path, running.port, "")).await;
+        assert_eq!(status(&head), "101", "{head}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        running.server.shutdown("bye".to_string());
+        stream
+            .write_all(&followed_by_input(&[]))
+            .await
+            .expect("send");
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1001, "http={enable_http} {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_a_refused_client_the_close_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.max_clients = 1;
+        });
+        let _first = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        let mut request = upgrade(path, running.port, "").into_bytes();
+        request = followed_by_input(&request);
+        let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+            .await
+            .expect("connect");
+        stream.write_all(&request).await.expect("send");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.expect("head"));
+        }
+        if !head.starts_with(b"HTTP/1.1 101") {
+            continue; // the websocket-only listener refuses before upgrading
+        }
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1013, "http={enable_http} {path}");
+    }
 }
