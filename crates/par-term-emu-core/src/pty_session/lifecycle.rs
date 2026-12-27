@@ -443,6 +443,30 @@ fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
 /// pass of a periodic reaper.
 pub const EXIT_STATUS_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Open a PTY with `open`, retrying a macOS kernel race: `openpty` calls made
+/// at the same moment can fail with the internal error -6, and the next call
+/// succeeds. Every other error is returned at once.
+pub(super) fn openpty_retrying<T, E: std::fmt::Display>(
+    mut open: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let mut tries = 1;
+    loop {
+        let error = match open() {
+            Ok(opened) => return Ok(opened),
+            Err(error) => error,
+        };
+        // portable-pty keeps the code only in its message.
+        let raced = cfg!(target_os = "macos") && error.to_string().contains("Os { code: -6,");
+        if !raced || tries == 10 {
+            return Err(error);
+        }
+        if tries > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        tries += 1;
+    }
+}
+
 impl PtySession {
     /// The environment a spawn inherits: the real process env, or the test
     /// override when one is set.
@@ -795,8 +819,7 @@ impl PtySession {
         );
 
         // Create the PTY pair
-        let pair = pty_system
-            .openpty(pty_size)
+        let pair = openpty_retrying(|| pty_system.openpty(pty_size))
             .map_err(|e| PtyError::ProcessSpawnError(e.to_string()))?;
 
         debug::log(
