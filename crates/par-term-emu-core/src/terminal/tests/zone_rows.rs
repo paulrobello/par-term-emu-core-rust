@@ -382,3 +382,27 @@ fn a_selection_over_a_soft_wrap_is_one_line() {
     t.process("abcde\u{4e2d}f".as_bytes());
     assert_eq!(select(&mut t, (0, 0), (3, 1), Character), "abcde\u{4e2d}f");
 }
+
+#[test]
+fn a_wrap_is_not_pending_on_a_row_the_reflow_pushed_off() {
+    for (first, cols, save) in [
+        ("bc", 2, false),
+        ("bc", 2, true),
+        ("b", 1, false),
+        ("b", 1, true),
+    ] {
+        let mut t = Terminal::new(10, 3);
+        t.process(format!("{first}\r\nabcdefghij\r\nABCDEFGHIJ").as_bytes());
+        t.process(format!("\x1b[1;{}H", first.len() + 1).as_bytes());
+        if save {
+            t.process(b"\x1b7\x1b[3;1H");
+        }
+        t.resize(cols, 3);
+        if save {
+            t.process(b"\x1b8");
+        }
+        t.process(b"X");
+        let row0 = t.content();
+        assert!(row0.starts_with('X'), "{first:?} saved {save}: {row0:?}");
+    }
+}

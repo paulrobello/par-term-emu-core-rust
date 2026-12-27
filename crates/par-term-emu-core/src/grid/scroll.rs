@@ -588,17 +588,17 @@ impl Grid {
                 }
             })
         });
+        // No wrap is pending for a position whose row left the screen.
+        let stayed = |slot: usize| tracked_screen[slot].filter(|(row, _)| *row >= excess_lines);
         // Still pending only past a full row, not on a free last column.
         let still_wraps = |slot: usize, wrapped: bool, col: usize| {
-            wrapped
-                && col == new_cols - 1
-                && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
+            wrapped && col == new_cols - 1 && stayed(slot).is_some_and(|(_, col)| col >= new_cols)
         };
         // A position also starts to wrap when the reflow leaves it past a
         // row that its own text fills.
         let wraps_now = |slot: usize, wrapped: bool, follows_text: bool, col: usize| {
             still_wraps(slot, wrapped, col)
-                || (follows_text && tracked_screen[slot].is_some_and(|(_, col)| col == new_cols))
+                || (follows_text && stayed(slot).is_some_and(|(_, col)| col == new_cols))
         };
         if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
             *saved_wrap = tracked[1]
