@@ -1598,7 +1598,7 @@ Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 f
 
 ### Sessions Endpoint (`/sessions`)
 
-Returns JSON with active sessions info. Without API-key or Basic authentication, a server bound to a loopback address answers `403 Host not allowed` unless the `Host` header names `127.0.0.1`, `::1`, `localhost` or the bind address. A same-host reverse proxy in front of an unauthenticated server must therefore send one of those as `Host`, or authentication must be configured (with authentication on, the `Host` is not checked here).
+Returns JSON with active sessions info. Without API-key or Basic authentication, a server bound to a loopback address answers `403 Host not allowed` unless the `Host` header names `127.0.0.1`, `::1`, `localhost` or the bind address, in any spelling of the address (`[::ffff:7f00:1]` for `[::ffff:127.0.0.1]`). An IPv4-mapped loopback bind such as `::ffff:127.0.0.1` counts as loopback. A same-host reverse proxy in front of an unauthenticated server must therefore send one of those as `Host`, or authentication must be configured (with authentication on, the `Host` is not checked here).
 
 ```bash
 curl http://localhost:8081/sessions
@@ -2146,6 +2146,7 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 # rebinds to 127.0.0.1 cannot load the frontend bundle. Always on for loopback
 # binds (there is no flag: loopback Host values are a closed set, so this cannot
 # break legitimate loopback use); inactive when binding a non-loopback address.
+# An IPv4-mapped loopback address (::ffff:127.0.0.1) is a loopback bind.
 # Without authentication, /sessions applies the same check.
 
 # Clients can authenticate API key via:

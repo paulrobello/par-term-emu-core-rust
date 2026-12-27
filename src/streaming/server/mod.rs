@@ -85,7 +85,7 @@ use stall::{Bounded, Progress, ProgressIo};
 
 mod http;
 use http::*;
-pub use http::{normalize_origin, validate_csp_connect_origin};
+pub use http::{is_loopback_ip, normalize_origin, validate_csp_connect_origin};
 
 /// Request/response types for the tungstenite WS handshake header callback,
 /// aliased for readability (the `Callback` trait fixes these exactly).

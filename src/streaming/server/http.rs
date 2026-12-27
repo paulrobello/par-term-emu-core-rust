@@ -621,6 +621,12 @@ pub(super) fn build_cors_layer(
     }
 }
 
+/// Whether `ip` is loopback, an IPv4-mapped address answering for the IPv4
+/// address inside it (`::ffff:127.0.0.1`).
+pub fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
 /// Static-route Host allowlist (SEC-003, DNS-rebinding defense).
 ///
 /// When the server binds a loopback address, the browser-reachable static
@@ -650,8 +656,12 @@ impl StaticHostGuard {
             .trim_end_matches(']')
             .to_ascii_lowercase();
         let is_loopback = match addr.parse::<std::net::SocketAddr>() {
-            Ok(socket) => socket.ip().is_loopback(),
-            Err(_) => matches!(bind_host.as_str(), "localhost" | "127.0.0.1" | "::1"),
+            Ok(socket) => is_loopback_ip(socket.ip()),
+            // `::1:80` and `::1%lo:80` are not socket addresses.
+            Err(_) => {
+                let ip = bind_host.split('%').next().unwrap_or(&bind_host);
+                bind_host == "localhost" || ip.parse().is_ok_and(is_loopback_ip)
+            }
         };
         if !is_loopback {
             return Self {
@@ -706,7 +716,16 @@ impl StaticHostGuard {
             return true;
         }
         let host = host_of_authority(header).to_ascii_lowercase();
-        self.allowed_hosts.contains(&host)
+        // A browser respells an IP literal (`::ffff:127.0.0.1` arrives as
+        // `::ffff:7f00:1`), so addresses compare as addresses.
+        let canonical = |name: &str| {
+            let ip = name.parse::<std::net::IpAddr>().ok()?;
+            Some(ip.to_canonical())
+        };
+        let ip = canonical(&host);
+        self.allowed_hosts
+            .iter()
+            .any(|allowed| *allowed == host || (ip.is_some() && canonical(allowed) == ip))
     }
 }
 

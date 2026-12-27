@@ -1030,6 +1030,9 @@ fn test_static_host_guard_bind_classification() {
         "localhost:8099",
         "[::1]:8099",
         "127.0.0.5:9000",
+        "[::ffff:127.0.0.1]:80",
+        "::ffff:127.0.0.1:80",
+        "::1%lo:80",
     ] {
         assert!(
             StaticHostGuard::from_bind_addr(loopback).is_enabled(),
@@ -1041,6 +1044,7 @@ fn test_static_host_guard_bind_classification() {
         "192.168.1.5:8099",
         "[::]:8099",
         "example.com:8099",
+        "[::ffff:192.168.1.5]:8099",
     ] {
         assert!(
             !StaticHostGuard::from_bind_addr(remote).is_enabled(),
