@@ -293,6 +293,7 @@ fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>
         | MuxCommand::ListSessions { .. }
         | MuxCommand::HasSession { .. }
         | MuxCommand::ShowOptions
+        | MuxCommand::DaemonEnvironment
         | MuxCommand::SetOption { .. }
         | MuxCommand::NewWorkspace { .. }
         | MuxCommand::ListWorkspaces { .. }

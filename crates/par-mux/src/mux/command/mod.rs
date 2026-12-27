@@ -834,6 +834,10 @@ pub enum MuxCommand {
     /// `key=value` line per field (booleans as `on`/`off`) — the
     /// runtime-inspection half of the options pair.
     ShowOptions,
+    /// `daemon-environment`: the daemon process's environment as one JSON
+    /// line ([`decode_environment`]), for a `--restart` run in one of its
+    /// panes. The values can be secrets: never log the reply.
+    DaemonEnvironment,
     /// `set-option <key> <value>`: change one LIVE daemon setting.
     /// Supported keys are the live-appliable daemon booleans
     /// (`exit-empty`, `remain-on-exit`); everything else is
@@ -978,6 +982,7 @@ impl MuxCommand {
             | MuxCommand::UploadCommit { .. }
             | MuxCommand::UploadAbort { .. }
             | MuxCommand::ShowOptions
+            | MuxCommand::DaemonEnvironment
             | MuxCommand::HasSession { .. }
             | MuxCommand::Version
             | MuxCommand::Doctor => false,
@@ -1825,6 +1830,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ),
     ("has-session", parse_has_session, &[]),
     ("show-options", parse_show_options, &[]),
+    ("daemon-environment", parse_daemon_environment, &[]),
     ("set-option", parse_set_option, &[]),
     ("kill-server", parse_kill_server, &[]),
     ("rename-session", parse_rename_session, &[]),
@@ -1887,6 +1893,46 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("observe-pane", parse_observe_pane, &[]),
     ("control-pane", parse_control_pane, &[]),
 ];
+
+fn parse_daemon_environment(a: &Args<'_>) -> Result<MuxCommand, String> {
+    match a.line.split_whitespace().count() {
+        1 => Ok(MuxCommand::DaemonEnvironment),
+        _ => Err(format!("{} takes no arguments", a.name)),
+    }
+}
+
+/// The `daemon-environment` reply: a JSON array of `[name, value]` pairs, both
+/// base64 because neither has to be text.
+pub(crate) fn encode_environment(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> String {
+    use base64::Engine as _;
+    let encode = |text: std::ffi::OsString| {
+        base64::engine::general_purpose::STANDARD.encode(text.as_encoded_bytes())
+    };
+    let pairs: Vec<[String; 2]> = vars
+        .map(|(name, value)| [encode(name), encode(value)])
+        .collect();
+    serde_json::to_string(&pairs).unwrap_or_default()
+}
+
+/// The reverse of the `daemon-environment` reply, `None` when `text` is not one.
+#[cfg(unix)]
+pub fn decode_environment(text: &str) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    use base64::Engine as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    let decode = |text: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()
+            .map(std::ffi::OsString::from_vec)
+    };
+    let pairs: Vec<[String; 2]> = serde_json::from_str(text).ok()?;
+    pairs
+        .iter()
+        .map(|[name, value]| Some((decode(name)?, decode(value)?)))
+        .collect()
+}
 
 /// Whether `name` spells a control command this daemon parses — the
 /// wire half of the CLI's bare-NAME collision guard (a daemon literally

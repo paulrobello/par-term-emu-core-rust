@@ -457,7 +457,7 @@ pub(super) fn run(mut cli: Cli, mode: Mode) -> ExitCode {
         Mode::Daemon(path) => match run_daemon(cli, path) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("Error: {err}");
+                note!("Error: {err}");
                 ExitCode::FAILURE
             }
         },

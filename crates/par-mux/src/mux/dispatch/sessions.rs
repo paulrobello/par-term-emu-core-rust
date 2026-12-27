@@ -36,6 +36,10 @@ pub(super) fn route_session_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outco
         MuxCommand::ListSessions { workspace, format } => cmd_list_sessions(ctx, workspace, format),
         MuxCommand::HasSession { session } => cmd_has_session(ctx, session),
         MuxCommand::ShowOptions => cmd_show_options(ctx),
+        MuxCommand::DaemonEnvironment => Outcome::ok(
+            ctx,
+            &crate::mux::command::encode_environment(std::env::vars_os()),
+        ),
         MuxCommand::SetOption { key, value } => cmd_set_option(ctx, &key, &value),
         MuxCommand::NewWorkspace {
             name,

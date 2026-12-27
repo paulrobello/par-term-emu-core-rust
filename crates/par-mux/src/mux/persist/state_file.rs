@@ -227,7 +227,11 @@ fn acquire_state_lock_inner(state_path: &Path, wait: bool) -> std::io::Result<St
         return Err(state_lock_refusal(state_path));
     }
     let mut lock = StateLock::claimed(file, state_path);
-    lock.record_current_pid()?;
+    // The pid only names the holder in a refusal; a full disk must not fail
+    // the claim over it.
+    if let Err(err) = lock.record_current_pid() {
+        log::warn!("par-mux: could not record the daemon's pid: {err}");
+    }
     Ok(lock)
 }
 

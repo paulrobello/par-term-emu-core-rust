@@ -20,6 +20,12 @@ const STOP_DEADLINE: std::time::Duration = par_mux::mux::client::REPLY_TIMEOUT;
 #[cfg(unix)]
 const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a restart waits for the old daemon's state claim. A 0.104.0
+/// daemon being upgraded can hold it 2 s per pane after it released its
+/// socket.
+#[cfg(unix)]
+const RESTART_CLAIM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A daemon start refused because the saved state is unusable and could not be
 /// moved out of the way: serving would overwrite it.
 fn state_unmovable(from: &std::path::Path, reason: &str) -> std::io::Error {
@@ -54,8 +60,168 @@ fn probe_state_dir(state_path: &std::path::Path) -> std::io::Result<()> {
     };
     par_mux::mux::persist::create_private_dir_all(dir)?;
     let probe = dir.join(format!(".restart-probe-{}", std::process::id()));
-    std::fs::File::create(&probe)?;
-    std::fs::remove_file(&probe)
+    // Data, not only a directory entry: a full disk still creates files.
+    let written = std::fs::File::create(&probe).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, &[0u8; 64 * 1024])?;
+        file.sync_all()
+    });
+    let removed = std::fs::remove_file(&probe);
+    written.and(removed)
+}
+
+/// What a stop found.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    NotRunning,
+    /// The daemon is gone. `save_error` is why its final save failed.
+    Stopped {
+        save_error: Option<String>,
+    },
+}
+
+/// The socket file's identity, which a successor on the same path does not
+/// share. The change time is part of it because an inode is reused at once.
+type SocketId = Option<(u64, u64, i64, i64)>;
+
+fn socket_id(path: &std::path::Path) -> SocketId {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    // A pipe name has no such identity.
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Wait until the daemon whose socket was `id` no longer serves `path`.
+fn await_gone(path: &std::path::Path, id: SocketId, deadline: std::time::Instant) -> bool {
+    loop {
+        if par_mux::mux::connect_local_stream(path).is_err() || socket_id(path) != id {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn stopped(path: &std::path::Path) -> Stop {
+    Stop::Stopped {
+        save_error: final_save_failure(path),
+    }
+}
+
+fn connection_lost(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// `ask` the daemon for its state directory, again while another restart is
+/// taking it down: after a lost connection, "no daemon" only means that the
+/// successor has not bound yet, and the default directory would be a guess.
+fn running_state_dir(
+    mut ask: impl FnMut() -> std::io::Result<Option<String>>,
+    deadline: std::time::Instant,
+) -> std::io::Result<Option<String>> {
+    let mut lost = None;
+    loop {
+        match ask() {
+            Err(err) if connection_lost(err.kind()) => lost = Some(err),
+            Ok(None) if lost.is_some() => {}
+            answered => return answered,
+        }
+        if std::time::Instant::now() >= deadline {
+            return lost.map_or(Ok(None), Err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The control socket beside a `<stem>.pane-%N.sock` hook-only endpoint.
+fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, rest) = name.split_once(".pane-%")?;
+    rest.strip_suffix(".sock")?.parse::<u32>().ok()?;
+    let suffixed = path.with_file_name(format!("{stem}.sock"));
+    let bare = path.with_file_name(stem);
+    Some(if bare.exists() && !suffixed.exists() {
+        bare
+    } else {
+        suffixed
+    })
+}
+
+/// One command to the daemon on `path`, leaving this process single-threaded
+/// for the fork that follows.
+#[cfg(unix)]
+fn ask(path: &std::path::Path, command: &str) -> std::io::Result<par_mux::mux::Reply> {
+    let mut client = par_mux::mux::MuxClient::connect(path)?;
+    let reply = client.send_checked(command);
+    client.close_and_join();
+    reply
+}
+
+/// The environment of the daemon on `path`. A restart run in a pane would
+/// otherwise hand that pane's session variables to every pane.
+#[cfg(unix)]
+fn daemon_environment(path: &std::path::Path) -> Option<Environment> {
+    let reply = ask(path, "daemon-environment");
+    let env = reply
+        .as_ref()
+        .ok()
+        .filter(|reply| reply.ok)
+        .and_then(|reply| par_mux::mux::command::decode_environment(&reply.body.join("")));
+    if env.is_none() {
+        note!(
+            "par-mux: the running daemon did not give its environment; the fresh daemon \
+             keeps this pane's"
+        );
+    }
+    env
+}
+
+#[cfg(unix)]
+type Environment = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// Take on the old daemon's environment, keeping this process's `PAR_MUX_*`
+/// settings. The pane identity goes: a later auto-update restart would read
+/// it as a restart run in that pane. Only before any thread exists.
+#[cfg(unix)]
+// The process is single-threaded here, so no reader can race the change.
+#[allow(clippy::disallowed_methods)]
+fn adopt_environment(env: Option<Environment>) {
+    let own = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with("PAR_MUX_");
+    if let Some(env) = env {
+        for (name, _) in std::env::vars_os() {
+            if !own(&name) {
+                std::env::remove_var(name);
+            }
+        }
+        for (name, value) in env {
+            if !own(&name) {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+    for name in [
+        "PAR_MUX_ENV",
+        "PAR_MUX_PANE_ID",
+        "PAR_MUX_SOCKET",
+        "PAR_MUX_CONTROL_SOCKET",
+    ] {
+        std::env::remove_var(name);
+    }
 }
 
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
@@ -67,13 +233,19 @@ fn stop_daemon_within(
     path: &std::path::Path,
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Stop> {
     let deadline = std::time::Instant::now() + deadline_in;
-    let stream = match par_mux::mux::connect_local_stream(path) {
-        Ok(stream) => stream,
-        Err(_) => return Ok(false),
+    // The identity must be the one of the daemon that answered.
+    let (stream, id) = loop {
+        let id = socket_id(path);
+        let Ok(stream) = par_mux::mux::connect_local_stream(path) else {
+            return Ok(Stop::NotRunning);
+        };
+        if socket_id(path) == id || std::time::Instant::now() >= deadline {
+            break (stream, id);
+        }
     };
-    stop_on_connection(stream, path, deadline, deadline_in, at_capacity)
+    stop_on_connection(stream, id, path, deadline, deadline_in, at_capacity)
 }
 
 /// How long one read of a stop's connection waits before it reports silence.
@@ -189,12 +361,14 @@ impl StopReader {
 /// The rest of [`stop_daemon_within`] once its connection is open.
 fn stop_on_connection(
     stream: par_mux::mux::LocalStream,
+    id: SocketId,
     path: &std::path::Path,
     deadline: std::time::Instant,
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Stop> {
     use std::io::Write as _;
+    let lost = |err| mid_stop_connection_error(path, id, deadline, err);
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
     // PM-029: a daemon at the reader limit writes its refusal AT ACCEPT,
     // before any command — so read FIRST, before kill-server goes out. A
@@ -203,24 +377,27 @@ fn stop_on_connection(
     // (the RST that follows a write to a closed peer can discard the
     // buffered line entirely).
     let mut reader = StopReader::new(stream)?;
-    match reader.next()? {
-        StopRead::Line(line) if line.contains("max-active-readers") => {
-            return stop_by_signal(path, deadline, deadline_in, at_capacity);
+    match reader.next() {
+        Ok(StopRead::Line(line)) if line.contains("max-active-readers") => {
+            return stop_by_signal(id, path, deadline, deadline_in, at_capacity);
         }
         // Silence: a live daemon waiting for its command.
-        StopRead::Line(_) | StopRead::Silent | StopRead::Closed => {}
+        Ok(StopRead::Line(_) | StopRead::Silent) => {}
+        // A daemon already on its way out.
+        Ok(StopRead::Closed) => return lost(std::io::ErrorKind::UnexpectedEof.into()),
+        Err(err) => return lost(err),
     }
     // Read through the reply block so a refusal surfaces as an error
     // instead of a silent wait for a daemon that will never exit. The
     // read stays bounded by the shared deadline (PM-003).
     if let Err(err) = writeln!(writer, "kill-server").and_then(|()| writer.flush()) {
-        return mid_stop_connection_error(path, err);
+        return lost(err);
     }
     loop {
         let line = match reader.next() {
             Ok(StopRead::Closed) => break,
             Ok(StopRead::Line(line)) if line.contains("max-active-readers") => {
-                return stop_by_signal(path, deadline, deadline_in, at_capacity);
+                return stop_by_signal(id, path, deadline, deadline_in, at_capacity);
             }
             Ok(StopRead::Line(line)) => line,
             Ok(StopRead::Silent) => {
@@ -241,7 +418,7 @@ fn stop_on_connection(
             // mid-flight; if the daemon is gone the stop succeeded from
             // this caller's point of view, and a live daemon that closed
             // on us still gets a named error instead of a raw OS string.
-            Err(err) => return mid_stop_connection_error(path, err),
+            Err(err) => return lost(err),
         };
         if line.starts_with("%error") {
             return Err(std::io::Error::other("the daemon refused kill-server"));
@@ -253,54 +430,43 @@ fn stop_on_connection(
     drop(writer);
     reader.close(deadline);
     // The exit poll shares the deadline (PM-003): expiry here names the
-    // connect, expiry above names the reply read.
-    while par_mux::mux::connect_local_stream(path).is_ok() {
-        if std::time::Instant::now() >= deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!(
-                    "the daemon on {} did not exit within {}s",
-                    path.display(),
-                    deadline_in.as_secs()
-                ),
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    // exit, expiry above names the reply read.
+    if !await_gone(path, id, deadline) {
+        return Err(did_not_exit(path, deadline_in));
     }
-    // PM-018: the daemon's final save may have failed after its reply
-    // was already sent; a marker next to the socket carries the reason.
-    if let Some(reason) = final_save_failure(path) {
-        return Err(std::io::Error::other(format!(
-            "the daemon on {} stopped, but its final state save failed: {}",
-            path.display(),
-            reason
-        )));
-    }
-    Ok(true)
+    Ok(stopped(path))
 }
 
-/// PT-024: two concurrent `--stop` calls race — the winner's kill closes
-/// the daemon while the loser's write or reply read is in flight, and the
-/// loser used to die with a raw `Error: Broken pipe (os error 32)`. A
-/// lost connection counts as success only when the daemon is really gone;
-/// a live daemon that closed on us gets a named error instead.
-fn mid_stop_connection_error(path: &std::path::Path, err: std::io::Error) -> std::io::Result<bool> {
-    match err.kind() {
-        std::io::ErrorKind::BrokenPipe
-        | std::io::ErrorKind::ConnectionReset
-        | std::io::ErrorKind::ConnectionAborted
-        | std::io::ErrorKind::UnexpectedEof => {
-            if par_mux::mux::connect_local_stream(path).is_ok() {
-                Err(std::io::Error::other(format!(
-                    "the daemon on {} closed the connection mid-stop",
-                    path.display()
-                )))
-            } else {
-                Ok(true)
-            }
-        }
-        _ => Err(err),
+fn did_not_exit(path: &std::path::Path, deadline_in: std::time::Duration) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "the daemon on {} did not exit within {}s",
+            path.display(),
+            deadline_in.as_secs()
+        ),
+    )
+}
+
+/// PT-024: a lost connection counts as success only when the daemon is really
+/// gone, which a daemon in its final save is only a moment later; one still
+/// there at the deadline gets a named error instead of a raw OS string.
+fn mid_stop_connection_error(
+    path: &std::path::Path,
+    id: SocketId,
+    deadline: std::time::Instant,
+    err: std::io::Error,
+) -> std::io::Result<Stop> {
+    if !connection_lost(err.kind()) {
+        return Err(err);
     }
+    if !await_gone(path, id, deadline) {
+        return Err(std::io::Error::other(format!(
+            "the daemon on {} closed the connection mid-stop",
+            path.display()
+        )));
+    }
+    Ok(stopped(path))
 }
 
 /// PM-029: `--stop` against a daemon at the reader limit — kill-server
@@ -309,11 +475,12 @@ fn mid_stop_connection_error(path: &std::path::Path, err: std::io::Error) -> std
 /// exit poll shares the stop deadline like the served stop's does.
 #[cfg(unix)]
 fn stop_by_signal(
+    id: SocketId,
     path: &std::path::Path,
     deadline: std::time::Instant,
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Stop> {
     let Some(pid) = at_capacity() else {
         return Err(std::io::Error::other(format!(
             "the daemon on {} is at max-active-readers; kill-server cannot be served \
@@ -321,7 +488,7 @@ fn stop_by_signal(
             path.display()
         )));
     };
-    eprintln!(
+    note!(
         "par-mux: the daemon on {} is at max-active-readers; stopping it by signal \
          (pid {pid})",
         path.display()
@@ -330,40 +497,23 @@ fn stop_by_signal(
     if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    while par_mux::mux::connect_local_stream(path).is_ok() {
-        if std::time::Instant::now() >= deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!(
-                    "the daemon on {} did not exit within {}s",
-                    path.display(),
-                    deadline_in.as_secs()
-                ),
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    if !await_gone(path, id, deadline) {
+        return Err(did_not_exit(path, deadline_in));
     }
-    // The signal shutdown's final save can fail like any other (PM-018).
-    if let Some(reason) = final_save_failure(path) {
-        return Err(std::io::Error::other(format!(
-            "the daemon on {} stopped, but its final state save failed: {}",
-            path.display(),
-            reason
-        )));
-    }
-    Ok(true)
+    Ok(stopped(path))
 }
 
 /// The unix-gated signal fallback's Windows shape: kill-server cannot be
 /// served and there is no portable signal, so the stop fails naming both.
 #[cfg(not(unix))]
 fn stop_by_signal(
+    id: SocketId,
     path: &std::path::Path,
     deadline: std::time::Instant,
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
-) -> std::io::Result<bool> {
-    let _ = (path, deadline, deadline_in, at_capacity);
+) -> std::io::Result<Stop> {
+    let _ = (id, path, deadline, deadline_in, at_capacity);
     Err(std::io::Error::other(
         "the daemon is at max-active-readers; the signal fallback is unix-only",
     ))
@@ -421,10 +571,19 @@ struct DaemonLaunch {
     eff: EffectiveConfig,
     state_dir_pinned: bool,
     state_path: std::path::PathBuf,
+    /// Where an unpinned daemon registers. Read with the state path, before a
+    /// restart run in a pane swaps the environment.
+    default_registry: std::path::PathBuf,
     /// This process already took an in-pane restart over: a failed launchd
     /// kickstart runs the stop phase again.
     #[cfg(unix)]
     handed_over: bool,
+    /// The pane whose own command ran this restart: it comes back as a shell,
+    /// or the restore would run the restart again, forever.
+    restore_pane: Option<u32>,
+    /// The old daemon's environment, for a restart run in one of its panes.
+    #[cfg(unix)]
+    daemon_env: Option<Environment>,
 }
 
 /// A bound server and what its shutdown teardown needs.
@@ -452,6 +611,18 @@ pub(super) fn run_daemon(
     // agrees on the bare name.
     #[cfg(windows)]
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
+    // Before anything asks the endpoint a question: it answers hook reports
+    // only and stays up, so a stop would wait for it in vain.
+    if cli.stop || cli.restart {
+        if let Some(control) = endpoint_control_socket(&path) {
+            return Err(std::io::Error::other(format!(
+                "{} is a pane's hook-only endpoint, which cannot stop or restart the daemon. \
+                 Nothing was stopped. Pass --socket {}",
+                path.display(),
+                control.display()
+            )));
+        }
+    }
     let mut launch = DaemonLaunch::new(cli, path);
     if launch.cli.stop || launch.cli.restart {
         // macOS: a launchd-managed daemon restarts through its job, not
@@ -478,7 +649,7 @@ pub(super) fn run_daemon(
         let autostart =
             launch.cli.name.is_none() && launch.cli.foreground && !std::io::stdin().is_terminal();
         if autostart {
-            eprintln!("par-mux: {err}");
+            note!("par-mux: {err}");
             return Ok(std::process::ExitCode::SUCCESS);
         }
         return Err(err);
@@ -519,15 +690,14 @@ pub(super) fn run_daemon(
             par_mux::mux::nested_daemon_refusal(),
             socket_is_live,
             |log_path| {
-                if !launch.cli.restart {
-                    match claim_for_detached_start(
-                        &launch.state_path,
-                        socket_is_live,
-                        READY_DEADLINE,
-                    )? {
-                        Some(lock) => inherited_lock = Some(lock),
-                        None => return Ok(ForkOutcome::Parent),
-                    }
+                let wait = if launch.cli.restart {
+                    RESTART_CLAIM_DEADLINE
+                } else {
+                    READY_DEADLINE
+                };
+                match claim_for_detached_start(&launch.state_path, socket_is_live, wait)? {
+                    Some(lock) => inherited_lock = Some(lock),
+                    None => return Ok(ForkOutcome::Parent),
                 }
                 let outcome = fork_daemon(log_path)?;
                 if matches!(outcome, ForkOutcome::Parent) {
@@ -538,6 +708,26 @@ pub(super) fn run_daemon(
         )? {
             return Ok(code);
         }
+    }
+    // `--restart --foreground` waits for the claim as long as the fork does.
+    #[cfg(unix)]
+    if launch.cli.restart && inherited_lock.is_none() {
+        let socket_is_live = || par_mux::mux::connect_local_stream(&launch.path).is_ok();
+        match claim_for_detached_start(&launch.state_path, socket_is_live, RESTART_CLAIM_DEADLINE)?
+        {
+            Some(lock) => inherited_lock = Some(lock),
+            None => {
+                note!(
+                    "par-mux: another daemon is already serving on {}",
+                    launch.path.display()
+                );
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+        }
+    }
+    #[cfg(unix)]
+    if launch.handed_over {
+        adopt_environment(launch.daemon_env.take());
     }
     // Before any thread exists, and only in the serving process: the attach
     // client keeps its own panic handling.
@@ -566,7 +756,11 @@ pub(super) fn run_daemon(
     // it took before forking (see [`claim_for_detached_start`]).
     let state_lock = match inherited_lock {
         Some(mut lock) => {
-            lock.record_current_pid()?;
+            // The pid only names the holder in a refusal; a full disk must
+            // not end the daemon over it.
+            if let Err(err) = lock.record_current_pid() {
+                log::warn!("par-mux: could not record the daemon's pid: {err}");
+            }
             Ok(lock)
         }
         None => par_mux::mux::persist::acquire_state_lock(&launch.state_path)
@@ -586,7 +780,7 @@ pub(super) fn run_daemon(
                 && launch.cli.foreground
                 && !std::io::stdin().is_terminal();
             if autostart_noop && par_mux::mux::connect_local_stream(&launch.path).is_ok() {
-                eprintln!(
+                note!(
                     "par-mux: a daemon is already serving on {}; nothing to start",
                     launch.path.display()
                 );
@@ -624,6 +818,9 @@ impl DaemonLaunch {
                 eff.state_dir = dir.to_string_lossy().into_owned();
             }
         }
+        // Now, from the caller's environment: a restart run in a pane swaps
+        // the environment before it serves.
+        eff.config_path = config::config_file_path();
         let state_dir_pinned = !eff.state_dir.is_empty();
         let state_path = match eff.state_dir.as_str() {
             "" => par_mux::mux::persist::state_file_path(&path),
@@ -635,8 +832,12 @@ impl DaemonLaunch {
             eff,
             state_dir_pinned,
             state_path,
+            default_registry: par_mux::mux::discovery::default_registry_base(),
             #[cfg(unix)]
             handed_over: false,
+            restore_pane: None,
+            #[cfg(unix)]
+            daemon_env: None,
         }
     }
 
@@ -646,18 +847,20 @@ impl DaemonLaunch {
         if self.state_dir_pinned {
             return Ok(());
         }
-        let dir = super::runners::daemon_state_dir(&self.path).map_err(|err| {
-            std::io::Error::other(format!(
-                "not restarting: the daemon on {} did not say which state directory it \
+        let deadline = std::time::Instant::now() + STOP_DEADLINE;
+        let dir = running_state_dir(|| super::runners::daemon_state_dir(&self.path), deadline)
+            .map_err(|err| {
+                std::io::Error::other(format!(
+                    "not restarting: the daemon on {} did not say which state directory it \
                  uses ({err}); pass --state-dir <DIR>",
-                self.path.display()
-            ))
-        })?;
+                    self.path.display()
+                ))
+            })?;
         let Some(dir) = dir.filter(|dir| !dir.is_empty()) else {
             return Ok(());
         };
         let dir = self.resolve_running_state_dir(dir)?;
-        eprintln!("par-mux: keeping the running daemon's state directory {dir}");
+        note!("par-mux: keeping the running daemon's state directory {dir}");
         self.state_path =
             par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), &self.path);
         self.eff.state_dir = dir;
@@ -739,6 +942,12 @@ impl DaemonLaunch {
             // the running one is still up.
             probe_state_dir(&self.state_path)
                 .map_err(|err| state_prepare_error(&self.state_path, err))?;
+            // Nobody answered, but another restart's daemon may have bound since.
+            if !self.state_dir_pinned && par_mux::mux::connect_local_stream(&self.path).is_ok() {
+                self.adopt_running_state_dir()?;
+                probe_state_dir(&self.state_path)
+                    .map_err(|err| state_prepare_error(&self.state_path, err))?;
+            }
         }
         // PM-029: the fallback pid source for a stop refused at the reader
         // limit — the registry entry this daemon keeps beside its state.
@@ -752,57 +961,71 @@ impl DaemonLaunch {
         // pane, so a process outside it takes over before the stop is sent.
         // Every check that can refuse has run by now, on the terminal.
         #[cfg(unix)]
-        let handover = match self.restart_pane() {
+        let report = match self.restart_pane() {
             Some(pane) => {
-                // Read before the fork: afterwards the group and terminal
-                // are the successor's.
-                let pane = pane.filter(|_| runs_as_pane_command());
+                // Read before the stop and the fork: afterwards there is no
+                // daemon to ask and no chain of parents to walk.
+                self.daemon_env = daemon_environment(&self.path);
+                self.restore_pane = pane.filter(|&pane| {
+                    !at_capacity().is_some_and(par_mux::mux::started_at_a_shell)
+                        && !has_agent(&self.path, pane)
+                });
                 let log = daemon_log_path(&self.state_path, self.state_dir_pinned);
                 match hand_over(&log)? {
                     Handover::Caller(code) => return Ok(Some(code)),
                     Handover::Successor(report) => {
                         self.handed_over = true;
-                        Some((report, pane))
+                        Some(report)
                     }
                 }
             }
             None => None,
         };
-        let stopped = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity);
+        let stop = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity);
         #[cfg(unix)]
-        let stopped = match handover {
-            Some((report, pane)) => {
-                if let (Ok(true), Some(pane)) = (&stopped, pane) {
-                    // The restore would run the restart again, forever.
-                    if let Err(err) = restore_as_shell(&self.state_path, pane) {
-                        report.send(&format!("cannot edit the saved state: {err}"));
-                        return Err(err);
-                    }
-                }
-                match &stopped {
-                    Ok(_) => report.send(HANDOVER_STOPPED),
-                    Err(err) => report.send(&err.to_string()),
-                }
-                stopped
+        if let Some(report) = report {
+            match &stop {
+                Ok(_) => report.send(HANDOVER_STOPPED),
+                Err(err) => report.send(&err.to_string()),
             }
-            None => stopped,
+        }
+        let stop = stop?;
+        let save_failed = |reason: &str| {
+            format!(
+                "the daemon on {} stopped, but its final state save failed: {reason}",
+                self.path.display()
+            )
         };
-        let stopped = stopped?;
         if self.cli.stop {
             // PT-007: stopping an absent daemon is a failed command — the
             // same contract `--cmd` already honors — not a success with a
             // consolation message.
-            if stopped {
-                eprintln!("par-mux: stopped the daemon on {}", self.path.display());
-                return Ok(Some(std::process::ExitCode::SUCCESS));
-            }
-            eprintln!("par-mux: no daemon running on {}", self.path.display());
-            return Ok(Some(std::process::ExitCode::FAILURE));
+            return match stop {
+                Stop::Stopped {
+                    save_error: Some(reason),
+                } => Err(std::io::Error::other(save_failed(&reason))),
+                Stop::Stopped { save_error: None } => {
+                    note!("par-mux: stopped the daemon on {}", self.path.display());
+                    Ok(Some(std::process::ExitCode::SUCCESS))
+                }
+                Stop::NotRunning => {
+                    note!("par-mux: no daemon running on {}", self.path.display());
+                    Ok(Some(std::process::ExitCode::FAILURE))
+                }
+            };
         }
-        if stopped {
-            eprintln!("par-mux: stopped the daemon on {}", self.path.display());
-        } else {
-            eprintln!("par-mux: no daemon running on {}", self.path.display());
+        match stop {
+            // A restart goes on: ending here would leave nothing serving.
+            Stop::Stopped {
+                save_error: Some(reason),
+            } => note!(
+                "par-mux: warning: {}; the fresh daemon restores the last state on disk",
+                save_failed(&reason)
+            ),
+            Stop::Stopped { save_error: None } => {
+                note!("par-mux: stopped the daemon on {}", self.path.display());
+            }
+            Stop::NotRunning => note!("par-mux: no daemon running on {}", self.path.display()),
         }
         // Pre-fork, on the still-open terminal: what the detached fresh
         // daemon will restore. After the fork its stderr leaves the
@@ -811,7 +1034,7 @@ impl DaemonLaunch {
         // included) without mutating anything.
         match par_mux::mux::persist::peek_state(&self.state_path) {
             par_mux::mux::persist::StatePeek::Populated => {}
-            par_mux::mux::persist::StatePeek::Empty => eprintln!(
+            par_mux::mux::persist::StatePeek::Empty => note!(
                 "par-mux: previous daemon saved an empty tree at {} — the fresh daemon will \
                  restore nothing{}",
                 self.state_path.display(),
@@ -821,7 +1044,7 @@ impl DaemonLaunch {
                     " and wait (--keep-alive)"
                 }
             ),
-            par_mux::mux::persist::StatePeek::Missing => eprintln!(
+            par_mux::mux::persist::StatePeek::Missing => note!(
                 "par-mux: no saved state at {} — the fresh daemon will start empty{}",
                 self.state_path.display(),
                 if self.eff.exit_empty {
@@ -830,7 +1053,7 @@ impl DaemonLaunch {
                     " and wait (--keep-alive)"
                 }
             ),
-            par_mux::mux::persist::StatePeek::Unreadable => eprintln!(
+            par_mux::mux::persist::StatePeek::Unreadable => note!(
                 "par-mux: saved state {} is unreadable — the fresh daemon will quarantine it \
                  and start fresh (details: {})",
                 self.state_path.display(),
@@ -953,6 +1176,9 @@ impl DaemonLaunch {
                         return Ok(None);
                     }
                     Some(JobHandoff::Kickstart) => {
+                        if self.cli.restart {
+                            self.leave_state_to_another_process();
+                        }
                         log::info!("par-mux: handing the fresh daemon to launchd job {job}");
                         match std::process::Command::new("launchctl")
                             .args(["kickstart", "-k", job.as_str()])
@@ -988,6 +1214,9 @@ impl DaemonLaunch {
                         "par-mux: handing the daemon start to {}",
                         launcher.display()
                     );
+                    if self.cli.restart {
+                        self.leave_state_to_another_process();
+                    }
                     let mut cmd = std::process::Command::new(&launcher);
                     cmd.args(self.app_handoff_args(std::env::args_os().skip(1)));
                     let err = std::os::unix::process::CommandExt::exec(&mut cmd);
@@ -1007,6 +1236,26 @@ impl DaemonLaunch {
                 self.state_dir_pinned,
             )
             .map(Some),
+        }
+    }
+
+    /// Before a restart hands the fresh daemon to another process (the launchd
+    /// job, the app wrapper): wait for the old daemon's claim, so a slow exit
+    /// does not turn that daemon away, and put the pane edit in the file,
+    /// which is all that process reads.
+    #[cfg(target_os = "macos")]
+    fn leave_state_to_another_process(&self) {
+        let socket_is_live = || par_mux::mux::connect_local_stream(&self.path).is_ok();
+        match claim_for_detached_start(&self.state_path, socket_is_live, RESTART_CLAIM_DEADLINE) {
+            Ok(Some(claim)) => {
+                if let Some(pane) = self.restore_pane {
+                    if let Err(err) = restore_as_shell(&claim, &self.state_path, pane) {
+                        note!("par-mux: cannot edit the saved state: {err}");
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => note!("par-mux: {err}"),
         }
     }
 
@@ -1098,14 +1347,15 @@ impl DaemonLaunch {
         if let Some(code) = self.stop_phase()? {
             return Ok(Some(code));
         }
-        eprintln!("par-mux: restarting the launchd-managed daemon via job {job}");
+        self.leave_state_to_another_process();
+        note!("par-mux: restarting the launchd-managed daemon via job {job}");
         let started = std::process::Command::new("launchctl")
             .args(["kickstart", "-k", job.as_str()])
             .status();
         match started {
             Ok(status) if status.success() => {}
             other => {
-                eprintln!(
+                note!(
                     "par-mux: launchd kickstart for {job} failed ({other:?}); \
                  falling back to the bare restart"
                 );
@@ -1126,7 +1376,7 @@ impl DaemonLaunch {
             // The --restart fire-and-forget contract (the bare-fork restart's
             // shape): a serve failure after the handoff is the daemon log's
             // news, not a failed client run.
-            eprintln!(
+            note!(
                 "par-mux: the daemon did not become ready on {} within 10s; see {}",
                 self.path.display(),
                 daemon_log_path(&self.state_path, self.state_dir_pinned).display()
@@ -1160,6 +1410,8 @@ impl DaemonLaunch {
             path,
             eff,
             state_path,
+            restore_pane,
+            default_registry,
             ..
         } = self;
         // Kanban 01a18d2606: install the OTLP meter provider before the tree
@@ -1239,7 +1491,10 @@ impl DaemonLaunch {
         }
         let restored = match par_mux::mux::persist::load_or_quarantine(&state_path) {
             par_mux::mux::persist::Loaded::Fresh => None,
-            par_mux::mux::persist::Loaded::State(state) => {
+            par_mux::mux::persist::Loaded::State(mut state) => {
+                if let Some(pane) = restore_pane {
+                    restore_pane_as_shell(&mut state, pane);
+                }
                 match par_mux::mux::tree::MuxTree::from_persist_state_with_policy(
                     &state,
                     Box::new(factory()),
@@ -1257,7 +1512,10 @@ impl DaemonLaunch {
                             &state_path,
                             err.to_string(),
                         ) {
-                            par_mux::mux::persist::Loaded::State(recovered) => {
+                            par_mux::mux::persist::Loaded::State(mut recovered) => {
+                                if let Some(pane) = restore_pane {
+                                    restore_pane_as_shell(&mut recovered, pane);
+                                }
                                 match par_mux::mux::tree::MuxTree::from_persist_state_with_policy(
                                     &recovered,
                                     Box::new(factory()),
@@ -1321,8 +1579,6 @@ impl DaemonLaunch {
         // against this copy (restart-required vs unchanged, per setting).
         // The copy carries the file it was resolved from so the reload
         // re-reads THAT path, not whatever the env resolves to later.
-        let mut eff = eff;
-        eff.config_path = config::config_file_path();
         server.set_config(std::sync::Arc::new(parking_lot::Mutex::new(eff.clone())));
         log::info!("par-mux listening on {}", path.display());
 
@@ -1331,7 +1587,7 @@ impl DaemonLaunch {
         // both ends — a registry failure must not stop serving, and a failed
         // unregister must not fail a clean shutdown.
         let registry_base = match eff.state_dir.as_str() {
-            "" => par_mux::mux::discovery::default_registry_base(),
+            "" => default_registry,
             dir => std::path::PathBuf::from(dir),
         };
         if let Err(err) = par_mux::mux::discovery::register(&registry_base, &path) {
@@ -1398,7 +1654,14 @@ impl Serving {
         }
 
         update_cli::start_auto_update(&path);
-        let served = server.try_run_persisting(state_path);
+        // The process exits after this: its pane drops would hold the state
+        // lock past the successor's wait (see `try_run_persisting_in_place`).
+        let server = std::mem::ManuallyDrop::new(server);
+        let served = server.try_run_persisting_in_place(state_path);
+        if served.is_err() {
+            // Nothing was served, so nothing killed the restored panes.
+            drop(std::mem::ManuallyDrop::into_inner(server));
+        }
         par_mux::mux::plugins::kill_running_hooks();
         // PM-041: a clean stop leaves no endpoint sockets behind — a
         // connected endpoint client can hold a PaneEndpoint clone past the
@@ -1461,7 +1724,7 @@ fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
 
     // Close-on-exec, so a successor that execs the app launcher lets go.
     let (read, write) = std::io::pipe()?;
-    eprintln!(
+    note!(
         "par-mux: restarting from inside a pane; the restart continues in the background, \
          logging to {}",
         log.display()
@@ -1483,36 +1746,56 @@ fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
             if outcome == HANDOVER_STOPPED {
                 return Ok(Handover::Caller(std::process::ExitCode::SUCCESS));
             }
-            eprintln!("par-mux: restart failed: {outcome}; see {}", log.display());
+            note!("par-mux: restart failed: {outcome}; see {}", log.display());
             Ok(Handover::Caller(std::process::ExitCode::FAILURE))
         }
     }
 }
 
-/// Whether this process is the pane's own command rather than a job typed at
-/// its shell: a job-control shell gives each job its own process group.
+/// Whether the roster names an agent in `pane`: restarting the daemon must not
+/// cost an agent its pane.
 #[cfg(unix)]
-fn runs_as_pane_command() -> bool {
-    use std::os::fd::AsRawFd as _;
-    let Ok(tty) = std::fs::File::open("/dev/tty") else {
-        return false;
-    };
-    // SAFETY: `tty` is open, and getpgrp cannot fail.
-    unsafe { libc::tcgetsid(tty.as_raw_fd()) == libc::getpgrp() }
+fn has_agent(path: &std::path::Path, pane: u32) -> bool {
+    let row = format!("%{pane} ");
+    ask(path, "list-agents")
+        .is_ok_and(|reply| reply.ok && reply.body.iter().any(|line| line.starts_with(&row)))
 }
 
-/// Make the saved `pane` come back as a plain shell. A pane an agent runs in
+/// Make the loaded `pane` come back as a plain shell. A pane an agent runs in
 /// keeps its launch command.
-#[cfg(unix)]
-fn restore_as_shell(state_path: &std::path::Path, pane: u32) -> std::io::Result<()> {
+fn restore_pane_as_shell(state: &mut par_mux::mux::PersistState, pane: u32) {
+    state
+        .sessions
+        .iter_mut()
+        .flat_map(|session| &mut session.windows)
+        .flat_map(|window| &mut window.panes)
+        .filter(|saved| {
+            saved.id == pane && saved.agent_session.is_none() && saved.agent_launch_argv.is_none()
+        })
+        .for_each(|saved| {
+            saved.spawn_command = None;
+            saved.restore_start_command = false;
+        });
+}
+
+/// [`restore_pane_as_shell`] in the state file, under the caller's claim on it.
+#[cfg(target_os = "macos")]
+fn restore_as_shell(
+    _claim: &par_mux::mux::persist::StateLock,
+    state_path: &std::path::Path,
+    pane: u32,
+) -> std::io::Result<()> {
     use std::io::Write as _;
 
     fn edit(value: &mut serde_json::Value, pane: u32) {
         match value {
             serde_json::Value::Object(map) => {
+                let agent = ["agent_session", "agent_launch_argv"]
+                    .iter()
+                    .any(|key| map.get(*key).is_some_and(|value| !value.is_null()));
                 if map.contains_key("spawn_command")
                     && map.get("id").and_then(serde_json::Value::as_u64) == Some(pane.into())
-                    && map.get("agent_session").is_none_or(|agent| agent.is_null())
+                    && !agent
                 {
                     map.insert("spawn_command".into(), serde_json::Value::Null);
                     map.remove("restore_start_command");
@@ -1524,8 +1807,6 @@ fn restore_as_shell(state_path: &std::path::Path, pane: u32) -> std::io::Result<
         }
     }
 
-    // Held across the edit: it is free once the old daemon has exited.
-    let _lock = par_mux::mux::persist::acquire_state_lock(state_path)?;
     let bytes = match std::fs::read(state_path) {
         // A new state directory has no pane to edit.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1965,7 +2246,7 @@ fn run_detached_parent(
             daemon_log_path(state_path, state_dir_pinned).display()
         );
         if cli.restart {
-            eprintln!("par-mux: {note}");
+            note!("par-mux: {note}");
             return Ok(std::process::ExitCode::SUCCESS);
         }
         return Err(std::io::Error::other(note));
@@ -1978,7 +2259,7 @@ fn attach_to_ready_daemon(
     cli: &Cli,
     path: &std::path::Path,
 ) -> std::io::Result<std::process::ExitCode> {
-    eprintln!("par-mux: daemon running on {}", path.display());
+    note!("par-mux: daemon running on {}", path.display());
     if cli.no_attach {
         return Ok(std::process::ExitCode::SUCCESS);
     }
@@ -2002,12 +2283,12 @@ fn attach_to_ready_daemon(
     }
     #[cfg(all(unix, not(feature = "attach")))]
     {
-        eprintln!("par-mux: {}", crate::dispatch::attach_unavailable_message());
+        note!("par-mux: {}", crate::dispatch::attach_unavailable_message());
         Ok(std::process::ExitCode::from(2))
     }
     #[cfg(not(unix))]
     {
-        eprintln!(
+        note!(
             "par-mux: daemon running on {} (auto-attach unavailable here)",
             path.display()
         );
@@ -2213,8 +2494,12 @@ mod detached_start_tests {
             eff: config::resolve(&Default::default(), &Default::default()),
             state_dir_pinned: false,
             state_path: "/unused/pm-026.state.json".into(),
+            default_registry: "/unused".into(),
             #[cfg(unix)]
             handed_over: false,
+            restore_pane: None,
+            #[cfg(unix)]
+            daemon_env: None,
         }
     }
 
@@ -2424,7 +2709,7 @@ mod log_dir_tests {
 
 #[cfg(test)]
 mod stop_daemon_tests {
-    use super::{final_save_failure, stop_daemon_within};
+    use super::{final_save_failure, socket_id, stop_daemon_within, Stop};
 
     /// PM-003: a daemon that accepts the connection but never replies
     /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
@@ -2509,13 +2794,63 @@ mod stop_daemon_tests {
         let pid = child.id();
         let stopped = stop_daemon_within(&path, std::time::Duration::from_secs(6), &|| Some(pid))
             .expect("the stop reaches the signal fallback and succeeds");
-        assert!(stopped);
+        assert_eq!(stopped, Stop::Stopped { save_error: None });
         let status = child.wait().expect("reap the stand-in");
         assert!(
             !status.success() && status.code().is_none(),
             "SIGTERM killed the stand-in ({status})"
         );
         holder.join().unwrap();
+    }
+
+    /// A daemon that goes away while the stop is still waiting for its first
+    /// line resets the connection: that is a stop, not an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_gone_before_the_first_read_is_a_stop() {
+        use super::stop_on_connection;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("going.sock");
+        let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+        // Never accepted: closing the listener resets it.
+        let stream = par_mux::mux::connect_local_stream(&path).unwrap();
+        let id = socket_id(&path);
+        let going = path.clone();
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(listener);
+            let _ = std::fs::remove_file(going);
+        });
+        let deadline_in = std::time::Duration::from_secs(6);
+        let deadline = std::time::Instant::now() + deadline_in;
+        let stopped = stop_on_connection(stream, id, &path, deadline, deadline_in, &|| None);
+        assert_eq!(stopped.unwrap(), Stop::Stopped { save_error: None });
+        exit.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_connection_waits_for_the_successors_state_directory() {
+        use super::running_state_dir;
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lost = || Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let mut answers = vec![Ok(Some("/s".to_string())), Ok(None), lost()];
+        let dir = running_state_dir(|| answers.pop().unwrap(), soon()).unwrap();
+        assert_eq!(dir.as_deref(), Some("/s"));
+        // Nobody was ever there: no daemon, at once.
+        assert_eq!(running_state_dir(|| Ok(None), soon()).unwrap(), None);
+        // The successor never comes: refuse rather than guess.
+        let mut first = true;
+        let gone = running_state_dir(
+            || {
+                if std::mem::take(&mut first) {
+                    lost()
+                } else {
+                    Ok(None)
+                }
+            },
+            std::time::Instant::now(),
+        );
+        assert!(gone.is_err(), "{gone:?}");
     }
 
     /// The same refusal when the daemon has already closed the connection
@@ -2559,13 +2894,14 @@ mod stop_daemon_tests {
         let deadline_in = std::time::Duration::from_secs(6);
         let stopped = stop_on_connection(
             stream,
+            socket_id(&path),
             &path,
             std::time::Instant::now() + deadline_in,
             deadline_in,
             &|| Some(pid),
         )
         .expect("a closed refusal still reaches the signal fallback");
-        assert!(stopped);
+        assert_eq!(stopped, Stop::Stopped { save_error: None });
         let status = child.wait().expect("reap the stand-in");
         assert!(
             !status.success() && status.code().is_none(),
@@ -2583,21 +2919,22 @@ mod stop_daemon_tests {
         use super::mid_stop_connection_error;
         let base = tempfile::tempdir().unwrap();
         let gone = base.path().join("gone.sock");
+        let soon = || std::time::Instant::now() + std::time::Duration::from_millis(200);
         let err = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
-        let stopped = mid_stop_connection_error(&gone, err)
+        let stopped = mid_stop_connection_error(&gone, socket_id(&gone), soon(), err)
             .expect("a lost connection with no daemon left is success");
-        assert!(stopped, "the daemon is gone: the stop succeeded");
+        assert_eq!(stopped, Stop::Stopped { save_error: None });
         let live = base.path().join("live.sock");
         let _listener = par_mux::mux::bind_local_listener(&live).unwrap();
         let err = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        let err = mid_stop_connection_error(&live, err)
+        let err = mid_stop_connection_error(&live, socket_id(&live), soon(), err)
             .expect_err("a live peer that closed mid-stop is a named error");
         assert!(
             err.to_string().contains("closed the connection mid-stop"),
             "the error names the loss: {err}"
         );
         let err = std::io::Error::other("unrelated");
-        let err = mid_stop_connection_error(&gone, err)
+        let err = mid_stop_connection_error(&gone, socket_id(&gone), soon(), err)
             .expect_err("an unrelated error propagates untouched");
         assert_eq!(err.to_string(), "unrelated");
     }

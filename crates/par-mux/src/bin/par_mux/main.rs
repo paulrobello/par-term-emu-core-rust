@@ -6,6 +6,17 @@
 // QA-201: every production `unsafe` block states its invariant.
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
+/// `eprintln!` that ignores a failed write: it panics when stderr is a closed
+/// pipe or a full device, between a restart's stop and its start too.
+macro_rules! note {
+    ($($arg:tt)*) => {{
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        );
+    }};
+}
+
 use clap::Parser;
 
 use par_mux::mux::config::{load_canonical, resolve, EffectiveConfig, Overrides};
@@ -883,25 +894,28 @@ fn arm_summary(removed_any: bool) -> String {
 }
 
 /// Print one `par-mux: <arm> …` line per (name, action) pair, stdout for
-/// successes and stderr for failures; FAILURE when any arm failed.
+/// successes and stderr for failures; FAILURE when any arm failed. The stdout
+/// lines print after the work, so a failed write stops no arm.
 fn run_arms(arms: &[(&str, Arm)]) -> std::process::ExitCode {
     let mut failed = false;
+    let mut out = String::new();
     for (name, action) in arms {
         match action() {
-            Ok(detail) => println!("par-mux: {name} hook: {detail}"),
+            Ok(detail) => out.push_str(&format!("par-mux: {name} hook: {detail}\n")),
             Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
-                println!("par-mux: {name} hook: skipped ({err})")
+                out.push_str(&format!("par-mux: {name} hook: skipped ({err})\n"))
             }
             Err(err) => {
                 failed = true;
-                eprintln!("par-mux: {name} hook failed: {err}")
+                note!("par-mux: {name} hook failed: {err}")
             }
         }
     }
+    let printed = runners::emit_stdout(&out);
     if failed {
         std::process::ExitCode::FAILURE
     } else {
-        std::process::ExitCode::SUCCESS
+        printed
     }
 }
 
@@ -987,22 +1001,24 @@ fn run_agent_extension_action(install: bool) -> std::process::ExitCode {
         ]
     };
     let mut failed = false;
+    let mut out = String::new();
     for (name, action) in arms {
         match action() {
-            Ok(detail) => println!("par-mux: {name} extension: {detail}"),
+            Ok(detail) => out.push_str(&format!("par-mux: {name} extension: {detail}\n")),
             Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
-                println!("par-mux: {name} extension: skipped ({err})")
+                out.push_str(&format!("par-mux: {name} extension: skipped ({err})\n"))
             }
             Err(err) => {
                 failed = true;
-                eprintln!("par-mux: {name} extension failed: {err}")
+                note!("par-mux: {name} extension failed: {err}")
             }
         }
     }
+    let printed = runners::emit_stdout(&out);
     if failed {
         std::process::ExitCode::FAILURE
     } else {
-        std::process::ExitCode::SUCCESS
+        printed
     }
 }
 
@@ -1125,7 +1141,7 @@ fn main() -> std::process::ExitCode {
             use std::io::Write as _;
             if let Err(failed) = err.print().and_then(|()| std::io::stdout().flush()) {
                 if !err.use_stderr() && failed.kind() != std::io::ErrorKind::BrokenPipe {
-                    eprintln!("par-mux: write error: {failed}");
+                    note!("par-mux: write error: {failed}");
                     return std::process::ExitCode::from(2);
                 }
             }
@@ -1142,7 +1158,7 @@ fn main() -> std::process::ExitCode {
             if daemon_start {
                 if let Some(name) = name_form {
                     if let Some(hint) = verb_typo_hint(&name, code) {
-                        eprintln!("{hint}");
+                        note!("{hint}");
                     }
                 }
             }
@@ -1277,7 +1293,7 @@ impl log::Log for StderrLog {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("{}: {}", record.level(), record.args());
+            note!("{}: {}", record.level(), record.args());
         }
     }
 
