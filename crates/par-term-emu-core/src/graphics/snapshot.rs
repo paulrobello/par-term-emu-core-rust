@@ -15,10 +15,11 @@ use crate::graphics::TerminalGraphic;
 /// [`GraphicsStore::snapshot`].
 #[derive(Debug, Clone, Default)]
 pub struct GraphicsStoreSnapshot {
-    /// Visible-area placements in store order. This order is the effective
-    /// z-order: the screenshot renderer draws them back-to-front in exactly
-    /// this sequence (the per-placement `ImagePlacement::z_index` is metadata
-    /// the renderer does not sort by).
+    /// Visible-area placements in store order. The screenshot renderer stacks
+    /// them by `ImagePlacement::z_index`, equal ones in this order, and draws
+    /// negative ones under the text. Unlike Kitty it does not break a tie by
+    /// image id, and a z below -1,073,741,824 stays over the cell
+    /// backgrounds.
     placements: Vec<TerminalGraphic>,
     /// Graphics promoted to scrollback, oldest first.
     scrollback: Vec<TerminalGraphic>,

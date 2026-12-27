@@ -1,0 +1,330 @@
+//! What a screenshot shows, read back from the encoded image.
+
+use super::*;
+use crate::color::Color;
+use crate::graphics::{next_graphic_id, GraphicProtocol};
+
+const COLS: usize = 6;
+const ROWS: usize = 4;
+const WHITE: [u8; 3] = [255, 255, 255];
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+const THEME_BG: [u8; 3] = [200, 210, 220];
+const MODES: [SixelRenderMode; 2] = [SixelRenderMode::HalfBlocks, SixelRenderMode::Pixels];
+
+/// A screenshot with the pixel geometry of its cells.
+struct Shot {
+    image: image::RgbaImage,
+    cw: u32,
+    ch: u32,
+    rows_above: u32,
+}
+
+impl Shot {
+    fn take(term: &Terminal, config: ScreenshotConfig) -> Self {
+        let pad = config.padding_px;
+        let rows_above = if config.include_scrollback {
+            term.active_grid().scrollback_len() as u32
+        } else {
+            0
+        };
+        let bytes = render_terminal(term, config, 0).unwrap();
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        Shot {
+            cw: (image.width() - 2 * pad) / term.active_grid().cols() as u32,
+            ch: (image.height() - 2 * pad) / (term.active_grid().rows() as u32 + rows_above),
+            image,
+            rows_above,
+        }
+    }
+
+    /// The pixel `(dx, dy)` of the cell at `(col, row)` of the image.
+    fn at(&self, col: u32, row: u32, dx: u32, dy: u32) -> [u8; 3] {
+        let p = self
+            .image
+            .get_pixel(10 + col * self.cw + dx, 10 + row * self.ch + dy);
+        [p[0], p[1], p[2]]
+    }
+
+    fn top(&self, col: u32, row: u32) -> [u8; 3] {
+        self.at(col, row, self.cw / 2, 1)
+    }
+
+    fn bottom(&self, col: u32, row: u32) -> [u8; 3] {
+        self.at(col, row, self.cw / 2, self.ch - 2)
+    }
+
+    fn padding(&self) -> [u8; 3] {
+        let p = self.image.get_pixel(2, 2);
+        [p[0], p[1], p[2]]
+    }
+}
+
+fn mode_config(mode: SixelRenderMode) -> ScreenshotConfig {
+    ScreenshotConfig {
+        sixel_render_mode: mode,
+        ..ScreenshotConfig::default()
+    }
+}
+
+/// The cell size of the default config, in pixels.
+fn cell() -> (usize, usize) {
+    let shot = Shot::take(&Terminal::new(COLS, ROWS), ScreenshotConfig::default());
+    (shot.cw as usize, shot.ch as usize)
+}
+
+/// Add an image of `cols` by `rows` cells at `position`, coloured by
+/// `rgba(y)` of its pixel rows.
+fn add_image(
+    term: &mut Terminal,
+    position: (usize, usize),
+    (cols, rows): (usize, usize),
+    z: i32,
+    rgba: impl Fn(usize, usize) -> [u8; 4],
+) {
+    let (cw, ch) = cell();
+    let (width, height) = (cols * cw, rows * ch);
+    let rgba = &rgba;
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).flat_map(move |_| rgba(y, height)))
+        .collect();
+    let mut graphic = TerminalGraphic::new(
+        next_graphic_id(),
+        GraphicProtocol::Kitty,
+        position,
+        width,
+        height,
+        pixels,
+    );
+    graphic.set_cell_dimensions(cw as u32, ch as u32);
+    graphic.placement.z_index = z;
+    term.graphics_store_mut().add_graphic(graphic);
+}
+
+fn solid([r, g, b]: [u8; 3]) -> impl Fn(usize, usize) -> [u8; 4] {
+    move |_, _| [r, g, b, 255]
+}
+
+fn term_with(input: &str) -> Terminal {
+    let mut term = Terminal::new(COLS, ROWS);
+    term.process(input.as_bytes());
+    term
+}
+
+/// A screen whose every cell has a white background.
+fn white_screen() -> Terminal {
+    term_with(&format!(
+        "\x1b[48;2;255;255;255m{}\x1b[H",
+        " ".repeat(COLS * ROWS - 1)
+    ))
+}
+
+#[test]
+fn a_transparent_image_leaves_what_is_under_it() {
+    for mode in MODES {
+        let mut term = white_screen();
+        add_image(&mut term, (0, 0), (2, 2), 0, |_, _| [0, 0, 0, 0]);
+        let shot = Shot::take(&term, mode_config(mode));
+        assert_eq!(shot.top(0, 0), WHITE, "{mode:?}");
+        assert_eq!(shot.bottom(1, 1), WHITE, "{mode:?}");
+    }
+}
+
+#[test]
+fn each_half_of_a_cell_keeps_its_own_transparency() {
+    for mode in MODES {
+        let mut term = white_screen();
+        add_image(&mut term, (0, 0), (1, 1), 0, |y, h| {
+            [255, 0, 0, if y < h / 2 { 255 } else { 0 }]
+        });
+        add_image(&mut term, (2, 0), (1, 1), 0, |_, _| [255, 0, 0, 128]);
+        add_image(&mut term, (4, 0), (1, 1), 0, solid(RED));
+        let shot = Shot::take(&term, mode_config(mode));
+        assert_eq!(shot.top(0, 0), RED, "{mode:?}");
+        assert_eq!(shot.bottom(0, 0), WHITE, "{mode:?}");
+        assert_eq!(shot.top(2, 0), [255, 126, 126], "{mode:?}");
+        assert_eq!(shot.bottom(2, 0), [255, 126, 126], "{mode:?}");
+        for dy in 0..shot.ch {
+            assert_eq!(shot.at(4, 0, 0, dy), RED, "{mode:?} opaque row {dy}");
+        }
+    }
+}
+
+/// Screens that give the default background the colour [`THEME_BG`] in each
+/// of the three ways there are, fed with `input`.
+fn themed(input: &str) -> Vec<(&'static str, Terminal, ScreenshotConfig)> {
+    let [r, g, b] = THEME_BG;
+    let mut set = Terminal::new(COLS, ROWS);
+    set.set_default_bg(Color::Rgb(r, g, b));
+    set.process(input.as_bytes());
+    let config = ScreenshotConfig {
+        background_color: Some((r, g, b)),
+        ..ScreenshotConfig::default()
+    };
+    vec![
+        (
+            "OSC 11",
+            term_with(&format!("\x1b]11;#c8d2dc\x07{input}")),
+            ScreenshotConfig::default(),
+        ),
+        ("set_default_bg", set, ScreenshotConfig::default()),
+        ("background_color", term_with(input), config),
+    ]
+}
+
+fn svg_of(term: &Terminal, config: ScreenshotConfig) -> String {
+    let config = ScreenshotConfig {
+        format: ImageFormat::Svg,
+        ..config
+    };
+    String::from_utf8(render_terminal(term, config, 0).unwrap()).unwrap()
+}
+
+#[test]
+fn default_background_cells_take_the_colour_of_the_padding() {
+    let input = "a\r\n\x1b[41m \x1b[0m\x1b[48;2;0;0;0m \x1b[0m\x1b[40m \x1b[0m";
+    for (what, term, config) in themed(input) {
+        let shot = Shot::take(&term, config.clone());
+        assert_eq!(shot.padding(), THEME_BG, "{what}");
+        assert_eq!(shot.top(3, 3), THEME_BG, "{what}: empty cell");
+        assert_eq!(shot.top(2, 1), THEME_BG, "{what}: SGR 40 follows");
+        assert_ne!(shot.top(0, 1), THEME_BG, "{what}: SGR 41");
+        assert!(shot.top(0, 1)[0] > shot.top(0, 1)[1], "{what}: SGR 41 red");
+        assert_eq!(shot.top(1, 1), BLACK, "{what}: explicit black");
+
+        let svg = svg_of(&term, config);
+        assert!(svg.contains(r#"fill="rgb(200,210,220)""#), "{what}: {svg}");
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect x=")).collect();
+        assert_eq!(rects.len(), 2, "{what}: red and black only: {rects:?}");
+        assert!(rects[0].contains("rgb(128,0,0)"), "{what}: {rects:?}");
+        assert!(rects[1].contains("rgb(0,0,0)"), "{what}: {rects:?}");
+    }
+}
+
+#[test]
+fn history_rows_take_the_default_background() {
+    let input = "old\r\n".repeat(ROWS + 1);
+    for (what, term, config) in themed(&input) {
+        let config = ScreenshotConfig {
+            include_scrollback: true,
+            ..config
+        };
+        let shot = Shot::take(&term, config);
+        assert!(shot.rows_above > 0);
+        assert_eq!(shot.top(5, 0), THEME_BG, "{what}");
+    }
+}
+
+#[test]
+fn default_text_uses_the_default_foreground_and_reverse_swaps() {
+    let mut term = Terminal::new(COLS, ROWS);
+    term.set_default_fg(Color::Rgb(0, 0, 0));
+    term.set_default_bg(Color::Rgb(255, 255, 255));
+    term.process("\u{2588}\x1b[1m\u{2588}\x1b[0;7m \u{2588}".as_bytes());
+    let shot = Shot::take(&term, ScreenshotConfig::default());
+    assert_eq!(shot.top(0, 0), BLACK, "default text");
+    assert_eq!(shot.top(1, 0), BLACK, "bold default text");
+    assert_eq!(shot.top(2, 0), BLACK, "reversed blank");
+    assert_eq!(shot.top(3, 0), WHITE, "reversed block");
+    let svg = svg_of(&term, ScreenshotConfig::default());
+    let text: Vec<&str> = svg.lines().filter(|l| l.starts_with("<text")).collect();
+    assert!(!text.is_empty());
+    assert!(
+        text[..2].iter().all(|l| l.contains(r#"fill="rgb(0,0,0)""#)),
+        "{svg}"
+    );
+}
+
+/// The `x` and the content of every text element.
+fn svg_texts(svg: &str) -> Vec<(f32, String)> {
+    svg.lines()
+        .filter_map(|line| line.strip_prefix(r#"<text x=""#))
+        .map(|line| {
+            let x = line.split('"').next().unwrap().parse().unwrap();
+            let text = &line[line.find('>').unwrap() + 1..line.rfind("</text>").unwrap()];
+            (x, text.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn svg_text_of_wide_characters_reads_like_the_screen() {
+    for line in [
+        "\u{4F60}\u{597D}",
+        "a\u{4F60}b",
+        "\u{1F600}x",
+        "a\u{4F60} b",
+        "e\u{301}\u{4F60}e\u{301}",
+    ] {
+        let term = term_with(line);
+        let texts = svg_texts(&svg_of(&term, ScreenshotConfig::default()));
+        let joined: String = texts.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(joined.trim_end(), line, "{texts:?}");
+    }
+}
+
+#[test]
+fn svg_text_after_a_wide_character_starts_at_its_own_column() {
+    let term = term_with("a\x1b[4m\u{4F60}\x1b[24mb");
+    let svg = svg_of(&term, ScreenshotConfig::default());
+    let char_width = 14.0f32 * 0.6;
+    let b = svg_texts(&svg)
+        .into_iter()
+        .find(|(_, t)| t.trim_end() == "b");
+    assert_eq!(b.map(|(x, _)| x), Some(3.0 * char_width), "{svg}");
+    assert!(svg.contains("class=\"underline\">\u{4F60}</text>"), "{svg}");
+    let hidden = term_with("\x1b[8m\u{4F60}\x1b[28mb");
+    let texts = svg_texts(&svg_of(&hidden, ScreenshotConfig::default()));
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!((texts[0].0, texts[0].1.trim_end()), (0.0, "  b"));
+}
+
+#[test]
+fn images_stack_by_z_index() {
+    for mode in MODES {
+        for red_first in [true, false] {
+            let mut term = Terminal::new(COLS, ROWS);
+            let mut images = [(RED, 5), (GREEN, 1)];
+            if !red_first {
+                images.reverse();
+            }
+            for (colour, z) in images {
+                add_image(&mut term, (0, 0), (2, 2), z, solid(colour));
+            }
+            let shot = Shot::take(&term, mode_config(mode));
+            assert_eq!(shot.top(0, 0), RED, "{mode:?} red first {red_first}");
+        }
+    }
+}
+
+#[test]
+fn an_image_with_a_negative_z_index_is_under_the_text() {
+    for mode in MODES {
+        // A full block, an upper half block, a blank with a blue background.
+        let mut term = term_with("\x1b[38;2;0;0;255m\u{2588}\u{2580}\x1b[0;48;2;0;0;255m ");
+        add_image(&mut term, (0, 0), (3, 1), -1, solid(RED));
+        let config = ScreenshotConfig {
+            minimum_contrast: 0.0,
+            iterm2_color_boost: false,
+            ..mode_config(mode)
+        };
+        let shot = Shot::take(&term, config);
+        assert_eq!(shot.top(0, 0), BLUE, "{mode:?} full block");
+        assert_eq!(shot.top(1, 0), BLUE, "{mode:?} upper half");
+        assert_eq!(shot.bottom(1, 0), RED, "{mode:?} below the upper half");
+        assert_eq!(shot.top(2, 0), RED, "{mode:?} cell background");
+    }
+}
+
+#[test]
+fn an_image_under_a_flag_row_stays_visible() {
+    for mode in MODES {
+        let mut term = term_with("\u{1F1FA}\u{1F1F8}");
+        add_image(&mut term, (4, 0), (2, 1), -1, solid(RED));
+        let shot = Shot::take(&term, mode_config(mode));
+        assert_eq!(shot.top(4, 0), RED, "{mode:?}");
+        assert_eq!(shot.bottom(5, 0), RED, "{mode:?}");
+    }
+}

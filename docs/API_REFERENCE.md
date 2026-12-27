@@ -475,6 +475,10 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 
 **`include_scrollback`:** the history is drawn above the view, oldest line first, and the image grows with it. With `scrollback_offset` the history ends where the view starts, and no images or cursor are drawn. The alternate screen has no history. History lines wider than the screen are clipped, and an image cut by a scroll region and later scrolled to the top row can be placed too high.
 
+**Image stacking:** images are stacked by their z-index (Kitty `z=`; other images count as 0), equal ones in the order of arrival, and a negative z-index draws an image over the cell backgrounds and under the text. Unlike Kitty, equal z-indexes are not ordered by image id, and a z-index below -1,073,741,824 is still drawn over the cell backgrounds.
+
+**Default colors:** a cell with the default background is drawn in `background_color`, or else in the terminal's default background (OSC 11, `set_default_bg`), and default text takes the default foreground (OSC 10, `set_default_fg`). As in the screen readback, a cell is default by value: `Named(Black)` background (so SGR 40 follows the theme) or `Named(White)` foreground, or the current default. The ANSI palette set by the terminal is not applied.
+
 **Size limits:** an image of more than 100,000,000 pixels is refused (for SVG, when history is included), and JPEG also refuses a side over 65,535 pixels.
 
 **SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments.

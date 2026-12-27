@@ -25,6 +25,7 @@ pub use snapshot::{
 
 use crate::cell::Cell;
 use crate::cell_borders::BorderStore;
+use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
@@ -57,7 +58,7 @@ pub fn render_grid(
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
     let history = History::of_grid(grid, &config);
-    render_view(grid, &history, cursor, graphics, None, config)
+    render_view(grid, &history, cursor, graphics, None, None, config)
 }
 
 /// Render a grid to an image, drawing the cell borders its cells carry.
@@ -81,7 +82,44 @@ pub fn render_grid_with_borders(
         default_fg,
         remap: &[],
     };
-    render_view(grid, &history, cursor, graphics, Some(borders), config)
+    render_view(
+        grid,
+        &history,
+        cursor,
+        graphics,
+        Some(borders),
+        None,
+        config,
+    )
+}
+
+/// A terminal's default colours. A render of a bare grid has none, and takes
+/// every cell's colours as they are.
+#[derive(Debug, Clone, Copy)]
+struct DefaultColors {
+    fg: Color,
+    bg: Color,
+}
+
+/// A cell's foreground and background under `defaults`. The default
+/// foreground reads as `defaults.fg` and the default background as
+/// `background`, the colour of the canvas. A default is recognised by value,
+/// as `Terminal::resolve_cell_colors` does (ARC-101).
+fn cell_colors(
+    cell: &Cell,
+    defaults: Option<DefaultColors>,
+    background: (u8, u8, u8),
+) -> (Color, Color) {
+    let (mut fg, mut bg) = (cell.fg(), cell.bg());
+    if let Some(defaults) = defaults {
+        if fg == Color::Named(NamedColor::White) || fg == defaults.fg {
+            fg = defaults.fg;
+        }
+        if bg == Color::Named(NamedColor::Black) || bg == defaults.bg {
+            bg = Color::Rgb(background.0, background.1, background.2);
+        }
+    }
+    (fg, bg)
 }
 
 /// The border table of a render.
@@ -163,6 +201,7 @@ fn render_view(
     cursor: Option<&Cursor>,
     graphics: &[TerminalGraphic],
     borders: Option<Borders>,
+    defaults: Option<DefaultColors>,
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
     config.validate()?;
@@ -188,11 +227,18 @@ fn render_view(
             renderer::check_canvas_size(width as u64, height as u64)?;
         }
         let background = config.background_color.unwrap_or((0, 0, 0));
-        return formats::svg::encode(&lay_out(), config.font_size, config.padding_px, background);
+        return formats::svg::encode(
+            &lay_out(),
+            config.font_size,
+            config.padding_px,
+            background,
+            defaults,
+        );
     }
 
     // Raster formats (PNG, JPEG, BMP)
     let mut renderer = Renderer::new(rows, cols, config.clone())?;
+    renderer.set_default_colors(defaults);
     let grid = lay_out();
 
     // A graphic's scrolled-off rows are not drawn: they left the screen, or
@@ -281,7 +327,6 @@ pub fn save_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::{Color, NamedColor};
     use crate::grid::Grid;
 
     #[test]
@@ -518,3 +563,6 @@ mod bounds_tests {
 
 #[cfg(test)]
 mod scrollback_tests;
+
+#[cfg(test)]
+mod picture_tests;
