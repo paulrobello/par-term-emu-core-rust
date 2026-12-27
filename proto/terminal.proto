@@ -519,6 +519,8 @@ message InlineImage {
   uint32 col = 7;                   // Cell column of the image's top-left corner
   uint32 row = 8;                   // Cell row of the image's top-left corner
   optional string pane = 9;         // Serving session id ("pane-12"); absent = no pane attribution
+  optional uint32 cols = 10;        // Cell columns the picture fills; absent = drawn at its pixel size
+  optional uint32 rows = 11;        // Cell rows the picture fills from `row`; set and absent with `cols`
 }
 
 // Hyperlink added (OSC 8)

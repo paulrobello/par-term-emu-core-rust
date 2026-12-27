@@ -253,4 +253,12 @@ pub struct InlineImageFrame {
     /// Serving session id (`pane-12`); `None` = no pane attribution
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// Cell columns the picture fills, when a display size was asked for
+    /// (Kitty `c=`/`r=`, iTerm2 `width=`/`height=`); `None` = it is drawn at
+    /// its pixel size
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u32>,
+    /// Cell rows the picture fills from `row`; set and `None` with `cols`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u32>,
 }

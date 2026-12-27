@@ -4384,6 +4384,8 @@ mod review_tests {
             col: 0,
             row: 0,
             pane: None,
+            cols: None,
+            rows: None,
         }
     }
 

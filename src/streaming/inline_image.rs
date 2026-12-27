@@ -62,6 +62,7 @@ pub fn inline_image_frame_struct(
     let (col, row) = graphic.position;
     let col = u32::try_from(col).unwrap_or(0);
     let row = u32::try_from(row).unwrap_or(0);
+    let (cols, rows) = sized_span(graphic, term.cell_dimensions()).unzip();
     Some(InlineImageFrame {
         image_id,
         pane_id,
@@ -74,7 +75,24 @@ pub fn inline_image_frame_struct(
         col,
         row,
         pane: None,
+        cols,
+        rows,
     })
+}
+
+/// The cells a placement with a display size still shows, as `(cols, rows)`.
+/// `None` for one drawn at its pixel size: a span would change how rows that
+/// scroll off are cut from it.
+fn sized_span(graphic: &crate::graphics::TerminalGraphic, cell: (u32, u32)) -> Option<(u32, u32)> {
+    let sized = |axis: Option<u32>| axis.is_some_and(|cells| cells > 0);
+    if !sized(graphic.placement.columns) && !sized(graphic.placement.rows) {
+        return None;
+    }
+    let (cols, rows) = graphic.cell_span(cell.0, cell.1);
+    let rows = rows.saturating_sub(graphic.scroll_offset_rows);
+    let cols = u32::try_from(cols).ok().filter(|&cols| cols > 0)?;
+    let rows = u32::try_from(rows).ok().filter(|&rows| rows > 0)?;
+    Some((cols, rows))
 }
 
 /// Convert one terminal event into the server messages it streams, with
@@ -201,6 +219,8 @@ mod tests {
             row,
             data,
             pane,
+            cols,
+            rows,
         } = frame
         else {
             panic!("expected an InlineImage frame");
@@ -208,6 +228,7 @@ mod tests {
         assert_eq!(image_id, id);
         assert_eq!(pane_id, None);
         assert_eq!(pane, None);
+        assert_eq!((cols, rows), (None, None), "no size was asked for");
         assert_eq!(format, "rgba");
         assert_eq!((width, height), (4, 2));
         assert_eq!((col, row), (3, 4), "the frame carries the stored placement");
@@ -215,6 +236,28 @@ mod tests {
 
         // An unknown id fetches nothing rather than fabricating a frame.
         assert!(inline_image_frame(&term, id + 999, None).is_none());
+    }
+
+    /// s3-07: a frame carries the visible cell span of a placement with a
+    /// display size, and none otherwise.
+    #[test]
+    fn the_frame_carries_the_cell_span_of_a_sized_placement() {
+        let span = |output: &str| {
+            let mut term = Terminal::new(40, 12);
+            term.set_cell_dimensions(10, 20);
+            term.process(output.as_bytes());
+            let id = term.all_graphics()[0].id;
+            let frame = inline_image_frame_struct(&term, id, None).expect("a frame");
+            (frame.cols, frame.rows)
+        };
+        let kitty = |keys: &str| format!("\x1b_Ga=T,f=24,s=2,v=2{keys};AAAAAAAAAAAAAAAA\x1b\\");
+        assert_eq!(span(&kitty("")), (None, None));
+        assert_eq!(span(&kitty(",c=20,r=3")), (Some(20), Some(3)));
+        assert_eq!(span(&kitty(",c=20")), (Some(20), Some(10)), "rows follow");
+        assert_eq!(span(&kitty(",r=3")), (Some(6), Some(3)), "cols follow");
+        // Three of the eight rows scrolled off the top.
+        let scrolled = kitty(",c=10,r=8") + "\x1b[12;1H\n\n\n";
+        assert_eq!(span(&scrolled), (Some(10), Some(5)));
     }
 
     /// R3-038: the rows of an image that scrolled off the top are not sent;
