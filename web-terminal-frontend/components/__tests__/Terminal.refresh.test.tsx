@@ -343,3 +343,25 @@ describe('output the page asks the screen for', () => {
     expect(lines()).toBe('a2Jbcd');
   });
 });
+
+// The server counts selection rows from the top of the screen. The terminal is
+// never opened, so it keeps no selection: the rows handed to it are read back.
+describe('a selection the server reports', () => {
+  it.each([
+    ['chars', { startCol: 0, startRow: 0, endCol: 6, endRow: 0 }, 'line 7'],
+    ['line', { startCol: 0, startRow: 0, endCol: 0, endRow: 1 }, 'line 7\nline 8'],
+  ])('lands on the screen row in %s mode, below scrollback', (mode, range, text) => {
+    output(Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\r\n'));
+    run();
+    expect(term().buffer.active.baseY).toBe(6);
+    const select = vi.spyOn(term(), 'select').mockImplementation(() => {});
+    const selectLines = vi.spyOn(term(), 'selectLines').mockImplementation(() => {});
+    act(() => { cb().onSelectionChanged?.({ cleared: false, mode, ...range } as never); });
+    const [first, last] = mode === 'line'
+      ? (selectLines.mock.calls[0] as [number, number])
+      : [select.mock.calls[0][1], select.mock.calls[0][1]];
+    const rows = Array.from({ length: last - first + 1 }, (_, i) =>
+      term().buffer.active.getLine(first + i)?.translateToString(true));
+    expect(rows.join('\n')).toBe(text);
+  });
+});

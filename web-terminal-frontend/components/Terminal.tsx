@@ -1525,8 +1525,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             sel.endCol !== undefined &&
             sel.endRow !== undefined
           ) {
+            // The server counts rows from the top of the screen, xterm.js
+            // from the top of its scrollback.
+            const top = term.buffer.active.baseY;
             if (sel.mode === 'line') {
-              term.selectLines(sel.startRow, sel.endRow);
+              term.selectLines(top + sel.startRow, top + sel.endRow);
             } else {
               // Compute character-span length for select()
               const cols = term.cols;
@@ -1539,7 +1542,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
                   + sel.endCol;
               }
               if (length > 0) {
-                term.select(sel.startCol, sel.startRow, length);
+                term.select(sel.startCol, top + sel.startRow, length);
               }
             }
           }
