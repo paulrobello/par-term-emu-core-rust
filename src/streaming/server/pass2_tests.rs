@@ -1506,3 +1506,63 @@ async fn an_http2_reader_that_never_returns_is_closed() {
     let done = tokio::time::timeout(Duration::from_secs(10), h2_body(&mut client, &mut got)).await;
     assert!(matches!(done, Ok(None)), "{done:?} after {got}");
 }
+
+/// An HTTP/1.1 download of `SIZE` bytes, more than the socket buffers hold.
+/// A keepalive of 1 s gives the shortest send-stall limit, 10 s.
+async fn h1_download() -> (Running, TcpStream) {
+    let running = start(|c| c.keepalive_interval = 1);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; H1_SIZE]).expect("file");
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .expect("connect");
+    let request = get("/big.js", running.port, "");
+    stream.write_all(request.as_bytes()).await.expect("send");
+    (running, stream)
+}
+
+const H1_SIZE: usize = 16 * 1024 * 1024;
+
+/// The bytes received up to end of file, pausing for `pause` after every
+/// `step` of them.
+async fn read_in_steps(stream: &mut TcpStream, step: usize, pause: Duration) -> usize {
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut got, mut next) = (0, step);
+    while let Ok(Ok(n @ 1..)) =
+        tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await
+    {
+        got += n;
+        if got >= next {
+            next += step;
+            tokio::time::sleep(pause).await;
+        }
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_http1_download_is_closed() {
+    let (_running, mut client) = h1_download().await;
+    // A socket can take a little more some seconds into a stall, which starts
+    // the limit again.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let got = read_in_steps(&mut client, usize::MAX, Duration::ZERO).await;
+    assert!(got < H1_SIZE, "all {got} bytes were still sent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_http1_download_is_complete() {
+    let (_running, mut client) = h1_download().await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let got = read_in_steps(&mut client, usize::MAX, Duration::ZERO).await;
+    assert!(got > H1_SIZE, "cut at {got}");
+}
+
+/// Slow for longer than the limit, but never still for as long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_http1_download_is_complete() {
+    let (_running, mut client) = h1_download().await;
+    let started = std::time::Instant::now();
+    let got = read_in_steps(&mut client, 1024 * 1024, Duration::from_secs(1)).await;
+    assert!(started.elapsed() > Duration::from_secs(12), "not slow");
+    assert!(got > H1_SIZE, "cut at {got}");
+}

@@ -70,6 +70,7 @@ impl Drop for InFlight {
 /// by then.
 pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Response {
     let extensions = request.extensions();
+    let socket = extensions.get::<Progress>().cloned();
     let connection = (request.version() == axum::http::Version::HTTP_2)
         .then(|| {
             Some((
@@ -80,7 +81,11 @@ pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Resp
         })
         .flatten();
     let Some((activity, progress, shutdown)) = connection else {
-        return next.run(request).await;
+        let response = next.run(request).await;
+        if response.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+            socket.iter().for_each(Progress::upgraded);
+        }
+        return response;
     };
     let in_flight = InFlight::new(activity.clone());
     if !activity.0.watched.swap(true, Ordering::Relaxed) {
