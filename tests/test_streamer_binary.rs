@@ -40,14 +40,22 @@ fn read_banner(
     let stdout = server.0.stdout.take().expect("stdout");
     let (sender, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in BufReader::new(stdout).lines() {
+            let failed = line.is_err();
             let _ = sender.send(line);
+            if failed {
+                break;
+            }
         }
     });
     let mut log = String::new();
     loop {
-        let Ok(line) = lines.recv_timeout(patience) else {
-            start_failed(server, home, &format!("no {marker:?} line"), &log);
+        let line = match lines.recv_timeout(patience) {
+            Ok(Ok(line)) => line,
+            other => {
+                let what = format!("no {marker:?} line: {other:?}");
+                start_failed(server, home, &what, &log)
+            }
         };
         log.push_str(&line);
         log.push('\n');
@@ -69,6 +77,16 @@ fn start_failed(server: &mut Server, home: &std::path::Path, what: &str, stdout:
     };
     let stderr = std::fs::read(home.join(STDERR)).expect("stderr file");
     let stderr = String::from_utf8_lossy(&stderr);
+    // The clear-text password tests use values holding "notareal".
+    let shown = |text: &str| -> String {
+        text.lines()
+            .map(|line| match line.contains("notareal") {
+                true => "<line withheld: password value>\n".to_string(),
+                false => format!("{line}\n"),
+            })
+            .collect()
+    };
+    let (stdout, stderr) = (shown(stdout), shown(&stderr));
     panic!("{what}; server: {status}\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}");
 }
 
