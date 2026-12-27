@@ -10,6 +10,7 @@ use crate::cell_borders::CellBorderFeatures;
 use crate::mouse::{MouseEncoding, MouseMode};
 use crate::streaming::cell_borders::{holds_borders, snapshot, BorderStream};
 use crate::streaming::error::{Result, StreamingError};
+use crate::streaming::inline_image::event_messages_locked;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{
     CellBorderUpdate, DamageRange, InlineImageFrame, ServerMessage, ThemeInfo,
@@ -37,6 +38,44 @@ type PtyWriterHandle = Arc<Mutex<Box<dyn std::io::Write + Send>>>;
 /// Graphics-id -> pane attribution a mux mirror factory shares with the
 /// session so `build_connect_message` can stamp `Connected.graphics`.
 type GraphicsPaneMap = Arc<Mutex<HashMap<u64, String>>>;
+
+/// The images on `terminal`'s screen as frames, newest first, within the
+/// connect caps, each tagged with its pane when `graphics_panes` names one.
+fn replay_frames(
+    terminal: &Terminal,
+    graphics_panes: Option<&GraphicsPaneMap>,
+    max_bytes: usize,
+) -> Vec<InlineImageFrame> {
+    let max_bytes = max_bytes.min(MAX_CONNECT_REPLAY_BYTES);
+    let store = terminal.all_graphics();
+    let mut graphics: Vec<InlineImageFrame> = Vec::new();
+    let mut replay_bytes = 0usize;
+    for graphic in store.iter().rev() {
+        if graphics.len() >= MAX_CONNECT_REPLAY_FRAMES {
+            break;
+        }
+        let Some(mut frame) = inline_image_frame_struct(terminal, graphic.id, None) else {
+            continue;
+        };
+        if let Some(panes) = graphics_panes {
+            frame.pane = panes.lock().get(&graphic.id).cloned();
+        }
+        if replay_bytes + frame.data.len() > max_bytes {
+            break;
+        }
+        replay_bytes += frame.data.len();
+        graphics.push(frame);
+    }
+    let skipped = store.len() - graphics.len();
+    if skipped > 0 {
+        crate::debug_error!(
+            "STREAMING",
+            "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {max_bytes})",
+            store.len()
+        );
+    }
+    graphics
+}
 
 /// Byte budget for the per-session PTY input queue (QA-131): the total
 /// size of chunks waiting to be written to the PTY, each charged
@@ -290,7 +329,6 @@ impl OutputChunk {
     }
 
     /// A pane event at this point in the output stream.
-    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub(crate) fn event(msg: ServerMessage) -> Self {
         Self {
             event: Some(Box::new(msg)),
@@ -394,6 +432,8 @@ fn same_state(a: &ServerMessage, b: &ServerMessage) -> bool {
 #[derive(Debug)]
 pub struct OutputProducer {
     sender: mpsc::Sender<OutputChunk>,
+    /// Shared with the session: see `StreamSessionState::images_hidden`.
+    images_hidden: Arc<AtomicBool>,
     /// Shared with the session: the text queued so far, for a joiner's cut.
     applied: Arc<AtomicU64>,
     state: Mutex<ProducerState>,
@@ -456,6 +496,33 @@ impl OutputProducer {
         self.applied.fetch_add(text.len() as u64, Ordering::Release);
         permit.send(OutputChunk::plain(text));
         Ok(())
+    }
+
+    /// Queue the events `terminal` raised, behind the output that raised
+    /// them, then its size if that changed. Call with the terminal locked, so
+    /// that no later output gets between, then [`Self::pump`] unlocked.
+    pub fn queue_events(&self, terminal: &mut Terminal) {
+        let messages: Vec<ServerMessage> = terminal
+            .poll_events()
+            .into_iter()
+            .flat_map(|event| event_messages_locked(terminal, event, None))
+            // The size is announced from the terminal: an event's can be stale.
+            .filter(|msg| !matches!(msg, ServerMessage::Resize { .. }))
+            .collect();
+        self.state
+            .lock()
+            .queue
+            .extend(messages.into_iter().map(OutputChunk::event));
+        self.applied(&[], terminal.size());
+        if !terminal.is_alt_screen_active() && self.images_hidden.swap(false, Ordering::Relaxed) {
+            let frames = replay_frames(terminal, None, MAX_CONNECT_REPLAY_BYTES);
+            self.state.lock().queue.extend(
+                frames
+                    .into_iter()
+                    .rev()
+                    .map(|frame| OutputChunk::event(ServerMessage::from(frame))),
+            );
+        }
     }
 
     /// Queue an announcement of `size` even though it did not change.
@@ -642,6 +709,9 @@ pub struct StreamSessionState {
     pub id: String,
     /// Terminal instance for this session
     pub terminal: Arc<RwLock<Terminal>>,
+    /// Images were replayed to a viewer while the alternate screen was up,
+    /// so it lacks the main screen's and gets them when that returns.
+    images_hidden: Arc<AtomicBool>,
     /// Broadcast channel for sending output to all clients in this session
     pub(crate) broadcast_tx: broadcast::Sender<ServerMessage>,
     /// Channel for sending output data into the broadcaster loop (bounded for backpressure)
@@ -805,6 +875,7 @@ impl StreamSessionState {
             theme: RwLock::new(theme),
             send_initial_screen,
             graphics_panes: RwLock::new(None),
+            images_hidden: Arc::default(),
             connected_pane: RwLock::new(None),
             mux_cwd: Mutex::new(None),
             drop_cells: AtomicBool::new(false),
@@ -1362,36 +1433,18 @@ impl StreamSessionState {
         terminal: &Terminal,
         max_bytes: usize,
     ) -> Vec<InlineImageFrame> {
-        let max_bytes = max_bytes.min(MAX_CONNECT_REPLAY_BYTES);
-        let store = terminal.all_graphics();
+        if terminal.is_alt_screen_active() {
+            self.images_hidden.store(true, Ordering::Relaxed);
+        }
         let graphics_panes = self.graphics_panes.read().clone();
-        let mut graphics: Vec<InlineImageFrame> = Vec::new();
-        let mut replay_bytes = 0usize;
-        for graphic in store.iter().rev() {
-            if graphics.len() >= MAX_CONNECT_REPLAY_FRAMES {
-                break;
-            }
-            let Some(mut frame) = inline_image_frame_struct(terminal, graphic.id, None) else {
-                continue;
-            };
-            if let Some(panes) = &graphics_panes {
-                frame.pane = panes.lock().get(&graphic.id).cloned();
-            }
-            if replay_bytes + frame.data.len() > max_bytes {
-                break;
-            }
-            replay_bytes += frame.data.len();
-            graphics.push(frame);
-        }
-        let skipped = store.len() - graphics.len();
-        if skipped > 0 {
-            crate::debug_error!(
-                "STREAMING",
-                "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {max_bytes})",
-                store.len()
-            );
-        }
-        graphics
+        replay_frames(terminal, graphics_panes.as_ref(), max_bytes)
+    }
+
+    /// Whether a viewer is owed the main screen's images, which `terminal`
+    /// shows again. Answers yes once.
+    #[cfg(feature = "mux")]
+    pub(crate) fn take_hidden_images(&self, terminal: &Terminal) -> bool {
+        !terminal.is_alt_screen_active() && self.images_hidden.swap(false, Ordering::Relaxed)
     }
 
     /// The full-screen resync frame a client that lost broadcast frames
@@ -1789,6 +1842,7 @@ impl StreamSessionState {
         *self.output_applied.write() = Some(Arc::clone(&applied));
         Arc::new(OutputProducer {
             sender: self.output_tx.clone(),
+            images_hidden: Arc::clone(&self.images_hidden),
             applied,
             state: Mutex::new(ProducerState {
                 queue: VecDeque::new(),
@@ -1811,6 +1865,12 @@ impl StreamSessionState {
         &self,
     ) -> Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<(u16, u16)>>> {
         Arc::clone(&self.resize_rx)
+    }
+
+    /// Every message broadcast to this session's clients from now on.
+    #[doc(hidden)]
+    pub fn subscribe(&self) -> broadcast::Receiver<ServerMessage> {
+        self.broadcast_tx.subscribe()
     }
 
     /// Broadcast a message to all clients in this session
@@ -2663,6 +2723,42 @@ mod tests {
             true,
         ));
         (session, terminal)
+    }
+
+    /// s3-04: a viewer who joins on the alternate screen gets the main
+    /// screen's images when the terminal leaves it, and only then.
+    #[test]
+    fn leaving_the_alternate_screen_sends_images_a_joiner_missed() {
+        for joined in [true, false] {
+            let (session, terminal) = producing_session();
+            let producer = session.output_producer();
+            let mut term = terminal.write();
+            term.process(b"\x1b_Ga=T,f=24,q=2,s=1,v=1;/wAA\x1b\\\x1b[?1049h");
+            producer.queue_events(&mut term);
+            producer.state.lock().queue.clear();
+            drop(term);
+            if joined {
+                session.build_connect_message("late", false, false);
+            }
+            let mut term = terminal.write();
+            term.process(b"\x1b[?1049l");
+            for round in 0..2 {
+                producer.queue_events(&mut term);
+                let frames = producer
+                    .state
+                    .lock()
+                    .queue
+                    .drain(..)
+                    .filter(|chunk| {
+                        matches!(
+                            chunk.event.as_deref(),
+                            Some(ServerMessage::InlineImage { .. })
+                        )
+                    })
+                    .count();
+                assert_eq!(frames, usize::from(joined && round == 0), "joined {joined}");
+            }
+        }
     }
 
     /// Output text and resizes as a viewer receives them, neighbouring text

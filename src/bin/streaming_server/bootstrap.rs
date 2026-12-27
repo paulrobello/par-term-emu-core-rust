@@ -9,8 +9,8 @@ use par_term_emu_core_rust::macros::Macro;
 use par_term_emu_core_rust::pty_session::PtySession;
 use par_term_emu_core_rust::streaming::auth_hash::legacy_hash_format;
 use par_term_emu_core_rust::streaming::{
-    inline_image, HttpBasicAuthConfig, OutputProducer, PasswordConfig, ServerMessage,
-    SessionFactory, SessionFactoryResult, StreamSessionState, StreamingServer,
+    HttpBasicAuthConfig, OutputProducer, PasswordConfig, SessionFactory, SessionFactoryResult,
+    StreamSessionState, StreamingServer,
 };
 use parking_lot::Mutex;
 use std::collections::hash_map::Entry;
@@ -100,18 +100,15 @@ fn apply_resize(
 /// wake, the idle one included, drains `poll_events`, which also bounds
 /// the terminal's event queue (`ZoneScrolledOut` itself now surfaces during
 /// `process()`/`apply_action(s)`, so the drain here is the bound, not the
-/// event source). `deliver` gets
-/// each converted message; the thread exits once `keep_running` is false.
+/// event source). Each message goes to the viewers through `producer`, behind
+/// the output that raised it; the thread exits once `keep_running` is false.
 ///
-/// Resizes are announced from the terminal's size, not from its
-/// `SizeChanged` events: an event can carry a size that is already stale.
 /// A resize made outside the PTY session is announced within one wake.
 fn spawn_event_forwarder(
     name: String,
     session: &PtySession,
     producer: Arc<OutputProducer>,
     keep_running: impl Fn() -> bool + Send + 'static,
-    deliver: impl Fn(ServerMessage) + Send + 'static,
 ) -> std::io::Result<()> {
     let waiter = session.update_waiter();
     let terminal = session.terminal();
@@ -129,20 +126,8 @@ fn spawn_event_forwarder(
                 // spawned) the wait returns at once: pace to the idle wake.
                 None => std::thread::sleep(EVENT_IDLE_WAKE.saturating_sub(started.elapsed())),
             }
-            let events = terminal.write().poll_events();
+            producer.queue_events(&mut terminal.write());
             last_poll = Instant::now();
-            for event in events {
-                for msg in inline_image::event_messages(&terminal, event, None) {
-                    if !matches!(msg, ServerMessage::Resize { .. }) {
-                        deliver(msg);
-                    }
-                }
-            }
-            {
-                // Read lock held so the size is queued in apply order.
-                let term = terminal.read();
-                producer.applied(&[], term.size());
-            }
             producer.pump();
         }
     })?;
@@ -524,13 +509,11 @@ impl ServerState {
         let stop_events = Arc::new(AtomicBool::new(false));
         {
             let stop = Arc::clone(&stop_events);
-            let server = Arc::clone(&self.streaming_server);
             spawn_event_forwarder(
                 "term-events-macro".to_string(),
                 &self.pty_session.lock(),
                 Arc::clone(&self.producer),
                 move || !stop.load(Ordering::Relaxed),
-                move |msg| server.broadcast(msg),
             )
             .context("Failed to start the terminal event forwarder")?;
         }
@@ -944,14 +927,11 @@ impl SessionFactory for BinarySessionFactory {
         });
 
         // Forward this session's terminal events until teardown removes
-        // this PTY session from the factory. The server is held weakly: the
-        // server owns this factory.
+        // this PTY session from the factory.
         {
             let sessions = Arc::clone(&self.pty_sessions);
             let this_session = Arc::downgrade(&pty_session);
             let owner_id = session_id.to_string();
-            let target_id = session_id.to_string();
-            let server = self.streaming_server.read().as_ref().map(Arc::downgrade);
             spawn_event_forwarder(
                 format!("term-events-{session_id}"),
                 &pty_session.lock(),
@@ -962,11 +942,6 @@ impl SessionFactory for BinarySessionFactory {
                         .get(&owner_id)
                         .and_then(Option::as_ref)
                         .is_some_and(|s| std::ptr::eq(Arc::as_ptr(&s.pty), this_session.as_ptr()))
-                },
-                move |msg| {
-                    if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
-                        server.send_to_session(&target_id, msg);
-                    }
                 },
             )
             .map_err(|e| {
@@ -1416,6 +1391,7 @@ fn is_well_formed_hash(hash: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use par_term_emu_core_rust::streaming::ServerMessage;
 
     #[test]
     fn a_stats_interval_is_held_to_one_day() {
@@ -1446,23 +1422,26 @@ mod tests {
         }
     }
 
-    /// A BEL printed by the child reaches `deliver` as a bell message, and
+    /// A BEL printed by the child reaches viewers as a bell message, and
     /// clearing `keep_running` stops the forwarder thread.
-    #[test]
-    fn event_forwarder_delivers_a_bell_and_stops() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn event_forwarder_delivers_a_bell_and_stops() {
         let mut session = PtySession::new(80, 24, 100);
+        let (producer, state) = test_producer(&session);
+        let mut rx = state.subscribe();
+        let broadcaster = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { state.output_broadcaster_loop().await })
+        };
         let running = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let held = Arc::downgrade(&producer);
         {
             let running = Arc::clone(&running);
             spawn_event_forwarder(
                 "term-events-test".to_string(),
                 &session,
-                test_producer(&session).0,
+                producer,
                 move || running.load(Ordering::Relaxed),
-                move |msg| {
-                    let _ = tx.send(msg);
-                },
             )
             .expect("forwarder thread");
         }
@@ -1470,28 +1449,80 @@ mod tests {
             .spawn("/bin/sh", &["-c", "printf '\\007'; sleep 5"])
             .expect("spawn");
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
-                Ok(ServerMessage::Bell) => break,
-                Ok(_) => continue,
-                Err(e) => panic!("no bell message within 10 s: {e}"),
-            }
-        }
+        time::timeout(Duration::from_secs(10), async {
+            while !matches!(rx.recv().await.expect("open"), ServerMessage::Bell) {}
+        })
+        .await
+        .expect("a bell message");
 
         running.store(false, Ordering::Relaxed);
-        // The thread exits within one idle wake and drops its sender.
+        // The thread exits within one idle wake and drops its producer.
         let deadline = Instant::now() + EVENT_IDLE_WAKE * 3;
+        while held.strong_count() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "forwarder still running after keep_running went false"
+            );
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        state.shutdown("done".into());
+        broadcaster.await.expect("broadcaster");
+    }
+
+    /// s3-06: an image frame follows the output that placed it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_image_frame_never_overtakes_its_output() {
+        let mut session = PtySession::new(80, 24, 100);
+        let (producer, state) = test_producer(&session);
+        forward_output(&mut session, &producer);
+        let mut rx = state.subscribe();
+        let broadcaster = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { state.output_broadcaster_loop().await })
+        };
+        let running = Arc::new(AtomicBool::new(true));
+        {
+            let running = Arc::clone(&running);
+            spawn_event_forwarder(
+                "term-events-test".to_string(),
+                &session,
+                producer,
+                move || running.load(Ordering::Relaxed),
+            )
+            .expect("forwarder thread");
+        }
+        let script = "i=10; while [ $i -lt 30 ]; do \
+            printf '\\033[2J\\033[H@%s\\033_Ga=T,f=24,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\' $i; \
+            i=$((i+1)); sleep 0.1; done; sleep 5";
+        session.spawn("/bin/sh", &["-c", script]).expect("spawn");
+
+        let mut text = String::new();
+        let mut frames = 0;
         loop {
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(_) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("forwarder still running after keep_running went false")
+            let msg = time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the last frame")
+                .expect("broadcast open");
+            match msg {
+                ServerMessage::Output { data, .. } => text.push_str(&data),
+                ServerMessage::InlineImage { .. } => {
+                    let before = std::mem::take(&mut text);
+                    assert!(
+                        (10..30).any(|n| before.contains(&format!("@{n}"))),
+                        "frame {frames} overtook its output: {before:?}"
+                    );
+                    frames += 1;
+                    if before.contains("@29") {
+                        break;
+                    }
                 }
+                _ => {}
             }
         }
+        running.store(false, Ordering::Relaxed);
+        state.shutdown("done".into());
+        broadcaster.await.expect("broadcaster");
     }
 
     /// A producer over `session`'s terminal, and the session that owns it.

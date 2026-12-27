@@ -85,10 +85,19 @@ pub fn event_messages(
     event: TerminalEvent,
     pane_id: Option<u32>,
 ) -> Vec<ServerMessage> {
+    event_messages_locked(&term.read(), event, pane_id)
+}
+
+/// [`event_messages`] for a caller that already holds the terminal.
+pub(crate) fn event_messages_locked(
+    term: &Terminal,
+    event: TerminalEvent,
+    pane_id: Option<u32>,
+) -> Vec<ServerMessage> {
     match event {
         TerminalEvent::GraphicsAdded { image_id, row } => {
             let mut msgs = vec![ServerMessage::graphics_added(row as u16)];
-            if let Some(frame) = inline_image_frame(&term.read(), image_id, pane_id) {
+            if let Some(frame) = inline_image_frame(term, image_id, pane_id) {
                 msgs.push(frame);
             }
             msgs
@@ -144,6 +153,11 @@ pub fn apply_inline_image(term: &mut Terminal, message: &ServerMessage) -> Optio
         data.clone(),
     );
     graphic.set_cell_dimensions(term.cell_dimensions().0, term.cell_dimensions().1);
+    // The store takes the buffer as given: only the terminal's own placements
+    // are stamped with the screen in use.
+    if term.is_alt_screen_active() {
+        graphic.placement.buffer = crate::graphics::PlacementBuffer::Alternate;
+    }
     term.graphics_store_mut().add_graphic(graphic);
     Some(*image_id)
 }
@@ -377,5 +391,28 @@ mod tests {
 
         // A non-InlineImage message is not an ingest request.
         assert!(apply_inline_image(&mut term, &ServerMessage::bell()).is_none());
+    }
+
+    /// s3-09: a frame ingested while the alternate screen is up belongs to
+    /// that screen.
+    #[test]
+    fn a_frame_ingested_on_the_alternate_screen_belongs_to_it() {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b[?1049h");
+        let message = ServerMessage::inline_image(
+            7,
+            None,
+            "rgba".to_string(),
+            1,
+            1,
+            vec![1u8; 4],
+            0,
+            0,
+            None,
+        );
+        apply_inline_image(&mut term, &message).expect("rgba frame ingests");
+        assert_eq!(term.all_graphics().len(), 1, "on the alternate screen");
+        term.process(b"\x1b[?1049l");
+        assert!(term.all_graphics().is_empty(), "not on the main screen");
     }
 }

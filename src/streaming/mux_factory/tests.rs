@@ -4005,6 +4005,20 @@ fn title_pointer_and_badge_changes_are_broadcast() {
     let rt = runtime();
     let _entered = rt.enter();
     let (_dir, socket, _serving, mut control, pane) = daemon();
+    // Some default shells put the title in the prompt (Debian's bash does),
+    // which replaces the one this test sets.
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'echo PLAIN-SH; exec sh'"
+        ))
+        .expect("respawn");
+    wait("the plain shell", || {
+        let text = control
+            .send(&format!("capture-pane -t {pane}"))
+            .expect("capture")
+            .concat();
+        (!text.contains("PLAIN-SH")).then_some(text)
+    });
     let server = streaming(&socket);
     let session = mirror(&server, &pane);
     let mut updates = session.broadcast_tx.subscribe();
@@ -4147,4 +4161,56 @@ fn a_row_without_a_cell_token_means_the_daemons_old_cell() {
     assert_eq!(parse_cell_token("%0 @0 80x24 cell=8x16"), (8, 16));
     assert_eq!(parse_cell_token("%0 @0 80x24 reflow=1"), (10, 20));
     assert_eq!(parse_cell_token("%0 @0 80x24 cell=junk"), (10, 20));
+}
+
+/// s3-04: the images of the main screen reach a viewer who joined while the
+/// alternate screen was up, once the pane leaves it. In the first case the
+/// mirror is seeded on the alternate screen, in the second it saw the image.
+#[cfg(unix)]
+#[test]
+fn main_screen_images_reach_a_viewer_who_joined_on_the_alternate_screen() {
+    for mirrored_first in [false, true] {
+        let rt = runtime();
+        let _entered = rt.enter();
+        let (_dir, socket, _serving, mut control, pane) = daemon();
+        control
+            .send(&format!(
+                "respawn-pane -k -t {pane} sh -c 'echo PLAIN-SH; exec sh'"
+            ))
+            .expect("respawn");
+        let shows = |marker: &'static str, control: &mut MuxClient| {
+            wait(marker, || {
+                let text = control
+                    .send(&format!("capture-pane -t {pane}"))
+                    .expect("capture")
+                    .concat();
+                (!text.contains(marker)).then_some(text)
+            });
+        };
+        shows("PLAIN-SH", &mut control);
+        let server = streaming(&socket);
+        let early = mirrored_first.then(|| mirror(&server, &pane));
+        run_in_pane(
+            &mut control,
+            &pane,
+            r"clear; printf '\033_Ga=T,f=24,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\033\\\033[?1049h\033[HIN-%s' ALT; read x; printf '\033[?1049lBACK-%s\n' HOME",
+        );
+        shows("IN-ALT", &mut control);
+        let session = early.unwrap_or_else(|| mirror(&server, &pane));
+        wait("the mirror on the alternate screen", || {
+            let term = session.terminal.read();
+            (!term.is_alt_screen_active()).then(|| term.content())
+        });
+        let mut updates = session.broadcast_tx.subscribe();
+        session.build_connect_message("late", false, false);
+        run_in_pane(&mut control, &pane, "");
+        collect_until(&mut updates, "the image", |s| {
+            s.iter()
+                .any(|m| matches!(m, ServerMessage::InlineImage { .. }))
+        });
+        wait("one image in the mirror", || {
+            let count = session.terminal.read().all_graphics().len();
+            (count != 1).then(|| count.to_string())
+        });
+    }
 }

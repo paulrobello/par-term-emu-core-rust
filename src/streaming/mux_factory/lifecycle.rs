@@ -338,6 +338,7 @@ impl SessionFactory for MuxSessionFactory {
         let seed_ids = ingest_graphics_seed(&mut terminal, &seed_graphics);
         // What the replay raised is not news to anyone.
         terminal.poll_events();
+        let seeded_on_alt = terminal.is_alt_screen_active();
         let terminal = Arc::new(RwLock::new(terminal));
 
         let writer = Arc::new(Mutex::new(Some(writer)));
@@ -394,6 +395,8 @@ impl SessionFactory for MuxSessionFactory {
             session: RwLock::new(None),
             output_fence: Mutex::new(seed.1),
             output_applied: Arc::new(AtomicU64::new(0)),
+            reflowed_images: AtomicBool::new(false),
+            seeded_on_alt: AtomicBool::new(seeded_on_alt),
         });
         spawn_drain(
             Arc::clone(&link),
