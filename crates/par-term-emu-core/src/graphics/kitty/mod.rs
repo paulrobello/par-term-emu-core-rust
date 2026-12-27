@@ -36,10 +36,8 @@ pub const MAX_KITTY_DECOMPRESSED_BYTES: usize = MAX_IMAGE_PIXELS * 4;
 /// id (SEC-116). This state is fed by untrusted program output, so it cannot
 /// grow without bound; the live transmission is one of the
 /// [`MAX_OPEN_KITTY_TRANSMISSIONS`], not additional to them. A transmission
-/// opened at the cap is refused (discarded whole, so its later chunks
-/// restart and are refused again until a slot frees) rather than evicting
-/// an older one, whose remaining chunks would then land in a parser that no
-/// longer holds their predecessors. The streams share one
+/// opened at the cap drops the one fed least recently, so uploads a program
+/// abandoned cannot block later ones. The streams share one
 /// [`MAX_KITTY_PAYLOAD_BYTES`] payload budget; this cap bounds the parser
 /// state per stream, not the payload total.
 pub const MAX_OPEN_KITTY_TRANSMISSIONS: usize = 8;

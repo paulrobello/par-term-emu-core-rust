@@ -543,7 +543,7 @@ Kitty graphics protocol support for modern terminal graphics with animation, com
 **Transmission actions:**
 - `a=t` - Transmit only (store image data)
 - `a=T` - Transmit and display
-- `a=q` - Query terminal support
+- `a=q` - Query: loads and decodes the image as a transmission would, answers `OK` or the error, and stores nothing. One departure from the protocol: unless the file-media mode is `all`, a query with `t=f` or `t=t` answers one fixed `EINVAL` without touching the file, although a `t=t` transmission works. A client told yes for `t=t` goes on to send `t=f`, which is refused (kitten icat then shows nothing); told no, it sends the data inline
 - `a=p` - Put/display previously transmitted image
 - `a=d` - Delete images
 - `a=f` - Animation frame

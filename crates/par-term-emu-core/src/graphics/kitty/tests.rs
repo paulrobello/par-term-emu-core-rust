@@ -111,7 +111,7 @@ fn retain_temp_files_survives_reset_and_guards_the_delete() {
     parser.format = KittyFormat::Png;
     let f = mk_temp_png();
     parser
-        .decode_payload(f.path().to_str().unwrap().as_bytes().to_vec(), "shm")
+        .decode_payload(f.path().to_str().unwrap().as_bytes().to_vec(), "shm", None)
         .unwrap();
     assert!(!f.path().exists(), "decoded read deletes the t=t file");
 
@@ -122,7 +122,7 @@ fn retain_temp_files_survives_reset_and_guards_the_delete() {
     parser.format = KittyFormat::Png;
     let f = mk_temp_png();
     parser
-        .decode_payload(f.path().to_str().unwrap().as_bytes().to_vec(), "shm")
+        .decode_payload(f.path().to_str().unwrap().as_bytes().to_vec(), "shm", None)
         .unwrap();
     assert!(f.path().exists(), "retained read keeps the t=t file");
     parser.reset();
@@ -130,7 +130,7 @@ fn retain_temp_files_survives_reset_and_guards_the_delete() {
     parser.format = KittyFormat::Png;
     let f2 = mk_temp_png();
     parser
-        .decode_payload(f2.path().to_str().unwrap().as_bytes().to_vec(), "shm")
+        .decode_payload(f2.path().to_str().unwrap().as_bytes().to_vec(), "shm", None)
         .unwrap();
     assert!(
         f2.path().exists(),
@@ -188,7 +188,7 @@ fn test_kitty_file_transmission() {
     assert!(pending_delete.is_none(), "t=f never deletes");
 
     // Decode pixels
-    let decode_result = parser.decode_pixels(&file_data);
+    let decode_result = parser.decode_pixels(&file_data, None);
     assert!(
         decode_result.is_ok(),
         "Failed to decode: {:?}",
@@ -1174,7 +1174,7 @@ fn decode_pixels_rejects_rgba_dimension_overflow() {
     parser.format = KittyFormat::Rgba;
     parser.width = Some(u32::MAX);
     parser.height = Some(u32::MAX);
-    let result = parser.decode_pixels(&[0u8; 8]);
+    let result = parser.decode_pixels(&[0u8; 8], None);
     match result {
         Err(GraphicsError::ImageTooLarge(pixels, max)) => {
             assert_eq!(max, crate::graphics::MAX_IMAGE_PIXELS);
@@ -1196,7 +1196,7 @@ fn decode_pixels_rejects_rgb_dimension_overflow() {
     parser.format = KittyFormat::Rgb;
     parser.width = Some(u32::MAX);
     parser.height = Some(u32::MAX);
-    let result = parser.decode_pixels(&[0u8; 8]);
+    let result = parser.decode_pixels(&[0u8; 8], None);
     match result {
         Err(GraphicsError::ImageTooLarge(pixels, max)) => {
             assert_eq!(max, crate::graphics::MAX_IMAGE_PIXELS);
@@ -1631,7 +1631,7 @@ fn test_decode_pixels_rgba_missing_width() {
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Rgba;
     parser.height = Some(2); // no width
-    let result = parser.decode_pixels(&[0u8; 8]);
+    let result = parser.decode_pixels(&[0u8; 8], None);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Width required"));
 }
@@ -1641,7 +1641,7 @@ fn test_decode_pixels_rgba_missing_height() {
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Rgba;
     parser.width = Some(2); // no height
-    let result = parser.decode_pixels(&[0u8; 8]);
+    let result = parser.decode_pixels(&[0u8; 8], None);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Height required"));
 }
@@ -1653,7 +1653,7 @@ fn test_decode_pixels_rgba_size_mismatch() {
     parser.width = Some(2);
     parser.height = Some(2);
     // Expected 2*2*4 = 16 bytes, but we provide 8.
-    let result = parser.decode_pixels(&[0u8; 8]);
+    let result = parser.decode_pixels(&[0u8; 8], None);
     assert!(result.is_err());
     assert!(result
         .unwrap_err()
@@ -1668,7 +1668,7 @@ fn test_decode_pixels_rgba_exact_match() {
     parser.width = Some(1);
     parser.height = Some(1);
     let data = vec![1, 2, 3, 4];
-    let (w, h, px) = parser.decode_pixels(&data).unwrap();
+    let (w, h, px) = parser.decode_pixels(&data, None).unwrap();
     assert_eq!(w, 1);
     assert_eq!(h, 1);
     assert_eq!(px, vec![1, 2, 3, 4]);
@@ -1679,7 +1679,7 @@ fn test_decode_pixels_rgb_missing_width() {
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Rgb;
     parser.height = Some(2);
-    let result = parser.decode_pixels(&[0u8; 6]);
+    let result = parser.decode_pixels(&[0u8; 6], None);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Width required"));
 }
@@ -1689,7 +1689,7 @@ fn test_decode_pixels_rgb_missing_height() {
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Rgb;
     parser.width = Some(2);
-    let result = parser.decode_pixels(&[0u8; 6]);
+    let result = parser.decode_pixels(&[0u8; 6], None);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Height required"));
 }
@@ -1701,7 +1701,7 @@ fn test_decode_pixels_rgb_size_mismatch() {
     parser.width = Some(2);
     parser.height = Some(2);
     // Expected 2*2*3 = 12 bytes, provide 6.
-    let result = parser.decode_pixels(&[0u8; 6]);
+    let result = parser.decode_pixels(&[0u8; 6], None);
     assert!(result.is_err());
     assert!(result
         .unwrap_err()
@@ -1717,7 +1717,7 @@ fn test_decode_pixels_rgb_converts_to_rgba() {
     parser.height = Some(2);
     // 2 pixels RGB = 6 bytes
     let data = vec![10, 20, 30, 40, 50, 60];
-    let (w, h, px) = parser.decode_pixels(&data).unwrap();
+    let (w, h, px) = parser.decode_pixels(&data, None).unwrap();
     assert_eq!(w, 1);
     assert_eq!(h, 2);
     // Each RGB triple becomes RGBA with alpha=255.
@@ -1728,7 +1728,7 @@ fn test_decode_pixels_rgb_converts_to_rgba() {
 fn test_decode_pixels_png_invalid() {
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Png;
-    let result = parser.decode_pixels(b"not a png");
+    let result = parser.decode_pixels(b"not a png", None);
     assert!(result.is_err());
     // ImageError carries "Image decode failed" in its Display.
     let msg = result.unwrap_err().to_string();
@@ -1744,7 +1744,7 @@ fn test_decode_pixels_png_valid() {
         .unwrap();
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Png;
-    let (w, h, px) = parser.decode_pixels(&png).unwrap();
+    let (w, h, px) = parser.decode_pixels(&png, None).unwrap();
     assert_eq!(w, 2);
     assert_eq!(h, 1);
     assert_eq!(px, vec![1, 2, 3, 4, 1, 2, 3, 4]);
@@ -1784,7 +1784,7 @@ fn test_decode_pixels_png_rejects_oversized_dimensions() {
 
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Png;
-    let result = parser.decode_pixels(&png);
+    let result = parser.decode_pixels(&png, None);
     assert!(result.is_err(), "oversized PNG dimensions must be rejected");
 }
 
@@ -1816,7 +1816,7 @@ fn png_pixel_bomb_is_rejected_from_header() {
 
     let mut parser = KittyParser::new();
     parser.format = KittyFormat::Png;
-    match parser.decode_pixels(&png) {
+    match parser.decode_pixels(&png, None) {
         Err(GraphicsError::ImageTooLarge(pixels, max)) => {
             assert_eq!(pixels, 16_384 * 8_192);
             assert_eq!(max, crate::graphics::MAX_IMAGE_PIXELS);
@@ -1839,7 +1839,7 @@ fn rgb_pixel_bomb_is_rejected_like_the_png_branch() {
     parser.height = Some(8_192);
     // A stub payload: the pixel cap fires before the payload-length check.
     let data = [0u8; 3];
-    match parser.decode_pixels(&data) {
+    match parser.decode_pixels(&data, None) {
         Err(GraphicsError::ImageTooLarge(pixels, max)) => {
             assert_eq!(pixels, 16_384 * 8_192);
             assert_eq!(max, crate::graphics::MAX_IMAGE_PIXELS);
@@ -1862,7 +1862,7 @@ fn rgba_pixel_bomb_is_rejected_like_the_png_branch() {
     parser.height = Some(8_192);
     // A stub payload: the pixel cap fires before the payload-length check.
     let data = [0u8; 4];
-    match parser.decode_pixels(&data) {
+    match parser.decode_pixels(&data, None) {
         Err(GraphicsError::ImageTooLarge(pixels, max)) => {
             assert_eq!(pixels, 16_384 * 8_192);
             assert_eq!(max, crate::graphics::MAX_IMAGE_PIXELS);
@@ -1885,7 +1885,9 @@ fn rgba_just_under_pixel_cap_is_accepted() {
     parser.width = Some(width as u32);
     parser.height = Some(height as u32);
     let data = vec![0u8; width * height * 4];
-    let (w, h, rgba) = parser.decode_pixels(&data).expect("under-cap RGBA decodes");
+    let (w, h, rgba) = parser
+        .decode_pixels(&data, None)
+        .expect("under-cap RGBA decodes");
     assert_eq!((w, h), (width, height));
     assert_eq!(rgba.len(), width * height * 4);
 }
@@ -2377,7 +2379,11 @@ fn test_load_file_data_temp_file_is_deleted_after_decode() {
     assert!(path.exists(), "bare read must not delete the t=t file");
     let pending = pending.expect("t=t read returns a pending delete path");
     parser
-        .decode_payload(pending.path.to_string_lossy().as_bytes().to_vec(), "shm")
+        .decode_payload(
+            pending.path.to_string_lossy().as_bytes().to_vec(),
+            "shm",
+            None,
+        )
         .expect("valid PNG decodes");
     assert!(!path.exists(), "temp file should be deleted after decode");
 }
@@ -2454,7 +2460,7 @@ fn tt_absolute_path_outside_temp_roots_refused_and_kept() {
     let mut parser = KittyParser::new(); // default TempOnly
     parser.medium = KittyMedium::TempFile;
     parser.format = KittyFormat::Png;
-    let result = parser.decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm");
+    let result = parser.decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm", None);
     let msg = result
         .expect_err("path outside temp roots must be refused")
         .to_string();
@@ -2479,7 +2485,7 @@ fn tt_non_image_gated_file_survives_decode() {
     let mut parser = KittyParser::new(); // default TempOnly
     parser.medium = KittyMedium::TempFile;
     parser.format = KittyFormat::Png;
-    let result = parser.decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm");
+    let result = parser.decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm", None);
     assert!(result.is_err(), "garbage bytes must not decode");
     assert!(path.exists(), "undecodable t=t payload must NOT be deleted");
 
@@ -2496,7 +2502,7 @@ fn tt_valid_gated_png_loads_and_deletes_under_default_mode() {
     parser.medium = KittyMedium::TempFile;
     parser.format = KittyFormat::Png;
     let (w, h, px) = parser
-        .decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm")
+        .decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm", None)
         .expect("gated temp PNG must load under TempOnly");
     assert_eq!((w, h), (1, 1));
     assert_eq!(px.len(), 4);
@@ -2513,7 +2519,7 @@ fn file_media_mode_off_refuses_both_media() {
     parser.medium = KittyMedium::TempFile;
     parser.format = KittyFormat::Png;
     let err = parser
-        .decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm")
+        .decode_payload(path.to_string_lossy().as_bytes().to_vec(), "shm", None)
         .expect_err("Off must refuse t=t");
     assert!(err.to_string().contains("disabled"));
     assert!(path.exists(), "Off must not delete");

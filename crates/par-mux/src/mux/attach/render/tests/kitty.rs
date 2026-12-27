@@ -322,3 +322,18 @@ fn toast_overlap_suppresses_the_placement() {
     }));
     assert!(renderer.kitty_placements().is_empty());
 }
+
+/// A frame edit the sampled fingerprint misses still uploads again.
+#[test]
+fn a_one_pixel_frame_edit_uploads_again() {
+    let mut renderer = two_pane_with_sidebar();
+    renderer.feed_output(2, &kitty_image(20, 40, "i=1,q=2,C=1"));
+    let mut host = crate::mux::attach::render::kitty::HostGraphics::default();
+    host.supported = true;
+    let to_host = |x: u16, y: u16| (x, y);
+    host.update(&renderer.kitty_placements(), to_host);
+
+    renderer.feed_output(2, b"\x1b_Ga=f,i=1,r=1,x=1,s=1,v=1,q=2;/wAA/w==\x1b\\");
+    let after = text(&host.update(&renderer.kitty_placements(), to_host));
+    assert!(after.contains("\x1b_Ga=t,"), "{after:?}");
+}

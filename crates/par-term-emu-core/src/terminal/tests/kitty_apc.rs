@@ -325,11 +325,9 @@ fn chunked_by_id_single_frame_command_mid_transmission_leaves_stream_intact() {
 }
 
 /// At most `MAX_OPEN_KITTY_TRANSMISSIONS` (8) chunked transmissions stay
-/// open; a ninth is refused and never completes, while the eight admitted
-/// ones each complete with their own payload. Once they have completed,
-/// the refused image can be transmitted again.
+/// open; a ninth takes the slot of the one fed least recently.
 #[test]
-fn chunked_by_id_refuses_new_transmission_at_capacity() {
+fn chunked_by_id_drops_the_oldest_transmission_at_capacity() {
     let mut term = Terminal::new(80, 24);
     for id in 1..=9 {
         term.process(format!("\x1b_Ga=t,f=24,i={id},s=2,v=1,q=2,m=1;AQID\x1b\\").as_bytes());
@@ -339,23 +337,38 @@ fn chunked_by_id_refuses_new_transmission_at_capacity() {
     }
 
     let store = &term.graphics.graphics_store;
-    for id in 1..=8 {
+    for id in 2..=9 {
         let (_, _, pixels) = store
             .get_kitty_image(id)
-            .unwrap_or_else(|| panic!("admitted image {id} must complete"));
+            .unwrap_or_else(|| panic!("open image {id} must complete"));
         assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
     }
     assert!(
-        store.get_kitty_image(9).is_none(),
-        "ninth stream must be refused"
+        store.get_kitty_image(1).is_none(),
+        "the oldest stream was dropped"
     );
+}
 
-    term.process(b"\x1b_Ga=t,f=24,i=9,s=2,v=1,q=2,m=1;AQID\x1b\\");
-    term.process(b"\x1b_Gi=9,m=0;BAUG\x1b\\");
-    assert!(
-        term.graphics.graphics_store.get_kitty_image(9).is_some(),
-        "capacity must free up when streams complete"
-    );
+/// The protocol has any delete command abort a partial upload.
+#[test]
+fn a_delete_command_aborts_open_uploads() {
+    for delete in ["a=d", "a=d,d=A", "a=d,d=i,i=77"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b_Ga=t,f=24,i=1,s=2,v=1,q=2,m=1;AQID\x1b\\");
+        term.process(format!("\x1b_G{delete}\x1b\\").as_bytes());
+        assert_eq!(term.kitty_parser.open_transmissions(), 0, "{delete}");
+    }
+}
+
+/// A new header for an id that is open under another action replaces it.
+#[test]
+fn a_new_upload_replaces_an_abandoned_one_with_its_id() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,i=5,s=2,v=2,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Ga=t,f=24,i=5,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Gi=5,m=0;BAUG\x1b\\");
+    let image = term.graphics.graphics_store.get_kitty_image(5);
+    assert_eq!(image.map(|(w, h, _)| (w, h)), Some((2, 1)));
 }
 
 /// SEC-116: the in-flight payload budget is one `MAX_KITTY_PAYLOAD_BYTES`
@@ -1086,4 +1099,452 @@ fn huge_kitty_placement_span_is_bounded() {
     let (cols, rows) = graphic.cell_span(10, 20);
     assert!(cols <= crate::graphics::MAX_IMAGE_DIMENSION);
     assert!(rows <= crate::graphics::MAX_IMAGE_DIMENSION);
+}
+
+// --- decoded pixels follow the bytes received ---
+
+/// A GIF with a `width`x`height` logical screen and one `frame`-sized frame.
+fn small_gif(width: u16, height: u16, frame: (u16, u16)) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend_from_slice(&width.to_le_bytes());
+    gif.extend_from_slice(&height.to_le_bytes());
+    gif.extend_from_slice(b"\x80\0\0\0\0\0\xff\0\0,\0\0\0\0");
+    gif.extend_from_slice(&frame.0.to_le_bytes());
+    gif.extend_from_slice(&frame.1.to_le_bytes());
+    gif.extend_from_slice(b"\0\x02\x02\x44\x01\0;");
+    gif
+}
+
+fn flat_image(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut bytes, format)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn base64_of(data: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn kitty_image_command(keys: &str, data: &[u8]) -> Vec<u8> {
+    format!("\x1b_Ga=t,f=100,{keys};{}\x1b\\", base64_of(data)).into_bytes()
+}
+
+fn iterm_image_command(data: &[u8]) -> Vec<u8> {
+    format!("\x1b]1337;File=inline=1:{}\x07", base64_of(data)).into_bytes()
+}
+
+/// Full decodes started while processing `command` `count` times.
+fn decodes(term: &mut Terminal, command: &[u8], count: usize) -> usize {
+    let before = crate::graphics::IMAGE_DECODES.get();
+    for _ in 0..count {
+        term.process(command);
+    }
+    crate::graphics::IMAGE_DECODES.get() - before
+}
+
+fn budget_events(term: &mut Terminal) -> usize {
+    term.poll_events()
+        .iter()
+        .filter(|event| event.kind() == crate::terminal::TerminalEventKind::OutputBudgetExceeded)
+        .count()
+}
+
+#[test]
+fn a_flood_of_huge_blank_gifs_decodes_at_most_three_times() {
+    let mut term = Terminal::new(80, 24);
+    let gif = small_gif(5700, 5700, (1, 1));
+    let command = kitty_image_command("i=1", &gif);
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    assert!(budget_events(&mut term) >= 1);
+    let replies = String::from_utf8(term.drain_responses()).unwrap();
+    assert!(replies.contains("i=1;EINVAL"), "{}", &replies[..80]);
+}
+
+#[test]
+fn a_reset_does_not_refill_the_decode_allowance() {
+    let mut term = Terminal::new(80, 24);
+    let mut command = kitty_image_command("i=1,q=2", &small_gif(5700, 5700, (1, 1)));
+    command.extend_from_slice(b"\x1bc");
+    assert!(decodes(&mut term, &command, 70) <= 3);
+}
+
+#[test]
+fn a_flood_of_blank_iterm_images_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    let command = iterm_image_command(&small_gif(5700, 5700, (1, 1)));
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    let events = term.poll_events();
+    for kind in [
+        crate::terminal::TerminalEventKind::OutputBudgetExceeded,
+        crate::terminal::TerminalEventKind::InlineImageDropped,
+    ] {
+        assert!(events.iter().any(|event| event.kind() == kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_flood_of_blank_webp_images_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    let webp = flat_image(4000, 4000, image::ImageFormat::WebP);
+    let command = kitty_image_command("i=1,q=2", &webp);
+    let allowed = (64 * 1024 * 1024 + 20 * command.len() * 1024) / (4000 * 4000);
+    assert!(decodes(&mut term, &command, 20) <= allowed);
+}
+
+#[test]
+fn flat_pngs_of_a_normal_size_all_show() {
+    let mut term = Terminal::new(80, 24);
+    let png = flat_image(1000, 1000, image::ImageFormat::Png);
+    let command = kitty_image_command("i=1", &png);
+    assert_eq!(decodes(&mut term, &command, 50), 50);
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=1;OK\x1b\\".repeat(50));
+}
+
+#[test]
+fn one_image_of_the_maximum_size_fits() {
+    let mut term = Terminal::new(80, 24);
+    let png = flat_image(8192, 8192, image::ImageFormat::Png);
+    term.process(&kitty_image_command("i=1", &png));
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=1;OK\x1b\\");
+}
+
+#[test]
+fn output_bytes_earn_the_decode_allowance_back() {
+    let mut term = Terminal::new(80, 24);
+    let command = kitty_image_command("i=1,q=2", &small_gif(5700, 5700, (1, 1)));
+    decodes(&mut term, &command, 10);
+    // 1024 pixels per byte: 32 KiB of text pays for one more 5700x5700 image.
+    term.process(&b"x\r\n".repeat(11_000));
+    assert_eq!(decodes(&mut term, &command, 1), 1);
+}
+
+#[test]
+fn a_gif_frame_far_larger_than_its_screen_is_refused() {
+    let mut term = Terminal::new(80, 24);
+    term.process(&kitty_image_command("i=1", &small_gif(1, 1, (4000, 4000))));
+    let replies = String::from_utf8(term.drain_responses()).unwrap();
+    assert!(replies.contains("limit"), "{replies}");
+}
+
+#[test]
+fn a_declared_sixel_raster_falls_back_to_the_drawn_size_when_short() {
+    let mut term = Terminal::new(80, 24);
+    term.set_sixel_limits(4096, 4096, 10_000);
+    let command = b"\x1bPq\"1;1;4096;4096#0;2;100;0;0#0~~~~\x1b\\";
+    for _ in 0..10 {
+        term.process(command);
+    }
+    let graphics = term.graphics.graphics_store.all_graphics();
+    assert_eq!((graphics[0].width, graphics[0].height), (4096, 4096));
+    let last = graphics.last().unwrap();
+    assert_eq!((last.width, last.height), (4, 6));
+}
+
+/// The decoder's allocation bound leaves room for the widest formats.
+#[test]
+fn deep_png_and_tiff_images_stay_inside_the_decoder_bound() {
+    for side in [1, 700] {
+        let deep = image::DynamicImage::new_rgba16(side, side);
+        for format in [image::ImageFormat::Png, image::ImageFormat::Tiff] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            deep.write_to(&mut bytes, format).unwrap();
+            let decoded = crate::graphics::decode_bounded_rgba(&bytes.into_inner(), None);
+            assert!(decoded.is_ok(), "{side} {format:?}: {:?}", decoded.err());
+        }
+    }
+}
+
+// --- frame edits cost their rectangle ---
+
+/// A terminal showing a `side`x`side` opaque black image with id 1.
+fn terminal_with_image(side: usize) -> Terminal {
+    let mut term = Terminal::new(80, 24);
+    let data = base64_of(&[0, 0, 0, 255].repeat(side * side));
+    term.process(format!("\x1b_Ga=T,i=1,q=2,C=1,s={side},v={side};{data}\x1b\\").as_bytes());
+    term
+}
+
+fn one_pixel_edit(x: usize) -> Vec<u8> {
+    format!("\x1b_Ga=f,i=1,r=1,x={x},s=1,v=1,q=2;/wAA/w==\x1b\\").into_bytes()
+}
+
+fn image_pixels(term: &Terminal) -> std::sync::Arc<Vec<u8>> {
+    term.graphics
+        .graphics_store
+        .get_kitty_image(1)
+        .expect("image 1")
+        .2
+}
+
+fn drain_decode_allowance(term: &Terminal) {
+    let budget = &term.output_budget.budget;
+    for bit in (0..40).rev() {
+        while budget.spend_pixels(1 << bit).is_ok() {}
+    }
+}
+
+#[test]
+fn frame_edits_keep_the_pixel_buffer() {
+    let mut term = terminal_with_image(64);
+    let data = image_pixels(&term).as_ptr();
+    for x in 0..400 {
+        term.process(&one_pixel_edit(x % 64));
+    }
+    let pixels = image_pixels(&term);
+    assert_eq!(pixels.as_ptr(), data);
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+    let placed = &term.graphics.graphics_store.all_graphics()[0];
+    assert!(std::sync::Arc::ptr_eq(&placed.pixels, &pixels));
+}
+
+#[test]
+fn a_held_snapshot_keeps_its_pixels_over_an_edit() {
+    let mut term = terminal_with_image(4);
+    let snapshot = image_pixels(&term);
+    term.process(&one_pixel_edit(0));
+    assert_eq!(&snapshot[..4], &[0, 0, 0, 255]);
+    assert_eq!(&image_pixels(&term)[..4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn edits_after_scroll_off_copy_the_canvas_once() {
+    let mut term = terminal_with_image(1000);
+    term.process(&b"\r\n".repeat(600));
+    assert_eq!(term.graphics.graphics_store.scrollback_count(), 1);
+    drain_decode_allowance(&term);
+    term.process(&b"x\r\n".repeat(1000));
+    for x in 0..400 {
+        term.process(&one_pixel_edit(x));
+    }
+    assert_eq!(&image_pixels(&term)[399 * 4..400 * 4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn appended_canvases_spend_the_decode_allowance() {
+    let mut term = terminal_with_image(1000);
+    drain_decode_allowance(&term);
+    term.poll_events();
+    for _ in 0..10 {
+        term.process(b"\x1b_Ga=f,i=1,s=1,v=1;/wAA/w==\x1b\\");
+    }
+    let frames = term
+        .graphics
+        .graphics_store
+        .get_animation(1)
+        .map_or(1, |animation| animation.frame_count());
+    assert_eq!(frames, 1);
+    assert!(budget_events(&mut term) >= 1);
+}
+
+// --- m= defaults to 0 ---
+
+const RED_PIXEL: &str = "/wAA/w==";
+
+#[test]
+fn an_interrupted_chunked_upload_does_not_swallow_later_images() {
+    for id in ["", ",i=5"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(format!("\x1b_Ga=T{id},s=2,v=2,m=1;{RED_PIXEL}\x1b\\").as_bytes());
+        let complete = format!("\x1b_Ga=T{id},s=1,v=1;{RED_PIXEL}\x1b\\");
+        // The first retry ends the cut transmission, as in kitty.
+        term.process(complete.as_bytes());
+        term.drain_responses();
+        term.process(complete.as_bytes());
+        assert_eq!(term.graphics_count(), 1, "{id:?}");
+        if !id.is_empty() {
+            assert_eq!(term.drain_responses(), b"\x1b_Gi=5;OK\x1b\\");
+        }
+    }
+}
+
+// --- commands that name no image are not answered ---
+
+fn reply_to(command: &str) -> Vec<u8> {
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1b_G{command}\x1b\\").as_bytes());
+    term.drain_responses()
+}
+
+#[test]
+fn commands_without_an_image_id_are_not_answered() {
+    for command in [
+        "a=T,s=1,v=1;/wAA/w==",
+        "a=T,i=0,s=1,v=1;/wAA/w==",
+        "a=T,s=9,v=9;/wAA/w==",
+        "a=T,s=1,v=1;!!!!",
+        "a=d",
+        "a=d,d=A",
+    ] {
+        assert_eq!(reply_to(command), b"", "{command}");
+    }
+    assert_eq!(reply_to("a=T,i=3,s=1,v=1;/wAA/w=="), b"\x1b_Gi=3;OK\x1b\\");
+    assert!(reply_to("a=T,i=3,s=9,v=9;/wAA/w==").starts_with(b"\x1b_Gi=3;EINVAL"));
+    assert!(reply_to("a=T,i=3,s=1,v=1;!!!!").starts_with(b"\x1b_Gi=3;EINVAL"));
+    assert_eq!(reply_to("a=d,d=I,i=3"), b"");
+    assert!(reply_to("a=d,d=f").is_empty());
+}
+
+/// The chunks left over from a failed first chunk carry neither q= nor i=.
+#[test]
+fn later_chunks_of_a_quiet_failed_upload_are_silent() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,q=2,s=2,v=2,m=1;!!!!\x1b\\");
+    term.process(b"\x1b_Gm=1;/wAA/w==\x1b\\\x1b_Gm=0;/wAA/w==\x1b\\");
+    assert_eq!(term.drain_responses(), b"");
+}
+
+// --- image base64 ignores the spare bits ---
+
+/// `APP=` has bits set past its last byte, where the canonical form is `APM=`;
+/// chafa sends it.
+#[test]
+fn kitty_base64_with_spare_bits_set_decodes() {
+    for (last, blue) in [("AP8=", 255), ("APM=", 243), ("APP=", 243), ("APP", 243)] {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b_Ga=t,i=1,f=32,s=1,v=2,m=1;/wAA////\x1b\\");
+        term.process(format!("\x1b_Gm=0;{last}\x1b\\").as_bytes());
+        let image = term.graphics.graphics_store.get_kitty_image(1);
+        let pixels = image.expect(last).2;
+        assert_eq!(
+            pixels.as_slice(),
+            [255, 0, 0, 255, 255, 255, 0, blue],
+            "{last}"
+        );
+    }
+}
+
+/// The base64 of `data` with its last character's spare bits set.
+fn with_spare_bits(data: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = base64_of(data).into_bytes();
+    let at = encoded.iter().rposition(|&c| c != b'=').unwrap();
+    assert!(at + 1 < encoded.len(), "needs padding to have spare bits");
+    let value = ALPHABET.iter().position(|&c| c == encoded[at]).unwrap();
+    encoded[at] = ALPHABET[value | 1];
+    String::from_utf8(encoded).unwrap()
+}
+
+#[test]
+fn iterm_base64_with_spare_bits_set_decodes() {
+    let mut png = flat_image(2, 2, image::ImageFormat::Png);
+    while png.len() % 3 == 0 {
+        png.push(0);
+    }
+    let data = with_spare_bits(&png);
+    let name = with_spare_bits(b"a.png");
+    let size = png.len();
+
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1b]1337;File=inline=1:{data}\x07").as_bytes());
+    assert_eq!(term.graphics_count(), 1, "File=");
+
+    term.process(format!("\x1b]1337;MultipartFile=inline=1;size={size}\x07").as_bytes());
+    term.process(format!("\x1b]1337;FilePart={data}\x07\x1b]1337;FileEnd\x07").as_bytes());
+    assert_eq!(term.graphics_count(), 2, "FilePart=");
+
+    term.poll_events();
+    term.process(format!("\x1b]1337;File=name={name};inline=0:{data}\x07").as_bytes());
+    let events = term.poll_events();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::terminal::TerminalEvent::FileTransferStarted { filename, .. }
+                if filename.as_deref() == Some("a.png")
+        )),
+        "{events:?}"
+    );
+}
+
+// --- a=q answers what the transmission would ---
+
+#[test]
+fn a_query_answers_the_error_its_transmission_would() {
+    for command in [
+        "i=9,a=q,t=s,s=1,v=1;/wAA/w==",
+        "i=9,a=q,s=10,v=10;/wAA/w==",
+        "i=9,a=q,f=100;bm90IGEgcG5n",
+        "i=9,a=q",
+    ] {
+        let reply = reply_to(command);
+        assert!(
+            reply.starts_with(b"\x1b_Gi=9;EINVAL:"),
+            "{command}: {reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failing_query_without_an_id_is_answered() {
+    let reply = reply_to("a=q,s=9,v=9;/wAA/w==");
+    assert!(reply.starts_with(b"\x1b_G;EINVAL:"), "{reply:?}");
+}
+
+#[test]
+fn a_valid_query_stores_nothing_and_leaves_the_image_with_its_id() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=t,i=9,s=1,v=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=q,i=9,s=1,v=2;/wAA/wAA//8=\x1b\\");
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=9;OK\x1b\\");
+    let image = term.graphics.graphics_store.get_kitty_image(9).unwrap();
+    assert_eq!((image.0, image.1), (1, 1));
+    assert_eq!(term.graphics_count(), 0);
+}
+
+#[test]
+fn a_file_query_without_full_file_access_says_nothing_about_files() {
+    let file = tempfile::Builder::new()
+        .prefix("tty-graphics-protocol-")
+        .tempfile()
+        .unwrap();
+    std::fs::write(file.path(), [255, 0, 0, 255]).unwrap();
+    let missing = file.path().with_file_name("tty-graphics-protocol-missing");
+    for medium in ["t", "f"] {
+        let answer = |path: &std::path::Path| {
+            let path = base64_of(path.to_str().unwrap().as_bytes());
+            reply_to(&format!("i=9,a=q,t={medium},s=1,v=1;{path}"))
+        };
+        let existing = answer(file.path());
+        assert!(existing.starts_with(b"\x1b_Gi=9;EINVAL:"), "{existing:?}");
+        assert_eq!(existing, answer(&missing), "t={medium}");
+    }
+    assert!(file.path().exists());
+}
+
+#[test]
+fn a_file_query_with_full_file_access_has_one_read_error() {
+    let file = tempfile::Builder::new()
+        .prefix("tty-graphics-protocol-")
+        .tempfile()
+        .unwrap();
+    std::fs::write(file.path(), [255, 0, 0, 255]).unwrap();
+    let answer = |medium: &str, path: &std::path::Path| {
+        let mut term = Terminal::new(80, 24);
+        term.set_allow_file_media(crate::graphics::kitty::FileMediaMode::All);
+        let path = base64_of(path.to_str().unwrap().as_bytes());
+        term.process(format!("\x1b_Gi=9,a=q,t={medium},s=1,v=1;{path}\x1b\\").as_bytes());
+        term.drain_responses()
+    };
+    for medium in ["t", "f"] {
+        assert_eq!(answer(medium, file.path()), b"\x1b_Gi=9;OK\x1b\\");
+        assert!(file.path().exists(), "a query deletes nothing");
+        let missing = answer(
+            medium,
+            &file.path().with_file_name("tty-graphics-protocol-no"),
+        );
+        let directory = answer(medium, file.path().parent().unwrap());
+        assert!(missing.starts_with(b"\x1b_Gi=9;EINVAL:"), "{missing:?}");
+        assert_eq!(missing, directory, "t={medium}");
+    }
+}
+
+#[test]
+fn queries_spend_the_decode_allowance() {
+    let mut term = Terminal::new(80, 24);
+    let gif = base64_of(&small_gif(5700, 5700, (1, 1)));
+    let command = format!("\x1b_Ga=q,i=1,f=100;{gif}\x1b\\").into_bytes();
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    assert!(budget_events(&mut term) >= 1);
 }

@@ -240,6 +240,40 @@ impl KittyParser {
         Ok(KittyGraphicResult::None)
     }
 
+    /// `a=q`: try to load and decode the image as a transmission would, and
+    /// store nothing. A file medium is refused before any file is touched
+    /// unless `allow_file_media` is "all": a client that is told yes (kitten
+    /// icat probes with `t=t`) goes on to send `t=f`, which is refused by
+    /// default. Nothing is deleted, and every failed read reports the same.
+    pub(crate) fn check_query(&self, store: &GraphicsStore) -> Result<(), GraphicsError> {
+        let from_file = matches!(self.medium, KittyMedium::File | KittyMedium::TempFile);
+        if from_file && self.allow_file_media != FileMediaMode::All {
+            return Err(GraphicsError::KittyError(
+                "Querying a file medium requires allow_file_media=\"all\"".to_string(),
+            ));
+        }
+        if self.medium == KittyMedium::SharedMem {
+            return Err(GraphicsError::KittyError(
+                "Shared memory transmission not supported".to_string(),
+            ));
+        }
+        let mut data = self.get_data()?;
+        if data.is_empty() {
+            return Err(GraphicsError::KittyError("No image data".to_string()));
+        }
+        let budget = store.shared_budget();
+        if from_file {
+            data = self
+                .load_file_data(&data)
+                .map_err(|_| GraphicsError::KittyError("Cannot read file".to_string()))?
+                .0;
+            if let Some(budget) = &budget {
+                budget.earn_pixels(data.len());
+            }
+        }
+        self.decode_pixels(&data, budget.as_deref()).map(drop)
+    }
+
     /// Handle `a=p` (put): display a previously transmitted image, or
     /// create a virtual (Unicode-placeholder) placement when `U=1`.
     pub(super) fn apply_placement(
@@ -337,8 +371,11 @@ impl KittyParser {
 
         let compressed = self.is_compressed();
 
-        let (width, height, pixels) =
-            self.decode_payload(raw_data, "Shared memory transmission not supported")?;
+        let (width, height, pixels) = self.decode_payload(
+            raw_data,
+            "Shared memory transmission not supported",
+            store.shared_budget().as_deref(),
+        )?;
         let pixels = std::sync::Arc::new(pixels);
 
         // Store for reuse if image_id is specified
@@ -426,8 +463,11 @@ impl KittyParser {
             .image_id
             .ok_or_else(|| GraphicsError::KittyError("Frame requires image ID".to_string()))?;
 
-        let (width, height, pixels) =
-            self.decode_payload(raw_data, "Shared memory not supported for frames")?;
+        let (width, height, pixels) = self.decode_payload(
+            raw_data,
+            "Shared memory not supported for frames",
+            store.shared_budget().as_deref(),
+        )?;
 
         store.edit_kitty_frame(
             image_id,

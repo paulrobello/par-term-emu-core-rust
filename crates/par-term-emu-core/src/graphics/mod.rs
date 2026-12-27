@@ -78,6 +78,12 @@ pub const MAX_KITTY_IMAGES: usize = 4096;
 /// cap: Distinct kitty virtual placements retained from escape payloads.
 pub const MAX_VIRTUAL_PLACEMENTS: usize = 4096;
 
+#[cfg(test)]
+thread_local! {
+    /// Full image decodes `decode_bounded_rgba` started on this thread.
+    pub(crate) static IMAGE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Decode an encoded image (PNG, JPEG, GIF, ...) to RGBA under the shared
 /// size caps, rejecting oversized images from the header before any pixel
 /// buffer is allocated (SEC-002).
@@ -85,9 +91,16 @@ pub const MAX_VIRTUAL_PLACEMENTS: usize = 4096;
 /// The declared dimensions are probed first and refused when either axis
 /// exceeds [`MAX_IMAGE_DIMENSION`] or the product exceeds
 /// [`MAX_IMAGE_PIXELS`]; the decoder's own allocation ceiling is then held
-/// to the same `MAX_IMAGE_PIXELS * 4` bytes, so a bomb whose header lies
-/// still cannot drive the image crate's 512 MiB default.
-pub(crate) fn decode_bounded_rgba(data: &[u8]) -> Result<image::RgbaImage, GraphicsError> {
+/// to 16 bytes per declared pixel plus 1 MiB, at most `MAX_IMAGE_PIXELS * 4`,
+/// so a bomb whose header lies (a GIF frame larger than its screen) cannot
+/// drive the image crate's 512 MiB default.
+///
+/// With a `budget`, the declared pixels are spent from its decode allowance
+/// before the decode, and an image the allowance cannot pay for is refused.
+pub(crate) fn decode_bounded_rgba(
+    data: &[u8],
+    budget: Option<&OutputMemoryBudget>,
+) -> Result<image::RgbaImage, GraphicsError> {
     let limits = || {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_IMAGE_DIMENSION as u32);
@@ -119,10 +132,38 @@ pub(crate) fn decode_bounded_rgba(data: &[u8]) -> Result<image::RgbaImage, Graph
         return Err(GraphicsError::ImageTooLarge(pixels, MAX_IMAGE_PIXELS));
     }
 
-    let img = reader()?
+    spend_decode_allowance(budget, pixels)?;
+
+    #[cfg(test)]
+    IMAGE_DECODES.set(IMAGE_DECODES.get() + 1);
+    let mut reader = reader()?;
+    let mut bounded = limits();
+    bounded.max_alloc = Some(((pixels * 16 + (1 << 20)).min(MAX_IMAGE_PIXELS * 4)) as u64);
+    reader.limits(bounded);
+    let img = reader
         .decode()
         .map_err(|e| GraphicsError::ImageError(e.to_string()))?;
     Ok(img.to_rgba8())
+}
+
+/// Base64 as image protocols accept it: padded or not, and whatever the bits
+/// past the last byte hold (chafa sets them), as kitty does.
+pub(crate) const IMAGE_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
+
+/// Spend `pixels` of decoded image from the budget's allowance, or refuse.
+pub(crate) fn spend_decode_allowance(
+    budget: Option<&OutputMemoryBudget>,
+    pixels: usize,
+) -> Result<(), GraphicsError> {
+    match budget.map(|budget| budget.spend_pixels(pixels)) {
+        Some(Err(left)) => Err(GraphicsError::ImageTooLarge(pixels, left)),
+        _ => Ok(()),
+    }
 }
 
 /// Image display mode for rendering
@@ -867,6 +908,11 @@ impl GraphicsStore {
             limits,
             ..Default::default()
         }
+    }
+
+    /// The budget untrusted output is charged to, when one is attached.
+    pub(crate) fn shared_budget(&self) -> Option<std::sync::Arc<OutputMemoryBudget>> {
+        self.shared_budget.clone()
     }
 
     /// Attach the shared aggregate untrusted-output budget (ENH-062).

@@ -195,6 +195,7 @@ impl Terminal {
         let bytes = action.to_bytes();
         if !bytes.is_empty() {
             self.charset_state.rep_cells = 0;
+            self.earn_decode_allowance(bytes.len());
             let responses_before = self.response_buffer.len();
             let mut parser = vte::Parser::new();
             parser.advance(self, &bytes);
@@ -217,6 +218,7 @@ impl Terminal {
         let bytes: Vec<u8> = actions.into_iter().flat_map(|a| a.to_bytes()).collect();
         if !bytes.is_empty() {
             self.charset_state.rep_cells = 0;
+            self.earn_decode_allowance(bytes.len());
             let responses_before = self.response_buffer.len();
             let mut parser = vte::Parser::new();
             parser.advance(self, &bytes);

@@ -24,7 +24,7 @@ use par_term_emu_core::graphics::{GraphicProtocol, TerminalGraphic};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Base64 bytes per upload chunk (the kitty spec's 4096 ceiling).
 const CHUNK: usize = 4096;
@@ -329,8 +329,10 @@ impl WindowSession {
 pub(crate) struct HostGraphics {
     pub enabled: bool,
     pub supported: bool,
-    /// Host image id per distinct image.
-    ids: HashMap<ImageSig, u32>,
+    /// Host image id per distinct image. The `Weak` makes the emulator's
+    /// in-place frame edit move the pixels to a new `Arc`, so an edit the
+    /// sampled fingerprint misses still changes the signature.
+    ids: HashMap<ImageSig, (u32, Weak<Vec<u8>>)>,
     /// Host image ids whose pixels the host holds.
     uploaded: HashSet<u32>,
     /// Host placement id per `(pane, graphic id)`.
@@ -396,7 +398,7 @@ impl HostGraphics {
     /// option turned off).
     pub(crate) fn clear(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut ids: Vec<u32> = self.ids.drain().map(|(_, id)| id).collect();
+        let mut ids: Vec<u32> = self.ids.drain().map(|(_, (id, _))| id).collect();
         ids.sort_unstable();
         for id in ids {
             delete_image(&mut out, id);
@@ -421,7 +423,7 @@ impl HostGraphics {
         let want_sigs: HashSet<ImageSig> = desired.iter().map(|p| p.sig).collect();
         let want: HashMap<(u32, u64), u32> = desired
             .iter()
-            .map(|p| (p.key, self.ids.get(&p.sig).copied().unwrap_or(0)))
+            .map(|p| (p.key, self.ids.get(&p.sig).map_or(0, |(id, _)| *id)))
             .collect();
 
         let mut stale: Vec<((u32, u64), u32, u32)> = self
@@ -439,7 +441,7 @@ impl HostGraphics {
             .ids
             .iter()
             .filter(|(sig, _)| !want_sigs.contains(*sig))
-            .map(|(sig, id)| (*sig, *id))
+            .map(|(sig, (id, _))| (*sig, *id))
             .collect();
         freed.sort_unstable_by_key(|(_, id)| *id);
         for (sig, id) in freed {
@@ -451,11 +453,11 @@ impl HostGraphics {
 
         for p in desired {
             let id = match self.ids.get(&p.sig) {
-                Some(id) => *id,
+                Some((id, _)) => *id,
                 None => {
                     let id = self.next_id;
                     self.next_id = self.next_id.wrapping_add(1).max(HOST_ID_BASE);
-                    self.ids.insert(p.sig, id);
+                    self.ids.insert(p.sig, (id, Arc::downgrade(&p.pixels)));
                     id
                 }
             };

@@ -92,35 +92,41 @@ impl KittyParser {
     /// After parsing a chunk, file the live transmission away if it still
     /// has chunks outstanding, leaving a fresh live parser for the next
     /// payload — so every open transmission is parked between its chunks
-    /// and none is privileged. A transmission is refused instead when the
-    /// list is full or already holds its image id (the id would then name
-    /// two streams); a refused one is reset, discarding its chunks, so its
-    /// later chunks restart and are refused again until a slot frees. A
-    /// transmission that completed or failed has already been reset and is
-    /// left alone.
+    /// and none is privileged. It replaces a parked one with its image id
+    /// (the id would otherwise name two streams), and at the cap the one fed
+    /// least recently is dropped. A transmission that completed or failed
+    /// has already been reset and is left alone.
     pub(crate) fn park_transmission(&mut self) {
         if !self.more_chunks {
             return;
         }
-        let mut parked = std::mem::take(&mut self.parked);
         // The live parser owns the list; the one being filed away must not
         // carry it, or the next lift would hand it a stale copy.
-        if parked.len() < MAX_OPEN_KITTY_TRANSMISSIONS
-            && !parked.iter().any(|p| p.image_id == self.image_id)
-        {
-            let open = std::mem::replace(
-                self,
-                Self {
-                    retain_temp_files: self.retain_temp_files,
-                    allow_file_media: self.allow_file_media,
-                    ..Self::default()
-                },
-            );
-            parked.push(open);
-        } else {
-            self.reset();
+        let mut parked = std::mem::take(&mut self.parked);
+        parked.retain(|p| p.image_id != self.image_id);
+        if parked.len() >= MAX_OPEN_KITTY_TRANSMISSIONS {
+            parked.remove(0);
         }
+        let open = std::mem::replace(
+            self,
+            Self {
+                retain_temp_files: self.retain_temp_files,
+                allow_file_media: self.allow_file_media,
+                ..Self::default()
+            },
+        );
+        parked.push(open);
         self.parked = parked;
+    }
+
+    /// Drop every parked transmission, as any delete command does.
+    pub(crate) fn abort_transmissions(&mut self) {
+        self.parked.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_transmissions(&self) -> usize {
+        self.parked.len()
     }
 
     /// Parse a Kitty graphics payload
@@ -129,6 +135,9 @@ impl KittyParser {
     pub fn parse_chunk(&mut self, payload: &str) -> Result<bool, GraphicsError> {
         // Split into params and data
         let (params_str, data_str) = payload.split_once(';').unwrap_or((payload, ""));
+
+        // m= defaults to 0: a command without it ends its transmission.
+        self.more_chunks = false;
 
         // Parse key=value pairs
         for pair in params_str.split(',') {
@@ -303,19 +312,17 @@ impl KittyParser {
     /// charging it to the one [`MAX_KITTY_PAYLOAD_BYTES`] budget every open
     /// transmission shares.
     fn accumulate_data(&mut self, data_str: &str) -> Result<(), GraphicsError> {
-        // Try STANDARD first (with padding), then NO_PAD if that fails
-        // This handles both padded and unpadded base64 (Kitty allows both)
-        let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data_str)
-            .or_else(|_| {
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD_NO_PAD, data_str)
-            })
+        let decoded = base64::Engine::decode(&crate::graphics::IMAGE_BASE64, data_str)
             .map_err(|e| GraphicsError::Base64Error(e.to_string()))?;
         let parked_bytes: usize = self.parked.iter().map(|p| p.data_bytes).sum();
         if parked_bytes + self.data_bytes + decoded.len() > MAX_KITTY_PAYLOAD_BYTES {
             // Over the cap: drop this transmission entirely, so a later
             // chunk of it starts from zero rather than the overflow, and
             // its bytes return to the budget the others still share.
-            self.reset();
+            // The keys stay, so the error reply can name the image.
+            self.data_chunks.clear();
+            self.data_bytes = 0;
+            self.more_chunks = false;
             return Err(GraphicsError::KittyError(format!(
                 "payload exceeds {} bytes",
                 MAX_KITTY_PAYLOAD_BYTES
