@@ -1992,8 +1992,10 @@ fn session_exports_match_terminal_exports() {
 
 // --- Damage-aware output callback (card 01a19ca4) ------------------------
 
+#[cfg(unix)]
 type DamageChunk = (Vec<u8>, u64, Vec<(u32, u32)>);
 
+#[cfg(unix)]
 /// Collect the chunks the reader hands the damage-aware callback.
 fn collect_damage_chunks() -> (Arc<Mutex<Vec<DamageChunk>>>, OutputDamageCallback) {
     let chunks: Arc<Mutex<Vec<DamageChunk>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2005,6 +2007,7 @@ fn collect_damage_chunks() -> (Arc<Mutex<Vec<DamageChunk>>>, OutputDamageCallbac
     (chunks, callback)
 }
 
+#[cfg(unix)]
 /// Block until `ready` holds or the deadline passes (bounded like the
 /// spawn-then-assert siblings above).
 fn wait_for(what: &str, deadline: std::time::Instant, ready: impl Fn() -> bool) {
@@ -2017,6 +2020,7 @@ fn wait_for(what: &str, deadline: std::time::Instant, ready: impl Fn() -> bool) 
     }
 }
 
+#[cfg(unix)]
 /// Ranges are valid viewport coordinates in ascending, non-overlapping
 /// order; generations are monotonic. This is the API contract the
 /// streaming layer forwards verbatim (card 01a19ca4 acceptance 2).

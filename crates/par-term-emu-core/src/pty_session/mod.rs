@@ -103,6 +103,7 @@ mod test_seam {
     }
 
     /// Fail the next startup step named `point` on this thread.
+    #[cfg(unix)]
     pub(super) fn fail_next(point: &'static str) {
         FAIL_AT.with(|f| *f.borrow_mut() = Some(point));
     }
@@ -122,6 +123,7 @@ mod test_seam {
         LAST_CHILD_PID.with(|c| c.set(pid));
     }
 
+    #[cfg(unix)]
     pub(super) fn last_child_pid() -> Option<u32> {
         LAST_CHILD_PID.with(Cell::get)
     }
