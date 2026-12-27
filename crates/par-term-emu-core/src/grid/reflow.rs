@@ -326,6 +326,8 @@ pub(crate) struct Line {
     pub(crate) wrapped: bool,
     /// The line's index before the resize; `None` for a line the resize added.
     pub(crate) origin: Option<usize>,
+    /// The first row of the cursor's wrapped line, while a resize reflows.
+    holds_cursor_line: bool,
 }
 
 impl Line {
@@ -335,6 +337,7 @@ impl Line {
             len,
             wrapped,
             origin: None,
+            holds_cursor_line: false,
         }
     }
 
@@ -351,6 +354,7 @@ impl Line {
             len,
             wrapped,
             origin,
+            holds_cursor_line: false,
         }
     }
 
@@ -546,6 +550,19 @@ fn each_non_spacer_cell(lines: &[Line], cols: usize) -> Vec<Cell> {
     content
 }
 
+/// Where the cursor stands in its wrapped line, in characters: columns move
+/// with the width.
+struct CursorInLine {
+    /// The width of each of the line's characters.
+    widths: Vec<usize>,
+    /// The characters before the cursor.
+    offset: usize,
+    /// The free cells between the text and the cursor.
+    gap: usize,
+    /// The cursor is on the right half of the wide character at `offset`.
+    on_spacer: bool,
+}
+
 /// xterm.js's `Buffer` as far as a resize touches it.
 #[derive(Debug, Clone)]
 pub(crate) struct XtermBuffer {
@@ -624,6 +641,11 @@ impl XtermBuffer {
             self.max_length = new_max_length;
         }
 
+        // Read before the clamp below: the offset inside a wrapped line needs
+        // the column the cursor really stood on (the width while a wrap is
+        // pending).
+        let cursor_x = self.x;
+
         if !self.lines.is_empty() {
             // Deal with columns increasing (reducing needs to happen after reflow).
             if self.cols < new_cols {
@@ -690,49 +712,9 @@ impl XtermBuffer {
         }
 
         // PM-017: the cursor's logical line reflows with every other line
-        // now (reflowCursorLine on), so remember where the cursor sits
-        // inside it — content cells counted from the run's first row —
-        // and restore the position after the reflow. A run that will not
-        // rewrap (a single short row) keeps the plain clamp behavior.
-        let cursor_offset = if self.has_scrollback {
-            let cursor_abs = self.ybase + self.y;
-            let mut run_start = cursor_abs;
-            while run_start > 0 && self.lines.get(run_start).is_some_and(|line| line.wrapped) {
-                run_start -= 1;
-            }
-            let will_reflow = if new_cols < self.cols {
-                cursor_abs != run_start || self.lines[cursor_abs].trimmed_len() > new_cols
-            } else {
-                cursor_abs != run_start
-            };
-            let run_origin = self.lines.get(run_start).and_then(|line| line.origin);
-            if !will_reflow {
-                None
-            } else {
-                let run_len = cursor_abs - run_start + 1;
-                let mut offset = 0usize;
-                for index in 0..run_len {
-                    let line = &self.lines[run_start + index];
-                    let row_len = wrapped_line_trimmed_len(
-                        &self.lines[run_start..=cursor_abs],
-                        index,
-                        self.cols,
-                    );
-                    let cells = if index + 1 == run_len {
-                        // The cursor's own row: the cursor can sit past the
-                        // last written cell (trailing blanks, pending wrap).
-                        self.x.min(row_len)
-                    } else {
-                        row_len
-                    };
-                    for cell_index in 0..cells {
-                        if !line.cell(cell_index).flags.wide_char_spacer() {
-                            offset += 1;
-                        }
-                    }
-                }
-                Some((run_origin, offset))
-            }
+        // (reflowCursorLine on), so note where the cursor stands in it.
+        let kept = if self.has_scrollback && new_cols != self.cols {
+            self.cursor_in_line(cursor_x, new_cols)
         } else {
             None
         };
@@ -748,33 +730,8 @@ impl XtermBuffer {
             }
         }
 
-        // PM-017: put the cursor back at its cell offset inside the
-        // rewrapped run: its first row carries the origin the reflow
-        // preserves; walk the run's content cells to the offset.
-        if let Some((run_origin, mut offset)) = cursor_offset {
-            if let Some(new_start) = self.lines.iter().position(|line| line.origin == run_origin) {
-                let mut index = new_start;
-                let mut placed_x = 0usize;
-                loop {
-                    let line = &self.lines[index];
-                    let row_content = (0..line.len)
-                        .filter(|i| !line.cell(*i).flags.wide_char_spacer())
-                        .count();
-                    if offset < row_content {
-                        placed_x = offset;
-                        break;
-                    }
-                    offset -= row_content;
-                    // The run continues only while the next row is wrapped.
-                    if !self.lines.get(index + 1).is_some_and(|line| line.wrapped) {
-                        break;
-                    }
-                    index += 1;
-                }
-                let cursor_row = index.saturating_sub(self.ybase);
-                self.y = cursor_row.min(new_rows.saturating_sub(1));
-                self.x = placed_x.min(new_cols.saturating_sub(1));
-            }
+        if let Some(kept) = kept {
+            self.place_cursor_in_line(&kept, new_cols, new_rows);
         }
 
         self.cols = new_cols;
@@ -785,6 +742,112 @@ impl XtermBuffer {
             let max_y = self.lines.len().saturating_sub(self.ybase + 1);
             self.y = self.y.min(max_y);
         }
+    }
+
+    /// The cursor's place in its wrapped line, for a change to `new_cols`
+    /// with the cursor at column `x`. `None` when that line will not be
+    /// rewrapped: one row that still fits keeps the plain clamp.
+    fn cursor_in_line(&mut self, x: usize, new_cols: usize) -> Option<CursorInLine> {
+        let cursor = self.ybase + self.y;
+        if cursor >= self.lines.len() {
+            return None;
+        }
+        let mut start = cursor;
+        while start > 0 && self.lines[start].wrapped {
+            start -= 1;
+        }
+        let mut end = cursor + 1;
+        while self.lines.get(end).is_some_and(|line| line.wrapped) {
+            end += 1;
+        }
+        let rewraps = end - start > 1
+            || (new_cols < self.cols && self.lines[cursor].trimmed_len() > new_cols);
+        if !rewraps {
+            return None;
+        }
+        self.lines[start].holds_cursor_line = true;
+        let run = &self.lines[start..end];
+        let row = cursor - start;
+        let mut offset: usize = (0..row)
+            .map(|index| {
+                let len = wrapped_line_trimmed_len(run, index, self.cols);
+                (0..len).filter(|&cell| run[index].width(cell) > 0).count()
+            })
+            .sum();
+        let row_len = wrapped_line_trimmed_len(run, row, self.cols);
+        offset += (0..x.min(row_len))
+            .filter(|&cell| run[row].width(cell) > 0)
+            .count();
+        let on_spacer = x < row_len && run[row].width(x) == 0;
+        if on_spacer {
+            offset = offset.saturating_sub(1);
+        }
+        // Only the last row has free cells the cursor can stand on; on an
+        // earlier one, past its text is the start of the next row.
+        let gap = if cursor + 1 == end {
+            x.saturating_sub(row_len)
+        } else {
+            0
+        };
+        let widths = each_non_spacer_cell(run, self.cols)
+            .iter()
+            .map(|cell| if cell.flags.wide_char() { 2 } else { 1 })
+            .collect();
+        Some(CursorInLine {
+            widths,
+            offset,
+            gap,
+            on_spacer,
+        })
+    }
+
+    /// Put the cursor back where `kept` had it, after the reflow. The line's
+    /// characters are laid out as the reflow does (a wide one that does not
+    /// fit starts the next row); the rows themselves cannot say which of
+    /// their blanks are characters. A line whose head was trimmed off the
+    /// buffer leaves the cursor clamped.
+    fn place_cursor_in_line(&mut self, kept: &CursorInLine, new_cols: usize, new_rows: usize) {
+        let Some(start) = self.lines.iter().position(|line| line.holds_cursor_line) else {
+            return;
+        };
+        self.lines[start].holds_cursor_line = false;
+        // The row the cursor lands on, the characters before it there, and the
+        // cells it stands past them.
+        let (mut row, mut col, mut before) = (0usize, 0usize, 0usize);
+        let mut found = None;
+        for (index, &width) in kept.widths.iter().enumerate() {
+            if col > 0 && col + width > new_cols {
+                (row, col, before) = (row + 1, 0, 0);
+            }
+            if index == kept.offset {
+                found = Some((row, before, usize::from(kept.on_spacer)));
+                break;
+            }
+            col += width;
+            before += 1;
+        }
+        let (mut row, before, past) = found.unwrap_or((row, before, kept.gap));
+        // A row that held only blanks is gone.
+        let rows = 1 + self.lines[start + 1..]
+            .iter()
+            .take_while(|line| line.wrapped)
+            .count();
+        let past = if row < rows { past } else { new_cols };
+        row = row.min(rows - 1);
+        // Read the column off the row itself: a line that was one column wide
+        // comes back without its spacer cells.
+        let line = &self.lines[start + row];
+        let col = (0..line.len)
+            .filter(|&cell| line.width(cell) > 0)
+            .nth(before)
+            .unwrap_or(new_cols)
+            + past;
+        // A row that went into the history gives the top row. A pending wrap
+        // ends on the last column.
+        self.y = (start + row)
+            .saturating_sub(self.ybase)
+            .min(new_rows.saturating_sub(1));
+        self.x = col.min(new_cols.saturating_sub(1));
     }
 
     /// `_reflow`.
