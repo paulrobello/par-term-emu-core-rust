@@ -6,13 +6,11 @@ A shell that is not installed is skipped.
 import glob
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-
 from test_advr3_shell import (
     BASHES,
     FISH,
@@ -23,7 +21,6 @@ from test_advr3_shell import (
     Shell,
     _bash_rc,
     _major_minor,
-    _write_bash_rc,
     _zsh_rc,
 )
 
@@ -483,3 +480,25 @@ def test_fish_readme_prompt_example(mode: str, tmp_path: Path) -> None:
 
     assert out.count(b"\x1b]133;B\x07") == 1, out
     assert out.count(b"\x1b]133;A\x07") == 1, out
+
+
+# Combinations of the above
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_functrace_debug_and_err_traps(bash: str, tmp_path: Path) -> None:
+    before = (
+        "set -T\nPROMPT_COMMAND=('echo A:$?')\n"
+        "trap 'echo \"DBG:$BASH_COMMAND\"' DEBUG\ntrap 'echo ERR:$?' ERR"
+    )
+    start, outs = _run(bash, tmp_path, _bash_rc(before), ["false", "", "echo hi"])
+    seen = start + b"".join(outs)
+
+    assert b"command not found" not in seen, seen
+    # DBG: lines quote the trap text, which holds "ERR:" too.
+    assert len(re.findall(rb"(?<!echo )ERR:", seen)) == 1, seen
+    assert b"A:1\r\n" in outs[0] and _marks(outs[0], b"D") == [b"1"], outs[0]
+    # The typed command and the user's own entry, as in a plain shell.
+    traced = re.findall(rb"DBG:([^\r\n]*)", outs[2])
+    assert traced == [b"echo hi", b"echo A:$?"], outs[2]
+    for osc in re.findall(rb"\x1b\][^\x07]*\x07", seen):
+        assert b"DBG:" not in osc and b"ERR:" not in osc, osc
+    _one_of_each_per_prompt(seen)
