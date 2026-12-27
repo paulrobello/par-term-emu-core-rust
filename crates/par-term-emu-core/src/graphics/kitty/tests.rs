@@ -3231,3 +3231,62 @@ fn test_a_new_placement_shows_the_current_frame() {
         assert_eq!(g.pixels.as_slice(), [255, 0, 0, 255]);
     }
 }
+
+/// g-18: a gapless frame (negative z) is never the one an update leaves
+/// showing; a frame without z= still plays.
+#[test]
+fn test_playback_passes_over_gapless_frames() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 5);
+    let blue = rgba_b64(&[[0, 0, 255, 255]]);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=5,z=-1;{blue}")).unwrap();
+    // Gapless root, frame 2 without z=, frame 3 gapless.
+    kitty_command(&mut store, "a=a,i=5,r=1,z=-1;").unwrap();
+    kitty_command(&mut store, "a=a,i=5,s=3;").unwrap();
+    for _ in 0..4 {
+        expire_frame(&mut store, 5);
+        store.update_animations();
+        assert_eq!(store.get_animation(5).unwrap().current_frame, 2);
+    }
+
+    // The flag outlives a whole-frame edit, an export and an import.
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=5,r=3,X=1;{blue}")).unwrap();
+    let json = store.export_json().unwrap();
+    let mut restored = GraphicsStore::new();
+    restored.import_json(&json).unwrap();
+    for store in [&store, &restored] {
+        let frames = &store.get_animation(5).unwrap().frames;
+        let gapless: Vec<bool> = (1..=3).map(|n| frames[&n].gapless).collect();
+        assert_eq!(gapless, [true, false, true]);
+    }
+
+    // A positive z= gives the gap back; all gapless stays where it is.
+    kitty_command(&mut store, "a=a,i=5,r=3,z=20;").unwrap();
+    expire_frame(&mut store, 5);
+    store.update_animations();
+    assert_eq!(store.get_animation(5).unwrap().current_frame, 3);
+    for number in [2, 3] {
+        kitty_command(&mut store, &format!("a=a,i=5,r={number},z=-1;")).unwrap();
+    }
+    expire_frame(&mut store, 5);
+    assert!(store.update_animations().is_empty());
+    assert_eq!(store.get_animation(5).unwrap().current_frame, 3);
+}
+
+/// g-18: a finite run that ends in gapless frames stops on the last one shown.
+#[test]
+fn test_a_finite_run_stops_before_trailing_gapless_frames() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 6);
+    let blue = rgba_b64(&[[0, 0, 255, 255]]);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=6,z=-1;{blue}")).unwrap();
+    kitty_command(&mut store, "a=a,i=6,v=2,s=3;").unwrap();
+    for _ in 0..8 {
+        expire_frame(&mut store, 6);
+        store.update_animations();
+    }
+    let animation = store.get_animation(6).unwrap();
+    assert_eq!(animation.state, crate::graphics::AnimationState::Stopped);
+    assert_eq!(animation.current_frame, 2);
+    assert_eq!(store.all_graphics()[0].pixels.as_slice(), [0, 255, 0, 255]);
+}

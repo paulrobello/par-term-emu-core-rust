@@ -489,7 +489,7 @@ impl KittyParser {
         // gapless (a 0 ms gap), positive sets the gap in ms.
         if let (Some(number), Some(gap)) = (self.frame_number, self.frame_gap_ms) {
             if gap != 0 {
-                store.set_kitty_frame_gap(image_id, number, gap.max(0) as u32);
+                store.set_kitty_frame_gap(image_id, number, gap);
             }
         }
         if let Some(number) = self.current_frame.filter(|number| *number > 0) {

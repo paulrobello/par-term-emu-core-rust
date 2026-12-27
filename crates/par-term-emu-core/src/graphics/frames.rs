@@ -122,14 +122,20 @@ impl GraphicsStore {
                     self.get_or_create_animation(image_id, 40)
                         .add_frame(AnimationFrame::new_shared(1, root, width, height));
                 }
-                self.add_animation_frame(
-                    image_id,
-                    AnimationFrame::new_shared(number, pixels.clone(), width, height),
-                );
+                let mut frame = AnimationFrame::new_shared(number, pixels.clone(), width, height);
+                // An edit of the whole frame keeps its gap.
+                if let Some(old) = self
+                    .animations
+                    .get(&image_id)
+                    .and_then(|animation| animation.frames.get(&number))
+                {
+                    (frame.delay_ms, frame.gapless) = (old.delay_ms, old.gapless);
+                }
+                self.add_animation_frame(image_id, frame);
             }
         }
         if let Some(gap) = edit.gap_ms.filter(|gap| *gap != 0) {
-            self.set_kitty_frame_gap(image_id, number, gap.max(0) as u32);
+            self.set_kitty_frame_gap(image_id, number, gap);
         }
         let current = self
             .animations
@@ -276,7 +282,8 @@ impl GraphicsStore {
         }
     }
 
-    /// `a=a,r=N,z=G` (or `z` on `a=f`): frame N lasts G milliseconds.
+    /// `a=a,r=N,z=G` (or `z` on `a=f`): frame N lasts G milliseconds, and a
+    /// negative G makes it gapless. Callers drop G = 0, which means nothing.
     /// The spec-mandated flow sets the root frame's gap with
     /// `a=a,r=1,z=G` right after transmission, before any `a=f` append —
     /// when no animation entry exists yet, it is created here (root frame
@@ -287,12 +294,12 @@ impl GraphicsStore {
     /// kitty does the same in its animation-control handler (its ENOENT
     /// replies there are for missing image ids and `a=c` compose frames,
     /// not the `a=a` gap target).
-    pub(crate) fn set_kitty_frame_gap(&mut self, image_id: u32, number: u32, gap_ms: u32) {
+    pub(crate) fn set_kitty_frame_gap(&mut self, image_id: u32, number: u32, gap: i32) {
         if !self.animations.contains_key(&image_id) {
             let Some((width, height, root)) = self.shared_images.get(&image_id).cloned() else {
                 return;
             };
-            let animation = self.get_or_create_animation(image_id, gap_ms.max(40));
+            let animation = self.get_or_create_animation(image_id, gap.max(40) as u32);
             animation.add_frame(AnimationFrame::new_shared(1, root, width, height));
         }
         if let Some(frame) = self
@@ -300,7 +307,8 @@ impl GraphicsStore {
             .get_mut(&image_id)
             .and_then(|animation| animation.frames.get_mut(&number))
         {
-            frame.delay_ms = gap_ms;
+            frame.delay_ms = gap.max(0) as u32;
+            frame.gapless = gap < 0;
         }
     }
 
