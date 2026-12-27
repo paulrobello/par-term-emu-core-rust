@@ -81,3 +81,81 @@ fn shell_event_cursor_line_is_a_buffer_line_with_a_full_history() {
         .collect();
     assert_eq!(lines, [Some(want)]);
 }
+
+/// No command may report another command's text.
+fn assert_own_outputs(t: &Terminal, what: &str) {
+    for o in t.get_command_outputs() {
+        let want = o.command.replace("cmd", "out");
+        assert!(
+            o.output.is_empty() || o.output == want,
+            "{what}: {} reports {:?}",
+            o.command,
+            o.output
+        );
+    }
+}
+
+#[test]
+fn an_erased_command_output_is_forgotten() {
+    for seq in [
+        "\x1b[H\x1b[2J\x1b[3J",
+        "\x1b[H\x1b[2J",
+        "\x1b[H\x1b[J",
+        "\x1b[H\x1b[?J",
+        "\x1b[H\x1b[?2J",
+        "\x1b[H\x1b[?3J",
+    ] {
+        let mut t = Terminal::with_scrollback(40, 6, 1000);
+        for i in 0..3 {
+            cycle(&mut t, i);
+        }
+        t.process(seq.as_bytes());
+        for i in 3..6 {
+            cycle(&mut t, i);
+        }
+        assert_own_outputs(&t, &seq.escape_debug().to_string());
+        assert_eq!(output(&t, 0).as_deref(), Some("out5"));
+    }
+}
+
+#[test]
+fn an_erase_of_the_screen_keeps_outputs_it_did_not_touch() {
+    let mut t = Terminal::with_scrollback(40, 6, 1000);
+    for i in 0..10 {
+        cycle(&mut t, i);
+    }
+    t.process(b"\x1b[H\x1b[2J");
+    assert_eq!(output(&t, 9).as_deref(), Some("out0"), "history stays");
+    // The alternate screen's erases are not the primary's.
+    let mut t = Terminal::with_scrollback(40, 6, 1000);
+    cycle(&mut t, 0);
+    t.process(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[3J\x1b[H\x1b[J\x1b[?1049l");
+    assert_eq!(output(&t, 0).as_deref(), Some("out0"));
+}
+
+#[test]
+fn an_erase_below_the_prompt_mark_keeps_a_running_command() {
+    let mut t = Terminal::with_scrollback(40, 6, 1000);
+    t.start_command_execution("cmd0".to_string());
+    t.process(b"\x1b]133;C;cmd0\x07\x1b[H\x1b[Jout0\r\n");
+    t.end_command_execution(Some(0));
+    assert_eq!(output(&t, 0).as_deref(), Some("out0"));
+}
+
+#[test]
+fn a_restore_forgets_the_output_rows_and_ed3_restarts_the_count() {
+    let mut t = Terminal::with_scrollback(40, 6, 1000);
+    for i in 0..5 {
+        cycle(&mut t, i);
+    }
+    let snap = Terminal::with_scrollback(40, 6, 1000).capture_snapshot();
+    t.restore_from_snapshot(snap);
+    assert_eq!(output(&t, 0), None);
+
+    for i in 5..10 {
+        cycle(&mut t, i);
+    }
+    t.process(b"\x1b[3J");
+    assert_eq!(t.grid().total_lines_scrolled(), 0);
+    assert!(t.get_command_outputs().is_empty());
+}

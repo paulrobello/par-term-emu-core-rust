@@ -476,6 +476,8 @@ impl Terminal {
         // indices from before the restore point at different text (ARC-064).
         self.triggers.clear_pending();
         self.grid.restore_from_snapshot(&snap.grid);
+        // The rows of the commands run here number the replaced buffer.
+        self.command_history_state.forget_output_rows();
         self.alt_grid.restore_from_snapshot(&snap.alt_grid);
         self.alt_screen_active = snap.alt_screen_active;
         let screen = self.placement_buffer();

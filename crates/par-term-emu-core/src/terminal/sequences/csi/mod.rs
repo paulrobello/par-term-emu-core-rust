@@ -129,6 +129,8 @@ impl Terminal {
                         attrs: &self.attrs,
                         cursor: &self.cursor,
                         pending_wrap: &mut self.pending_wrap,
+                        command_history: (!self.alt_screen_active)
+                            .then_some(&mut self.command_history_state),
                     },
                     action,
                     params,
@@ -365,6 +367,9 @@ struct EraseDispatchCtx<'a> {
     attrs: &'a TextAttributes,
     cursor: &'a Cursor,
     pending_wrap: &'a mut bool,
+    /// The command rows of the primary screen; `None` on the alternate one,
+    /// whose erases leave them alone.
+    command_history: Option<&'a mut crate::terminal::CommandHistoryState>,
 }
 
 /// ED / EL / ECH, or DECSED / DECSEL when the only intermediate is `?`:
@@ -384,6 +389,7 @@ fn handle_csi_erase_dispatch(
         attrs,
         cursor,
         pending_wrap,
+        command_history,
     } = ctx;
     let (bg, border_id) = (attrs.bg, attrs.border_id);
     if intermediates == b"?" && matches!(action, 'J' | 'K') {
@@ -408,6 +414,26 @@ fn handle_csi_erase_dispatch(
             action,
             params,
         );
+    }
+    if let Some(history) = command_history.filter(|_| action == 'J') {
+        match params
+            .iter()
+            .next()
+            .and_then(|p| p.first())
+            .copied()
+            .unwrap_or(0)
+        {
+            // ED 0 from home erases the screen too (`clear` under
+            // TERM=screen). A shell sends ED 0 after its prompt mark, so the
+            // running command and the zones stay.
+            0 if (cursor.col, cursor.row) == (0, 0) => {
+                history.forget_output_rows_from(grid.screen_top_row(), true)
+            }
+            2 => history.forget_output_rows_from(grid.screen_top_row(), false),
+            // ED 3 also restarts the row numbers.
+            3 => history.forget_output_rows(),
+            _ => {}
+        }
     }
     // xterm parity: a right-part erase kills the wrap state.
     // ClearRight (EL 0, and ECH which routes through it) ends
