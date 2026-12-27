@@ -80,6 +80,16 @@ fn push_char(buf: &mut Vec<u8>, c: char) {
     buf.extend_from_slice(c.encode_utf8(&mut [0u8; 4]).as_bytes());
 }
 
+/// The body of a CSI or DCS introducer. vte reports the private markers
+/// `< = > ?` as intermediates, and they belong before the parameters.
+fn encode_control(buf: &mut Vec<u8>, params: &[Vec<u16>], intermediates: &[u8], action: char) {
+    let private = |b: &u8| (0x3c..=0x3f).contains(b);
+    buf.extend(intermediates.iter().copied().filter(private));
+    encode_params(buf, params);
+    buf.extend(intermediates.iter().copied().filter(|b| !private(b)));
+    push_char(buf, action);
+}
+
 /// Encode parameters in their canonical wire form: parameters separated by `;`,
 /// sub-parameters within a parameter separated by `:`. An empty parameter
 /// contributes nothing (so a default parameter round-trips as an empty field).
@@ -118,11 +128,7 @@ impl TerminalAction {
                 ..
             } => {
                 let mut buf = vec![0x1b, b'['];
-                encode_params(&mut buf, params);
-                for &inter in intermediates {
-                    buf.push(inter);
-                }
-                push_char(&mut buf, *action);
+                encode_control(&mut buf, params, intermediates, *action);
                 buf
             }
             TerminalAction::OscDispatch {
@@ -150,11 +156,7 @@ impl TerminalAction {
                 ..
             } => {
                 let mut buf = vec![0x1b, b'P'];
-                encode_params(&mut buf, params);
-                for &inter in intermediates {
-                    buf.push(inter);
-                }
-                push_char(&mut buf, *action);
+                encode_control(&mut buf, params, intermediates, *action);
                 buf
             }
             TerminalAction::DcsPut(b) => vec![*b],
@@ -354,5 +356,25 @@ mod tests {
         term.apply_action(TerminalAction::Execute(b'\n'));
         // After CR+LF from (0,0): cursor at col 0, row 1.
         assert_eq!((term.cursor().col, term.cursor().row), (0, 1));
+    }
+
+    #[test]
+    fn private_markers_are_written_before_the_parameters() {
+        let inputs: [&[u8]; 6] = [
+            b"\x1b[?25l",
+            b"\x1b[?25$p",
+            b"\x1b[>c",
+            b"\x1b[<2u",
+            b"\x1bP>1;2|x\x1b\\",
+            b"\x1b[4 q",
+        ];
+        for input in inputs {
+            let actions = parse_to_actions(input);
+            let bytes: Vec<u8> = actions.iter().flat_map(|a| a.to_bytes()).collect();
+            // A DCS records its `ESC \\` terminator twice, which replays as
+            // one more terminator that does nothing.
+            let again = parse_to_actions(&bytes);
+            assert!(again.starts_with(&actions), "{input:?} -> {bytes:?}");
+        }
     }
 }
