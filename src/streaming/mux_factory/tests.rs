@@ -1802,22 +1802,10 @@ fn phone_send(
     });
 }
 
-/// The daemon staging directory the in-process daemon writes spool files
-/// into (the per-UID temp dir rule, MUX.md "Client uploads").
 fn staging_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return dirs;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("par-mux-") {
-            let uploads = entry.path().join("par-mux-uploads");
-            if uploads.is_dir() {
-                dirs.push(uploads);
-            }
-        }
-    }
-    dirs
+    // The daemon under test runs in this process, so its directory is ours.
+    let dir = crate::mux::uploads::staging_dir();
+    dir.is_dir().then_some(dir).into_iter().collect()
 }
 
 /// Every staged file whose name ends with `suffix`, across all staging
