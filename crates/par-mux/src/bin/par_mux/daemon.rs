@@ -127,6 +127,27 @@ fn connection_lost(kind: std::io::ErrorKind) -> bool {
     )
 }
 
+/// `ask` the daemon for its state directory, again while another restart is
+/// taking it down: after a lost connection, "no daemon" only means that the
+/// successor has not bound yet, and the default directory would be a guess.
+fn running_state_dir(
+    mut ask: impl FnMut() -> std::io::Result<Option<String>>,
+    deadline: std::time::Instant,
+) -> std::io::Result<Option<String>> {
+    let mut lost = None;
+    loop {
+        match ask() {
+            Err(err) if connection_lost(err.kind()) => lost = Some(err),
+            Ok(None) if lost.is_some() => {}
+            answered => return answered,
+        }
+        if std::time::Instant::now() >= deadline {
+            return lost.map_or(Ok(None), Err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The control socket beside a `<stem>.pane-%N.sock` hook-only endpoint.
 fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_str()?;
@@ -826,23 +847,15 @@ impl DaemonLaunch {
         if self.state_dir_pinned {
             return Ok(());
         }
-        // A lost connection is another restart's stop; its successor answers.
         let deadline = std::time::Instant::now() + STOP_DEADLINE;
-        let dir = loop {
-            match super::runners::daemon_state_dir(&self.path) {
-                Err(err) if connection_lost(err.kind()) && std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                answered => break answered,
-            }
-        }
-        .map_err(|err| {
-            std::io::Error::other(format!(
-                "not restarting: the daemon on {} did not say which state directory it \
+        let dir = running_state_dir(|| super::runners::daemon_state_dir(&self.path), deadline)
+            .map_err(|err| {
+                std::io::Error::other(format!(
+                    "not restarting: the daemon on {} did not say which state directory it \
                  uses ({err}); pass --state-dir <DIR>",
-                self.path.display()
-            ))
-        })?;
+                    self.path.display()
+                ))
+            })?;
         let Some(dir) = dir.filter(|dir| !dir.is_empty()) else {
             return Ok(());
         };
@@ -929,6 +942,12 @@ impl DaemonLaunch {
             // the running one is still up.
             probe_state_dir(&self.state_path)
                 .map_err(|err| state_prepare_error(&self.state_path, err))?;
+            // Nobody answered, but another restart's daemon may have bound since.
+            if !self.state_dir_pinned && par_mux::mux::connect_local_stream(&self.path).is_ok() {
+                self.adopt_running_state_dir()?;
+                probe_state_dir(&self.state_path)
+                    .map_err(|err| state_prepare_error(&self.state_path, err))?;
+            }
         }
         // PM-029: the fallback pid source for a stop refused at the reader
         // limit — the registry entry this daemon keeps beside its state.
@@ -2807,6 +2826,31 @@ mod stop_daemon_tests {
         let stopped = stop_on_connection(stream, id, &path, deadline, deadline_in, &|| None);
         assert_eq!(stopped.unwrap(), Stop::Stopped { save_error: None });
         exit.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_connection_waits_for_the_successors_state_directory() {
+        use super::running_state_dir;
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lost = || Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let mut answers = vec![Ok(Some("/s".to_string())), Ok(None), lost()];
+        let dir = running_state_dir(|| answers.pop().unwrap(), soon()).unwrap();
+        assert_eq!(dir.as_deref(), Some("/s"));
+        // Nobody was ever there: no daemon, at once.
+        assert_eq!(running_state_dir(|| Ok(None), soon()).unwrap(), None);
+        // The successor never comes: refuse rather than guess.
+        let mut first = true;
+        let gone = running_state_dir(
+            || {
+                if std::mem::take(&mut first) {
+                    lost()
+                } else {
+                    Ok(None)
+                }
+            },
+            std::time::Instant::now(),
+        );
+        assert!(gone.is_err(), "{gone:?}");
     }
 
     /// The same refusal when the daemon has already closed the connection

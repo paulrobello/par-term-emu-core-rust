@@ -344,19 +344,26 @@ fn a_pane_command_restart_survives_a_failed_final_save() {
     assert_eq!(shell_echo(&fixture, "%1", "shell"), "shell");
 }
 
-/// m1-10: overlapping restarts all succeed and leave one daemon with the tree.
-#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
-#[test]
-fn overlapping_restarts_all_succeed() {
-    let fixture = MuxFixture::new("over");
-    let _daemon = started(&fixture, &[]);
-    ok(&mut connect(&fixture), "new-session -s keep -- sleep 300");
-    let _stop = StopOnDrop(&fixture);
+/// Three restarts at once, four times over. `pinned` passes `--state-dir`;
+/// without it each call has to learn the directory from a daemon that another
+/// call may be stopping.
+fn overlap_restarts(fixture: &MuxFixture, pinned: bool) {
+    let _daemon = started(fixture, &[]);
+    ok(&mut connect(fixture), "new-session -s keep -- sleep 300");
+    let _stop = StopOnDrop(fixture);
     for round in 0..4 {
         let calls: Vec<_> = [0, 100, 200]
             .into_iter()
             .map(|delay| {
-                let mut command = restart(&fixture);
+                let mut command = if pinned {
+                    restart(fixture)
+                } else {
+                    let mut command = par_mux(fixture);
+                    command
+                        .args(["--restart", "--no-attach", "--keep-alive"])
+                        .env_remove("XDG_STATE_HOME");
+                    command
+                };
                 std::thread::spawn(move || {
                     // The overlap under test.
                     std::thread::sleep(Duration::from_millis(delay));
@@ -369,8 +376,33 @@ fn overlapping_restarts_all_succeed() {
             assert!(out.status.success(), "round {round}: {out:?}");
         }
         wait_until_true("one daemon serves the tree", || {
-            has_session(&fixture, "keep")
+            has_session(fixture, "keep")
         });
+    }
+}
+
+/// m1-10: overlapping restarts all succeed and leave one daemon with the tree.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn overlapping_restarts_all_succeed() {
+    overlap_restarts(&MuxFixture::new("over"), true);
+}
+
+/// m1-10: the same with the directory left to the running daemon.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn overlapping_restarts_keep_the_running_state_directory() {
+    for _ in 0..5 {
+        let fixture = MuxFixture::new("overd");
+        overlap_restarts(&fixture, false);
+        // Where an unpinned daemon would have kept its state.
+        for default in [".local/state", "Library/Application Support"] {
+            let stray = par_mux::mux::persist::state_file_in(
+                &fixture.dir().join(default),
+                fixture.socket(),
+            );
+            assert!(!stray.exists(), "{stray:?}");
+        }
     }
 }
 
