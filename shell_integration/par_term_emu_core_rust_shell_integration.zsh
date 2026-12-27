@@ -72,7 +72,7 @@ if [[ -o interactive ]]; then
     par_term_emu_set_user_var() {
       local REPLY
       par_term_emu_strip_controls "$1"
-      printf "\033]1337;SetUserVar=%s=%s\007" "$REPLY" $(printf "%s" "$2" | base64 | tr -d '\n')
+      printf "\033]1337;SetUserVar=%s=%s\007" "$REPLY" "$(printf "%s" "$2" | base64 | tr -d '\n')"
     }
 
     # Users can write their own version of this function
@@ -157,7 +157,8 @@ if [[ -o interactive ]]; then
             $PS1 != *'$(par_term_emu_prompt_mark)'* ]]; then
         PREFIX="$open$(par_term_emu_prompt_mark)$close"
       fi
-      if [[ $PS1 != *'$(par_term_emu_prompt_end)'* ]]; then
+      if [[ $PS1 != *"$(par_term_emu_prompt_end)"* &&
+            $PS1 != *'$(par_term_emu_prompt_end)'* ]]; then
         SUFFIX="$open$(par_term_emu_prompt_end)$close"
       fi
 
@@ -174,6 +175,9 @@ if [[ -o interactive ]]; then
     # Called before each prompt display
     par_term_emu_precmd() {
       local STATUS="$?"
+      # A DEBUG trap of the user's is for their commands, not for these
+      setopt localoptions localtraps
+      trap - DEBUG
 
       # A new shell has run no command: a mark here would finish the one that
       # started it
@@ -204,6 +208,8 @@ if [[ -o interactive ]]; then
     # Called before each command execution (not run if you press ^C)
     # $1: the full command line (provided by zsh's preexec hook)
     par_term_emu_preexec() {
+      setopt localoptions localtraps
+      trap - DEBUG
       # Restore PS1 to its raw value before command execution
       typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
       typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"

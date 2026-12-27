@@ -155,6 +155,14 @@ par_term_emu_generate_ps1() {
 }
 ```
 
+### Pipeline Status in Bash
+
+Read `BP_PIPESTATUS` in `PROMPT_COMMAND` entries and `precmd` hooks to get every
+status of the last pipeline. On Bash 5.1 and later `PIPESTATUS` is right too.
+Older versions run `PROMPT_COMMAND` as one string, where `PIPESTATUS` holds the
+status of the integration's own command. Bash 3.2 keeps only the last status in
+both.
+
 ### Embedding Markers in Custom Prompts
 
 If you have a custom prompt theme that doesn't work well with automatic injection, you can manually embed the markers:
@@ -163,7 +171,7 @@ If you have a custom prompt theme that doesn't work well with automatic injectio
 
 ```bash
 # In your PS1:
-PS1='$(par_term_emu_prompt_mark)\u@\h:\w$(par_term_emu_prompt_suffix)$ '
+PS1='\[$(par_term_emu_prompt_mark)\]\u@\h:\w\[$(par_term_emu_prompt_suffix)\]$ '
 ```
 
 #### Zsh
