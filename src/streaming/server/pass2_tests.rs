@@ -17,6 +17,33 @@ struct Running {
 }
 
 fn start(change: impl FnOnce(&mut StreamingConfig)) -> Running {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    start_on(listener, change)
+}
+
+/// A response size that leaves its end held by HTTP/2 behind a full socket.
+const HELD_END: usize = if cfg!(target_os = "linux") {
+    350 * 1024
+} else {
+    600 * 1024
+};
+
+/// [`start`], on Linux with a small send buffer on every accepted socket: its
+/// default buffers take a whole response of this size.
+fn start_for_held_end(change: impl FnOnce(&mut StreamingConfig)) -> Running {
+    if !cfg!(target_os = "linux") {
+        return start(change);
+    }
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_send_buffer_size(32 * 1024).expect("buffer");
+    socket
+        .bind(([127, 0, 0, 1], 0).into())
+        .expect("bind to loopback");
+    let listener = socket.listen(16).expect("listen").into_std();
+    start_on(listener.expect("listener"), change)
+}
+
+fn start_on(listener: std::net::TcpListener, change: impl FnOnce(&mut StreamingConfig)) -> Running {
     let root = tempfile::tempdir().expect("web root");
     for (path, body) in [
         ("index.html", "<html>ROOT</html>"),
@@ -38,7 +65,6 @@ fn start(change: impl FnOnce(&mut StreamingConfig)) -> Running {
         ..StreamingConfig::default()
     };
     change(&mut config);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let server = Arc::new(StreamingServer::with_config(
         Arc::new(RwLock::new(Terminal::new(80, 24))),
@@ -1477,9 +1503,9 @@ async fn h2_wide_window(port: u16, path: &str) -> TcpStream {
 async fn a_paused_http2_reader_gets_the_end_of_a_response() {
     let mut set = tokio::task::JoinSet::new();
     // Sizes about what HTTP/2 and the socket hold between them.
-    for size in [450 * 1024, 600 * 1024, 750 * 1024] {
+    for size in [HELD_END * 3 / 4, HELD_END, HELD_END * 5 / 4] {
         set.spawn(async move {
-            let running = start(|_| {});
+            let running = start_for_held_end(|_| {});
             std::fs::write(running._root.path().join("big.js"), vec![b'1'; size]).expect("file");
             let mut client = h2_wide_window(running.port, "/big.js").await;
             tokio::time::sleep(Duration::from_secs(18)).await;
@@ -1497,9 +1523,8 @@ async fn a_paused_http2_reader_gets_the_end_of_a_response() {
 /// The same held end does not keep a connection whose client never reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_http2_reader_that_never_returns_is_closed() {
-    const SIZE: usize = 600 * 1024;
-    let running = start(|c| c.keepalive_interval = 8);
-    std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
+    let running = start_for_held_end(|c| c.keepalive_interval = 8);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; HELD_END]).expect("file");
     let mut client = h2_wide_window(running.port, "/big.js").await;
     tokio::time::sleep(Duration::from_secs(36)).await;
     let mut got = 0;
