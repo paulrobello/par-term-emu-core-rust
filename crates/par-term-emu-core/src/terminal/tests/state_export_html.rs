@@ -35,10 +35,12 @@ fn styles_become_spans_and_the_flag_adds_a_document() {
 #[test]
 fn reverse_video_swaps_the_default_colours() {
     let mut term = Terminal::new(10, 1);
+    // Entry 0 equals the fixed black table, so set it to tell them apart.
+    term.process(b"\x1b]4;0;rgb:01/02/03\x07");
     term.process(b"\x1b[7mR\x1b[0m\x1b[44m  ");
     let body = term.export_html(false);
     assert!(
-        body.contains("color: #14191e; background-color: #e5e5e5\">R</span>"),
+        body.contains("color: #010203; background-color: #e5e5e5\">R</span>"),
         "{body}"
     );
     // Trailing blanks with a background stay.
