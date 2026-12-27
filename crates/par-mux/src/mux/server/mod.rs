@@ -532,6 +532,14 @@ impl MuxServer {
     /// worker threads. It has served nothing then, the state file is left as
     /// it was, and the socket is released.
     pub fn try_run_persisting(self, state_path: PathBuf) -> std::io::Result<()> {
+        self.try_run_persisting_in_place(state_path)
+    }
+
+    /// [`Self::try_run_persisting`] that leaves the server alive. Dropping a
+    /// pane waits up to 2 s for its reader thread, which cannot finish while
+    /// a detached child holds the pane's terminal, so a process about to exit
+    /// must not drop them.
+    pub fn try_run_persisting_in_place(&self, state_path: PathBuf) -> std::io::Result<()> {
         let exit = self.run_with_state_path(Some(state_path.clone()));
         let exit = match exit {
             Ok(exit) => exit,

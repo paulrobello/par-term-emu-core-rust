@@ -1,0 +1,265 @@
+//! Round-4 campaign findings about `--stop` and `--restart`, driven through
+//! the binary.
+
+#![cfg(all(feature = "mux", unix))]
+
+#[cfg(not(feature = "mux-bin"))]
+compile_error!("this test drives the par-mux binary: build it with --features mux-bin");
+
+mod common;
+
+use common::{wait_listening, wait_until_true, DaemonGuard, MuxFixture};
+use par_mux::mux::MuxClient;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_par-mux");
+
+/// A `par-mux` command on the fixture's socket with a hermetic config.
+fn par_mux(fixture: &MuxFixture) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .arg("--socket")
+        .arg(fixture.socket())
+        .env("PAR_MUX_CONFIG", "/dev/null")
+        .env("PAR_MUX_NO_APP_WRAPPER", "1")
+        .env("PAR_MUX_NO_LAUNCHD", "1")
+        .env("SHELL", "/bin/sh")
+        .env("HOME", fixture.dir())
+        .env_remove("PAR_MUX_ENV")
+        .env_remove("PAR_MUX_SOCKET")
+        .env_remove("PAR_MUX_CONTROL_SOCKET")
+        .env_remove("PAR_MUX_PANE_ID")
+        .stdin(Stdio::null());
+    command
+}
+
+fn foreground(fixture: &MuxFixture, extra: &[&str]) -> Command {
+    let mut command = par_mux(fixture);
+    command
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .args(["--foreground", "--keep-alive"])
+        .args(extra)
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn spawn(mut command: Command) -> DaemonGuard {
+    DaemonGuard::wrap(command.spawn().expect("daemon spawns"))
+}
+
+fn started(fixture: &MuxFixture, extra: &[&str]) -> DaemonGuard {
+    let child = spawn(foreground(fixture, extra));
+    wait_listening(fixture.socket());
+    child
+}
+
+fn restart(fixture: &MuxFixture) -> Command {
+    let mut command = par_mux(fixture);
+    command.arg("--state-dir").arg(fixture.state_dir()).args([
+        "--restart",
+        "--no-attach",
+        "--keep-alive",
+    ]);
+    command
+}
+
+/// The same restart as a shell line, for a pane to run.
+fn restart_line(fixture: &MuxFixture) -> String {
+    format!(
+        "PAR_MUX_CONFIG=/dev/null PAR_MUX_NO_APP_WRAPPER=1 PAR_MUX_NO_LAUNCHD=1 \
+         {BIN} --socket {} --state-dir {} --restart --no-attach --keep-alive >> {} 2>&1",
+        fixture.socket().display(),
+        fixture.state_dir().display(),
+        fixture.dir().join("out").display()
+    )
+}
+
+fn printed(fixture: &MuxFixture) -> String {
+    let out = std::fs::read_to_string(fixture.dir().join("out")).unwrap_or_default();
+    let mut log = fixture.state_path().into_os_string();
+    log.push(".log");
+    let log = std::fs::read_to_string(PathBuf::from(log)).unwrap_or_default();
+    format!("out:\n{out}\nlog:\n{log}")
+}
+
+fn connect(fixture: &MuxFixture) -> MuxClient {
+    MuxClient::connect(fixture.socket()).expect("connect")
+}
+
+fn ok(client: &mut MuxClient, line: &str) -> Vec<String> {
+    let reply = client.send_checked(line).expect("the daemon answers");
+    assert!(reply.ok, "{line}: {:?}", reply.body);
+    reply.body
+}
+
+fn output(command: &mut Command) -> Output {
+    command.output().expect("par-mux runs")
+}
+
+/// Stops a detached daemon no `Child` handle exists for.
+struct StopOnDrop<'a>(&'a MuxFixture);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = par_mux(self.0).arg("--stop").output();
+    }
+}
+
+fn has_session(fixture: &MuxFixture, name: &str) -> bool {
+    MuxClient::connect(fixture.socket())
+        .and_then(|mut client| Ok(client.send_checked("list-sessions")?.body))
+        .is_ok_and(|body| body.iter().any(|line| line.contains(name)))
+}
+
+fn state_holds(fixture: &MuxFixture, text: &str) -> bool {
+    std::fs::read_to_string(fixture.state_path()).is_ok_and(|state| state.contains(text))
+}
+
+fn type_line(client: &mut MuxClient, pane: &str, line: &str) {
+    ok(client, &format!("send-keys -t {pane} -l '{line}' --enter"));
+}
+
+/// Type `echo <words>` at `pane` and return what the shell printed.
+fn shell_echo(fixture: &MuxFixture, pane: &str, words: &str) -> String {
+    let out = fixture.dir().join(format!("echo{}", &pane[1..]));
+    let _ = std::fs::remove_file(&out);
+    let mut client = connect(fixture);
+    let tmp = out.with_extension("tmp");
+    let line = format!(
+        "echo \"{words}\" > {} && mv {} {}",
+        tmp.display(),
+        tmp.display(),
+        out.display()
+    );
+    type_line(&mut client, pane, &line);
+    wait_until_true("the pane is a shell", || out.exists());
+    std::fs::read_to_string(&out)
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+/// A daemon that has served and gone away says so once in the log the
+/// successors share.
+#[cfg(target_os = "linux")]
+fn successor_exits(fixture: &MuxFixture) -> usize {
+    let mut log = fixture.state_path().into_os_string();
+    log.push(".log");
+    std::fs::read_to_string(PathBuf::from(log))
+        .unwrap_or_default()
+        .matches("daemon exiting")
+        .count()
+}
+
+/// Six panes whose terminals a detached child keeps open.
+#[cfg(target_os = "linux")]
+struct Holders(Vec<PathBuf>);
+
+#[cfg(target_os = "linux")]
+impl Holders {
+    fn start(fixture: &MuxFixture) -> Self {
+        let script = fixture.dir().join("hold.sh");
+        std::fs::write(
+            &script,
+            "setsid sleep 120 &\necho $! > $1\nexec sleep 121\n",
+        )
+        .unwrap();
+        let mut client = connect(fixture);
+        let files: Vec<PathBuf> = (0..6)
+            .map(|i| fixture.dir().join(format!("pid{i}")))
+            .collect();
+        for (i, file) in files.iter().enumerate() {
+            let verb = if i == 0 {
+                "new-session -s hold"
+            } else {
+                "new-window -t hold"
+            };
+            ok(
+                &mut client,
+                &format!("{verb} -- sh {} {}", script.display(), file.display()),
+            );
+        }
+        for file in &files {
+            wait_until_true("the detached child started", || {
+                std::fs::read_to_string(file).is_ok_and(|text| text.ends_with('\n'))
+            });
+        }
+        Holders(files)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Holders {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            if let Ok(pid) = std::fs::read_to_string(file)
+                .unwrap_or_default()
+                .trim()
+                .parse()
+            {
+                // SAFETY: a positive pid this test's own panes reported.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+/// m1-16: detached children holding pane terminals do not hold the daemon.
+/// Several rounds: another thread sometimes holds the last reference to the
+/// tree, and then nothing is dropped.
+#[cfg(target_os = "linux")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_stop_ends_the_process_while_detached_children_hold_the_terminals() {
+    for round in 0..12 {
+        let fixture = MuxFixture::new("hold");
+        let mut daemon = started(&fixture, &[]);
+        let _holders = Holders::start(&fixture);
+        // Past the cadence passes the new panes' output asked for.
+        std::thread::sleep(Duration::from_millis(500));
+        let stop = output(par_mux(&fixture).arg("--stop"));
+        assert!(stop.status.success(), "{stop:?}");
+        let stopped = Instant::now();
+        wait_until_true("the process is gone", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        let took = stopped.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "round {round}: alive {took:?} after --stop"
+        );
+    }
+}
+
+/// m1-16: and every restart leaves a daemon serving.
+#[cfg(target_os = "linux")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_serves_while_detached_children_hold_the_terminals() {
+    for round in 0..5 {
+        let fixture = MuxFixture::new("holdr");
+        let mut daemon = started(&fixture, &[]);
+        let _holders = Holders::start(&fixture);
+        std::thread::sleep(Duration::from_millis(500));
+        let _stop = StopOnDrop(&fixture);
+        let began = Instant::now();
+        let out = output(&mut restart(&fixture));
+        let took = began.elapsed();
+        assert!(out.status.success(), "{out:?}");
+        wait_until_true("the old process is gone", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        assert!(
+            has_session(&fixture, "hold"),
+            "round {round}: {out:?} {}",
+            printed(&fixture)
+        );
+        assert!(took < Duration::from_secs(5), "round {round}: {took:?}");
+    }
+}
