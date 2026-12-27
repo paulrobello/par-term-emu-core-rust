@@ -3205,10 +3205,13 @@ fn a_remote_osc7_report_arrives_marked_remote() {
     // as keystrokes: the pane's shell writes the sequence as output. cmd.exe
     // reports no cwd of its own.
     #[cfg(windows)]
-    type_line(
-        &session,
-        r"printf '\033]7;file://remote.invalid/remote/path\007'",
-    );
+    {
+        let _ = &mut control;
+        type_line(
+            &session,
+            r"printf '\033]7;file://remote.invalid/remote/path\007'",
+        );
+    }
 
     wait("the mirror to forward the remote CwdChanged", || {
         while let Ok(msg) = updates.try_recv() {
