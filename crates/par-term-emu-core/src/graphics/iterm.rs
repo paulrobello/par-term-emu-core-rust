@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::debug;
 use crate::graphics::{
     next_graphic_id, GraphicProtocol, GraphicsError, ImageDimension, ImageDisplayMode,
-    ImagePlacement, TerminalGraphic, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS,
+    ImagePlacement, OutputMemoryBudget, TerminalGraphic, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS,
 };
 
 /// Maximum allowed base64-encoded image data size in bytes (100 MB)
@@ -89,6 +89,15 @@ impl ITermParser {
 
     /// Decode the image and create a TerminalGraphic
     pub fn decode_image(&self, position: (usize, usize)) -> Result<TerminalGraphic, GraphicsError> {
+        self.decode_image_charged(position, None)
+    }
+
+    /// [`Self::decode_image`], paying for the pixels from `budget`.
+    pub(crate) fn decode_image_charged(
+        &self,
+        position: (usize, usize),
+        budget: Option<&OutputMemoryBudget>,
+    ) -> Result<TerminalGraphic, GraphicsError> {
         // Reject empty data (e.g., cleared due to size limit)
         if self.data.is_empty() {
             return Err(GraphicsError::ITermError(
@@ -112,7 +121,7 @@ impl ITermParser {
         // Header-probed, allocation-capped decode: a decompression bomb
         // (small input, huge declared output) is refused before any pixel
         // buffer is allocated (SEC-002).
-        let rgba = crate::graphics::decode_bounded_rgba(&decoded)?;
+        let rgba = crate::graphics::decode_bounded_rgba(&decoded, budget)?;
         let width = rgba.width() as usize;
         let height = rgba.height() as usize;
 

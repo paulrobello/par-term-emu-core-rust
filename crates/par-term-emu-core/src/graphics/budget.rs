@@ -10,12 +10,17 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use super::MAX_IMAGE_PIXELS;
+
 /// Default aggregate budget for everything retained from untrusted output:
 /// decoded graphics pixels, the in-flight iTerm2 multipart buffer, and
 /// file-transfer payloads (active plus completed-ring). 320 MiB covers the
 /// 256 MiB graphics-store cap with shared headroom for transfers.
 /// cap: Aggregate bytes of graphics pixels, iTerm2 multipart buffers, and file-transfer payloads retained from untrusted output.
 pub const DEFAULT_OUTPUT_MEMORY_BUDGET: usize = 320 * 1024 * 1024;
+
+/// cap: Decoded image pixels each byte of terminal input, or of a kitty file medium, adds to the decode allowance.
+pub const DECODE_PIXELS_PER_INPUT_BYTE: usize = 1024;
 
 /// Which untrusted-output store a budget decision applies to. The `store`
 /// field of [`crate::terminal::TerminalEvent::OutputBudgetExceeded`].
@@ -52,6 +57,9 @@ pub struct OutputMemoryBudget {
     graphics: AtomicUsize,
     multipart: AtomicUsize,
     transfers: AtomicUsize,
+    /// Image pixels that may still be decoded. It bounds work where the
+    /// slices above bound memory, so releasing an image returns none of it.
+    pixel_allowance: AtomicUsize,
 }
 
 impl OutputMemoryBudget {
@@ -62,7 +70,36 @@ impl OutputMemoryBudget {
             graphics: AtomicUsize::new(0),
             multipart: AtomicUsize::new(0),
             transfers: AtomicUsize::new(0),
+            pixel_allowance: AtomicUsize::new(MAX_IMAGE_PIXELS),
         }
+    }
+
+    /// Cut what was not spent to [`MAX_IMAGE_PIXELS`]. Called between parse
+    /// passes, not on each earning: one pass may hold several images, and
+    /// their bytes all have to count.
+    pub(crate) fn cap_pixel_allowance(&self) {
+        self.pixel_allowance
+            .fetch_min(MAX_IMAGE_PIXELS, Ordering::Relaxed);
+    }
+
+    /// Add the decode allowance that `bytes` of input earn.
+    pub(crate) fn earn_pixels(&self, bytes: usize) {
+        let earned = bytes.saturating_mul(DECODE_PIXELS_PER_INPUT_BYTE);
+        let _ = self
+            .pixel_allowance
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                Some(left.saturating_add(earned))
+            });
+    }
+
+    /// Take `pixels` from the decode allowance before they are produced.
+    /// Takes nothing and returns what is left when that is less.
+    pub(crate) fn spend_pixels(&self, pixels: usize) -> Result<(), usize> {
+        self.pixel_allowance
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(pixels)
+            })
+            .map(drop)
     }
 
     /// The aggregate total in bytes.

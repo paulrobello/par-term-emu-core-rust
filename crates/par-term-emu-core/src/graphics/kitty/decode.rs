@@ -2,6 +2,7 @@
 //! memory) with their filesystem safety gates, and pixel-format decoding.
 
 use super::*;
+use crate::graphics::{spend_decode_allowance, OutputMemoryBudget};
 
 impl KittyParser {
     /// Load image data per transmission medium and decode it to raw RGBA
@@ -15,6 +16,7 @@ impl KittyParser {
         &self,
         raw_data: Vec<u8>,
         shared_mem_error: &str,
+        budget: Option<&OutputMemoryBudget>,
     ) -> Result<(usize, usize, Vec<u8>), GraphicsError> {
         // Load image data based on transmission medium. For file media the
         // load also returns the `t=t` cleanup path: deletion is deferred
@@ -23,7 +25,11 @@ impl KittyParser {
         let (image_data, delete_after_decode) = match self.medium {
             KittyMedium::File | KittyMedium::TempFile => {
                 // For file transmission, raw_data is a file path (not base64-encoded)
-                self.load_file_data(&raw_data)?
+                let loaded = self.load_file_data(&raw_data)?;
+                if let Some(budget) = budget {
+                    budget.earn_pixels(loaded.0.len());
+                }
+                loaded
             }
             KittyMedium::Direct => {
                 // For direct transmission, use data as-is
@@ -34,7 +40,7 @@ impl KittyParser {
             }
         };
 
-        let decoded = self.decode_pixels(&image_data);
+        let decoded = self.decode_pixels(&image_data, budget);
 
         // Delete the t=t temp file only once the payload proved decodable.
         // Skipped when `retain_temp_files` is set (mux daemon terminals):
@@ -193,13 +199,14 @@ impl KittyParser {
     pub(super) fn decode_pixels(
         &self,
         data: &[u8],
+        budget: Option<&OutputMemoryBudget>,
     ) -> Result<(usize, usize, Vec<u8>), GraphicsError> {
         match self.format {
             KittyFormat::Png => {
                 // Header-probed, allocation-capped decode: a decompression
                 // bomb (small input, huge declared output) is refused before
                 // any pixel buffer is allocated (SEC-002).
-                let rgba = crate::graphics::decode_bounded_rgba(data)?;
+                let rgba = crate::graphics::decode_bounded_rgba(data, budget)?;
                 let width = rgba.width() as usize;
                 let height = rgba.height() as usize;
                 // Also cap the total pixel product: two dimensions can each
@@ -245,6 +252,7 @@ impl KittyParser {
                         expected
                     )));
                 }
+                spend_decode_allowance(budget, pixels)?;
                 Ok((width, height, data.to_vec()))
             }
 
@@ -277,6 +285,8 @@ impl KittyParser {
                         expected
                     )));
                 }
+
+                spend_decode_allowance(budget, pixels)?;
 
                 // Convert RGB to RGBA (capacity validated non-overflowing).
                 let mut rgba = Vec::with_capacity(pixels.checked_mul(4).ok_or_else(|| {

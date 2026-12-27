@@ -704,7 +704,7 @@ impl Terminal {
             let position = (self.cursor.col, self.cursor.row);
 
             // Decode and create graphic
-            match parser.decode_image(position) {
+            match parser.decode_image_charged(position, Some(&self.output_budget.budget)) {
                 Ok(mut graphic) => {
                     // Set cell dimensions
                     let (cell_w, cell_h) = self.graphics.cell_dimensions;
@@ -748,6 +748,13 @@ impl Terminal {
                     debug::log(debug::DebugLevel::Debug, "ITERM", &reason);
                     self.events
                         .push(crate::terminal::TerminalEvent::InlineImageDropped { reason });
+                    if let crate::graphics::GraphicsError::ImageTooLarge(pixels, _) = e {
+                        self.output_budget.report_exceeded(
+                            &mut self.events,
+                            crate::graphics::budget::BudgetStore::Graphics,
+                            pixels.saturating_mul(4),
+                        );
+                    }
                 }
             }
         } else {

@@ -1585,7 +1585,19 @@ impl Terminal {
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());
         }
+        self.earn_decode_allowance(data.len());
         self.parse_chunk(data)
+    }
+
+    /// Images decoded from here on may draw on what `bytes` of new input
+    /// earn. A held synchronized update has spent nothing yet, so it keeps
+    /// all its bytes earned.
+    pub(in crate::terminal) fn earn_decode_allowance(&mut self, bytes: usize) {
+        let budget = &self.output_budget.budget;
+        if self.sync_state.update_buffer.is_empty() {
+            budget.cap_pixel_allowance();
+        }
+        budget.earn_pixels(bytes);
     }
 
     /// `process_internal` without the recording. A synchronized update may

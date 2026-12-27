@@ -239,7 +239,7 @@ impl Terminal {
             }
         } else if self.dcs_state.dcs_kind == DcsKind::Sixel {
             sixel::process_sixel_command(&mut self.dcs_state);
-            if let Some(parser) = self.dcs_state.sixel_parser.take() {
+            if let Some(mut parser) = self.dcs_state.sixel_parser.take() {
                 // DECSDM (DECSET 80) display mode paints at the home position
                 // and leaves the cursor alone; scrolling mode (default) paints
                 // at the cursor and advances it below the image.
@@ -249,6 +249,7 @@ impl Terminal {
                 } else {
                     (self.cursor.col, self.cursor.row)
                 };
+                parser.charge_raster(&self.output_budget.budget);
                 let sixel_graphic = parser.build_graphic(position);
 
                 // The buffer moves over whole: a pass over its pixels would

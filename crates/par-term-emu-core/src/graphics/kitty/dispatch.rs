@@ -337,8 +337,11 @@ impl KittyParser {
 
         let compressed = self.is_compressed();
 
-        let (width, height, pixels) =
-            self.decode_payload(raw_data, "Shared memory transmission not supported")?;
+        let (width, height, pixels) = self.decode_payload(
+            raw_data,
+            "Shared memory transmission not supported",
+            store.shared_budget().as_deref(),
+        )?;
         let pixels = std::sync::Arc::new(pixels);
 
         // Store for reuse if image_id is specified
@@ -426,8 +429,11 @@ impl KittyParser {
             .image_id
             .ok_or_else(|| GraphicsError::KittyError("Frame requires image ID".to_string()))?;
 
-        let (width, height, pixels) =
-            self.decode_payload(raw_data, "Shared memory not supported for frames")?;
+        let (width, height, pixels) = self.decode_payload(
+            raw_data,
+            "Shared memory not supported for frames",
+            store.shared_budget().as_deref(),
+        )?;
 
         store.edit_kitty_frame(
             image_id,

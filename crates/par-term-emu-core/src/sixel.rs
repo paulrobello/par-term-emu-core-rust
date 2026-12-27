@@ -432,6 +432,16 @@ impl SixelParser {
         ));
     }
 
+    /// Pay for a declared raster from `budget`. A raster it cannot pay for
+    /// is dropped, so the graphic takes the size that was drawn.
+    pub(crate) fn charge_raster(&mut self, budget: &crate::graphics::OutputMemoryBudget) {
+        if let Some((width, height)) = self.raster_size {
+            if budget.spend_pixels(width.saturating_mul(height)).is_err() {
+                self.raster_size = None;
+            }
+        }
+    }
+
     /// Build final graphic from parsed data
     pub fn build_graphic(&self, position: (usize, usize)) -> SixelGraphic {
         let height = self.image_data.len();

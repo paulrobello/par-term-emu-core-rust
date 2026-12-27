@@ -1087,3 +1087,159 @@ fn huge_kitty_placement_span_is_bounded() {
     assert!(cols <= crate::graphics::MAX_IMAGE_DIMENSION);
     assert!(rows <= crate::graphics::MAX_IMAGE_DIMENSION);
 }
+
+// --- decoded pixels follow the bytes received ---
+
+/// A GIF with a `width`x`height` logical screen and one `frame`-sized frame.
+fn small_gif(width: u16, height: u16, frame: (u16, u16)) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend_from_slice(&width.to_le_bytes());
+    gif.extend_from_slice(&height.to_le_bytes());
+    gif.extend_from_slice(b"\x80\0\0\0\0\0\xff\0\0,\0\0\0\0");
+    gif.extend_from_slice(&frame.0.to_le_bytes());
+    gif.extend_from_slice(&frame.1.to_le_bytes());
+    gif.extend_from_slice(b"\0\x02\x02\x44\x01\0;");
+    gif
+}
+
+fn flat_image(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut bytes, format)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn base64_of(data: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn kitty_image_command(keys: &str, data: &[u8]) -> Vec<u8> {
+    format!("\x1b_Ga=t,f=100,{keys};{}\x1b\\", base64_of(data)).into_bytes()
+}
+
+fn iterm_image_command(data: &[u8]) -> Vec<u8> {
+    format!("\x1b]1337;File=inline=1:{}\x07", base64_of(data)).into_bytes()
+}
+
+/// Full decodes started while processing `command` `count` times.
+fn decodes(term: &mut Terminal, command: &[u8], count: usize) -> usize {
+    let before = crate::graphics::IMAGE_DECODES.get();
+    for _ in 0..count {
+        term.process(command);
+    }
+    crate::graphics::IMAGE_DECODES.get() - before
+}
+
+fn budget_events(term: &mut Terminal) -> usize {
+    term.poll_events()
+        .iter()
+        .filter(|event| event.kind() == crate::terminal::TerminalEventKind::OutputBudgetExceeded)
+        .count()
+}
+
+#[test]
+fn a_flood_of_huge_blank_gifs_decodes_at_most_three_times() {
+    let mut term = Terminal::new(80, 24);
+    let gif = small_gif(5700, 5700, (1, 1));
+    let command = kitty_image_command("i=1", &gif);
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    assert!(budget_events(&mut term) >= 1);
+    let replies = String::from_utf8(term.drain_responses()).unwrap();
+    assert!(replies.contains("i=1;EINVAL"), "{}", &replies[..80]);
+}
+
+#[test]
+fn a_reset_does_not_refill_the_decode_allowance() {
+    let mut term = Terminal::new(80, 24);
+    let mut command = kitty_image_command("i=1,q=2", &small_gif(5700, 5700, (1, 1)));
+    command.extend_from_slice(b"\x1bc");
+    assert!(decodes(&mut term, &command, 70) <= 3);
+}
+
+#[test]
+fn a_flood_of_blank_iterm_images_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    let command = iterm_image_command(&small_gif(5700, 5700, (1, 1)));
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    let events = term.poll_events();
+    for kind in [
+        crate::terminal::TerminalEventKind::OutputBudgetExceeded,
+        crate::terminal::TerminalEventKind::InlineImageDropped,
+    ] {
+        assert!(events.iter().any(|event| event.kind() == kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_flood_of_blank_webp_images_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    let webp = flat_image(4000, 4000, image::ImageFormat::WebP);
+    let command = kitty_image_command("i=1,q=2", &webp);
+    let allowed = (64 * 1024 * 1024 + 20 * command.len() * 1024) / (4000 * 4000);
+    assert!(decodes(&mut term, &command, 20) <= allowed);
+}
+
+#[test]
+fn flat_pngs_of_a_normal_size_all_show() {
+    let mut term = Terminal::new(80, 24);
+    let png = flat_image(1000, 1000, image::ImageFormat::Png);
+    let command = kitty_image_command("i=1", &png);
+    assert_eq!(decodes(&mut term, &command, 50), 50);
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=1;OK\x1b\\".repeat(50));
+}
+
+#[test]
+fn one_image_of_the_maximum_size_fits() {
+    let mut term = Terminal::new(80, 24);
+    let png = flat_image(8192, 8192, image::ImageFormat::Png);
+    term.process(&kitty_image_command("i=1", &png));
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=1;OK\x1b\\");
+}
+
+#[test]
+fn output_bytes_earn_the_decode_allowance_back() {
+    let mut term = Terminal::new(80, 24);
+    let command = kitty_image_command("i=1,q=2", &small_gif(5700, 5700, (1, 1)));
+    decodes(&mut term, &command, 10);
+    // 1024 pixels per byte: 32 KiB of text pays for one more 5700x5700 image.
+    term.process(&b"x\r\n".repeat(11_000));
+    assert_eq!(decodes(&mut term, &command, 1), 1);
+}
+
+#[test]
+fn a_gif_frame_far_larger_than_its_screen_is_refused() {
+    let mut term = Terminal::new(80, 24);
+    term.process(&kitty_image_command("i=1", &small_gif(1, 1, (4000, 4000))));
+    let replies = String::from_utf8(term.drain_responses()).unwrap();
+    assert!(replies.contains("limit"), "{replies}");
+}
+
+#[test]
+fn a_declared_sixel_raster_falls_back_to_the_drawn_size_when_short() {
+    let mut term = Terminal::new(80, 24);
+    term.set_sixel_limits(4096, 4096, 10_000);
+    let command = b"\x1bPq\"1;1;4096;4096#0;2;100;0;0#0~~~~\x1b\\";
+    for _ in 0..10 {
+        term.process(command);
+    }
+    let graphics = term.graphics.graphics_store.all_graphics();
+    assert_eq!((graphics[0].width, graphics[0].height), (4096, 4096));
+    let last = graphics.last().unwrap();
+    assert_eq!((last.width, last.height), (4, 6));
+}
+
+/// The decoder's allocation bound leaves room for the widest formats.
+#[test]
+fn deep_png_and_tiff_images_stay_inside_the_decoder_bound() {
+    for side in [1, 700] {
+        let deep = image::DynamicImage::new_rgba16(side, side);
+        for format in [image::ImageFormat::Png, image::ImageFormat::Tiff] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            deep.write_to(&mut bytes, format).unwrap();
+            let decoded = crate::graphics::decode_bounded_rgba(&bytes.into_inner(), None);
+            assert!(decoded.is_ok(), "{side} {format:?}: {:?}", decoded.err());
+        }
+    }
+}
