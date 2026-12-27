@@ -124,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `status` and `show-options` report a failed state save.
 
 ### Fixed
+- par-mux attach: a status-row message raised while another is showing is shown
+  for its full time.
 - par-mux on Windows: one peer that stopped reading could keep every later
   closed connection open, so their other ends never saw end of file. A
   connection now closes at once, and what it already sent stays readable.

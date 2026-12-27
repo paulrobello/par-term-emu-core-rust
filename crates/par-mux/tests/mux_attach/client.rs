@@ -1858,6 +1858,21 @@ fn settled(host: &AttachHost, seen: &mut Vec<u8>) {
 const PANE_MODES: &str =
     r"printf '\033[>5u\033[>4;2m\033[?1000h\033[?1006h\033[?2004h'; echo MODES''ON";
 
+/// Read until the host's keyboard reporting is off, or a bound. The write
+/// that turns it off follows the daemon seeing the process end, which can
+/// take longer than [`settled`] listens.
+#[cfg(unix)]
+fn keyboard_off(host: &AttachHost, seen: &mut Vec<u8>) {
+    let end = Instant::now() + common::CEILING;
+    while host_terminal(seen).keyboard_flags() != 0 && Instant::now() < end {
+        seen.extend(wait_for_output(
+            host,
+            b"\x00-never",
+            Duration::from_millis(100),
+        ));
+    }
+}
+
 /// Attach to a pane, turn its input modes on, run `end` in the session, and
 /// return what the host is left with.
 #[cfg(unix)]
@@ -1884,6 +1899,7 @@ fn host_after_the_process_is_gone(
     let on = host_terminal(&seen);
     assert_eq!(on.keyboard_flags(), 5, "the pane's flags reached the host");
     end(&mut client, &pane);
+    keyboard_off(&host, &mut seen);
     settled(&host, &mut seen);
     host.killer.kill().ok();
     host_terminal(&seen)
@@ -2065,6 +2081,7 @@ fn passthrough_host_resize_keeps_the_panes_modes_as_they_were() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
+    keyboard_off(&host, &mut seen);
     settled(&host, &mut seen);
     let exited = host_terminal(&seen);
     assert_eq!(exited.keyboard_flags(), 0, "the exit took the flags back");

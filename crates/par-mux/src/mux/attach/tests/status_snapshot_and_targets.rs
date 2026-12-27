@@ -441,7 +441,10 @@ fn passthrough_select_layout_refusal_flashes() {
         &[("select-layout tiled -t @0", "!err")],
     );
     assert!(!session.route_bytes(&[0x02, 0x1b, b'5']));
-    assert_eq!(session.flash.as_deref(), Some("layout tiled: refused"));
+    assert_eq!(
+        session.flash.as_ref().map(|f| f.text.as_str()),
+        Some("layout tiled: refused")
+    );
 }
 
 /// ARC-001: a daemon older than the `version` verb answers it with the

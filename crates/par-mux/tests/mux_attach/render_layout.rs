@@ -109,6 +109,7 @@ fn render_mode_zoom_rename_border_chords() {
     // paints on the status row.
     host.to_child.write_all(&[0x02, b'z']).expect("prefix z");
     host.to_child.flush().ok();
+    let mut all = boot.clone();
     let got = wait_for_output(&host, b" Z |", Duration::from_secs(10));
     assert!(
         plain_text(&got).contains(" Z |"),
@@ -118,6 +119,7 @@ fn render_mode_zoom_rename_border_chords() {
     );
 
     // prefix z again: the unzoom flash names itself.
+    all.extend_from_slice(&got);
     host.to_child
         .write_all(&[0x02, b'z'])
         .expect("prefix z again");
@@ -129,6 +131,7 @@ fn render_mode_zoom_rename_border_chords() {
         stderr.lock().unwrap()
     );
 
+    all.extend_from_slice(&got);
     // prefix , opens the window-rename prompt.
     host.to_child.write_all(&[0x02, b',']).expect("prefix ,");
     host.to_child.flush().ok();
@@ -141,6 +144,7 @@ fn render_mode_zoom_rename_border_chords() {
     );
 
     // Typing + Enter commits as a rename-window control line.
+    all.extend_from_slice(&got);
     host.to_child.write_all(b"rewin").expect("type name");
     host.to_child.flush().ok();
     host.to_child.write_all(b"\r").expect("commit");
@@ -160,9 +164,12 @@ fn render_mode_zoom_rename_border_chords() {
     // prefix $ opens the pane-title prompt; Escape cancels untouched.
     host.to_child.write_all(&[0x02, b'$']).expect("prefix $");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"rename pane", Duration::from_secs(10));
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "rename pane")
+    });
     assert!(
-        plain_text(&got).contains("rename pane"),
+        ever_shows(&[&all, &got], "rename pane"),
         "prefix $ must open the pane prompt. stderr: {}\nbytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
@@ -182,18 +189,23 @@ fn render_mode_zoom_rename_border_chords() {
         "Escape must cancel the prompt without committing: {title:?}"
     );
 
+    all.extend_from_slice(&got);
+
     // prefix B cycles the border glyphs (`boxes` is the seed default, so
     // two presses land on double): the flash names the new style and
     // the same repaint carries the double-line vertical.
+    flash_cleared(&host, &mut all, "unzoomed");
     host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"border style: double", Duration::from_secs(10));
-    // Accumulate the burst's tail (the dividers repaint in the same
-    // frame the flash paints).
-    got.extend(wait_for_output(&host, b"", Duration::from_millis(700)));
+    // A later flash paints only the cells that differ from the one before
+    // it, so the style name is read off the screen.
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "border style: double") && output_contains(new, "║".as_bytes())
+    });
     assert!(
-        plain_text(&got).contains("border style: double"),
+        ever_shows(&[&all, &got], "border style: double"),
         "prefix B must flash the new border style. stderr: {}\nbytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
@@ -205,14 +217,18 @@ fn render_mode_zoom_rename_border_chords() {
 
     // Three more cycles land on `boxes`: every pane draws its own rounded
     // box; the flash names the style and the repaint carries the corner.
+    all.extend_from_slice(&got);
+    flash_cleared(&host, &mut all, "border style: double");
     for _ in 0..3 {
         host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     }
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"border style: boxes", Duration::from_secs(10));
-    got.extend(wait_for_output(&host, b"", Duration::from_millis(700)));
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "border style: boxes") && output_contains(new, "╭".as_bytes())
+    });
     assert!(
-        plain_text(&got).contains("border style: boxes"),
+        ever_shows(&[&all, &got], "border style: boxes"),
         "cycling to boxes must flash the style. stderr: {}\nbytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
@@ -225,68 +241,40 @@ fn render_mode_zoom_rename_border_chords() {
     // prefix l toggles the pane labels; the flash names the new state.
     // Labels default ON (the manual-pass ruling: titles show in their
     // borders), so the first press turns them off.
+    all.extend_from_slice(&got);
+    flash_cleared(&host, &mut all, "border style: boxes");
     host.to_child.write_all(&[0x02, b'l']).expect("prefix l");
     host.to_child.flush().ok();
-    // The exact phrase, not the shared `labels` stem: under runner load the
-    // FIRST press's flash can arrive after this wait starts, and a stem
-    // needle then returns press 1's window — press 2's flash never enters
-    // `got` and the screen assert below fails (measured on macos-latest,
-    // run 39700463900).
-    let mut got = wait_for_output(&host, b"labels off", Duration::from_secs(10));
-    got.extend(wait_for_output(
-        &host,
-        b"\x00-never",
-        Duration::from_millis(400),
-    ));
-    // The diff may skip the flash text's unchanged space cell, so the
-    // raw bytes can split the words — read the reconstructed screen,
-    // where the gap keeps its prior (space) content.
-    let (_, ever) = reconstructed_screen(&got, 24, 80);
+    // The exact phrase, not the shared `labels` stem, and read off the
+    // screen: the diff skips cells the row already holds.
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "labels off")
+    });
     assert!(
-        ever.last()
-            .is_some_and(|snaps| snaps.iter().any(|r| r.contains("labels off"))),
+        ever_shows(&[&all, &got], "labels off"),
         "prefix l must flash labels off. stderr: {} bytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
     );
-    // Press and poll, re-pressing up to twice: on the macos runner the
-    // second press has three times produced NO flash in a 10 s window
-    // (byte-identical captures), so a single press is not a stable
-    // observable there. `l` toggles, so from labels-off an odd number of
-    // processed presses ends on labels on and its flash names it; the
-    // assert below accepts the flash from any press.
+    all.extend_from_slice(&got);
+    flash_cleared(&host, &mut all, "labels off");
+    host.to_child
+        .write_all(&[0x02, b'l'])
+        .expect("prefix l again");
+    host.to_child.flush().ok();
     let mut got = Vec::new();
-    let mut presses = 0;
-    while presses < 3 {
-        host.to_child
-            .write_all(&[0x02, b'l'])
-            .expect("prefix l again");
-        host.to_child.flush().ok();
-        presses += 1;
-        got.extend(wait_for_output(&host, b"labels on", Duration::from_secs(4)));
-        if got.windows("labels on".len()).any(|w| w == b"labels on") {
-            break;
-        }
-    }
-    got.extend(wait_for_output(
-        &host,
-        b"\x00-never",
-        Duration::from_millis(400),
-    ));
-    let (_, ever) = reconstructed_screen(&got, 24, 80);
-    // Scan EVERY snapshot, not just the last: the flash paints only the
-    // changed cells (raw bytes may never spell `labels on`), and a late
-    // backlog repaint of the status row can overwrite the flash before
-    // the window ends. Reconstruction joins the unchanged prefix, so a
-    // snapshot that ever held the flash still reads `labels on`.
-    let saw_on_raw = got.windows("labels on".len()).any(|w| w == b"labels on");
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "labels on")
+    });
     assert!(
-        ever.iter().flatten().any(|r| r.contains("labels on")),
-        "prefix l again must flash labels on (presses: {presses}, raw needle seen: {saw_on_raw}). stderr: {} bytes: {:?}",
+        ever_shows(&[&all, &got], "labels on"),
+        "prefix l again must flash labels on. stderr: {} bytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
     );
 
+    let mut labels = got;
     // prefix g opens the workspace picker: the themed modal titles itself
     // ` workspaces ` with one row per workspace; Escape dismisses.
     host.to_child.write_all(&[0x02, b'g']).expect("prefix g");
@@ -299,6 +287,7 @@ fn render_mode_zoom_rename_border_chords() {
         "prefix g must open the workspace picker. stderr: {}",
         stderr.lock().unwrap()
     );
+    labels.extend_from_slice(&got);
     host.to_child.write_all(&[0x1b]).expect("escape picker");
     host.to_child.flush().ok();
     // input spacing
@@ -306,13 +295,18 @@ fn render_mode_zoom_rename_border_chords() {
 
     // prefix s toggles the side panel: the strip paints the workspaces
     // section and the panes re-divide around it; toggling off restores.
+    all.extend_from_slice(&labels);
+    flash_cleared(&host, &mut all, "labels on");
     host.to_child.write_all(&[0x02, b's']).expect("prefix s");
     host.to_child.flush().ok();
     // The strip's cells precede the status row in the same frame diff, so
     // the flash and the section text arrive together.
-    let got = wait_for_output(&host, b"sidebar on", Duration::from_secs(10));
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "sidebar on") && output_contains(new, b"workspaces")
+    });
     assert!(
-        plain_text(&got).contains("sidebar on") && plain_text(&got).contains("workspaces"),
+        ever_shows(&[&all, &got], "sidebar on") && plain_text(&got).contains("workspaces"),
         "prefix s must flash and paint the workspaces section. stderr: {} tail: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
@@ -321,13 +315,18 @@ fn render_mode_zoom_rename_border_chords() {
             .take(600)
             .collect::<String>()
     );
+    all.extend_from_slice(&got);
+    flash_cleared(&host, &mut all, "sidebar on");
     host.to_child
         .write_all(&[0x02, b's'])
         .expect("prefix s again");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"sidebar off", Duration::from_secs(10));
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "sidebar off")
+    });
     assert!(
-        plain_text(&got).contains("sidebar off"),
+        ever_shows(&[&all, &got], "sidebar off"),
         "prefix s again must flash sidebar off. stderr: {}",
         stderr.lock().unwrap()
     );
@@ -1224,9 +1223,13 @@ fn render_mode_sidebar_toggle_minimal() {
         .write_all(&[0x02, b's'])
         .expect("prefix s again");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"sidebar off", Duration::from_secs(10));
+    let on = got;
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&on, new], "sidebar off")
+    });
     assert!(
-        plain_text(&got).contains("sidebar off"),
+        ever_shows(&[&on, &got], "sidebar off"),
         "the second toggle must flash off. tail: {:?}",
         String::from_utf8_lossy(&got)
             .chars()
@@ -1312,14 +1315,18 @@ fn render_mode_sidebar_toggle_refits_pane_geometry() {
         .write_all(&[0x02, b's'])
         .expect("prefix s again");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"sidebar off", Duration::from_secs(10));
+    let on = flash;
+    let mut flash = Vec::new();
+    read_until(&host, &mut flash, Duration::from_secs(10), |new| {
+        ever_shows(&[&on, new], "sidebar off")
+    });
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
         Duration::from_millis(600),
     ));
     assert!(
-        plain_text(&flash).contains("sidebar off"),
+        ever_shows(&[&on, &flash], "sidebar off"),
         "second toggle must flash off"
     );
     let col_off = cup_col_of_text(&flash, "GEO-MARK-42");
@@ -1757,14 +1764,13 @@ fn render_mode_tab_menu_actions_click_with_the_panel_up() {
         .write_all(format!("\x1b[<0;{menu_col};{menu_row}M").as_bytes())
         .expect("menu click");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"rename window", Duration::from_secs(10));
-    flash.extend(wait_for_output(
-        &host,
-        b"\x00-never",
-        Duration::from_millis(400),
-    ));
+    let before = flash;
+    let mut flash = Vec::new();
+    read_until(&host, &mut flash, Duration::from_secs(10), |new| {
+        ever_shows(&[&before, new], "rename window")
+    });
     assert!(
-        plain_text(&flash).contains("rename window"),
+        ever_shows(&[&before, &flash], "rename window"),
         "the menu's rename row must open the rename prompt. stderr: {} raw: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&flash)
@@ -2047,9 +2053,12 @@ fn render_mode_border_style_survives_split() {
         host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     }
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"border style: boxes", Duration::from_secs(10));
+    let mut got = Vec::new();
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&pre, new], "border style: boxes")
+    });
     assert!(
-        plain_text(&got).contains("border style: boxes"),
+        ever_shows(&[&pre, &got], "border style: boxes"),
         "the full cycle must land back on boxes"
     );
 
@@ -2751,4 +2760,39 @@ fn render_mode_cell_borders_survive_resize_and_reattach() {
     ));
     assert_border(&bytes, 80);
     second.killer.kill().ok();
+}
+
+/// Whether any row of the 24x80 screen ever showed `phrase` while `parts`,
+/// one stream in order, were painted.
+#[cfg(unix)]
+fn ever_shows(parts: &[&[u8]], phrase: &str) -> bool {
+    let (_, ever) = reconstructed_screen(&parts.concat(), 24, 80);
+    ever.iter().flatten().any(|row| row.contains(phrase))
+}
+
+/// Read host output into `got` until `ready` accepts it or `deadline`
+/// passes; the caller asserts on what arrived.
+#[cfg(unix)]
+fn read_until(
+    host: &AttachHost,
+    got: &mut Vec<u8>,
+    deadline: Duration,
+    ready: impl Fn(&[u8]) -> bool,
+) {
+    let end = Instant::now() + deadline;
+    while !ready(got) && Instant::now() < end {
+        match host.output_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(bytes) => got.extend_from_slice(&bytes),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Read into `all` until the status row no longer shows `flash`.
+#[cfg(unix)]
+fn flash_cleared(host: &AttachHost, all: &mut Vec<u8>, flash: &str) {
+    let gone = |bytes: &[u8]| !reconstructed_screen(bytes, 24, 80).0[23].contains(flash);
+    read_until(host, all, Duration::from_secs(10), gone);
+    assert!(gone(all), "the {flash:?} flash never cleared");
 }

@@ -44,9 +44,11 @@ impl ChromeRows {
         }
     }
 
-    /// Raise the flash cue; the arming tick paints it (see [`tick`]).
+    /// Raise the flash cue; the arming tick paints it (see [`tick`]). A
+    /// flash raised over another, the same text included, starts afresh.
     pub(super) fn flash(&mut self, text: impl Into<String>) {
         self.flash = Some(text.into());
+        self.flash_until = None;
     }
 
     pub(super) fn flash_text(&self) -> Option<&str> {
@@ -71,5 +73,59 @@ impl ChromeRows {
             return true;
         }
         armed_here
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const TICK: Duration = Duration::from_millis(1);
+
+    /// A flash raised at `start` and armed there, and the instant just
+    /// before it expires, when `next` is raised over it.
+    fn raised_late_over(first: &str, next: &str) -> (ChromeRows, Instant) {
+        let start = Instant::now();
+        let mut rows = ChromeRows::new(80);
+        rows.flash(first);
+        assert!(rows.tick(start));
+        let late = start + FLASH_LIFETIME - TICK;
+        assert!(!rows.tick(late));
+        rows.flash(next);
+        (rows, late)
+    }
+
+    #[test]
+    fn a_lone_flash_is_painted_once_and_cleared_at_its_deadline() {
+        let start = Instant::now();
+        let mut rows = ChromeRows::new(80);
+        rows.flash("labels on");
+        assert!(rows.tick(start), "painted on the tick that arms it");
+        assert!(!rows.tick(start + FLASH_LIFETIME - TICK));
+        assert_eq!(rows.flash_text(), Some("labels on"));
+        assert!(rows.tick(start + FLASH_LIFETIME), "repainted to clear it");
+        assert_eq!(rows.flash_text(), None);
+        assert!(!rows.tick(start + FLASH_LIFETIME + TICK));
+    }
+
+    #[test]
+    fn a_flash_over_another_is_painted_at_the_next_tick() {
+        for next in ["labels off", "labels on"] {
+            let (mut rows, late) = raised_late_over("labels on", next);
+            assert!(rows.tick(late), "{next}");
+        }
+    }
+
+    #[test]
+    fn a_flash_over_another_gets_its_own_lifetime() {
+        for next in ["labels off", "labels on"] {
+            let (mut rows, late) = raised_late_over("labels on", next);
+            rows.tick(late);
+            rows.tick(late + FLASH_LIFETIME - TICK);
+            assert_eq!(rows.flash_text(), Some(next));
+            rows.tick(late + FLASH_LIFETIME);
+            assert_eq!(rows.flash_text(), None);
+        }
     }
 }

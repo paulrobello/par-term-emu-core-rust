@@ -14,10 +14,10 @@ impl Session {
     /// rides the pump's flash path so the user can see the mode is up.
     pub(super) fn enter_resize_mode(&mut self) {
         self.resize_mode = true;
-        self.flash = Some(format!(
+        self.flash = Some(super::Flash::new(format!(
             "resize — arrows move the edge by {}, Enter/q exits",
             self.resize_step
-        ));
+        )));
     }
 
     /// One resize step in the arrow's direction: the wire's relative form
@@ -179,7 +179,10 @@ impl Session {
             ))
             .is_ok_and(|reply| reply.ok);
         if !ok {
-            self.flash = Some(format!("layout {}: refused", preset.name()));
+            self.flash = Some(super::Flash::new(format!(
+                "layout {}: refused",
+                preset.name()
+            )));
             self.draw_status();
         }
     }
@@ -315,10 +318,10 @@ impl Session {
                 self.reload_key = new_chords.reload;
                 self.management = new_chords.management;
                 self.resize_step = new_chords.resize_step;
-                self.flash = Some("config reloaded".to_string());
+                self.flash = Some(super::Flash::new("config reloaded"));
             }
             Err(err) => {
-                self.flash = Some(format!("reload failed: {err}"));
+                self.flash = Some(super::Flash::new(format!("reload failed: {err}")));
             }
         }
         // Daemon-side: best-effort — the daemon reports its per-setting
