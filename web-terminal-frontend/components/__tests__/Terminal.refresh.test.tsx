@@ -365,3 +365,86 @@ describe('a selection the server reports', () => {
     expect(rows.join('\n')).toBe(text);
   });
 });
+
+// The pane removes images and sizes them by its own cells; only a refresh shows both.
+describe('images in the output', () => {
+  const settle = () => act(() => { vi.advanceTimersByTime(3000); });
+  const refreshes = () => sent.filter((c) => c === 'refresh').length;
+  const after = (act_: () => void) => {
+    settle();
+    sent.length = 0;
+    act_();
+    settle();
+    return refreshes();
+  };
+  const kitty = (keys: string, payload = '') => `\x1b_G${keys}${payload && `;${payload}`}\x1b\\`;
+  const sixel = '\x1bPq#1;2;100;0;100#1!40~\x1b\\';
+  const frame = () =>
+    act(() => {
+      cb().onInlineImage?.({ imageId: 1n, format: 'rgba', width: 1, height: 1, col: 0, row: 0, data: new Uint8Array(4) } as never);
+    });
+  // A 3 MiB image: two of them are past what the page holds for output.
+  const mockCanvas = () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: () => {},
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(`data:image/png;base64,${'A'.repeat(3 * 1024 * 1024)}`);
+  };
+
+  it.each([
+    ['a Kitty delete', [kitty('a=d,d=A')]],
+    ['a Kitty delete split over two chunks', ['\x1b_Ga=', 'd,d=A\x1b\\']],
+    ['a delete split inside its introducer', ['text\x1b', '_Ga=d\x1b\\']],
+    ['a Kitty image', [kitty('a=T,f=24,s=1,v=1', '/wD/')]],
+    ['a Kitty placement', [kitty('a=p,i=1')]],
+    ['a Sixel image', [sixel]],
+    ['an iTerm2 image', ['\x1b]1337;File=inline=1;size=4:AAAA\x07']],
+    ['a burst of images and deletes', Array(20).fill(sixel + kitty('a=d'))],
+  ])('asks once for %s', (_, chunks) => {
+    expect(after(() => chunks.forEach(output))).toBe(1);
+  });
+
+  it('asks once, at the end, for an image sent in many chunks', () => {
+    settle();
+    sent.length = 0;
+    output(kitty('a=T,f=24,s=1,v=1,m=1', 'AA'));
+    settle();
+    output(kitty('m=1', 'AA'));
+    settle();
+    expect(refreshes()).toBe(0);
+    output(kitty('m=0', 'AA'));
+    settle();
+    expect(refreshes()).toBe(1);
+  });
+
+  it('asks when a Sixel image ends, not while it arrives', () => {
+    settle();
+    sent.length = 0;
+    output('\x1bPq#1;2;100;0;100#1');
+    output('!40~');
+    settle();
+    expect(refreshes()).toBe(0);
+    output('!40~\x1b\\');
+    settle();
+    expect(refreshes()).toBe(1);
+  });
+
+  it.each(['a=q,i=1,s=1,v=1', 'a=f,i=1', 'a=a,i=1,s=3', 'a=c,i=1'])('does not ask for %s', (keys) => {
+    expect(after(() => output(kitty(keys, 'AAAA')))).toBe(0);
+  });
+
+  it('does not ask again for a refresh or the frames that follow it', () => {
+    mockCanvas();
+    settle();
+    sent.length = 0;
+    refresh('SCREEN');
+    frame();
+    frame();
+    frame();
+    output('after');
+    for (let i = 0; i < 8; i += 1) settle();
+    expect(refreshes()).toBe(0);
+    expect(lines()).toContain('after');
+  });
+});

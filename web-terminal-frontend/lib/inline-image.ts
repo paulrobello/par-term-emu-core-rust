@@ -23,8 +23,11 @@ export const INLINE_IMAGE_FORMAT = 'rgba';
  * sequence saves the cursor, moves it to the frame's cell (VT rows/cols are
  * 1-indexed), draws, and restores: the addon draws at the current cursor,
  * and the save/restore pair leaves the live cursor where the stream had it.
+ *
+ * `maxHeight` is the pixels left below that cell: the addon line-feeds once a
+ * row, so a taller image would scroll the screen, which no restore undoes.
  */
-export function inlineImageSequence(frame: InlineImage): string | null {
+export function inlineImageSequence(frame: InlineImage, maxHeight = Infinity): string | null {
   const expected = frame.width * frame.height * 4;
   if (frame.format !== INLINE_IMAGE_FORMAT) {
     console.warn(
@@ -44,9 +47,10 @@ export function inlineImageSequence(frame: InlineImage): string | null {
     );
     return null;
   }
+  if (maxHeight < 1) return null;
   const canvas = document.createElement('canvas');
   canvas.width = frame.width;
-  canvas.height = frame.height;
+  canvas.height = Math.min(frame.height, maxHeight);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     console.warn(`Inline image ${frame.imageId}: no 2d context; not rendered`);
@@ -88,6 +92,83 @@ const ADDON_IIP_SIZE_LIMIT = 20_000_000;
 // Longest header that may be cut off at the end of an output chunk.
 const CARRY_CHARS = 4096;
 
+// A sequence is classified by its start; image data is not kept.
+const HEAD_CHARS = 4096;
+const SEQUENCE_STOP = /[\x07\x18\x1a\x1b]/g;
+
+/**
+ * Finds the image commands that end in the output: Sixel, iTerm2 and Kitty.
+ * xterm.js moves the cursor by its own cell size for the ones it draws, and
+ * does nothing for a Kitty command, so after each the pane's screen differs.
+ */
+class ImageCommands {
+  private type = '';
+  private head: string | null = null;
+  private held = '';
+  private chunkedAction: string | null = null;
+
+  /** Whether a command that changes the screen ends in `data`. */
+  ended(data: string): boolean {
+    const text = this.held + data;
+    this.held = '';
+    let ended = false;
+    let at = 0;
+    while (at < text.length) {
+      if (this.head === null) {
+        const esc = text.indexOf('\x1b', at);
+        if (esc < 0) break;
+        if (esc + 1 === text.length) {
+          this.held = '\x1b';
+          break;
+        }
+        this.type = text[esc + 1];
+        if ('P]_'.includes(this.type)) this.head = '';
+        at = esc + (this.head === null ? 1 : 2);
+        continue;
+      }
+      SEQUENCE_STOP.lastIndex = at;
+      const stop = SEQUENCE_STOP.exec(text)?.index ?? text.length;
+      this.head += text.slice(at, Math.min(stop, at + HEAD_CHARS - this.head.length));
+      if (stop === text.length) break;
+      const bel = text[stop] === '\x07';
+      if (bel && this.type !== ']') {
+        at = stop + 1;
+        continue;
+      }
+      if (text[stop] === '\x1b' && stop + 1 === text.length) {
+        this.held = '\x1b';
+        break;
+      }
+      // Anything but BEL or ST cuts the sequence off.
+      const st = text[stop] === '\x1b' && text[stop + 1] === '\\';
+      if ((bel || st) && this.changesScreen(this.head)) ended = true;
+      this.head = null;
+      at = st ? stop + 2 : bel || text[stop] !== '\x1b' ? stop + 1 : stop;
+    }
+    return ended;
+  }
+
+  private changesScreen(head: string): boolean {
+    if (this.type === 'P') return /^[0-9;]*q/.test(head);
+    if (this.type === ']') return /^1337;(?:FileEnd|File=(?:[^:]*;)?inline=1[;:])/.test(head);
+    if (!head.startsWith('G')) return false;
+    const keys = head.slice(1).split(';', 1)[0];
+    // Later chunks of a transmission do not repeat its action.
+    const action = /(?:^|,)a=(\w)/.exec(keys)?.[1] ?? this.chunkedAction ?? 't';
+    const more = /(?:^|,)m=1(?:,|$)/.test(keys);
+    this.chunkedAction = more ? action : null;
+    // Queries and animation leave the cursor and the placements alone.
+    return !more && !'qfac'.includes(action);
+  }
+
+  /** A new session. A refresh keeps the state: the sequence may still end. */
+  reset(): void {
+    this.head = null;
+    this.held = '';
+    this.chunkedAction = null;
+  }
+}
+
 function addonDraws(header: string | undefined, payload: string): boolean {
   if (header === undefined) return false;
   const size = Number(/(?:^|;)size=(\d+)/.exec(header)?.[1] ?? 0);
@@ -108,8 +189,10 @@ export class LiveImages {
   private carry = '';
   private drawn = 0;
   private serverOnly = false;
+  private readonly commands = new ImageCommands();
 
-  sawOutput(data: string): void {
+  /** Whether the page's screen now differs from the pane's. */
+  sawOutput(data: string): boolean {
     const text = this.carry + data;
     let end = 0;
     for (const match of text.matchAll(IMAGE_INTRODUCER)) {
@@ -119,6 +202,7 @@ export class LiveImages {
       end = match.index + introducer.length;
     }
     this.carry = text.slice(Math.max(end, text.length - CARRY_CHARS));
+    return this.commands.ended(data);
   }
 
   /** Whether the next frame's image is already on screen. */
@@ -137,6 +221,7 @@ export class LiveImages {
   /** A new session. */
   reset(): void {
     this.screenReset();
+    this.commands.reset();
     this.serverOnly = false;
   }
 }

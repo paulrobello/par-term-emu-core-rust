@@ -112,6 +112,31 @@ describe('inlineImageSequence', () => {
   });
 });
 
+// The addon line-feeds once a row: a frame reaching past the screen scrolls it.
+describe('a frame taller than the room below its row', () => {
+  const draw = (maxHeight?: number) => {
+    let height = 0;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: () => {},
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
+      height = this.height;
+      return 'data:image/png;base64,iVBORw0K';
+    });
+    const frame = { imageId: 1n, format: 'rgba', width: 2, height: 90, col: 0, row: 0, data: new Uint8Array(2 * 90 * 4) };
+    const sequence = inlineImageSequence(frame as never, maxHeight);
+    vi.restoreAllMocks();
+    return [height, sequence !== null];
+  };
+
+  it('is cut to the room, and left out when there is none', () => {
+    expect(draw()).toEqual([90, true]);
+    expect(draw(80)).toEqual([80, true]);
+    expect(draw(0)).toEqual([0, false]);
+  });
+});
+
 // The server sends a frame for most images, also for ones xterm.js has drawn
 // from the output, and none for some. Losing an image is worse than a redraw.
 describe('LiveImages', () => {

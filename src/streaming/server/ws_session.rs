@@ -370,6 +370,9 @@ impl StreamingServer {
                                 );
                                 output_cut = cut;
                                 replies
+                                    .into_iter()
+                                    .filter(|reply| image_wanted(reply, &subscriptions))
+                                    .collect()
                             } else {
                             self
                                 .handle_client_message(
@@ -442,6 +445,9 @@ impl StreamingServer {
                             let (frames, cut) = session.lag_resync(&output_rx);
                             output_cut = cut;
                             for frame in frames {
+                                if !image_wanted(&frame, &subscriptions) {
+                                    continue;
+                                }
                                 if !draws_borders && is_border_frame(&frame) {
                                     continue;
                                 }
@@ -1223,4 +1229,13 @@ mod keepalive_tests {
         tokio::time::advance(Duration::from_secs(600)).await;
         assert_eq!(until_gone(&mut keepalive).await, 10, "a full deadline");
     }
+}
+
+/// Whether a refresh or resync frame goes to this viewer: an image only to
+/// one that takes graphics events, everything else always.
+fn image_wanted(
+    msg: &ServerMessage,
+    subscriptions: &Option<std::collections::HashSet<crate::streaming::protocol::EventType>>,
+) -> bool {
+    !matches!(msg, ServerMessage::InlineImage { .. }) || should_send(msg, subscriptions)
 }

@@ -231,6 +231,8 @@ const MAX_SNAPSHOT_SIZE = 40 * 1024 * 1024;
 // Most output held for the next frame. A hidden tab gets no animation frames,
 // so without a limit the queue grows with whatever the pane prints.
 const MAX_QUEUED_CHARS = 4 * 1024 * 1024;
+// The same for image frames. The images of one refresh are under half of it.
+const MAX_QUEUED_FRAME_CHARS = 32 * 1024 * 1024;
 
 // A screen asked for because xterm.js shows it differently: soon after the
 // output that did it, then at most once a second.
@@ -288,6 +290,13 @@ const RESTORE_BEGIN = `\x1b]${MODE_RESTORE_OSC};1\x07`;
 const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
 const modeResetSequence = (mode: string): string =>
   mode === 'application_keypad' ? '\x1b>' : INPUT_MODE_SEQUENCES[mode].replace(/h$/, 'l');
+
+// A frame drawn on its row, no taller than the screen has room for.
+const frameSequence = (term: XTerm, frame: InlineImage): string | null => {
+  const height = term.element?.querySelector('.xterm-screen')?.clientHeight;
+  const cell = height ? height / term.rows : 0;
+  return inlineImageSequence(frame, cell ? Math.floor((term.rows - frame.row) * cell) : undefined);
+};
 
 export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onZoomStep, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
@@ -520,8 +529,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       return;
     }
     // One large write on an empty queue is bounded by the message size.
-    const queued = writeQueueRef.current?.pendingChars ?? 0;
-    if (item.kind === 'write' && !restore && !notice && queued > 0 && queued + item.data.length > MAX_QUEUED_CHARS) {
+    const frame = item.kind === 'write' && item.frame;
+    const queued = (frame ? writeQueueRef.current?.pendingFrameChars : writeQueueRef.current?.pendingChars) ?? 0;
+    const limit = frame ? MAX_QUEUED_FRAME_CHARS : MAX_QUEUED_CHARS;
+    if (item.kind === 'write' && !restore && !notice && queued > 0 && queued + item.data.length > limit) {
       dropQueuedOutput(item.data);
       return;
     }
@@ -1386,7 +1397,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onOutput: (data) => {
           if (!xtermRef.current) return;
           // Use RAF-batched write for better performance
-          liveImagesRef.current?.sawOutput(data);
+          if (liveImagesRef.current?.sawOutput(data)) requestResync();
           bufferWrite(data);
         },
         onInlineImage: (frame) => {
@@ -1396,8 +1407,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // already decodes; chained through bufferWrite's queue so the
           // sequence lands in stream order after the pane's own bytes.
           if (liveImagesRef.current?.claimFrame()) return;
-          const seq = inlineImageSequence(frame);
-          if (seq) bufferWrite(seq);
+          const seq = frameSequence(term, frame);
+          if (seq) queueWrite({ kind: 'write', frame: true, data: seq });
         },
         onConnected: (connected) => {
           const term = xtermRef.current;
@@ -1536,7 +1547,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           const pending = pendingGraphicsRef.current;
           pendingGraphicsRef.current = [];
           for (const frame of pending) {
-            const seq = inlineImageSequence(frame);
+            const seq = frameSequence(term, frame);
             if (seq) queueWrite({ kind: 'write', restore: true, image: frame, data: seq });
           }
           for (const item of unwritten) {
@@ -1671,7 +1682,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // Asked for by the user (or a new URL): report its failure again.
     failureNoticesRef.current.clear();
     connectionRef.current.connect();
-  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, queueNotice, forgetDropped, setAccess, sendWrite, fitsPane]);
+  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, queueNotice, forgetDropped, setAccess, sendWrite, fitsPane, requestResync]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();
