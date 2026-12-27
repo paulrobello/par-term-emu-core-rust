@@ -156,3 +156,112 @@ fn a_virtual_placement_cannot_be_relative() {
         assert_eq!(term.graphics_store().all_virtual_placements().len(), 0);
     }
 }
+
+/// A child placed while its parent is in history, or left behind by it, goes
+/// beside the parent as soon as that is placed again.
+#[test]
+fn a_parent_placed_again_takes_its_children_back() {
+    let mut term = with_parent();
+    command(&mut term, "a=p,i=2,p=1,P=1,Q=1,H=2,V=2,q=2");
+    command(&mut term, "a=p,i=2,p=2,P=2,Q=1,H=1,V=1,q=2");
+    term.process(b"\x1b[1S");
+    assert_eq!(placed(&term), [(2, 1, 2, 1), (2, 2, 3, 2)]);
+
+    term.process(b"\x1b[3;1H");
+    command(&mut term, "a=p,i=1,p=1,q=2,C=1");
+    assert_eq!(placed(&term), [(2, 1, 2, 4), (2, 2, 3, 5), (1, 1, 0, 2)]);
+}
+
+#[test]
+fn adding_children_settles_nothing() {
+    let mut term = with_parent();
+    let before = term.graphics_store().relative_passes();
+    for placement in 1..=900 {
+        command(&mut term, &format!("a=p,i=2,p={placement},P=1,Q=1,H=1,q=2"));
+    }
+    assert_eq!(term.graphics_count(), 901);
+    assert_eq!(term.graphics_store().relative_passes(), before);
+}
+
+#[test]
+fn scrolling_indexes_the_families_once() {
+    let mut term = with_parent();
+    term.process(b"\x1b[H");
+    command(&mut term, "a=p,i=1,p=1,q=2,C=1,r=4000,c=1");
+    command(&mut term, "a=p,i=2,p=1,P=1,Q=1,H=1,V=1,r=4000,c=1,q=2");
+    term.process(b"\x1b[8;1H");
+    let builds = term.graphics_store().link_builds();
+    let settled = term.graphics_store().relative_passes();
+    term.process(&b"\n".repeat(1000));
+    // SD and SU in pairs, with the parent cut above the screen.
+    term.process(&b"\x1b[1T\x1b[1S".repeat(500));
+    assert!(term.graphics_store().link_builds() <= builds + 1);
+    assert!(term.graphics_store().relative_passes() <= settled + 1);
+    let spots: Vec<_> = term
+        .all_graphics()
+        .iter()
+        .map(|g| (g.position, g.scroll_offset_rows))
+        .collect();
+    assert_eq!(spots, [((0, 0), 1000), ((1, 0), 999)]);
+}
+
+/// A scroll moves each family by one row count. A full settle after it must
+/// find nothing left to do.
+#[test]
+fn a_scroll_leaves_every_child_beside_its_parent() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n) as i64
+    };
+    for round in 0..300 {
+        let mut term = with_parent();
+        for step in 0..60 {
+            let seq = match next(10) {
+                0 => {
+                    let (row, rows) = (next(8) + 1, next(5) + 1);
+                    format!(
+                        "\x1b[{row};3H\x1b_Ga=p,i=1,p={},r={rows},c=1,C=1,q=2\x1b\\",
+                        next(2) + 1
+                    )
+                }
+                1 | 2 => {
+                    let (own, parent) = (next(6) + 1, next(2) + 1);
+                    let (names, id) = match next(3) {
+                        0 => (1, parent),
+                        1 => (2, next(6) + 1),
+                        _ => (1, 0),
+                    };
+                    format!(
+                        "\x1b_Ga=p,i=2,p={own},P={names},Q={id},H={},V={},r={},c=1,q=2\x1b\\",
+                        next(3),
+                        next(9) - 4,
+                        next(4) + 1
+                    )
+                }
+                3 => {
+                    let top = next(6) + 1;
+                    format!("\x1b[{top};{}r", top + next(8 - top as u64) + 1)
+                }
+                4 => "\x1b[r".to_string(),
+                5 => (["\x1b[?1049h", "\x1b[?1049l"][next(2) as usize]).to_string(),
+                6 | 7 => format!("\x1b[{}S", next(3) + 1),
+                _ => format!("\x1b[{}T", next(3) + 1),
+            };
+            term.process(seq.as_bytes());
+            term.drain_responses();
+            let spots = |term: &Terminal| -> Vec<_> {
+                term.graphics_store()
+                    .placements_of_both_screens()
+                    .iter()
+                    .map(|g| (g.id, g.position, g.scroll_offset_rows))
+                    .collect()
+            };
+            let scrolled = spots(&term);
+            term.graphics_store_mut().full_settle();
+            assert_eq!(spots(&term), scrolled, "round {round} step {step} {seq:?}");
+        }
+    }
+}

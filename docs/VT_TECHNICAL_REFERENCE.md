@@ -1017,7 +1017,7 @@ The size is turned into whole cells (rounded up), stored as the placement's `col
 OSC 1337 ; File=inline=1:iVBORw0KGgoAAAA... ST
 ```
 
-**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
+**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. A `FileEnd` that arrives before the declared `size=` fails the transfer (`FileTransferFailed` for a download, `InlineImageDropped` for an image) with a reason that names both byte counts. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
 
 **Malformed input:** iTerm2 ends the parameter section at the *first* `:`
 (`VT100XtermParser.m` in the iTerm2 sources treats it as the header end for
@@ -1422,15 +1422,15 @@ A relative placement moves with its parent and is deleted with it, and placing i
 
 **Unicode Placeholders:**
 - Virtual placements (`U=1`) create template images stored but not displayed
-- Terminal automatically inserts U+10EEEE placeholder characters into grid
+- The program prints the U+10EEEE placeholder cells itself; the terminal inserts none
 - Metadata encoded in cell colors and combining characters:
   - Foreground RGB: image_id (lower 24 bits)
   - Underline RGB: placement_id (full 24 bits)
   - Diacritics (combining characters): row/column position and MSB of image_id
-    - First diacritic: row (0-63)
-    - Second diacritic: column (0-63)
-    - Third diacritic: MSB of image_id (0-63, optional)
-- Diacritics use special Unicode combining marks (64 different marks for values 0-63)
+    - First diacritic: row (0-296)
+    - Second diacritic: column (0-296)
+    - Third diacritic: MSB of image_id (0-255, optional)
+- Diacritics use special Unicode combining marks (297 different marks for values 0-296)
 - Enables inline image display in text flow with inheritance optimization
 - Frontend looks up virtual placement using encoded IDs
 - See `crates/par-term-emu-core/src/graphics/placeholder.rs` for encoding/decoding implementation

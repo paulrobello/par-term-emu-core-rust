@@ -3092,3 +3092,202 @@ fn negative_z_makes_a_frame_gapless_and_zero_is_ignored() {
         88
     );
 }
+
+/// g-11: every delete by cell, cursor, column or row takes each placement
+/// that covers the cell, however its size was given.
+#[test]
+fn test_delete_by_position_takes_every_placement_that_covers_it() {
+    // Cell 10x20, so 40x60 px and c=4,r=3 are both 4x3 cells at (2, 1).
+    let place = |by_cells: bool, scrolled: usize| {
+        let mut store = GraphicsStore::new();
+        let mut g = TerminalGraphic::new(
+            1,
+            GraphicProtocol::Kitty,
+            (2, 1),
+            if by_cells { 1 } else { 40 },
+            if by_cells { 1 } else { 60 },
+            vec![0; if by_cells { 4 } else { 40 * 60 * 4 }],
+        );
+        g.set_cell_dimensions(10, 20);
+        if by_cells {
+            g.placement.columns = Some(4);
+            g.placement.rows = Some(3);
+        }
+        g.kitty_image_id = Some(1);
+        g.placement.z_index = 0;
+        g.scroll_offset_rows = scrolled;
+        store.add_graphic(g);
+        store
+    };
+    for by_cells in [false, true] {
+        // The covered range, then one past each side. Protocol keys count from 1.
+        let removes = |scrolled, command: String, cursor| {
+            let mut store = place(by_cells, scrolled);
+            let mut parser = KittyParser::new();
+            parser.parse_chunk(&format!("{command};")).unwrap();
+            parser.build_graphic(cursor, &mut store).unwrap();
+            store.placements.is_empty()
+        };
+        for scrolled in [0, 2] {
+            let rows = 3 - scrolled;
+            for row in 0..6 {
+                let in_rows = (1..1 + rows).contains(&row);
+                for col in 0..8 {
+                    let inside = in_rows && (2..6).contains(&col);
+                    let (x, y) = (col + 1, row + 1);
+                    let what = format!("by_cells={by_cells} scrolled={scrolled} ({col},{row})");
+                    let c = removes(scrolled, "a=d,d=c".into(), (col, row));
+                    assert_eq!(c, inside, "d=c {what}");
+                    let p = removes(scrolled, format!("a=d,d=p,x={x},y={y}"), (0, 0));
+                    assert_eq!(p, inside, "d=p {what}");
+                    let q = removes(scrolled, format!("a=d,d=q,x={x},y={y},z=0"), (0, 0));
+                    assert_eq!(q, inside, "d=q {what}");
+                    let other = removes(scrolled, format!("a=d,d=q,x={x},y={y},z=1"), (0, 0));
+                    assert!(!other, "d=q z=1 {what}");
+                }
+                let y = removes(scrolled, format!("a=d,d=y,y={}", row + 1), (0, 0));
+                assert_eq!(
+                    y, in_rows,
+                    "d=y by_cells={by_cells} scrolled={scrolled} {row}"
+                );
+            }
+            for col in 0..8 {
+                let x = removes(scrolled, format!("a=d,d=x,x={}", col + 1), (0, 0));
+                assert_eq!(x, (2..6).contains(&col), "d=x by_cells={by_cells} {col}");
+            }
+        }
+        // 0 names no cell (RC-120).
+        for command in [
+            "a=d,d=p,x=0,y=2",
+            "a=d,d=p,x=3,y=0",
+            "a=d,d=x,x=0",
+            "a=d,d=y,y=0",
+        ] {
+            assert!(!removes(0, command.into(), (0, 0)), "{command}");
+        }
+    }
+}
+
+/// g-16: s=1 only stops. The shown and the recorded frame stay the same one,
+/// and c= shows the frame it names.
+#[test]
+fn test_stop_keeps_the_current_frame() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 2);
+    let shown = |store: &GraphicsStore| store.all_graphics()[0].pixels.clone();
+    let first = shown(&store);
+    kitty_command(&mut store, "a=a,i=2,c=2;").unwrap();
+    let second = shown(&store);
+    assert_ne!(first, second);
+
+    kitty_command(&mut store, "a=a,i=2,s=1;").unwrap();
+    assert_eq!(store.get_animation(2).unwrap().current_frame, 2);
+    assert_eq!(shown(&store), second);
+    kitty_command(&mut store, "a=a,i=2,c=1;").unwrap();
+    assert_eq!(shown(&store), first);
+
+    // A finite run ends on its last frame, recorded and shown.
+    kitty_command(&mut store, "a=a,i=2,v=2,s=3;").unwrap();
+    for _ in 0..8 {
+        expire_frame(&mut store, 2);
+        store.update_animations();
+    }
+    let animation = store.get_animation(2).unwrap();
+    assert_eq!(animation.state, crate::graphics::AnimationState::Stopped);
+    assert_eq!(animation.current_frame, 2);
+    assert_eq!(shown(&store), second);
+}
+
+/// Make the current frame's gap run out, without waiting for it.
+fn expire_frame(store: &mut GraphicsStore, image_id: u32) {
+    let animation = store.get_animation_mut(image_id).unwrap();
+    if animation.frame_start_time.is_some() {
+        // Not much further back: Windows cannot go before its boot.
+        let past = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        animation.frame_start_time = Some(past.expect("a second of uptime"));
+    }
+}
+
+/// Image `id`, red, with a green second frame and one placement.
+fn two_colors(store: &mut GraphicsStore, id: u32) {
+    let red = rgba_b64(&[[255, 0, 0, 255]]);
+    let green = rgba_b64(&[[0, 255, 0, 255]]);
+    kitty_command(store, &format!("a=T,f=32,s=1,v=1,i={id};{red}")).unwrap();
+    kitty_command(store, &format!("a=f,f=32,s=1,v=1,i={id};{green}")).unwrap();
+}
+
+/// g-17: an image has one current frame, so a new placement shows it too.
+#[test]
+fn test_a_new_placement_shows_the_current_frame() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 4);
+    kitty_command(&mut store, "a=a,i=4,c=2;").unwrap();
+    kitty_command(&mut store, "a=p,i=4;").unwrap();
+    let placed = store.all_graphics();
+    assert_eq!(placed[1].pixels.as_slice(), [0, 255, 0, 255]);
+    assert!(Arc::ptr_eq(&placed[0].pixels, &placed[1].pixels));
+
+    kitty_command(&mut store, "a=a,i=4,c=1;").unwrap();
+    for g in store.all_graphics() {
+        assert_eq!(g.pixels.as_slice(), [255, 0, 0, 255]);
+    }
+}
+
+/// g-18: a gapless frame (negative z) is never the one an update leaves
+/// showing; a frame without z= still plays.
+#[test]
+fn test_playback_passes_over_gapless_frames() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 5);
+    let blue = rgba_b64(&[[0, 0, 255, 255]]);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=5,z=-1;{blue}")).unwrap();
+    // Gapless root, frame 2 without z=, frame 3 gapless.
+    kitty_command(&mut store, "a=a,i=5,r=1,z=-1;").unwrap();
+    kitty_command(&mut store, "a=a,i=5,s=3;").unwrap();
+    for _ in 0..4 {
+        expire_frame(&mut store, 5);
+        store.update_animations();
+        assert_eq!(store.get_animation(5).unwrap().current_frame, 2);
+    }
+
+    // The flag outlives a whole-frame edit, an export and an import.
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=5,r=3,X=1;{blue}")).unwrap();
+    let json = store.export_json().unwrap();
+    let mut restored = GraphicsStore::new();
+    restored.import_json(&json).unwrap();
+    for store in [&store, &restored] {
+        let frames = &store.get_animation(5).unwrap().frames;
+        let gapless: Vec<bool> = (1..=3).map(|n| frames[&n].gapless).collect();
+        assert_eq!(gapless, [true, false, true]);
+    }
+
+    // A positive z= gives the gap back; all gapless stays where it is.
+    kitty_command(&mut store, "a=a,i=5,r=3,z=20;").unwrap();
+    expire_frame(&mut store, 5);
+    store.update_animations();
+    assert_eq!(store.get_animation(5).unwrap().current_frame, 3);
+    for number in [2, 3] {
+        kitty_command(&mut store, &format!("a=a,i=5,r={number},z=-1;")).unwrap();
+    }
+    expire_frame(&mut store, 5);
+    assert!(store.update_animations().is_empty());
+    assert_eq!(store.get_animation(5).unwrap().current_frame, 3);
+}
+
+/// g-18: a finite run that ends in gapless frames stops on the last one shown.
+#[test]
+fn test_a_finite_run_stops_before_trailing_gapless_frames() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 6);
+    let blue = rgba_b64(&[[0, 0, 255, 255]]);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=6,z=-1;{blue}")).unwrap();
+    kitty_command(&mut store, "a=a,i=6,v=2,s=3;").unwrap();
+    for _ in 0..8 {
+        expire_frame(&mut store, 6);
+        store.update_animations();
+    }
+    let animation = store.get_animation(6).unwrap();
+    assert_eq!(animation.state, crate::graphics::AnimationState::Stopped);
+    assert_eq!(animation.current_frame, 2);
+    assert_eq!(store.all_graphics()[0].pixels.as_slice(), [0, 255, 0, 255]);
+}

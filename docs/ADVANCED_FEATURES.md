@@ -1249,31 +1249,35 @@ term.process_str("\x1b_Ga=a,i=100,s=1\x1b\\")  # Stop
 
 | Control | Parameter | Description |
 |---------|-----------|-------------|
-| Stop | `s=1` | Stop animation and reset loop counter |
+| Stop | `s=1` | Stop animation and reset loop counter. The current frame stays shown |
 | Loading Mode | `s=2` | Pause and wait for more frames |
 | Enable Looping | `s=3` | Start/resume normal looping playback |
 | Loop Count | `v=N` | `v=0`: ignored, `v=1`: infinite, `v=N` (N > 1): N total plays |
 
 ### Virtual Placements and Unicode Placeholders
 
-Virtual placements with `U=1` create template images that are displayed via Unicode placeholder characters in the terminal grid. This enables inline image display within text flow.
+Virtual placements with `U=1` create template images that are displayed where the program prints Unicode placeholder characters. This enables inline image display within text flow.
 
 **How it works:**
 
 1. **Create virtual placement** - Image stored as template, not directly displayed
-2. **Placeholder insertion** - Terminal automatically inserts U+10EEEE characters in grid
-3. **Metadata encoding** - Colors and diacritics encode image/placement ID and position
+2. **Placeholder printing** - The program writes the U+10EEEE cells itself, as text. The terminal writes none and does not move the cursor for `U=1`
+3. **Metadata encoding** - The program sets colors and diacritics to name the image, the placement and the position
 4. **Frontend rendering** - Renderer detects placeholders and looks up virtual placement
 
 ```python
 # Create virtual placement (U=1, columns x rows specifies placeholder grid size)
 term.process_str(f"\x1b_Ga=T,U=1,i=50,p=1,c=3,r=2,f=100;{encoded}\x1b\\")
 
-# Terminal automatically inserts 3x2 grid of U+10EEEE placeholder characters
-# Each placeholder cell encodes:
-# - Foreground color: image_id (lower 24 bits as RGB)
-# - Underline color: placement_id (as RGB)
-# - Diacritics: row/column position within placement
+# Print the 3x2 cells. The foreground color is the image id (50), the
+# underline color the placement id (1), and the two diacritics after U+10EEEE
+# are the row and the column (U+0305 = 0, U+030D = 1, U+030E = 2).
+marks = ["\u0305", "\u030d", "\u030e"]
+term.process_str("\x1b[38;2;0;0;50m\x1b[58;2;0;0;1m")
+for row in range(2):
+    cells = "".join("\U0010eeee" + marks[row] + marks[col] for col in range(3))
+    term.process_str(cells + "\r\n")
+term.process_str("\x1b[39m\x1b[59m")
 ```
 
 **Implementation details:**
@@ -1281,7 +1285,8 @@ term.process_str(f"\x1b_Ga=T,U=1,i=50,p=1,c=3,r=2,f=100;{encoded}\x1b\\")
 - Image ID encoded in foreground RGB: `(r, g, b)` = `((id>>16)&0xFF, (id>>8)&0xFF, id&0xFF)`
 - Placement ID encoded in underline color using same RGB encoding
 - MSB support: Image IDs > 24 bits encode upper byte in third diacritic
-- Grid insertion: One placeholder per cell in the `cols × rows` area
+- Diacritics: 297 combining marks, for the values 0-296
+- Grid: the program prints one placeholder per cell of the `cols × rows` area
 
 **Frontend integration:**
 ```text

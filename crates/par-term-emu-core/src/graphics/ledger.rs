@@ -12,12 +12,23 @@ use std::sync::Arc;
 pub(super) struct Tracked<T> {
     inner: T,
     pub(super) stale: bool,
+    /// Set with `stale` and by [`Tracked::recorded`]: an element may have
+    /// been added, removed or reordered, so indices into it are void.
+    pub(super) reshaped: bool,
 }
 
 impl<T> Tracked<T> {
     /// Mutable access for a change the caller enters in the ledger itself, or
     /// one that leaves the buffers alone. Settle the ledger first.
     pub(super) fn recorded(&mut self) -> &mut T {
+        self.reshaped = true;
+        &mut self.inner
+    }
+
+    /// [`Tracked::recorded`] for a change that keeps every element in its
+    /// place and leaves its buffers and names alone. A caller that removes
+    /// elements through it sets `reshaped` itself.
+    pub(super) fn moved(&mut self) -> &mut T {
         &mut self.inner
     }
 }
@@ -33,6 +44,7 @@ impl<T> Deref for Tracked<T> {
 impl<T> DerefMut for Tracked<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.stale = true;
+        self.reshaped = true;
         &mut self.inner
     }
 }

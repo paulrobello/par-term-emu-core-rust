@@ -85,6 +85,48 @@ impl GraphicsStore {
         Ok(())
     }
 
+    /// Settle after placement `id` was added, when a child on its screen now
+    /// takes it for its parent. Not part of [`Self::add_graphic`]: an import
+    /// adds a child before its parent.
+    pub(crate) fn settle_children_of(&mut self, id: u64) {
+        let Some(new) = self.placements.iter().find(|g| g.id == id) else {
+            return;
+        };
+        let Some(image) = new.kitty_image_id else {
+            return;
+        };
+        let buffer = new.placement.buffer;
+        let placement = new.kitty_placement_id.filter(|&p| p != 0);
+        // Whether `id` is the first of its screen under a name a child gives.
+        let answers = |placement: Option<u32>| {
+            self.placements
+                .iter()
+                .find(|g| g.placement.buffer == buffer && named(g, image, placement))
+                .is_some_and(|first| first.id == id)
+        };
+        let any = answers(None);
+        let exact = placement.filter(|&p| answers(Some(p)));
+        let wanted = self.placements.iter().any(|child| {
+            child.placement.buffer == buffer
+                && parent_key(child).is_some_and(|(parent, pid)| {
+                    parent == image && ((pid == 0 && any) || Some(pid) == exact)
+                })
+        });
+        if wanted {
+            self.settle_relatives();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn link_builds(&self) -> usize {
+        self.link_builds
+    }
+
+    #[cfg(test)]
+    pub(crate) fn full_settle(&mut self) {
+        self.settle_relatives();
+    }
+
     #[cfg(test)]
     pub(crate) fn relative_passes(&self) -> usize {
         self.relative_passes
@@ -143,7 +185,7 @@ impl GraphicsStore {
                     .enumerate()
                     .filter_map(|(at, child)| {
                         let key = parent_key(child)?;
-                        let parent = parents.get(&(child.placement.buffer, key.0, key.1))?;
+                        let (_, parent) = parents.get(&(child.placement.buffer, key.0, key.1))?;
                         let to = offset_from(parent, child);
                         (to != (child.position, child.scroll_offset_rows)).then_some((at, to))
                     })
@@ -152,7 +194,7 @@ impl GraphicsStore {
             if moves.is_empty() {
                 break;
             }
-            let placements = self.placements.recorded();
+            let placements = self.placements.moved();
             for (at, (position, scrolled)) in moves {
                 placements[at].position = position;
                 placements[at].scroll_offset_rows = scrolled;
@@ -160,67 +202,71 @@ impl GraphicsStore {
         }
     }
 
-    /// The children of `screen` that follow a placement on it, with the row
-    /// of the ancestor they all hang from. A scroll moves them by what
-    /// happens to that row, not to their own. Empty when no placement starts
-    /// in rows `top..=bottom`, as then the scroll moves nothing.
-    pub(super) fn follower_roots(
-        &self,
-        screen: PlacementBuffer,
-        top: usize,
-        bottom: usize,
-    ) -> HashMap<u64, usize> {
-        let children = || {
-            self.placements
-                .iter()
-                .filter(move |g| g.placement.buffer == screen && g.parent_image_id.is_some())
-        };
-        let mut roots = HashMap::new();
-        let reached = self
-            .placements
-            .iter()
-            .any(|g| g.placement.buffer == screen && (top..=bottom).contains(&g.position.1));
-        if !reached || children().next().is_none() {
-            return roots;
+    /// The row of the ancestor each placement hangs from, `None` for one
+    /// that follows no placement of its screen; empty when none follows one.
+    /// A scroll moves a child by what happens to that row, not to its own,
+    /// so root and children move by the same count. Give the buffer back in
+    /// `root_rows` afterwards.
+    pub(super) fn take_root_rows(&mut self) -> Vec<Option<usize>> {
+        if self.placements.reshaped {
+            self.link_families();
+            self.placements.reshaped = false;
         }
-        let parents = index(
-            self.placements
+        let mut rows = std::mem::take(&mut self.root_rows);
+        rows.clear();
+        rows.extend(
+            self.roots
                 .iter()
-                .filter(|g| g.placement.buffer == screen),
+                .map(|root| root.map(|at| self.placements[at].position.1)),
         );
+        rows
+    }
+
+    /// Fill `roots`: the index of each placement's topmost ancestor.
+    fn link_families(&mut self) {
+        self.roots.clear();
+        if !self.placements.iter().any(|g| g.parent_image_id.is_some()) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.link_builds += 1;
+        }
+        let parents = index(self.placements.iter());
         let parent_of = |g: &TerminalGraphic| {
-            let key = parent_key(g)?;
-            parents.get(&(screen, key.0, key.1)).copied()
+            let (image, placement) = parent_key(g)?;
+            parents
+                .get(&(g.placement.buffer, image, placement))
+                .copied()
         };
-        for child in children() {
-            let Some(mut root) = parent_of(child) else {
-                continue;
-            };
+        let roots = self.placements.iter().map(|child| {
+            let mut root = parent_of(child)?;
             for _ in 1..MAX_PARENT_DEPTH {
-                match parent_of(root) {
+                match parent_of(root.1) {
                     Some(above) => root = above,
                     None => break,
                 }
             }
-            roots.insert(child.id, root.position.1);
-        }
-        roots
+            Some(root.0)
+        });
+        self.roots.extend(roots);
     }
 }
 
-/// Placements by the names a `P=`/`Q=` pair can give them, the first of each.
-type Index<'a> = HashMap<(PlacementBuffer, u32, u32), &'a TerminalGraphic>;
+/// Placements by the names a `P=`/`Q=` pair can give them, the first of
+/// each, with its index in the iteration.
+type Index<'a> = HashMap<(PlacementBuffer, u32, u32), (usize, &'a TerminalGraphic)>;
 
 fn index<'a>(placements: impl Iterator<Item = &'a TerminalGraphic>) -> Index<'a> {
     let mut index = Index::new();
-    for g in placements {
+    for (at, g) in placements.enumerate() {
         let Some(image) = g.kitty_image_id else {
             continue;
         };
         let buffer = g.placement.buffer;
-        index.entry((buffer, image, 0)).or_insert(g);
+        index.entry((buffer, image, 0)).or_insert((at, g));
         if let Some(placement) = g.kitty_placement_id.filter(|&p| p != 0) {
-            index.entry((buffer, image, placement)).or_insert(g);
+            index.entry((buffer, image, placement)).or_insert((at, g));
         }
     }
     index

@@ -163,7 +163,9 @@ impl Terminal {
     /// can never be left at its default.
     pub(crate) fn add_placement(&mut self, mut graphic: TerminalGraphic) {
         graphic.placement.buffer = self.placement_buffer();
+        let id = graphic.id;
         self.graphics.graphics_store.add_graphic(graphic);
+        self.graphics.graphics_store.settle_children_of(id);
     }
 
     /// Get immutable access to graphics store
@@ -212,10 +214,24 @@ impl Terminal {
             return;
         }
 
-        // FileEnd closes the open transfer. A sized one has already finished
-        // by now, and then there is nothing to do.
+        // FileEnd closes the open transfer. A sized one finishes as it reaches
+        // its size, so one still open here fell short of it.
         if data == "FileEnd" {
-            self.finalize_multipart_transfer();
+            let short = self
+                .graphics
+                .iterm_multipart_buffer
+                .as_ref()
+                .and_then(|state| {
+                    let declared = state.total_size?;
+                    (state.accumulated_size < declared)
+                        .then_some((state.accumulated_size, declared))
+                });
+            match short {
+                Some((received, declared)) => self.fail_multipart_transfer(format!(
+                    "FileEnd after {received} of the declared {declared} bytes"
+                )),
+                None => self.finalize_multipart_transfer(),
+            }
             return;
         }
 
@@ -268,6 +284,26 @@ impl Terminal {
             }
             self.clear_multipart_buffer();
         }
+    }
+
+    /// End the open multipart transfer as failed: a download as
+    /// `FileTransferFailed`, an inline image as `InlineImageDropped`.
+    fn fail_multipart_transfer(&mut self, reason: String) {
+        let Some(state) = self.graphics.iterm_multipart_buffer.as_ref() else {
+            return;
+        };
+        let event = match state.transfer_id {
+            Some(id) => {
+                let _ = self
+                    .graphics
+                    .file_transfer_manager
+                    .fail_transfer(id, reason.clone());
+                crate::terminal::TerminalEvent::FileTransferFailed { id, reason }
+            }
+            None => crate::terminal::TerminalEvent::InlineImageDropped { reason },
+        };
+        self.events.push(event);
+        self.clear_multipart_buffer();
     }
 
     /// Release a multipart buffer's aggregate-budget reservation and clear
@@ -1554,6 +1590,50 @@ mod tests {
         assert!(term.graphics.iterm_multipart_buffer.is_some());
         term.handle_iterm_image("FileEnd");
         assert!(term.graphics.iterm_multipart_buffer.is_none());
+    }
+
+    /// FileEnd short of the declared size= is a failure that names both
+    /// numbers, not a completion with fewer bytes.
+    #[test]
+    fn test_file_end_before_the_declared_size_fails_the_transfer() {
+        let mut term = create_test_terminal();
+        term.handle_iterm_image("MultipartFile=name=aGV5LnR4dA==;size=10");
+        term.handle_iterm_image("FilePart=QUJD");
+        term.handle_iterm_image("FileEnd");
+        // The failed download keeps its bytes, as every ended transfer does.
+        let used = term.output_budget.budget.used();
+        term.handle_iterm_image("MultipartFile=inline=1;size=10");
+        term.handle_iterm_image("FilePart=QUJD");
+        term.handle_iterm_image("FileEnd");
+
+        let events = &term.events.terminal_events;
+        let reason = "FileEnd after 3 of the declared 10 bytes";
+        assert!(events.iter().any(
+            |e| matches!(e, TerminalEvent::FileTransferFailed { reason: r, .. } if r == reason)
+        ));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::InlineImageDropped { reason: r } if r == reason)));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
+        assert!(term.graphics.iterm_multipart_buffer.is_none());
+        assert_eq!(term.graphics_count(), 0);
+        // The dropped image holds nothing.
+        assert_eq!(term.output_budget.budget.used(), used);
+    }
+
+    #[test]
+    fn test_file_end_completes_an_unsized_download() {
+        let mut term = create_test_terminal();
+        term.handle_iterm_image("MultipartFile=name=aGV5LnR4dA==");
+        term.handle_iterm_image("FilePart=QUJD");
+        term.handle_iterm_image("FileEnd");
+        assert!(term
+            .events
+            .terminal_events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { size: 3, .. })));
     }
 
     // ====================================================================

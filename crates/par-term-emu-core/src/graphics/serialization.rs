@@ -44,6 +44,9 @@ pub struct SerializableAnimationFrame {
     pub height: usize,
     /// Delay before the next frame in milliseconds.
     pub delay_ms: u32,
+    /// Never displayed by playback.
+    #[serde(default)]
+    pub gapless: bool,
     /// Horizontal offset within the canvas.
     pub x_offset: u32,
     /// Vertical offset within the canvas.
@@ -275,6 +278,7 @@ impl From<&AnimationFrame> for SerializableAnimationFrame {
             width: f.width,
             height: f.height,
             delay_ms: f.delay_ms,
+            gapless: f.gapless,
             x_offset: f.x_offset,
             y_offset: f.y_offset,
             composition: f.composition,
@@ -299,6 +303,7 @@ impl SerializableAnimationFrame {
             width: self.width,
             height: self.height,
             delay_ms: self.delay_ms,
+            gapless: self.gapless,
             x_offset: self.x_offset,
             y_offset: self.y_offset,
             composition: self.composition,

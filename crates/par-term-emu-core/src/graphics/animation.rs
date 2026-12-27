@@ -31,6 +31,8 @@ pub struct AnimationFrame {
     pub height: usize,
     /// Frame delay in milliseconds (0 = use animation default)
     pub delay_ms: u32,
+    /// Never displayed by playback (a negative `z=`); `delay_ms` is 0.
+    pub gapless: bool,
     /// Gap before this frame (left offset in pixels)
     pub x_offset: u32,
     /// Gap before this frame (top offset in pixels)
@@ -48,6 +50,7 @@ impl AnimationFrame {
             width,
             height,
             delay_ms: 0,
+            gapless: false,
             x_offset: 0,
             y_offset: 0,
             composition: CompositionMode::default(),
@@ -68,6 +71,7 @@ impl AnimationFrame {
             width,
             height,
             delay_ms: 0,
+            gapless: false,
             x_offset: 0,
             y_offset: 0,
             composition: CompositionMode::default(),
@@ -254,10 +258,10 @@ impl Animation {
         self.state = AnimationState::Paused;
     }
 
-    /// Stop animation and reset to first frame
+    /// Stop the animation and reset the loop counter. The current frame
+    /// stays, as it is what the placements show.
     pub fn stop(&mut self) {
         self.state = AnimationState::Stopped;
-        self.current_frame = 1;
         self.loops_completed = 0;
         self.frame_start_time = None;
     }
@@ -294,13 +298,18 @@ impl Animation {
             }
         };
 
-        let frame_delay = if current_frame.delay_ms > 0 {
+        // A gapless frame is current only when nothing has advanced past it
+        // yet, so it is left at once.
+        let gapless = current_frame.gapless;
+        let frame_delay = if gapless {
+            0
+        } else if current_frame.delay_ms > 0 {
             current_frame.delay_ms
         } else {
             self.default_delay_ms
         };
 
-        if frame_delay == 0 {
+        if frame_delay == 0 && !gapless {
             debug_log!(
                 "ANIMATION",
                 "image_id={} update: no frame delay",
@@ -333,28 +342,43 @@ impl Animation {
             return false; // Not time to advance yet
         }
 
-        // Advance to next frame
+        // Advance to the next frame with a gap, looking at each frame once
         let old_frame = self.current_frame;
-        self.current_frame += 1;
+        let count = self.frames.len() as u32;
+        let mut next = old_frame;
+        let mut loops = self.loops_completed;
+        let mut found = false;
+        for _ in 0..count {
+            next += 1;
 
-        // Check if we've completed all frames
-        if self.current_frame > self.frames.len() as u32 {
-            self.current_frame = 1;
-            self.loops_completed += 1;
+            // Check if we've completed all frames
+            if next > count {
+                next = 1;
+                loops += 1;
 
-            // Check if we should stop looping
-            // loop_count is set to (num_plays - 1), so we stop after (num_plays - 1) additional loops
-            // which gives us num_plays total plays
-            if self.loop_count > 0 && self.loops_completed > self.loop_count {
-                debug_info!(
-                    "ANIMATION",
-                    "image_id={} completed all loops, stopping",
-                    self.image_id
-                );
-                self.stop();
-                return false;
+                // Check if we should stop looping
+                // loop_count is set to (num_plays - 1), so we stop after (num_plays - 1) additional loops
+                // which gives us num_plays total plays
+                if self.loop_count > 0 && loops > self.loop_count {
+                    debug_info!(
+                        "ANIMATION",
+                        "image_id={} completed all loops, stopping",
+                        self.image_id
+                    );
+                    self.stop();
+                    return false;
+                }
+            }
+            if self.frames.get(&next).is_some_and(|frame| !frame.gapless) {
+                found = true;
+                break;
             }
         }
+        if !found {
+            return false; // Every frame is gapless
+        }
+        self.current_frame = next;
+        self.loops_completed = loops;
 
         debug_info!(
             "ANIMATION",
@@ -366,7 +390,7 @@ impl Animation {
             elapsed.as_millis()
         );
         self.frame_start_time = Some(std::time::Instant::now());
-        true
+        next != old_frame
     }
 
     /// Apply animation control command
@@ -560,17 +584,14 @@ mod tests {
     }
 
     #[test]
-    fn test_animation_stop_resets_current_frame_field() {
+    fn test_animation_stop_keeps_the_current_frame() {
         let mut anim = Animation::new(1, 100);
         anim.add_frame(AnimationFrame::new(1, vec![0u8; 4], 1, 1));
         anim.add_frame(AnimationFrame::new(2, vec![0u8; 4], 1, 1));
         anim.play();
         anim.current_frame = 2;
         anim.stop();
-        assert_eq!(
-            anim.current_frame, 1,
-            "stop should reset current_frame field to 1"
-        );
+        assert_eq!(anim.current_frame, 2, "stop leaves the shown frame current");
         assert_eq!(anim.state, AnimationState::Stopped);
     }
 
