@@ -151,3 +151,23 @@ def test_bash_bp_pipestatus(bash: str, tmp_path: Path) -> None:
 
     assert b"BP:1 0 3\r\n" in ran, ran
     assert "BP_PIPESTATUS" in (SI / "README.md").read_text()
+
+
+# f-02
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_err_trap_runs_once_per_failure(bash: str, tmp_path: Path) -> None:
+    before = "PROMPT_COMMAND='echo A:$?'\ntrap 'echo ERR:$?' ERR"
+    start, outs = _run(bash, tmp_path, _bash_rc(before), ["false", "", "true"])
+    seen = start + b"".join(outs)
+
+    assert seen.count(b"ERR:") == 1, seen
+    assert b"A:1\r\n" in outs[0], outs[0]
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_errexit_prompt_command_sees_the_status(bash: str, tmp_path: Path) -> None:
+    before = "set -eu\nPROMPT_COMMAND='echo A:$?'"
+    _, (failed, _) = _run(bash, tmp_path, _bash_rc(before), ["false && :"])
+
+    assert b"A:1\r\n" in failed, failed
+    assert b"\x1b]133;D;1\x07" in failed, failed

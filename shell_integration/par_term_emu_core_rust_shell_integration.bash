@@ -74,7 +74,7 @@ __bp_last_ret_value="$?"
 BP_PIPESTATUS=("${PIPESTATUS[@]}")
 __bp_last_argument_prev_command="$_"
 
-__bp_first_line=__bp_precmd_invoke_cmd
+__bp_first_line='__bp_precmd_invoke_cmd && __bp_noop'
 __bp_inside_precmd=0
 __bp_inside_preexec=0
 __bp_preexec_interactive_mode=""
@@ -107,12 +107,12 @@ __bp_precmd_invoke_cmd() {
             "$precmd_function"
         fi
     done
-    # Under errexit a non-zero return here would end the shell
-    if [[ "$-" == *e* ]]; then
-        return 0
-    fi
+    # For the next entry. The caller tests it with &&, so it fires neither the
+    # ERR trap nor errexit.
     return "$__bp_last_ret_value"
 }
+
+__bp_noop() { :; }
 
 # Whether bash runs every element of a PROMPT_COMMAND array
 __bp_runs_array() {
