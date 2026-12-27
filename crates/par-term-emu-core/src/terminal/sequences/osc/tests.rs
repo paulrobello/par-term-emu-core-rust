@@ -2571,3 +2571,45 @@ fn iterm_unsized_transfers_over_the_limit_are_dropped() {
         .any(|e| matches!(e, crate::terminal::TerminalEvent::FileTransferFailed { .. })));
     assert!(term.graphics.iterm_multipart_buffer.is_none());
 }
+
+/// g-23: an image sequence over the OSC length limit says so.
+#[test]
+fn iterm_image_over_the_osc_limit_reports_the_drop() {
+    let payload = "A".repeat(1_100_000);
+    for chunk in [usize::MAX, 4096] {
+        for body in [
+            "File=inline=1:",
+            "MultipartFile=inline=1;name=",
+            "FilePart=",
+        ] {
+            let mut term = Terminal::new(80, 24);
+            let bytes = format!("\x1b]1337;{body}{payload}\x07after");
+            for part in bytes.as_bytes().chunks(chunk) {
+                term.process(part);
+            }
+            let dropped = drop_reasons(&term.poll_events());
+            assert_eq!(dropped.len(), 1, "{body} in {chunk}: {dropped:?}");
+            assert!(dropped[0].contains("1048576"), "{dropped:?}");
+            assert!(term.content().starts_with("after"), "{body}");
+        }
+    }
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1b]0;{payload}\x07after").as_bytes());
+    assert!(drop_reasons(&term.poll_events()).is_empty());
+    assert!(term.content().starts_with("after"));
+}
+
+/// g-23: an over-limit FilePart ends its transfer.
+#[test]
+fn iterm_file_part_over_the_osc_limit_ends_the_transfer() {
+    let payload = "A".repeat(1_100_000);
+    let mut term = Terminal::new(80, 24);
+    osc_1337(&mut term, "MultipartFile=name=YQ==");
+    osc_1337(&mut term, &format!("FilePart={payload}"));
+    assert!(term
+        .poll_events()
+        .iter()
+        .any(|e| matches!(e, crate::terminal::TerminalEvent::FileTransferFailed { .. })));
+    assert!(term.graphics.iterm_multipart_buffer.is_none());
+    assert!(term.get_active_transfers().is_empty());
+}

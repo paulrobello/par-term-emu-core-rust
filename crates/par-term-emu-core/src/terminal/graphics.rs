@@ -221,6 +221,53 @@ impl Terminal {
         self.handle_single_file_transfer(data);
     }
 
+    /// Report an inline image dropped by the OSC length limit. `params` hold
+    /// the sequence's head; what the limit cut off is gone.
+    pub(crate) fn report_oversize_iterm_image(&mut self, params: &[&[u8]]) {
+        let [b"1337", head, ..] = params else {
+            return;
+        };
+        let Some(key) = ["File", "MultipartFile", "FilePart"]
+            .into_iter()
+            .find(|key| {
+                head.strip_prefix(key.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b"="))
+            })
+        else {
+            return;
+        };
+        if crate::terminal::sequences::osc::is_insecure_osc(&self.security_state, "1337") {
+            return;
+        }
+
+        let reason = format!(
+            "{key}= dropped: the sequence is over the {}-byte OSC length limit",
+            self.security_state.max_osc_data_length
+        );
+        self.events
+            .push(crate::terminal::TerminalEvent::InlineImageDropped {
+                reason: reason.clone(),
+            });
+
+        // A lost part ends its transfer, as its other failures do.
+        if key == "FilePart" {
+            let download = self
+                .graphics
+                .iterm_multipart_buffer
+                .as_ref()
+                .and_then(|state| state.transfer_id);
+            if let Some(id) = download {
+                let _ = self
+                    .graphics
+                    .file_transfer_manager
+                    .fail_transfer(id, reason.clone());
+                self.events
+                    .push(crate::terminal::TerminalEvent::FileTransferFailed { id, reason });
+            }
+            self.clear_multipart_buffer();
+        }
+    }
+
     /// Release a multipart buffer's aggregate-budget reservation and clear
     /// it (ENH-062). File-transfer multipart buffers reserve nothing here —
     /// their payload bytes are accounted by `FileTransferManager` — so only
