@@ -267,3 +267,23 @@ fn restore_for_new_process_reports_every_row_dirty() {
     assert!(!live.is_alt_screen_active());
     assert_eq!(live.dirty_rows_since(gen).count(), 24);
 }
+
+#[test]
+fn rep_and_the_keyboard_stack_survive_a_snapshot() {
+    let cases: [(&[u8], &[u8]); 2] = [(b"ab", b"\x1b[3b"), (b"\x1b[>5u\x1b[>1u", b"\x1b[<u")];
+    for (before, after) in cases {
+        let mut live = crate::terminal::Terminal::new(10, 3);
+        live.process(before);
+        let snap = live.capture_snapshot();
+        let mut used = crate::terminal::Terminal::new(10, 3);
+        used.process(b"z\x1b[>7u\x1b[>7u\x1b[>7u");
+        used.restore_from_snapshot(snap);
+        live.process(after);
+        used.process(after);
+        assert_eq!(used.export_text(), live.export_text());
+        assert_eq!(used.keyboard_flags(), live.keyboard_flags());
+        live.process(b"\x1b[<u");
+        used.process(b"\x1b[<u");
+        assert_eq!(used.keyboard_flags(), live.keyboard_flags());
+    }
+}

@@ -385,6 +385,8 @@ Detailed contents:
 - **Tab Stops**: Per-column tab positions
 - **Hyperlinks**: The OSC 8 link table the cells refer to, and the link still open
 - **Character Sets**: The designated and active character sets
+- **Repeat Character**: What `CSI b` (REP) would repeat
+- **Keyboard Stack**: The kitty keyboard flags pushed with `CSI > u`
 - **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured)
 - **Metadata**: Timestamp, terminal dimensions, estimated size
 
