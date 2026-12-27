@@ -68,6 +68,34 @@ vi.mock('@/lib/terminal-connection', () => {
   return { TerminalConnection: MockTerminalConnection };
 });
 
+// Every xterm the component built, so a test can read and set its options.
+const terms: { options: { fontSize?: number } }[] = [];
+vi.mock('@xterm/xterm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xterm/xterm')>();
+  return {
+    Terminal: class extends actual.Terminal {
+      constructor(options: ConstructorParameters<typeof actual.Terminal>[0]) {
+        super(options);
+        terms.push(this);
+      }
+    },
+  };
+});
+
+// The listener Terminal.tsx gave the WebGL renderer, and its disposals.
+const webgl = vi.hoisted(() => ({ onLoss: undefined as (() => void) | undefined, disposed: 0 }));
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    activate(): void {}
+    onContextLoss(listener: () => void): void {
+      webgl.onLoss = listener;
+    }
+    dispose(): void {
+      webgl.disposed += 1;
+    }
+  },
+}));
+
 // Imported after the mock so Terminal.tsx picks up the mocked class.
 const { default: Terminal } = await import('@/components/Terminal');
 
@@ -284,5 +312,42 @@ describe('Terminal resize policy', () => {
     // carry over between tests, and resizing to its current size is a no-op.
     act(() => constructedCallbacks[0].onServerResize?.({ cols: 97, rows: 29 } as never));
     expect(sentCases()).not.toContain('resize');
+  });
+});
+
+describe('a lost WebGL context', () => {
+  it('disposes the renderer the browser did not restore', async () => {
+    // happy-dom has no document.fonts; the renderer loads once fonts are ready.
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } });
+    try {
+      // A terminal an earlier test left for a remount would skip the setup:
+      // take it over and unmount it for good.
+      renderAndConnect({ wsUrl: 'ws://localhost:9999/term' }).unmount();
+      act(() => { vi.advanceTimersByTime(150); });
+      renderAndConnect({ wsUrl: 'ws://localhost:9999/term' });
+      await act(async () => {});
+      expect(webgl.onLoss).toBeDefined();
+      act(() => webgl.onLoss?.());
+      expect(webgl.disposed).toBe(1);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+});
+
+describe('a zoom step on a phone', () => {
+  const width = window.innerWidth;
+  afterEach(() => Object.defineProperty(window, 'innerWidth', { configurable: true, value: width }));
+
+  it('starts from the size on screen, not from the stored one', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term' }).unmount();
+    act(() => { vi.advanceTimersByTime(150); });
+    let step: (delta: number) => number = () => 0;
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term', fontSize: 14, onZoomStep: (fn) => { step = fn; } });
+    // What the fit to the pane's width leaves on the terminal.
+    (terms.at(-1) as (typeof terms)[number]).options.fontSize = 7.4;
+    expect(step(-1)).toBeCloseTo(6.4);
+    expect(step(-1)).toBeCloseTo(5.4);
   });
 });

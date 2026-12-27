@@ -225,6 +225,135 @@ describe('PaneUploader', () => {
     });
   });
 
+  // An uploader whose server answers no ping until asked to.
+  function makeUnanswered() {
+    const sent: ClientMessage[] = [];
+    let unacked = 0;
+    let pings = 0;
+    const uploader = new PaneUploader({
+      send: (msg) => {
+        sent.push(msg);
+        if (msg.message.case === 'uploadChunk') unacked += msg.message.value.data.length;
+      },
+      onState: () => {},
+      yieldControl: async () => {},
+      ping: () => { pings += 1; },
+      unackedBytes: () => unacked,
+    });
+    return {
+      uploader,
+      sent,
+      pings: () => pings,
+      pong: () => {
+        unacked = 0;
+        uploader.handlePong();
+      },
+    };
+  }
+
+  const setHidden = (hidden: boolean) =>
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+
+  it.each([false, true])('waits for the server, woken by its pong (hidden tab: %s)', async (hidden) => {
+    setHidden(hidden);
+    try {
+      const { uploader, sent, pings, pong } = makeUnanswered();
+      uploader.start(makeFile('big.bin', 3 * 1024 * KIB));
+      uploader.handleStarted(1n);
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(17); // the 17th passes 1 MiB
+      expect(pings()).toBe(4);
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(17);
+      pong();
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(34);
+      pong();
+      await flush();
+      expect(sent.at(-1)?.message.case).toBe('uploadCommit');
+    } finally {
+      setHidden(false);
+    }
+  });
+
+  it('a loop waiting through abort and start sends no old chunk', async () => {
+    const { uploader, sent, pong } = makeUnanswered();
+    uploader.start(makeFile('old.bin', 3 * 1024 * KIB));
+    uploader.handleStarted(1n);
+    await flush();
+    const before = sent.length;
+    uploader.abort();
+    uploader.start(makeFile('new.bin', 64 * KIB));
+    pong();
+    await flush();
+    expect(casesOf(sent.slice(before))).toEqual(['uploadAbort', 'uploadBegin']);
+  });
+
+  it('bytes read for an aborted upload are not staged under the next one', async () => {
+    const { uploader, sent } = makeUploader();
+    let finishRead: (bytes: Uint8Array) => void = () => {};
+    uploader.start({ name: 'slow.bin', size: 3, bytes: () => new Promise((resolve) => { finishRead = resolve; }) });
+    uploader.abort();
+    uploader.start({ name: 'next.bin', size: 2, bytes: () => new Promise(() => {}) });
+    finishRead(new Uint8Array(3));
+    await flush();
+    uploader.handleStarted(2n);
+    await flush();
+    expect(chunkSizes(sent)).toEqual([]);
+  });
+
+  // Abort one upload, start the next, then deliver the server's replies.
+  const restart = () => {
+    const made = makeUploader();
+    made.uploader.start(makeFile('old.bin', 10 * KIB));
+    made.uploader.abort();
+    made.uploader.start(makeFile('new.bin', 10 * KIB));
+    return made;
+  };
+  const aborted = (uploadId: bigint) => ({ uploadId, error: 'aborted' });
+
+  it.each([
+    ['aborted, then the new start', (u: PaneUploader) => {
+      u.handleFinished(aborted(7n));
+      u.handleStarted(8n);
+    }],
+    ['the old start, its abort, the new start', (u: PaneUploader) => {
+      u.handleStarted(7n);
+      u.handleFinished(aborted(7n));
+      u.handleStarted(8n);
+    }],
+    ['a commit that beat the abort, its refusal, the new start', (u: PaneUploader) => {
+      u.handleFinished({ uploadId: 7n, path: '/tmp/old.bin' });
+      u.handleFinished(aborted(0n));
+      u.handleStarted(8n);
+    }],
+  ])('the replies of an aborted upload do not settle the next one: %s', async (_name, replies) => {
+    const { uploader, states } = restart();
+    replies(uploader);
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'settling', filename: 'new.bin' });
+    uploader.handleFinished({ uploadId: 8n, path: '/tmp/new.bin' });
+    expect(states.at(-1)).toMatchObject({ phase: 'done', path: '/tmp/new.bin' });
+  });
+
+  it('a finished frame with an id is not the refusal of a begin', () => {
+    const { uploader, states } = makeUploader();
+    uploader.start(makeFile('new.bin', 10 * KIB));
+    uploader.handleFinished(aborted(7n));
+    expect(states.at(-1)).toMatchObject({ phase: 'starting' });
+  });
+
+  it('a lost connection forgets the abort it was waiting on', async () => {
+    const { uploader, states } = makeUploader();
+    uploader.start(makeFile('old.bin', 10 * KIB));
+    uploader.abort();
+    uploader.connectionLost();
+    uploader.start(makeFile('new.bin', 10 * KIB));
+    uploader.handleStarted(1n);
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'settling', filename: 'new.bin' });
+  });
+
   it('dismiss returns a settled state to idle', () => {
     const { uploader, states } = makeUploader();
     uploader.start(makeFile('ok.bin', 1024));

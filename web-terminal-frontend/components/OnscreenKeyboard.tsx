@@ -32,6 +32,8 @@ import { MacroEditor } from '@/components/MacroEditor';
 import { MacroList } from '@/components/MacroList';
 
 const MACRO_LINE_DELAY_MS = 200;
+// Split on it, the odd entries are the delays in seconds.
+const MACRO_DELAY = /\[\[delay:([\d.]+)\]\]/i;
 
 // A key acts on pointerdown (once per press, mouse or touch). Cancelling the
 // mousedown that follows keeps the focus where it is, so the device's own
@@ -66,18 +68,9 @@ export function OnscreenKeyboard({
   // The playing macro's number; a run stops as soon as it no longer matches.
   const macroRunRef = useRef(0);
 
-  // Process macro template commands in a line
-  // Returns the processed text (with templates replaced) and any delay to apply
-  const processMacroLine = useCallback((line: string): { text: string; delayMs: number } => {
-    let text = line;
-    let delayMs = 0;
-
-    // Check for [[delay:X]] pattern (X in seconds)
-    const delayMatch = text.match(/\[\[delay:([\d.]+)\]\]/i);
-    if (delayMatch) {
-      delayMs = parseFloat(delayMatch[1]) * 1000;
-      text = text.replace(delayMatch[0], '');
-    }
+  // Replace the key templates of a piece of a macro line
+  const processMacroText = useCallback((piece: string): string => {
+    let text = piece;
 
     // Replace [[enter]] with carriage return
     text = text.replace(/\[\[enter\]\]/gi, '\r');
@@ -112,7 +105,7 @@ export function OnscreenKeyboard({
     // Replace [[space]] with space
     text = text.replace(/\[\[space\]\]/gi, ' ');
 
-    return { text, delayMs };
+    return text;
   }, []);
 
   // Play a macro with delay between lines
@@ -123,7 +116,8 @@ export function OnscreenKeyboard({
 
     // For quick insert (no enter), just send immediately
     if (!shouldSendEnter) {
-      onInput(macro.script.split('\n').map(line => processMacroLine(line).text).join('\n'));
+      const withoutDelays = (line: string) => line.split(MACRO_DELAY).filter((_, i) => i % 2 === 0).join('');
+      onInput(macro.script.split('\n').map(line => processMacroText(withoutDelays(line))).join('\n'));
       return;
     }
 
@@ -138,20 +132,24 @@ export function OnscreenKeyboard({
 
       const line = lines[i];
 
-      // Process template commands
-      const { text, delayMs } = processMacroLine(line);
-
-      // Apply any delay from the template
-      if (delayMs > 0) {
-        await new Promise(resolve => setTimeout(resolve, delayMs));
-        if (stopped()) break;
+      // Send the text between the delays, and wait out each in turn
+      let sentText = false;
+      for (const [part, piece] of line.split(MACRO_DELAY).entries()) {
+        if (part % 2 === 1) {
+          await new Promise(resolve => setTimeout(resolve, parseFloat(piece) * 1000));
+          if (stopped()) break;
+          continue;
+        }
+        const text = processMacroText(piece);
+        if (text) {
+          onInput(text);
+          sentText = true;
+        }
       }
+      if (stopped()) break;
 
       // Skip empty lines after template processing
-      if (!text) continue;
-
-      // Send the line content
-      onInput(text);
+      if (!sentText) continue;
 
       // Wait before sending enter
       await new Promise(resolve => setTimeout(resolve, MACRO_LINE_DELAY_MS));
@@ -168,7 +166,7 @@ export function OnscreenKeyboard({
     }
 
     if (!stopped()) setPlayingMacro(null);
-  }, [playingMacro, onInput, processMacroLine]);
+  }, [playingMacro, onInput, processMacroText]);
 
   // Stop macro playback
   const stopMacro = useCallback(() => {

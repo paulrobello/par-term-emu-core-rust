@@ -29,6 +29,11 @@ const LIMITS: Readonly<Record<string, Limit>> = {
   Z: byCols,
 };
 
+// REP is the one count whose cost adds up across sequences: the core allows
+// this many screens of repeats per read, then one row each
+// (REP_SCREENFULS_PER_READ).
+const REP_SCREENS_PER_CALL = 4;
+
 const INTRODUCER = /[\x1b\x9b]/g;
 // Past every limit, and far from losing precision.
 const COUNT_CAP = 1_000_000_000;
@@ -45,11 +50,19 @@ export class CsiCountClamp {
   // Only the first parameter is a count.
   private counted = false;
 
+  /**
+   * Whether the last `filter` call repeated less than the server's terminal
+   * may have, which leaves the screen to be asked for again.
+   */
+  shortened = false;
+
   /** `data` as it may be written to a `cols` x `rows` terminal. */
   filter(data: string, cols: number, rows: number): string {
     let out = '';
     let copied = 0;
     let i = 0;
+    let repeated = 0;
+    this.shortened = false;
     while (i < data.length) {
       if (this.state === State.Idle) {
         INTRODUCER.lastIndex = i;
@@ -75,7 +88,13 @@ export class CsiCountClamp {
         this.counted = true;
       } else {
         const final = data[i];
-        const limit = Object.hasOwn(LIMITS, final) ? LIMITS[final](cols, rows) : null;
+        let limit = Object.hasOwn(LIMITS, final) ? LIMITS[final](cols, rows) : null;
+        if (limit !== null && final === 'b') {
+          const screen = limit;
+          limit = Math.min(screen, Math.max(cols, REP_SCREENS_PER_CALL * screen - repeated));
+          if (limit < screen && this.count > limit) this.shortened = true;
+          repeated += Math.min(this.count || 1, limit);
+        }
         if (limit !== null && this.count > limit) {
           out += `${data.slice(copied, i)}\x1b[${limit}${final}`;
           copied = i + 1;

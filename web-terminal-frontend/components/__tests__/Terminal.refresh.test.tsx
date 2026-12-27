@@ -11,6 +11,7 @@ import type { TerminalConnectionCallbacks } from '@/lib/terminal-connection';
 
 const callbacks: TerminalConnectionCallbacks[] = [];
 const terms: XTermType[] = [];
+const sent: (string | undefined)[] = [];
 
 vi.mock('@/lib/terminal-connection', () => ({
   TerminalConnection: class {
@@ -20,7 +21,7 @@ vi.mock('@/lib/terminal-connection', () => ({
     getUrl() { return this.url; }
     isOpen() { return true; }
     connect() {}
-    send() {}
+    send(msg: { message: { case?: string } }) { sent.push(msg.message.case); }
     cancelRetry() {}
     stopHeartbeat() {}
     dispose() {}
@@ -84,6 +85,7 @@ afterEach(() => {
   cleanup();
   vi.advanceTimersByTime(150);
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('output still queued when the screen is replaced', () => {
@@ -148,7 +150,7 @@ describe('counts that xterm.js would loop over', () => {
     run();
     output('83647b');
     run();
-    refresh(`a\x9b${HUGE}b`);
+    refresh(`a\x1b[${HUGE}b`);
     run();
 
     expect(seen).toEqual([80 * 24, 80 * 24, 80 * 24]);
@@ -269,5 +271,97 @@ describe('a mode name that Object.prototype has', () => {
     refresh('AFTER');
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(lines()).toBe('AFTER');
+  });
+});
+
+// xterm.js keeps an OSC 8 link for as long as a marker on its line lives.
+describe('a screen replacement', () => {
+  const links = () =>
+    (term() as unknown as { _core: { _oscLinkService: { _dataByLinkId: Map<number, unknown> } } })
+      ._core._oscLinkService._dataByLinkId.size;
+  const link = (n: number) => `\x1b]8;;http://host/${n}\x07link ${n}\x1b]8;;\x07\r\n`;
+
+  it.each([['normal', ''], ['alternate', '\x1b[?1049h']])(
+    'frees the links of the %s screen it replaces',
+    (_name, enter) => {
+      for (let i = 0; i < 20; i += 1) {
+        output(`${enter}${link(2 * i)}${link(2 * i + 1)}`);
+        run();
+        expect(links()).toBe(2);
+        refresh('ok');
+        run();
+        expect(links()).toBe(0);
+      }
+    },
+  );
+});
+
+// xterm.js shows these differently from the server's terminal.
+describe('output the page asks the screen for', () => {
+  const settle = () => act(() => { vi.advanceTimersByTime(2000); });
+  const refreshesAfter = (act_: () => void) => {
+    settle();
+    sent.length = 0;
+    act_();
+    run();
+    settle();
+    return sent.filter((c) => c === 'refresh').length;
+  };
+
+  it('asks once for repeats cut short', () => {
+    expect(refreshesAfter(() => output('a\x1b[2147483647b'.repeat(10)))).toBe(1);
+  });
+
+  it('does not ask for repeats cut to one screen', () => {
+    expect(refreshesAfter(() => output('a\x1b[2147483647b'))).toBe(0);
+  });
+
+  it('asks once for rectangle commands and margins', () => {
+    expect(refreshesAfter(() => output('\x1b[?69h\x1b[65;1;1;5;5$x\x1b[1;1;2;2$z'))).toBe(1);
+  });
+
+  it('asks within 250 ms, then at most once a second', () => {
+    settle();
+    sent.length = 0;
+    output('\x1b[1;1;2;2$z');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(sent).toEqual(['refresh']);
+    output('\x1b[1;1;2;2$z');
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(sent).toEqual(['refresh']);
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(sent).toEqual(['refresh', 'refresh']);
+  });
+
+  it('does not ask for what refresh content carries', () => {
+    expect(refreshesAfter(() => refresh('\x1b[?69h\x1b[1;1;2;2$z'))).toBe(0);
+  });
+
+  it('ignores C1 controls', () => {
+    output('a\x9b2Jb\x85c\x90d');
+    run();
+    expect(lines()).toBe('a2Jbcd');
+  });
+});
+
+// The server counts selection rows from the top of the screen. The terminal is
+// never opened, so it keeps no selection: the rows handed to it are read back.
+describe('a selection the server reports', () => {
+  it.each([
+    ['chars', { startCol: 0, startRow: 0, endCol: 6, endRow: 0 }, 'line 7'],
+    ['line', { startCol: 0, startRow: 0, endCol: 0, endRow: 1 }, 'line 7\nline 8'],
+  ])('lands on the screen row in %s mode, below scrollback', (mode, range, text) => {
+    output(Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\r\n'));
+    run();
+    expect(term().buffer.active.baseY).toBe(6);
+    const select = vi.spyOn(term(), 'select').mockImplementation(() => {});
+    const selectLines = vi.spyOn(term(), 'selectLines').mockImplementation(() => {});
+    act(() => { cb().onSelectionChanged?.({ cleared: false, mode, ...range } as never); });
+    const [first, last] = mode === 'line'
+      ? (selectLines.mock.calls[0] as [number, number])
+      : [select.mock.calls[0][1], select.mock.calls[0][1]];
+    const rows = Array.from({ length: last - first + 1 }, (_, i) =>
+      term().buffer.active.getLine(first + i)?.translateToString(true));
+    expect(rows.join('\n')).toBe(text);
   });
 });

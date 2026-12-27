@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import type { ConnectionStatus } from '@/types/terminal';
 import { OnscreenKeyboard } from '@/components/OnscreenKeyboard';
+import { MAX_ZOOM_FONT_SIZE, MIN_ZOOM_FONT_SIZE } from '@/lib/viewport';
 import { serverOf, splitApiKey, withPageParams } from '@/lib/ws-url';
 
 // Load Terminal component only on client side to avoid SSR issues with xterm.js
@@ -171,6 +172,11 @@ export default function Home() {
   const [sendInput, setSendInput] = useState<((data: string) => void) | null>(null);
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [fontSize, setFontSize] = useState<number>(DEFAULT_FONT_SIZE);
+  // On a phone the buttons step the zoom, which starts at the fitted size and
+  // is not stored: the stored size stays the base for Fit and the desktop.
+  const [zoomStep, setZoomStep] = useState<((delta: number) => number) | null>(null);
+  const [zoomSize, setZoomSize] = useState<number | null>(null);
+  const zooming = zoomStep !== null && isMobileDevice();
   const [, setHyperlinks] = useState<Array<{url: string; row: number; col: number; id?: string}>>([]);
   const [, setUserVars] = useState<Map<string, string>>(new Map());
 
@@ -337,6 +343,7 @@ export default function Home() {
           onThemeChange={setTerminalBgColor}
           onRefit={(fn) => setRefitTerminal(() => fn)}
           onFocus={(fn) => setFocusTerminal(() => fn)}
+          onZoomStep={(fn) => setZoomStep(() => fn)}
           onRetryingChange={setIsRetrying}
           onConnectControl={setConnectControl}
           onSendInput={(fn) => setSendInput(() => fn)}
@@ -452,12 +459,13 @@ export default function Home() {
           });
         }}
         onFitPane={() => refitTerminal?.({ resizePane: true })}
-        fontSize={fontSize}
+        fontSize={zooming ? Math.round(zoomSize ?? fontSize) : fontSize}
         onFontSizeChange={(delta) => {
-          setFontSize(Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, fontSize + delta)));
+          if (zooming) setZoomSize(zoomStep(delta));
+          else setFontSize(Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, fontSize + delta)));
         }}
-        minFontSize={MIN_FONT_SIZE}
-        maxFontSize={MAX_FONT_SIZE}
+        minFontSize={zooming ? MIN_ZOOM_FONT_SIZE : MIN_FONT_SIZE}
+        maxFontSize={zooming ? MAX_ZOOM_FONT_SIZE : MAX_FONT_SIZE}
       />
     </main>
   );

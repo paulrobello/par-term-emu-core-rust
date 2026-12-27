@@ -3,7 +3,7 @@
  *
  * Owns everything connection-shaped that used to live inside
  * components/Terminal.tsx: the WebSocket itself, reconnect/backoff state,
- * the heartbeat timer with stale-pong detection, and binary message
+ * the heartbeat timer with dead-connection detection, and binary message
  * decode + dispatch. The component registers UI reactions as callbacks
  * and keeps only xterm wiring and React state.
  *
@@ -42,6 +42,8 @@ export interface TerminalConnectionCallbacks {
   onInvalidUrl?(url: string): void;
   /** Socket opened (after fitting the terminal, etc.). */
   onOpen?(): void;
+  /** The server answered a ping. */
+  onPong?(): void;
   /** Decoded terminal output text. */
   onOutput?(data: string): void;
   onConnected?(connected: ServerCase<'connected'>): void;
@@ -72,7 +74,10 @@ export interface TerminalConnectionCallbacks {
 }
 
 const HEARTBEAT_INTERVAL_MS = 25000; // Send ping every 25 seconds
-const HEARTBEAT_TIMEOUT_MS = 10000; // Consider stale if no pong within 10 seconds
+const HEARTBEAT_TIMEOUT_MS = 10000; // A ping unanswered this long is overdue
+// More than this leaving the send buffer between two ticks shows the link is
+// alive: the pong can be queued behind that data.
+const HEARTBEAT_DRAIN_BYTES = 64 * 1024;
 const RETRY_DELAY_BASE_MS = 500;
 const RETRY_DELAY_MAX_MS = 5000;
 
@@ -89,7 +94,17 @@ export class TerminalConnection {
   private isRetrying = false;
   private retryCancelled = false;
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
-  private lastPong = 0;
+  // When the outstanding ping was sent; null once any frame has arrived since.
+  private pingSentAt: number | null = null;
+  // Bytes given to the current socket, and how many of them had left its
+  // buffer at the last heartbeat tick.
+  private sentBytes = 0;
+  private drainedBytes = 0;
+  // `sentBytes` as each unanswered ping went out, and up to where the server
+  // has answered: it reads one connection in order, so a pong acknowledges
+  // everything sent before its ping.
+  private pingMarks: number[] = [];
+  private ackedBytes = 0;
   private disposed = false;
   // Output is a byte stream whose frames can split a character: one streaming
   // decoder per socket holds the partial sequence.
@@ -151,6 +166,10 @@ export class TerminalConnection {
     ws.binaryType = 'arraybuffer'; // Use binary protocol
     this.ws = ws;
     this.decoder = new TextDecoder();
+    this.sentBytes = 0;
+    this.drainedBytes = 0;
+    this.pingMarks = [];
+    this.ackedBytes = 0;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -168,6 +187,7 @@ export class TerminalConnection {
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
+      this.pingSentAt = null;
       try {
         const msg = decodeServerMessage(event.data);
         this.dispatch(msg);
@@ -219,8 +239,25 @@ export class TerminalConnection {
   /** Send a client message (no-op unless the socket is open). */
   send(msg: ClientMessage): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(encodeClientMessage(msg));
+      const data = encodeClientMessage(msg);
+      this.sentBytes += data.byteLength;
+      this.ws.send(data);
     }
+  }
+
+  /** Send a ping; its pong acknowledges what was sent before it. */
+  ping(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.send(createPingMessage());
+    this.pingMarks.push(this.sentBytes);
+  }
+
+  /**
+   * Bytes sent that no pong has acknowledged. `bufferedAmount` cannot say:
+   * WebKit reports 0 while it holds megabytes.
+   */
+  unackedBytes(): number {
+    return this.ws ? this.sentBytes - this.ackedBytes : 0;
   }
 
   /** Stop reconnecting and reset the backoff (does not close the socket). */
@@ -280,7 +317,7 @@ export class TerminalConnection {
 
   private startHeartbeat(): void {
     this.stopHeartbeat(); // Clear any existing heartbeat
-    this.lastPong = Date.now(); // Initialize last pong time
+    this.pingSentAt = null;
 
     this.heartbeatInterval = setInterval(() => {
       const ws = this.ws;
@@ -289,20 +326,24 @@ export class TerminalConnection {
         return;
       }
 
-      const now = Date.now();
-      const timeSinceLastPong = now - this.lastPong;
+      const drained = this.sentBytes - ws.bufferedAmount;
+      const progress = drained - this.drainedBytes;
+      this.drainedBytes = drained;
 
-      // Check if connection is stale (no pong received within timeout)
-      if (timeSinceLastPong > HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS) {
-        console.warn(`Connection stale: no pong in ${timeSinceLastPong}ms, closing`);
+      // Measured from the ping, not from the last reply: a background tab's
+      // timers run once a minute, and no ping is sent in between.
+      if (this.pingSentAt !== null) {
+        const waited = Date.now() - this.pingSentAt;
+        if (waited <= HEARTBEAT_TIMEOUT_MS || progress > HEARTBEAT_DRAIN_BYTES) return;
+        console.warn(`Connection stale: no reply in ${waited}ms, closing`);
         this.stopHeartbeat();
         ws.close();
         return;
       }
 
-      // Send ping
       try {
-        this.send(createPingMessage());
+        this.ping();
+        this.pingSentAt = Date.now();
         debugLog('Heartbeat ping sent');
       } catch (err) {
         console.error('Failed to send heartbeat ping:', err);
@@ -381,8 +422,8 @@ export class TerminalConnection {
         break;
 
       case 'pong':
-        // Pong received - update last pong time for heartbeat tracking
-        this.lastPong = Date.now();
+        this.ackedBytes = this.pingMarks.shift() ?? this.ackedBytes;
+        this.callbacks.onPong?.();
         debugLog('Heartbeat pong received');
         break;
 

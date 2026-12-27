@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { clampPan, fitWidthFontSize, pinchPan, surplusStrips } from '@/lib/viewport';
+import { clampPan, fitViewFontSize, fitWidthFontSize, pinchPan, surplusStrips } from '@/lib/viewport';
 
 describe('fitWidthFontSize', () => {
   it('picks the font size at which the columns fill the width', () => {
@@ -65,5 +65,23 @@ describe('surplusStrips', () => {
     const { right, bottom } = surplusStrips({ left: -300, top: 0, width: 800, height: 400 }, { width: 400, height: 700 });
     expect(right).toBeNull();
     expect(bottom).toEqual({ left: 0, top: 400, width: 400, height: 300 });
+  });
+});
+
+describe('fitViewFontSize', () => {
+  const view = { width: 800, height: 400 };
+
+  it('shrinks to the side that fits least', () => {
+    expect(fitViewFontSize(view, { width: 1600, height: 400 }, 14, 14)).toBe(7);
+    expect(fitViewFontSize(view, { width: 800, height: 1600 }, 14, 14)).toBe(3.5);
+  });
+
+  it('grows back to the configured size and no further', () => {
+    expect(fitViewFontSize(view, { width: 200, height: 100 }, 7, 14)).toBe(14);
+  });
+
+  it('stops at the smallest font, and keeps the configured one unmeasured', () => {
+    expect(fitViewFontSize(view, { width: 80000, height: 100 }, 14, 14)).toBe(2);
+    expect(fitViewFontSize(view, { width: 0, height: 0 }, 7, 14)).toBe(14);
   });
 });

@@ -31,6 +31,7 @@ function tap(el: Element) {
 // RC-035
 describe('one tap', () => {
   it('sends exactly one input from every key button', () => {
+    vi.useFakeTimers();
     open();
     const keys = screen.getAllByRole('button').filter((b) => b.tabIndex === -1);
     let tested = 0;
@@ -44,6 +45,9 @@ describe('one tap', () => {
       expect(sent, key.textContent ?? '').toHaveLength(1);
     }
     expect(tested).toBeGreaterThan(20);
+    // Or the second codes arrive during a later test.
+    act(() => { vi.runAllTimers(); });
+    vi.useRealTimers();
   });
 
   it('does not take the focus from the terminal', () => {
@@ -68,6 +72,48 @@ describe('macro playback', () => {
     openMacros();
     await run('quick');
     expect(sent.join('')).toBe('x\ty');
+  });
+
+  describe('delays in a line', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const start = async (script: string, sendEnter = true) => {
+      storeMacros([{ id: '1', name: 'slow', script, sendEnter }]);
+      openMacros();
+      await run('slow');
+    };
+
+    it('waits where each delay stands, and sends Enter once', async () => {
+      await start('a[[delay:1]]b[[delay:2]]c');
+      expect(sent).toEqual(['a']);
+      await wait(999);
+      expect(sent).toEqual(['a']);
+      await wait(1);
+      expect(sent).toEqual(['a', 'b']);
+      await wait(2000);
+      expect(sent).toEqual(['a', 'b', 'c']);
+      await wait(1000);
+      expect(sent).toEqual(['a', 'b', 'c', '\r']);
+    });
+
+    it('sends no Enter for a line that is only a delay', async () => {
+      await start('[[delay:1]]\nx');
+      await wait(3000);
+      expect(sent).toEqual(['x', '\r']);
+    });
+
+    it('stops during a delay', async () => {
+      await start('a[[delay:5]]b');
+      await act(async () => { fireEvent.click(screen.getByText('Stop')); });
+      await wait(10_000);
+      expect(sent).toEqual(['a']);
+    });
+
+    it('drops every delay from a quick insert', async () => {
+      await start('a[[delay:1]]b[[delay:2]]c', false);
+      expect(sent).toEqual(['abc']);
+    });
   });
 
   // RC-124
@@ -136,5 +182,15 @@ describe('modifiers', () => {
     let out: string[] = [];
     act(() => { out = [applyArmedModifiers('c'), applyArmedModifiers('c')]; });
     expect(out).toEqual(['\x03', 'c']);
+  });
+
+  it('sends NUL for Ctrl+Space', () => {
+    open();
+    press('Ctrl'); press('Space');
+    expect(sent).toEqual(['\x00']);
+    press('Ctrl');
+    let out = '';
+    act(() => { out = applyArmedModifiers(' '); });
+    expect(out).toBe('\x00');
   });
 });

@@ -1853,9 +1853,18 @@ The bundled web frontend handles the size policy per viewer; the pane itself kee
 | Phone smaller than the pane | The full grid is shown fit to the width by default. Pinch to zoom, drag to pan; when the grid does not overflow vertically, a vertical drag scrolls scrollback. Zoom is a font size, so selection, links, and mouse reports stay aligned with the cells. The font-size buttons are the zoom after connect. |
 | Phone resize sends | Only on a deliberate action: the Fit button on the keyboard bar, or opening the on-screen keyboard. Connecting, rotating, zooming, and window resizes never resize the pane. A phone detected by width under 640 px or a mobile user agent. |
 | Desktop | Fits the pane to its window on connect and on window resize, as before. |
+| Read-only desktop smaller than the pane | It cannot resize the pane, so the font shrinks until the whole grid fits, never above the chosen size. |
 | Any viewer | A server-sent `resize` is applied without being echoed back, so it cannot undo a newer resize from another client. |
 
 Phones apply the same deliberate-only rule to plain (non-mux) sessions: they open at the server's current size instead of resizing the PTY to the phone.
+
+**Keys.** The page sends legacy key bytes whatever kitty keyboard flags or `modifyOtherKeys` a program has set, although the server's terminal answers the query for them. Programs that use these protocols accept the legacy bytes, so what is lost is the difference between keys such as Tab and Ctrl+I.
+
+**Files.** A file dropped on the terminal, or pasted where the clipboard holds no text, is uploaded to the pane as the Upload button does (mux-backed sessions). One file is taken at a time. A file dropped elsewhere on the page does nothing.
+
+**Pastes.** The page does not send a paste over 256 KiB, the server's limit; it shows a notice with the size.
+
+**What the page cannot draw itself.** xterm.js has no left/right margins (DECLRMM, DECSLRM) and no rectangle commands (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA). When the output contains one, the page asks the server for the screen, at most once a second. It does the same when it cuts a `CSI b` repeat shorter than the server's terminal does. A program that keeps margins on and goes on scrolling is shown wrongly until the next refresh. A refresh moves a viewer who scrolled up back to the bottom.
 
 #### Pane process lifecycle
 

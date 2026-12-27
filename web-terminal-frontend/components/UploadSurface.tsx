@@ -16,6 +16,12 @@ interface UploadSurfaceProps {
   onDismiss: () => void;
 }
 
+export const toUploadFile = (file: File): UploadFile => ({
+  name: file.name,
+  size: file.size,
+  bytes: () => file.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
+});
+
 /**
  * The pane upload surface: a pill at the terminal's top-right that opens a
  * file picker, shows chunk progress while the upload streams, and offers
@@ -40,11 +46,7 @@ export function UploadSurface({ state, enabled, readOnly, onPickFile, onAbort, o
     const input = inputRef.current;
     const file = input?.files?.[0];
     if (file && input) {
-      onPickFile({
-        name: file.name,
-        size: file.size,
-        bytes: () => file.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
-      });
+      onPickFile(toUploadFile(file));
     }
     if (input) input.value = '';
   };

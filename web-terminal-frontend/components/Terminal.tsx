@@ -20,11 +20,16 @@ import {
 import { TerminalConnection } from '@/lib/terminal-connection';
 import { PaneUploader } from '@/lib/pane-upload';
 import type { UploadUiState } from '@/lib/pane-upload';
-import { UploadSurface } from '@/components/UploadSurface';
+import { toUploadFile, UploadSurface } from '@/components/UploadSurface';
 import { cursorForPointerShape } from '@/lib/pointer-shape';
 import { inlineImageSequence, LiveImages } from '@/lib/inline-image';
 import { applyArmedModifiers } from '@/lib/armed-modifiers';
-import { isColorReply, suppressTerminalReplies } from '@/lib/terminal-replies';
+import {
+  ignoreServerIgnored,
+  isColorReply,
+  suppressTerminalReplies,
+  watchServerOnly,
+} from '@/lib/terminal-replies';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -34,6 +39,7 @@ import { CsiCountClamp } from '@/lib/clamp-csi-counts';
 import {
   clamp,
   clampPan,
+  fitViewFontSize,
   fitWidthFontSize,
   pinchPan,
   surplusStrips,
@@ -54,6 +60,8 @@ interface TerminalProps {
   // resize the shared pane on that deliberate request (see `sendsResizeOnFit`).
   onRefit?: (refitFn: (opts?: { resizePane?: boolean }) => void) => void;
   onFocus?: (focusFn: () => void) => void;
+  // A phone's zoom step, from the size on screen; returns the new size.
+  onZoomStep?: (stepFn: (delta: number) => number) => void;
   onRetryingChange?: (isRetrying: boolean) => void;
   onConnectControl?: (control: { connect: () => void; disconnect: () => void; cancelRetry: () => void }) => void;
   onSendInput?: (sendFn: (data: string) => void) => void;
@@ -88,6 +96,9 @@ const sendsResizeOnFit = (): boolean => !isMobile();
 // A larger grid can run the browser out of memory.
 const MAX_SERVER_COLS = 1000;
 const MAX_SERVER_ROWS = 500;
+// MAX_PASTE_PAYLOAD_BYTES in src/streaming/server/mod.rs. The server answers a
+// paste over it, but one over the WebSocket message limit closes the socket.
+const MAX_PASTE_BYTES = 256 * 1024;
 
 // What the server lets this socket do. 'unknown' until Connected says: nothing
 // is written to the session then.
@@ -101,14 +112,18 @@ const MAX_PIECED_CHARS = 45_000_000;
 // Each xterm's clamp follows its parser state, so it lives and dies with it.
 const clamps = new WeakMap<XTerm, CsiCountClamp>();
 
-// The only way into xterm.js.
-const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
+// xterm.js runs a C1 control; the server's terminal ignores all of them.
+const C1_CONTROLS = /[\x80-\x9f]/g;
+
+// The only way into xterm.js. True when a count was cut further than the
+// server's terminal cuts it, so the screen should be asked for again.
+const writeTerm = (term: XTerm, data: string, done?: () => void): boolean => {
   let clamp = clamps.get(term);
   if (!clamp) {
     clamp = new CsiCountClamp();
     clamps.set(term, clamp);
   }
-  const safe = clamp.filter(data, term.cols, term.rows);
+  const safe = clamp.filter(data.replace(C1_CONTROLS, ''), term.cols, term.rows);
   // xterm.js yields between writes, not inside one. All pieces are handed
   // over at once, so no other write can land between them.
   let from = 0;
@@ -116,6 +131,7 @@ const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
     term.write(safe.slice(from, from + WRITE_PIECE_CHARS));
   }
   term.write(from === 0 ? safe : safe.slice(from), done);
+  return clamp.shortened;
 };
 
 // Resize xterm to a size the server reported, without echoing it back. Returns
@@ -216,6 +232,11 @@ const MAX_SNAPSHOT_SIZE = 40 * 1024 * 1024;
 // so without a limit the queue grows with whatever the pane prints.
 const MAX_QUEUED_CHARS = 4 * 1024 * 1024;
 
+// A screen asked for because xterm.js shows it differently: soon after the
+// output that did it, then at most once a second.
+const RESYNC_DELAY_MS = 200;
+const RESYNC_INTERVAL_MS = 1000;
+
 // Border colours until the server's theme arrives: the initial xterm theme
 // above, as a border theme.
 const DEFAULT_BORDER_THEME: BorderTheme = {
@@ -259,13 +280,16 @@ const MOUSE_TRACKING_MODES: readonly string[] = [
 // Private OSC bracketing a mode restore, so the focus report xterm.js sends on
 // seeing 1004 is not passed on: nothing about this viewer's focus changed.
 const MODE_RESTORE_OSC = 7717;
+// xterm.js lists only the active buffer's markers, so a reset of the page's own
+// leaves the alternate screen first: that clears its markers.
+const SCREEN_RESET = '\x1b[?47l\x1bc';
 const RESTORE_BEGIN = `\x1b]${MODE_RESTORE_OSC};1\x07`;
 // CAN first: content cut off inside a sequence must not swallow the marker.
 const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
 const modeResetSequence = (mode: string): string =>
   mode === 'application_keypad' ? '\x1b>' : INPUT_MODE_SEQUENCES[mode].replace(/h$/, 'l');
 
-export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
+export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onZoomStep, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -362,8 +386,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     [],
   );
 
-  // Track hyperlinks: Map<row, {url, col, id}[]>
-  const hyperlinksRef = useRef<Map<number, Array<{url: string; col: number; id?: string}>>>(new Map());
+  // The mount effect's restoreFontAndFit, for the connection's callbacks.
+  const restoreFontAndFitRef = useRef<() => void>(() => {});
+
   // Track user vars: Map<name, value>
   const userVarsRef = useRef<Map<string, string>>(new Map());
 
@@ -377,6 +402,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // would be silently ignored until the next full remount.
   const propsRef = useRef({
     onFocus,
+    onZoomStep,
     onRefit,
     onSendInput,
     onThemeChange,
@@ -390,6 +416,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   useEffect(() => {
     propsRef.current = {
       onFocus,
+      onZoomStep,
       onRefit,
       onSendInput,
       onThemeChange,
@@ -419,6 +446,28 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     xtermRef.current?.focus();
   };
 
+  const resyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resyncSentAtRef = useRef(Number.NEGATIVE_INFINITY);
+  // Ask the server for the screen. One request waiting covers later triggers.
+  const requestResync = useCallback(() => {
+    if (document.hidden) {
+      refreshDueRef.current = true;
+      return;
+    }
+    if (resyncTimerRef.current !== null) return;
+    const wait = Math.max(RESYNC_DELAY_MS, resyncSentAtRef.current + RESYNC_INTERVAL_MS - Date.now());
+    resyncTimerRef.current = setTimeout(() => {
+      resyncTimerRef.current = null;
+      if (document.hidden) {
+        refreshDueRef.current = true;
+        return;
+      }
+      resyncSentAtRef.current = Date.now();
+      // Not sendWrite: a read-only viewer asks for the screen too.
+      connectionRef.current?.send(createRefreshMessage());
+    }, wait);
+  }, []);
+
   // Drain the apply queue - called once per animation frame
   const flushWrites = useCallback(() => {
     rafIdRef.current = null;
@@ -426,10 +475,12 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     const queue = writeQueueRef.current;
     if (!term || !queue) return;
     queue.drain(
-      (data, done) => writeTerm(term, data, done),
+      (data, done) => {
+        if (writeTerm(term, data, done)) requestResync();
+      },
       (item) => applyBorderItemRef.current(item),
     );
-  }, []);
+  }, [requestResync]);
 
   const forgetDropped = useCallback(() => {
     staleRef.current = false;
@@ -524,6 +575,20 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     propsRef.current.onThemeChange?.(bgHex);
   };
 
+  // Lazily build the upload controller; its `send` always targets the live
+  // connection (a no-op while the socket is closed).
+  const getUploader = useCallback((): PaneUploader => {
+    if (!uploaderRef.current) {
+      uploaderRef.current = new PaneUploader({
+        send: sendWrite,
+        onState: setUploadState,
+        ping: () => connectionRef.current?.ping(),
+        unackedBytes: () => connectionRef.current?.unackedBytes() ?? 0,
+      });
+    }
+    return uploaderRef.current;
+  }, [sendWrite]);
+
   useEffect(() => {
     if (!terminalRef.current) return;
 
@@ -602,6 +667,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       term.loadAddon(unicode11Addon);
       term.loadAddon(imageAddon);
       suppressTerminalReplies(term.parser);
+      ignoreServerIgnored(term.parser);
+      // Not from refresh content: a screen taken with margins on turns them on.
+      watchServerOnly(term.parser, () => {
+        if (!restoringModesRef.current) requestResync();
+      });
       term.unicode.activeVersion = '11';
 
       // Wait for fonts to load before opening terminal
@@ -613,6 +683,13 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // Try to load WebGL renderer for better performance
           try {
             const webglAddon = new WebglAddon();
+            // Fired when the browser does not restore a lost context. Without
+            // the addon xterm.js draws with DOM cells, which can differ in size.
+            webglAddon.onContextLoss(() => {
+              webglAddon.dispose();
+              if (fitsPane()) fitAddon.fit();
+              scheduleLayoutRef.current();
+            });
             term.loadAddon(webglAddon);
             debugLog('WebGL renderer enabled');
           } catch (e) {
@@ -753,6 +830,28 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         host.style.height = '';
         host.style.transform = '';
         panRef.current = { x: 0, y: 0 };
+        // A read-only viewer cannot size the pane, so the font does the fitting.
+        if (accessRef.current === 'readonly') {
+          const font = term.options.fontSize ?? 14;
+          const content = { width: screen.offsetWidth, height: screen.offsetHeight };
+          const space = { width: viewSize.width - SCROLLBAR_RESERVE_PX, height: viewSize.height };
+          if (fitPending) {
+            fitPending = false;
+            fitChecks = 0;
+            const configured = fontSizeRef.current ?? getResponsiveFontSize();
+            const target = fitViewFontSize(space, content, font, configured);
+            if (Math.abs(target - font) > 0.01) {
+              term.options.fontSize = target;
+              return;
+            }
+          }
+          const over = Math.min(space.width / content.width, space.height / content.height);
+          if (over < 1 && font > MIN_ZOOM_FONT_SIZE && fitChecks < 6) {
+            fitChecks += 1;
+            term.options.fontSize = Math.max(MIN_ZOOM_FONT_SIZE, font * Math.min(0.97, over));
+            return;
+          }
+        }
       }
 
       const viewRect = view.getBoundingClientRect();
@@ -990,6 +1089,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       });
     }
 
+    propsRef.current.onZoomStep?.((delta) => {
+      // zoomFontRef is ahead of the rendered size between two quick taps.
+      const size = zoomFontRef.current ?? term.options.fontSize ?? 14;
+      const next = clamp(size + delta, MIN_ZOOM_FONT_SIZE, MAX_ZOOM_FONT_SIZE);
+      zoomFontRef.current = next;
+      scheduleLayout(true);
+      return next;
+    });
+
     // Expose focus function to parent
     if (propsRef.current.onFocus) {
       propsRef.current.onFocus(() => {
@@ -1017,6 +1125,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (fontSize !== undefined && term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
       if (fitsPane()) fitAddon.fit();
     };
+    restoreFontAndFitRef.current = restoreFontAndFit;
 
     // Debounced resize handler for better performance
     let resizeTimeout: NodeJS.Timeout;
@@ -1079,6 +1188,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     term.parser.registerEscHandler({ final: 'c' }, () => {
       // A reset inside refresh content is part of the restore.
       if (!restoringModesRef.current) inputModesRef.current.clear();
+      // xterm.js drops both buffers on a reset without disposing their
+      // markers, so it keeps every OSC 8 link on them. A marker removes itself
+      // from the list, hence the copy.
+      for (const marker of [...term.markers]) marker.dispose();
       return false;
     });
 
@@ -1089,26 +1202,68 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // strips the characters that could end the bracket early. Capture phase,
     // because xterm's textarea handler stops the event and sends the text
     // itself, unsanitized.
+    // Without the access and the socket the uploader would wait for ever.
+    const uploadFile = (file: File): void => {
+      if (accessRef.current !== 'readwrite' || !connectionRef.current?.isOpen()) return;
+      getUploader().start(toUploadFile(file));
+    };
     const handlePaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text');
-      if (!text) return;
+      if (!text) {
+        const file = e.clipboardData?.files?.[0];
+        if (!file) return;
+        e.preventDefault();
+        e.stopPropagation();
+        uploadFile(file);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       // Enter is CR; xterm normalizes pasted line endings the same way.
-      sendWrite(createPasteMessage(text.replace(/\r?\n/g, '\r')));
+      const content = text.replace(/\r?\n/g, '\r');
+      const bytes = new TextEncoder().encode(content).length;
+      if (bytes > MAX_PASTE_BYTES) {
+        // Not split: the server brackets each message, so the program would
+        // see several pastes and could run the lines between them.
+        if (accessRef.current === 'readwrite') {
+          queueNotice(`\r\n\x1b[1;31mPaste not sent: ${bytes} bytes, the limit is ${MAX_PASTE_BYTES}\x1b[0m\r\n`);
+        }
+        return;
+      }
+      sendWrite(createPasteMessage(content));
       term.scrollToBottom();
     };
     termElement?.addEventListener('paste', handlePaste, true);
+
+    // A file dropped anywhere on the page would otherwise replace the session
+    // with the file; one dropped on the terminal is uploaded.
+    const shell = containerRef.current;
+    const hasFiles = (e: DragEvent): boolean => e.dataTransfer?.types.includes('Files') ?? false;
+    const handleDragOver = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const handleDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const file = e.dataTransfer?.files[0];
+      if (file && shell?.contains(e.target as Node)) uploadFile(file);
+    };
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', handleDrop);
 
     // Cleanup function
     // Note: In StrictMode, React unmounts then immediately remounts.
     // We preserve the terminal to restore it on remount, then dispose after a delay if not restored.
     return () => {
       clearTimeout(resizeTimeout);
+      if (resyncTimerRef.current !== null) clearTimeout(resyncTimerRef.current);
+      resyncTimerRef.current = null;
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       termElement?.removeEventListener('paste', handlePaste, true);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', handleDrop);
       onDataDisposable.dispose();
       onBinaryDisposable.dispose();
       onResizeDisposable.dispose();
@@ -1161,7 +1316,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [fitsPane, sendWrite]);
+  }, [fitsPane, sendWrite, requestResync, queueNotice, getUploader]);
 
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
@@ -1189,9 +1344,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             greetedRef.current = false;
             droppedWarningRef.current = '';
           }
-          if (newStatus === 'disconnected' || newStatus === 'error') {
-            uploaderRef.current?.connectionLost();
-          }
+          // 'connecting' too: replacing a socket reports no close of the old one.
+          if (newStatus !== 'connected') uploaderRef.current?.connectionLost();
         },
         onRetryingChange,
         onConnectionClosed: () => {
@@ -1225,7 +1379,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
-          if (fitsPane()) fitAddonRef.current?.fit();
+          // A read-only session before this one left a smaller font.
+          if (fitsPane()) restoreFontAndFitRef.current();
           // Note: resize and refresh are sent after receiving 'connected' message
         },
         onOutput: (data) => {
@@ -1291,20 +1446,20 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // CAN ends a sequence that output cut off.
           writeQueueRef.current?.clear();
           forgetDropped();
-          writeTerm(term, `\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
+          writeTerm(term, `\x18${RESTORE_BEGIN}${SCREEN_RESET}${RESTORE_END}`);
           normalBordersRef.current?.clear();
           altBordersRef.current?.clear();
 
           // Reset mode tracking for new session
           inputModesRef.current = new Set();
           reappliedModesRef.current = new Set();
-          // Clear tracked hyperlinks and user vars for new session
-          hyperlinksRef.current.clear();
+          // Clear tracked user vars for new session
           userVarsRef.current.clear();
 
           // Send our size to server (desktop only), then request a fresh snapshot
           if (connectionRef.current?.isOpen()) {
             if (fitsPane()) {
+              restoreFontAndFitRef.current();
               const cols = term.cols;
               const rows = term.rows;
               debugLog(`Sending resize after connect: ${cols}x${rows}`);
@@ -1367,7 +1522,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // bracket as this page's own list (which older servers rely on).
           // The reset is part of the stream, so it lands after the output
           // already queued; CAN ends a sequence that output cut off.
-          queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}\x1bc` });
+          queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}${SCREEN_RESET}` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
             queueWrite({ kind: 'write', restore: true, data: content });
@@ -1414,7 +1569,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onServerError: (message, code) => {
           const term = xtermRef.current;
           if (!term) return;
-          if (code === 'read_only') setAccess('readonly');
+          if (code === 'read_only') {
+            setAccess('readonly');
+            scheduleLayoutRef.current();
+          }
           console.error('Server error:', message);
           queueNotice(`\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
         },
@@ -1446,10 +1604,6 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onHyperlinkAdded: (link) => {
           if (!xtermRef.current) return;
-          const entry = { url: link.url, col: link.col, id: link.id };
-          const rowLinks = hyperlinksRef.current.get(link.row) || [];
-          rowLinks.push(entry);
-          hyperlinksRef.current.set(link.row, rowLinks);
           propsRef.current.onHyperlinkAdded?.(link.url, link.row, link.col, link.id);
         },
         onUserVarChanged: (uv) => {
@@ -1473,8 +1627,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             sel.endCol !== undefined &&
             sel.endRow !== undefined
           ) {
+            // The server counts rows from the top of the screen, xterm.js
+            // from the top of its scrollback.
+            const top = term.buffer.active.baseY;
             if (sel.mode === 'line') {
-              term.selectLines(sel.startRow, sel.endRow);
+              term.selectLines(top + sel.startRow, top + sel.endRow);
             } else {
               // Compute character-span length for select()
               const cols = term.cols;
@@ -1487,7 +1644,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
                   + sel.endCol;
               }
               if (length > 0) {
-                term.select(sel.startCol, sel.startRow, length);
+                term.select(sel.startCol, top + sel.startRow, length);
               }
             }
           }
@@ -1497,6 +1654,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onPointerShapeChanged: (shape) => {
           applyCursor(shape);
+        },
+        onPong: () => {
+          uploaderRef.current?.handlePong();
         },
         onUploadStarted: (started) => {
           uploaderRef.current?.handleStarted(started.uploadId);
@@ -1517,18 +1677,6 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     connectionRef.current?.dispose();
     connectionRef.current = null;
   }, []);
-
-  // Lazily build the upload controller; its `send` always targets the live
-  // connection (a no-op while the socket is closed).
-  const getUploader = useCallback((): PaneUploader => {
-    if (!uploaderRef.current) {
-      uploaderRef.current = new PaneUploader({
-        send: sendWrite,
-        onState: setUploadState,
-      });
-    }
-    return uploaderRef.current;
-  }, [sendWrite]);
 
   // Expose control functions to parent
   useEffect(() => {
@@ -1556,6 +1704,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (fitsPane()) {
         fitAddon.fit();
         sendWrite(createResizeMessage(term.cols, term.rows));
+      } else {
+        scheduleLayoutRef.current(); // caps it at what fits
       }
     }
   }, [fontSize, fitsPane, sendWrite]);

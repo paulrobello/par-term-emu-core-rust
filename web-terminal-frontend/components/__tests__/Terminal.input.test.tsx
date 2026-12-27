@@ -54,6 +54,7 @@ vi.mock('@xterm/xterm', () => ({
       registerEscHandler: (_id: unknown, fn: () => boolean) => { xterm.esc = fn; },
     };
     unicode = { activeVersion: '' };
+    markers: { dispose(): void }[] = [];
     get modes() { return { applicationCursorKeysMode: xterm.applicationCursor }; }
     buffer = {
       onBufferChange: () => ({ dispose() {} }),
@@ -187,6 +188,81 @@ describe('paste', () => {
   });
 });
 
+describe('a paste over the server cap', () => {
+  const CAP = 256 * 1024;
+  const written = () => {
+    act(() => { vi.advanceTimersByTime(20); });
+    return xterm.writes.join('');
+  };
+
+  it('is measured in bytes, and gives a notice instead of a message', () => {
+    const event = paste('é'.repeat(CAP / 2 + 1));
+    expect(event.defaultPrevented).toBe(true);
+    expect(pastes()).toEqual([]);
+    expect(inputs()).toEqual([]);
+    expect(written()).toContain(`Paste not sent: ${CAP + 2} bytes, the limit is ${CAP}`);
+  });
+
+  it('is sent at exactly the cap', () => {
+    paste('x'.repeat(CAP));
+    expect(pastes()[0]).toHaveLength(CAP);
+    expect(written()).toBe('');
+  });
+
+  it('says nothing to a read-only viewer', () => {
+    act(() => { callbacks[0].onServerError?.('read only', 'read_only'); vi.advanceTimersByTime(20); });
+    xterm.writes.length = 0;
+    paste('x'.repeat(CAP + 1));
+    expect(pastes()).toEqual([]);
+    expect(written()).toBe('');
+  });
+});
+
+describe('a dropped or pasted file', () => {
+  const file = new File(['hello'], 'notes.txt');
+  function drag(target: Element, type: string, types: string[] = ['Files']) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files: types.includes('Files') ? [file] : [] } });
+    act(() => { target.dispatchEvent(event); });
+    return event;
+  }
+  const begins = () => sent.filter((m) => m.message.case === 'uploadBegin');
+  const shell = () => document.querySelector('.terminal-shell') as Element;
+  const readOnly = () => act(() => { callbacks[0].onServerError?.('read only', 'read_only'); });
+
+  it('uploads a file dropped on the terminal', () => {
+    expect(drag(shell(), 'dragover').defaultPrevented).toBe(true);
+    expect(drag(shell(), 'drop').defaultPrevented).toBe(true);
+    expect(begins()).toHaveLength(1);
+    expect((begins()[0].message.value as { filename: string }).filename).toBe('notes.txt');
+  });
+
+  it('uploads a pasted file', () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '', files: [file] } });
+    act(() => { xterm.textarea?.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(begins()).toHaveLength(1);
+  });
+
+  it('keeps the page on a drop outside the terminal, and sends nothing', () => {
+    expect(drag(document.body, 'dragover').defaultPrevented).toBe(true);
+    expect(drag(document.body, 'drop').defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('leaves a text drag to the browser', () => {
+    expect(drag(shell(), 'dragover', ['text/plain']).defaultPrevented).toBe(false);
+    expect(drag(shell(), 'drop', ['text/plain']).defaultPrevented).toBe(false);
+  });
+
+  it('sends nothing for a read-only viewer', () => {
+    readOnly();
+    expect(drag(shell(), 'drop').defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+  });
+});
+
 // RC-028: xterm.js sees the program's mode sequences and encodes mouse and
 // focus reports itself; a second encoder in the page doubles every event.
 describe('mouse and focus reporting', () => {
@@ -227,7 +303,7 @@ describe('mouse and focus reporting', () => {
         callbacks[0].onModeChanged?.(mode, true);
       }
     });
-    expect(refresh()).toBe('\x1bcSCREEN\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h');
+    expect(refresh()).toBe('\x1b[?47l\x1bcSCREEN\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h');
 
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', false); });
     expect(refresh()).not.toContain('?1000h');
@@ -236,7 +312,7 @@ describe('mouse and focus reporting', () => {
   it('forgets the modes on a terminal reset from the program', () => {
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', true); });
     act(() => { xterm.esc?.(); });
-    expect(refresh()).toBe('\x1bcSCREEN');
+    expect(refresh()).toBe('\x1b[?47l\x1bcSCREEN');
   });
 });
 
@@ -337,7 +413,7 @@ describe('recovery and tracking modes', () => {
       callbacks[0].onRefresh?.({ cols: 80, rows: 24 } as never);
       vi.advanceTimersByTime(20);
     });
-    expect(xterm.writes.join('')).toBe('\x1bc');
+    expect(xterm.writes.join('')).toBe('\x1b[?47l\x1bc');
   });
 
   it('still asks for the screen when the Connected frame is dropped', () => {
@@ -407,8 +483,8 @@ describe('refresh content that restores modes', () => {
 
   it('keeps the tracked modes through a reset inside the content', () => {
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', true); });
-    expect(refresh('\x1bcSCREEN')).toBe('\x1bc\x1bcSCREEN\x1b[?1000h');
-    expect(refresh('SCREEN')).toBe('\x1bcSCREEN\x1b[?1000h');
+    expect(refresh('\x1bcSCREEN')).toBe('\x1b[?47l\x1bc\x1bcSCREEN\x1b[?1000h');
+    expect(refresh('SCREEN')).toBe('\x1b[?47l\x1bcSCREEN\x1b[?1000h');
   });
 
   // The mode's "off" message can arrive after a refresh that re-applied it.
@@ -425,7 +501,7 @@ describe('refresh content that restores modes', () => {
 
   it('accepts content of exactly 40 MiB and no more', () => {
     const limit = 40 * 1024 * 1024;
-    expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1bc'.length);
+    expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1b[?47l\x1bc'.length);
     expect(refresh('a'.repeat(limit + 1))).toContain('snapshot too large');
   });
 });

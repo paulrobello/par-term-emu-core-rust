@@ -31,6 +31,11 @@ export const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
 /** The largest file an upload may claim; the daemon's staging cap. */
 export const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
 
+// Chunks wait while the server has this much left to acknowledge: the
+// heartbeat ping and the keystrokes queue behind it.
+export const UPLOAD_WINDOW_BYTES = 1024 * 1024;
+const UPLOAD_PING_BYTES = 256 * 1024;
+
 /**
  * The file-shaped surface PaneUploader needs; a browser File satisfies it
  * via `{ name, size, bytes: () => file.arrayBuffer().then(b => new Uint8Array(b)) }`.
@@ -71,10 +76,18 @@ export interface PaneUploaderCallbacks {
    * to a macrotask. Tests pass an immediately-resolved promise.
    */
   yieldControl?(): Promise<void>;
+  /** Ping the server; `handlePong` reports the answer. */
+  ping?(): void;
+  /** Bytes sent on the live socket that no pong has acknowledged. */
+  unackedBytes?(): number;
 }
 
 /** Default inter-chunk yield: one macrotask, so the UI paints progress. */
 const defaultYield = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+// A hidden tab's timers run once a second, later once a minute, and the daemon
+// drops a staging slot after 30 s without a chunk: while hidden, do not yield.
+const tabHidden = (): boolean => typeof document !== 'undefined' && document.hidden;
 
 /**
  * One client upload at a time, sequenced against the daemon's replies.
@@ -90,6 +103,14 @@ export class PaneUploader {
   private sentBytes = 0;
   private staged: Uint8Array | null = null;
   private startAcked = false;
+  // Counts starts, so a loop asleep since an earlier one can tell.
+  private generation = 0;
+  // Aborts the server has not answered. It handles one connection's messages
+  // in order and answers each abort with one upload_finished without a path,
+  // so until then every reply belongs to an earlier upload.
+  private abortsPending = 0;
+  // Loops waiting for an acknowledgement.
+  private waiting: (() => void)[] = [];
 
   constructor(private readonly callbacks: PaneUploaderCallbacks) {}
 
@@ -124,6 +145,7 @@ export class PaneUploader {
       return;
     }
     this.active = true;
+    const generation = ++this.generation;
     this.uploadId = null;
     this.startAcked = false;
     this.filename = file.name;
@@ -139,29 +161,38 @@ export class PaneUploader {
       createUploadBeginMessage(this.filename, this.totalBytes),
     );
     void file.bytes().then(
-      (bytes) => this.onBytesLoaded(bytes),
-      (err: unknown) => this.onBytesFailed(err),
+      (bytes) => this.onBytesLoaded(bytes, generation),
+      (err: unknown) => this.onBytesFailed(err, generation),
     );
   }
 
   /** Staging opened: remember the daemon id, stream once bytes are in hand. */
   handleStarted(uploadId: bigint): void {
-    if (!this.active) return;
+    if (!this.active || this.abortsPending > 0) return;
     this.uploadId = uploadId;
     this.startAcked = true;
     if (this.staged) {
       const data = this.staged;
       this.staged = null;
-      void this.streamStaged(data);
+      void this.streamStaged(data, this.generation);
     }
+  }
+
+  /** The server answered a ping: there may be room to send again. */
+  handlePong(): void {
+    this.wake();
   }
 
   /** An upload settled: committed (path set) or failed/aborted (error set). */
   handleFinished(finished: UploadSettlement): void {
+    if (this.abortsPending > 0) {
+      if (finished.path === undefined) this.abortsPending -= 1;
+      return;
+    }
     if (!this.active) return;
     // A refusal of the begin (id 0) can arrive before any upload_started;
-    // afterwards, only the finished frame matching our id settles us.
-    if (this.uploadId !== null && finished.uploadId !== this.uploadId) return;
+    // otherwise only the finished frame matching our id settles us.
+    if (finished.uploadId !== (this.uploadId ?? 0n)) return;
     this.active = false;
     this.staged = null;
     this.startAcked = false;
@@ -182,14 +213,14 @@ export class PaneUploader {
 
   /**
    * Cancel the in-progress upload: the abort frame goes out and the upload
-   * ends locally at once (the daemon's matching upload_finished is then a
-   * stray and is ignored). Nothing further is streamed after an abort.
+   * ends locally at once. Nothing further is streamed after an abort.
    */
   abort(): void {
     if (!this.active) return;
     this.active = false;
     this.staged = null;
-    this.callbacks.send(createUploadAbortMessage());
+    this.sendAbort();
+    this.wake();
     this.callbacks.onState({
       phase: 'failed',
       filename: this.filename,
@@ -203,8 +234,10 @@ export class PaneUploader {
    * the staging slot.
    */
   connectionLost(): void {
+    this.abortsPending = 0; // those replies will not come
     if (!this.active) return;
     this.active = false;
+    this.wake();
     this.staged = null;
     this.callbacks.onState({
       phase: 'failed',
@@ -213,20 +246,33 @@ export class PaneUploader {
     });
   }
 
-  private onBytesLoaded(bytes: Uint8Array): void {
-    if (!this.active) return;
+  private wake(): void {
+    for (const resume of this.waiting.splice(0)) resume();
+  }
+
+  private sendAbort(): void {
+    this.abortsPending += 1;
+    this.callbacks.send(createUploadAbortMessage());
+  }
+
+  private stale(generation: number): boolean {
+    return !this.active || generation !== this.generation;
+  }
+
+  private onBytesLoaded(bytes: Uint8Array, generation: number): void {
+    if (this.stale(generation)) return;
     this.staged = bytes;
     if (this.startAcked) {
       this.staged = null;
-      void this.streamStaged(bytes);
+      void this.streamStaged(bytes, generation);
     }
   }
 
-  private onBytesFailed(err: unknown): void {
-    if (!this.active) return;
+  private onBytesFailed(err: unknown, generation: number): void {
+    if (this.stale(generation)) return;
     // The begin already went out, so the daemon may hold a staging slot;
     // abort it rather than let it sit out the idle timeout.
-    this.callbacks.send(createUploadAbortMessage());
+    this.sendAbort();
     this.active = false;
     this.staged = null;
     this.callbacks.onState({
@@ -237,27 +283,37 @@ export class PaneUploader {
   }
 
   /**
-   * Push the staged bytes as capped chunks, then commit. Chunks ride the
-   * socket back-to-back (the daemon serializes them through its single
-   * upload worker); the yield between sends lets the browser paint the
-   * progress the onState calls describe.
+   * Push the staged bytes as capped chunks, then commit. Chunks are not
+   * acknowledged (the daemon serializes them through its single upload
+   * worker), so pings between them pace the stream; the yield between sends
+   * lets the browser paint the progress the onState calls describe.
    */
-  private async streamStaged(data: Uint8Array): Promise<void> {
+  private async streamStaged(data: Uint8Array, generation: number): Promise<void> {
     const yieldFn = this.callbacks.yieldControl ?? defaultYield;
+    let sinceLastPing = 0;
     for (let offset = 0; offset < data.length; offset += MAX_UPLOAD_CHUNK_BYTES) {
-      if (!this.active) return; // aborted/failed mid-stream: stop sending
+      // Woken by a message, which a hidden tab is not slow to get.
+      while (!this.stale(generation) && (this.callbacks.unackedBytes?.() ?? 0) > UPLOAD_WINDOW_BYTES) {
+        await new Promise<void>((resume) => this.waiting.push(resume));
+      }
+      if (this.stale(generation)) return; // aborted/failed mid-stream: stop sending
       const chunk = data.subarray(offset, Math.min(offset + MAX_UPLOAD_CHUNK_BYTES, data.length));
       this.callbacks.send(createUploadChunkMessage(chunk));
       this.sentBytes = offset + chunk.length;
+      sinceLastPing += chunk.length;
+      if (sinceLastPing >= UPLOAD_PING_BYTES) {
+        sinceLastPing = 0;
+        this.callbacks.ping?.();
+      }
       this.callbacks.onState({
         phase: 'uploading',
         filename: this.filename,
         sentBytes: this.sentBytes,
         totalBytes: this.totalBytes,
       });
-      await yieldFn();
+      if (!tabHidden()) await yieldFn();
     }
-    if (!this.active) return;
+    if (this.stale(generation)) return;
     this.callbacks.send(createUploadCommitMessage());
     this.callbacks.onState({
       phase: 'settling',
