@@ -151,3 +151,28 @@ fn a_new_process_gets_none_of_the_old_ones_modes() {
     assert_eq!(new.attrs.fg, fresh.attrs.fg, "the old save is gone");
     assert_eq!((new.cursor.col, new.cursor.row), (1, 0));
 }
+
+/// v2-06: the new program prints behind a line that filled its row.
+#[test]
+fn a_new_process_prints_behind_a_full_row() {
+    let mut old = Terminal::new(10, 4);
+    old.process(b"line\r\nxxxxxxxxxZ");
+    let mut new = Terminal::new(10, 4);
+    new.restore_for_new_process(old.capture_snapshot());
+    new.process(b"$");
+    assert_eq!(new.content(), {
+        old.process(b"$");
+        old.content()
+    });
+}
+
+/// v2-06: the alternate screen's pending wrap is not the main screen's.
+#[test]
+fn a_new_process_gets_no_pending_wrap_from_the_alternate_screen() {
+    let mut old = Terminal::new(10, 4);
+    old.process(b"abc\x1b[?1049h\x1b[Hxxxxxxxxxx");
+    assert!(old.pending_wrap);
+    let mut new = Terminal::new(10, 4);
+    new.restore_for_new_process(old.capture_snapshot());
+    assert!(!new.pending_wrap);
+}
