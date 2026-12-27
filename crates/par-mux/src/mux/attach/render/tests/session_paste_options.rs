@@ -278,6 +278,15 @@ fn paste_cancels_a_pending_prefix() {
     assert_eq!(lines, vec![hex_wire("%1", b"xd")], "{lines:?}");
 }
 
+/// A dropped sequence (here the release of an arrow) leaves resize mode up.
+#[test]
+fn a_dropped_key_sequence_does_not_end_resize_mode() {
+    let (_rx, mut conn, mut session) = paste_session("release-resize");
+    session.modals.current = Modal::Resize;
+    session.route_stdin_bytes(&mut conn, b"\x1b[1;1:3A");
+    assert!(matches!(session.modals.current, Modal::Resize));
+}
+
 /// SEC-208 (c): an embedded terminator in a paste body is stripped
 /// before the re-frame, so pasted text cannot close the pane's paste
 /// early — including a terminator spliced together by the removal.

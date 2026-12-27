@@ -95,6 +95,11 @@ impl WindowSession {
         bytes: &[u8],
         conn: &mut crate::mux::attach::conn::AttachConn,
     ) -> bool {
+        // A dropped sequence arrives as an empty run, which must not close
+        // resize mode.
+        if bytes.is_empty() {
+            return false;
+        }
         // The copy-mode search line owns the bytes while it is up —
         // before every other router (the pane must see nothing of the
         // query).

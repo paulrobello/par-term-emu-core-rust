@@ -175,6 +175,9 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 /// and no byte of a huge clipboard reaches the chord scanner.
 const PASTE_HELD_CAP: usize = 1 << 20;
 
+/// The longest CSI held while its final byte is still to come.
+const CSI_HELD_CAP: usize = 64;
+
 /// Incremental stdin tokenizer: feed raw bytes, take complete tokens. A
 /// partial escape sequence at the end of a burst stays pending until the
 /// next feed completes it; a lone ESC (no following byte this burst) is
@@ -472,8 +475,8 @@ impl InputParser {
     }
 
     /// Scan `ESC [ …`: either an SGR mouse report or a decoded key
-    /// sequence (arrows, tilde keys, modified chords). Unknown finals are
-    /// consumed and dropped — they are reports or private modes this
+    /// sequence (arrows, tilde keys, modified chords). Unknown sequences are
+    /// consumed whole and dropped — they are reports or private modes this
     /// client has no reason to forward (a render-mode client answers its
     /// panes' queries through the emulators, never through the host).
     fn scan_csi(&mut self, data: &[u8]) -> EscapeScan {
@@ -483,6 +486,7 @@ impl InputParser {
             let mut fields: [u32; 3] = [0; 3];
             let mut field = 0usize;
             let release;
+            let mut malformed = false;
             while i < data.len() {
                 match data[i] {
                     b';' => field = (field + 1).min(2),
@@ -502,14 +506,18 @@ impl InputParser {
                         };
                         return EscapeScan::Token(Token::Mouse(mouse), i);
                     }
+                    // Not a mouse report: the general scan below drops it
+                    // whole.
                     _ => {
-                        // Malformed: consume through the stray byte.
-                        return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1);
+                        malformed = true;
+                        break;
                     }
                 }
                 i += 1;
             }
-            return EscapeScan::Incomplete(data.len());
+            if !malformed {
+                return EscapeScan::Incomplete(data.len());
+            }
         }
 
         // A private-mode host report (`CSI ? params final`): no key uses
@@ -520,9 +528,7 @@ impl InputParser {
         // dropped (it must never reach a pane).
         if data.len() > 2 && data[2] == b'?' {
             let mut i = 3;
-            while i < data.len()
-                && (data[i].is_ascii_digit() || data[i] == b';' || (0x20..=0x2F).contains(&data[i]))
-            {
+            while i < data.len() && (0x20..=0x3F).contains(&data[i]) {
                 i += 1;
             }
             if i >= data.len() {
@@ -561,38 +567,63 @@ impl InputParser {
             return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1);
         }
 
-        // A key sequence: params (digits and `;`) then one final byte
-        // 0x40..=0x7E.
+        // The Linux console spells F1..F5 `ESC [ [ A..E`.
+        if data.get(2) == Some(&b'[') {
+            let Some(&last) = data.get(3) else {
+                return EscapeScan::Incomplete(data.len());
+            };
+            let consumed = if (0x20..=0x7E).contains(&last) { 4 } else { 3 };
+            return match lookup(LINUX_CONSOLE, last) {
+                Some(key) => {
+                    EscapeScan::Token(Token::Key(TermKeyEvent::functional(key, 0)), consumed)
+                }
+                None => EscapeScan::Token(Token::Bytes(Vec::new()), consumed),
+            };
+        }
+
+        // The CSI grammar: parameter bytes 0x30..=0x3F, intermediates
+        // 0x20..=0x2F, one final byte 0x40..=0x7E.
         let mut i = 2;
-        let mut params_end = 2;
-        while i < data.len() && (data[i].is_ascii_digit() || data[i] == b';') {
-            if data[i] != b';' {
-                params_end = i + 1;
-            }
+        while i < data.len() && (0x30..=0x3F).contains(&data[i]) {
+            i += 1;
+        }
+        let params_end = i;
+        while i < data.len() && (0x20..=0x2F).contains(&data[i]) {
             i += 1;
         }
         if i >= data.len() {
+            if data.len() > CSI_HELD_CAP {
+                return EscapeScan::Token(Token::Bytes(Vec::new()), data.len());
+            }
             return EscapeScan::Incomplete(data.len());
         }
         let final_byte = data[i];
         if !(0x40..=0x7E).contains(&final_byte) {
-            // Not a well-formed CSI: consume the byte and move on.
-            return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1);
+            // No final byte: end before the stray byte, so a following ESC
+            // still starts its own sequence.
+            return EscapeScan::Token(Token::Bytes(Vec::new()), i);
         }
-        let param_text = &data[2..params_end];
+        let consumed = i + 1;
+        let dropped = EscapeScan::Token(Token::Bytes(Vec::new()), consumed);
+        let mut param_text = &data[2..params_end];
+        // No key uses an intermediate or a `<`, `=`, `>`, `?` marker.
+        if i != params_end || param_text.iter().any(|b| (0x3C..=0x3F).contains(b)) {
+            return dropped;
+        }
+        while let Some(rest) = param_text.strip_suffix(b";") {
+            param_text = rest;
+        }
         // Bracketed paste start (the host is in DECSET 2004 mode left by
         // an earlier app): switch the parser into the opaque-body scan.
         // The markers themselves are consumed — the pane gets the pasted
         // text, not the framing.
         if final_byte == b'~' && param_text == b"200" {
             self.paste = true;
-            return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1);
+            return dropped;
         }
-        let (first, modifier) = split_params(param_text);
-        let consumed = i + 1;
-        match csi_key(final_byte, first, modifier) {
+        match decode_key(final_byte, param_text) {
             Some(key) => EscapeScan::Token(Token::Key(key), consumed),
-            None => EscapeScan::Token(Token::Bytes(Vec::new()), consumed),
+            None => dropped,
         }
     }
 }
@@ -648,21 +679,40 @@ impl InputParser {
     }
 }
 
-/// `params` text (`"1;5"`, `""`, `"3"`) → (first param, modifier param).
-/// tmux/xterm spelling: an empty or missing first param means 1.
-fn split_params(params: &[u8]) -> (u32, u32) {
-    let mut parts = params.split(|b| *b == b';');
-    let first = parts
-        .next()
-        .and_then(|p| std::str::from_utf8(p).ok())
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(1);
-    let modifier = parts
-        .next()
-        .and_then(|p| std::str::from_utf8(p).ok())
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(1);
-    (first, modifier)
+/// The key a CSI with these parameters spells, `None` for a release report
+/// or a sequence that is no key. Parameters are `;` fields of `:` sub-fields
+/// (kitty: `code:shifted:base ; modifiers:event`).
+fn decode_key(final_byte: u8, params: &[u8]) -> Option<TermKeyEvent> {
+    let mut fields = params.split(|b| *b == b';');
+    let mut first = sub_fields(fields.next());
+    let mut second = sub_fields(fields.next());
+    let code = first.next().flatten().unwrap_or(1);
+    let shifted = first.next().flatten();
+    let modifier = second.next().flatten().unwrap_or(1);
+    // Event 3 is a key release; 1 (press) and 2 (repeat) type the key.
+    if second.next().flatten() == Some(3) {
+        return None;
+    }
+    // The encoder sends the code as it is, so Shift+a needs the shifted one.
+    // A Ctrl or Alt chord names the unshifted key.
+    let code = match shifted {
+        Some(shifted)
+            if final_byte == b'u'
+                && xterm_mods(modifier) & (modifiers::CTRL | modifiers::ALT) == 0 =>
+        {
+            shifted
+        }
+        _ => code,
+    };
+    csi_key(final_byte, code, modifier)
+}
+
+/// The `:` sub-fields of one CSI parameter as numbers, `None` where empty.
+fn sub_fields(field: Option<&[u8]>) -> impl Iterator<Item = Option<u32>> + '_ {
+    field
+        .unwrap_or_default()
+        .split(|b| *b == b':')
+        .map(|part| std::str::from_utf8(part).ok()?.parse().ok())
 }
 
 /// A drop-target report's params (`2032;col;row`, the bytes between the
@@ -779,6 +829,15 @@ const CSI_LETTER: &[(u8, TermKey)] = &[
     (b'S', TermKey::F4),
 ];
 
+/// The Linux console's `ESC [ [ <byte>` function keys.
+const LINUX_CONSOLE: &[(u8, TermKey)] = &[
+    (b'A', TermKey::F1),
+    (b'B', TermKey::F2),
+    (b'C', TermKey::F3),
+    (b'D', TermKey::F4),
+    (b'E', TermKey::F5),
+];
+
 /// Map a CSI final byte (plus params) to a key event. The xterm modifier
 /// parameter (`1;{m}`) uses the same numeric order as the crate's
 /// [`modifiers`] (shift 1, alt 2, ctrl 4), and 1 (or absent) means none.
@@ -789,7 +848,7 @@ fn csi_key(final_byte: u8, first: u32, modifier: u32) -> Option<TermKeyEvent> {
     // keys, a code that matches `TermKey`'s discriminants (Tab 9, Enter 13,
     // Escape 27, Backspace 127, F1..F12 57376..57387, Insert..End
     // 57426..57435). Kitty omits the modifier field when none is held
-    // (`ESC [ 13 u` is plain Enter); split_params already defaults an
+    // (`ESC [ 13 u` is plain Enter); decode_key already defaults an
     // absent modifier to 1, which xterm_mods maps to none. The event
     // re-encodes against the pane's tracked input state, so a legacy pane
     // gets the form it speaks instead of a sequence it never asked for.
@@ -947,6 +1006,61 @@ mod tests {
         };
         assert_eq!(reencode_key(ev, &legacy), b"\x1b[Z");
         assert_eq!(reencode_key(ev, &kitty), b"\x1b[9;2u");
+    }
+
+    /// What `host` puts into a legacy pane when it arrives in two reads, the
+    /// first of `split` bytes.
+    fn typed(host: &[u8], split: usize) -> Vec<u8> {
+        let pane = Terminal::new(80, 24);
+        let mut p = InputParser::default();
+        let mut tokens = p.feed(&host[..split]);
+        tokens.extend(p.feed(&host[split..]));
+        tokens.extend(p.feed(b"~"));
+        let mut out = Vec::new();
+        for token in &tokens {
+            match token {
+                Token::Bytes(b) => out.extend_from_slice(b),
+                Token::Key(ev) => out.extend(reencode_key(ev, &pane)),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            out.pop(),
+            Some(b'~'),
+            "{host:?}: the next key was swallowed"
+        );
+        out
+    }
+
+    #[test]
+    fn a_csi_never_types_its_own_tail() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\x1b[[A", b"\x1bOP"),
+            (b"\x1b[[B", b"\x1bOQ"),
+            (b"\x1b[[C", b"\x1bOR"),
+            (b"\x1b[[D", b"\x1bOS"),
+            (b"\x1b[[E", b"\x1b[15~"),
+            (b"\x1b[[Z", b""),
+            (b"\x1b[97:65;2:1u", b"A"),
+            (b"\x1b[97:65;2:2u", b"A"),
+            (b"\x1b[97;1:3u", b""),
+            (b"\x1b[1;1:3A", b""),
+            (b"\x1b[3;1:3~", b""),
+            (b"\x1b[1;1:1A", b"\x1b[A"),
+            (b"\x1b[97:65;5u", b"\x01"),
+            (b"\x1b[>1;2;3c", b""),
+            (b"\x1b[=1;2c", b""),
+            (b"\x1b[4$y", b""),
+            (b"\x1b[<0:1;2;3M", b""),
+            (b"\x1b[?1;2:3c", b""),
+        ];
+        for &(host, want) in cases {
+            for split in 2..=host.len() {
+                assert_eq!(typed(host, split), want, "{host:?} split at {split}");
+            }
+        }
+        // A stray ESC starts its own sequence.
+        assert_eq!(typed(b"\x1b[12\x1b[A", 4), b"\x1b[A");
     }
 
     /// CSI-u (kitty keyboard protocol level 1) — the form hosts send for
