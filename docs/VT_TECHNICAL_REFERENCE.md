@@ -713,9 +713,9 @@ Mode 1049 saves into the primary screen's slot on entry and restores from it on 
 - Moves cursor up one line
 - If at top of scroll region, scrolls region down
 - Respects scroll region boundaries
-- New line filled with blanks using the default background, not the current one
+- New line filled with blanks using the current background
 
-**Background color erase (bce):** ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA) fill with the current background color. LF, IND and NEL at the bottom margin, RI, SU, SD, IL, DL, ICH and DCH fill with the default background. A PTY session sets `TERM=xterm-256color`, whose terminfo entry declares `bce`; that capability does not hold for these sequences.
+**Background color erase (bce):** the blank cells these operations create take the current background color, and no other attribute: ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA), LF, IND, NEL and autowrap when they scroll at the bottom margin, RI, SU, SD, IL, DL, ICH, DCH and insert mode (IRM), with or without left/right margins. This is the `bce` capability that `TERM=xterm-256color`, which a PTY session sets, declares. After `SGR 49` or `SGR 0` the scrolls and edits leave plain default cells. tmux differs in one case: the row an autowrap scrolls in keeps the default background there. xterm.js differs for SD, which it fills with the default background.
 
 ### Index (IND) Behavior
 

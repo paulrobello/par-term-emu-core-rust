@@ -2,14 +2,10 @@
 """
 BCE (Background Color Erase) Scroll Test
 
-This test specifically checks for the BCE behavior during scroll:
-When a line scrolls out and a new blank line appears at the bottom,
-should that line be filled with:
-  - The DEFAULT background color (correct for most terminals)
-  - The CURRENT SGR background color (BCE behavior)
-
-If xterm.js incorrectly uses BCE, new lines during scroll will
-have the wrong background color.
+Shows BCE behavior during scroll: when a line scrolls out and a new blank
+line appears at the bottom, it takes the CURRENT SGR background color, as in
+xterm and tmux. A program that wants a default line resets the background
+(SGR 49 or SGR 0) before the line feed.
 
 Usage:
     python examples/bce_scroll_test.py
@@ -36,7 +32,7 @@ def main() -> None:
     # Test 1: Simple scroll with active background color
     print("=== Test 1: Scroll with active background color ===")
     print("Setting RED background, then triggering scroll...")
-    print("If BCE bug exists: new lines will have RED background")
+    print("Lines scrolled in while the background is RED are RED")
     print()
     time.sleep(1)
 
@@ -51,15 +47,15 @@ def main() -> None:
     sys.stdout.write("\x1b[0m")  # Reset
     sys.stdout.write("\n")
 
-    # More lines to force scroll while red background might leak
+    # More lines to force a scroll with the background still set
     sys.stdout.write("\x1b[41m")  # Set red background again
     sys.stdout.write("RED BG LINE 2 - scroll should happen here")
     # DON'T reset before newline - this is the key test
     sys.stdout.write("\n")  # Newline while BG is still red
 
-    # Now output normal text - if BCE bug, this line's beginning might be red
+    # The line after the scroll was filled red before the reset
     sys.stdout.write("\x1b[0m")  # Reset now
-    sys.stdout.write("NORMAL LINE - should have DEFAULT background")
+    sys.stdout.write("NORMAL TEXT - DEFAULT background, RED after it")
     sys.stdout.write("\n")
 
     print()
@@ -113,7 +109,7 @@ def main() -> None:
         # Set background and output content
         sys.stdout.write(f"\x1b[48;2;{r};{g};{b}m")
         sys.stdout.write(f" Row {i+1:3d} - BG is RGB({r},{g},{b})")
-        # NO RESET before newline - if BCE, rest of line gets this color
+        # No reset before the newline: the scrolled-in line takes this color
         sys.stdout.write("\n")
         sys.stdout.flush()
 
@@ -122,11 +118,8 @@ def main() -> None:
     print()
     print("=== Test Complete ===")
     print("Scroll up and check:")
-    print("1. Are there colored blocks at the START of lines?")
-    print("2. Does text after the colored section have default BG?")
-    print()
-    print("If artifacts appear at line starts during scroll,")
-    print("this confirms a BCE-related rendering issue.")
+    print("1. Test 2: text after each colored section has the default BG.")
+    print("2. Test 3: each line is filled to its end with a color (BCE).")
 
 
 if __name__ == "__main__":
