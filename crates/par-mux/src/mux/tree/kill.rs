@@ -1,8 +1,9 @@
 //! Killing panes the tree has given up.
 
 use crate::mux::pane::MuxPane;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(test)]
 thread_local! {
@@ -18,6 +19,19 @@ pub(crate) struct Kills {
     /// lock, and dropping a pane joins threads that can be waiting for it,
     /// so a later kill thread drops them.
     parked: Mutex<Vec<MuxPane>>,
+    /// Kills handed over and not yet through [`MuxPane::kill`].
+    running: Mutex<usize>,
+    finished: Condvar,
+}
+
+/// One kill in [`Kills::running`], until dropped.
+struct Running(Arc<Kills>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *self.0.running.lock() -= 1;
+        self.0.finished.notify_all();
+    }
 }
 
 impl Kills {
@@ -32,14 +46,18 @@ impl Kills {
         // already belong to a replacement (respawn), and the reader can deliver
         // bytes before the kill thread first runs (ARC-089).
         pane.detach_output();
+        *self.running.lock() += 1;
+        let running = Running(Arc::clone(self));
         // Shared, because a failed spawn drops its closure and what it holds.
-        let slot = Arc::new(Mutex::new(Some(pane)));
+        let slot = Arc::new(Mutex::new(Some((pane, running))));
         let spawned = {
             let (slot, kills) = (Arc::clone(&slot), Arc::clone(self));
             spawn_kill_thread(move || {
-                let pane = slot.lock().take();
-                if let Some(mut pane) = pane {
+                let taken = slot.lock().take();
+                if let Some((mut pane, running)) = taken {
                     let _ = pane.kill();
+                    // Before the pane drops, which can take seconds.
+                    drop(running);
                 }
                 let parked = std::mem::take(&mut *kills.parked.lock());
                 drop(parked);
@@ -47,11 +65,19 @@ impl Kills {
         };
         if let Err(err) = spawned {
             log::warn!("par-mux: cannot spawn a pane kill thread ({err}); killing inline");
-            if let Some(mut pane) = slot.lock().take() {
+            let taken = slot.lock().take();
+            if let Some((mut pane, _running)) = taken {
                 let _ = pane.kill();
                 self.parked.lock().push(pane);
             }
         }
+    }
+
+    /// Wait, at most `limit`, for every kill handed over to end.
+    pub(crate) fn wait(&self, limit: Duration) {
+        let mut running = self.running.lock();
+        self.finished
+            .wait_while_for(&mut running, |running| *running > 0, limit);
     }
 }
 
