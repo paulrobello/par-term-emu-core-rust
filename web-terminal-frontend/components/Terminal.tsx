@@ -613,6 +613,13 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // Try to load WebGL renderer for better performance
           try {
             const webglAddon = new WebglAddon();
+            // Fired when the browser does not restore a lost context. Without
+            // the addon xterm.js draws with DOM cells, which can differ in size.
+            webglAddon.onContextLoss(() => {
+              webglAddon.dispose();
+              if (fitsPane()) fitAddon.fit();
+              scheduleLayoutRef.current();
+            });
             term.loadAddon(webglAddon);
             debugLog('WebGL renderer enabled');
           } catch (e) {

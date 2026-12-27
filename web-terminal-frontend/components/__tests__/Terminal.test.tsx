@@ -68,6 +68,20 @@ vi.mock('@/lib/terminal-connection', () => {
   return { TerminalConnection: MockTerminalConnection };
 });
 
+// The listener Terminal.tsx gave the WebGL renderer, and its disposals.
+const webgl = vi.hoisted(() => ({ onLoss: undefined as (() => void) | undefined, disposed: 0 }));
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    activate(): void {}
+    onContextLoss(listener: () => void): void {
+      webgl.onLoss = listener;
+    }
+    dispose(): void {
+      webgl.disposed += 1;
+    }
+  },
+}));
+
 // Imported after the mock so Terminal.tsx picks up the mocked class.
 const { default: Terminal } = await import('@/components/Terminal');
 
@@ -284,5 +298,25 @@ describe('Terminal resize policy', () => {
     // carry over between tests, and resizing to its current size is a no-op.
     act(() => constructedCallbacks[0].onServerResize?.({ cols: 97, rows: 29 } as never));
     expect(sentCases()).not.toContain('resize');
+  });
+});
+
+describe('a lost WebGL context', () => {
+  it('disposes the renderer the browser did not restore', async () => {
+    // happy-dom has no document.fonts; the renderer loads once fonts are ready.
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } });
+    try {
+      // A terminal an earlier test left for a remount would skip the setup:
+      // take it over and unmount it for good.
+      renderAndConnect({ wsUrl: 'ws://localhost:9999/term' }).unmount();
+      act(() => { vi.advanceTimersByTime(150); });
+      renderAndConnect({ wsUrl: 'ws://localhost:9999/term' });
+      await act(async () => {});
+      expect(webgl.onLoss).toBeDefined();
+      act(() => webgl.onLoss?.());
+      expect(webgl.disposed).toBe(1);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
   });
 });
