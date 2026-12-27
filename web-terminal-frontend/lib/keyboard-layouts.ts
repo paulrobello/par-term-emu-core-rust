@@ -56,6 +56,8 @@ export const getCtrlCode = (char: string): string => {
   }
   // Special cases
   switch (char) {
+    case ' ':
+    case '@': return '\x00';
     case '[': return '\x1b';
     case '\\': return '\x1c';
     case ']': return '\x1d';

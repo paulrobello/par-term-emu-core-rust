@@ -183,4 +183,14 @@ describe('modifiers', () => {
     act(() => { out = [applyArmedModifiers('c'), applyArmedModifiers('c')]; });
     expect(out).toEqual(['\x03', 'c']);
   });
+
+  it('sends NUL for Ctrl+Space', () => {
+    open();
+    press('Ctrl'); press('Space');
+    expect(sent).toEqual(['\x00']);
+    press('Ctrl');
+    let out = '';
+    act(() => { out = applyArmedModifiers(' '); });
+    expect(out).toBe('\x00');
+  });
 });
