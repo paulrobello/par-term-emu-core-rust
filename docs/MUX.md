@@ -940,7 +940,8 @@ There are three reload entry points:
   CLI flags are not introspectable after parse, so they do not appear —
   except where the generating invocation's flag tier is visible to the
   resolution, i.e. the socket and the daemon bools of the generating
-  run). Never overwrites an existing file without `--force`. The
+  run). The file ends with a commented custom theme
+  example. Never overwrites an existing file without `--force`. The
   location follows `$PAR_MUX_CONFIG` / the platform config dir.
 
 `reload-config` mutates nothing except `daemon.remain-on-exit` and
