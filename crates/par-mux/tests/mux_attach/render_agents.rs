@@ -212,9 +212,17 @@ fn render_mode_change_cursor_shape_writes_osc22_to_the_host() {
     // new collector and would never see bytes that arrived earlier.
     let hover_out = expect_output(
         &host,
-        b"]22;ew-resize",
+        // The synonym is the second sequence of the same write.
+        b"]22;sb_h_double_arrow",
         common::CEILING,
         "hover on the divider writes the resize pointer",
+    );
+    assert!(
+        hover_out
+            .windows(b"]22;ew-resize".len())
+            .any(|w| w == b"]22;ew-resize"),
+        "the hover writes the resize pointer: {:?}",
+        String::from_utf8_lossy(&hover_out)
     );
     assert!(
         hover_out
@@ -340,7 +348,7 @@ fn render_mode_background_agent_state_notifies_the_host() {
     assert!(report(&shown, "fgagent", "blocked", 1).contains(r#""result":"ok""#));
     // The background pane's agent goes blocked: OSC 9 with its name.
     assert!(report(&background, "bgagent", "blocked", 1).contains(r#""result":"ok""#));
-    let got = wait_for_output(&host, b"bgagent: blocked", Duration::from_secs(10));
+    let got = wait_for_output(&host, b"bgagent: blocked\x07", Duration::from_secs(10));
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("\x1b]9;par-mux: ") && text.contains("bgagent: blocked\x07"),
@@ -440,7 +448,7 @@ fn render_mode_terminal_delivery_after_reload_is_osc9_under_a_leaked_kitty_env()
         ),
     );
     assert!(report.contains(r#""result":"ok""#), "{report}");
-    let got = wait_for_output(&host, b"leakagent", Duration::from_secs(10));
+    let got = wait_for_output(&host, b"leakagent: blocked\x07", Duration::from_secs(10));
     let mut got_more = got.clone();
     got_more.extend(wait_for_output(
         &host,
