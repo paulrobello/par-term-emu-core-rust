@@ -2613,3 +2613,64 @@ fn iterm_file_part_over_the_osc_limit_ends_the_transfer() {
     assert!(term.graphics.iterm_multipart_buffer.is_none());
     assert!(term.get_active_transfers().is_empty());
 }
+
+/// Cursor row and placement size after one inline image of `width` x `height`
+/// pixels in the default 1x2 px cells of an 80x24 grid.
+fn iterm_sized(width: u32, height: u32, args: &str) -> (usize, Option<u32>, Option<u32>) {
+    let mut term = Terminal::new(80, 24);
+    osc_1337(
+        &mut term,
+        &format!("File=inline=1{args}:{}", png_b64(width, height)),
+    );
+    let row = term.cursor().row;
+    let image = term
+        .all_graphics()
+        .last()
+        .or_else(|| term.all_scrollback_graphics().last())
+        .expect("one image");
+    (row, image.placement.columns, image.placement.rows)
+}
+
+/// g-09: width= and height= size the placement and the cursor advance.
+#[test]
+fn iterm_width_and_height_size_the_image() {
+    assert_eq!(iterm_sized(10, 40, ""), (20, None, None));
+    assert_eq!(
+        iterm_sized(10, 40, ";width=auto;height=auto"),
+        (20, None, None)
+    );
+    assert_eq!(iterm_sized(10, 40, ";height=5"), (5, None, Some(5)));
+    assert_eq!(iterm_sized(10, 40, ";height=5cells"), (5, None, Some(5)));
+    assert_eq!(iterm_sized(10, 40, ";height=20px"), (10, None, Some(10)));
+    assert_eq!(iterm_sized(10, 40, ";height=19px"), (10, None, Some(10)));
+    assert_eq!(iterm_sized(40, 10, ";width=50%"), (5, Some(40), None));
+    assert_eq!(
+        iterm_sized(10, 40, ";width=10;height=5"),
+        (5, Some(3), Some(5))
+    );
+    assert_eq!(
+        iterm_sized(10, 40, ";width=10;height=5;preserveAspectRatio=0"),
+        (5, Some(10), Some(5))
+    );
+    for junk in ["NaN", "-5", "-5px", "nan%"] {
+        assert_eq!(
+            iterm_sized(10, 40, &format!(";height={junk}")),
+            (20, None, None),
+            "height={junk}"
+        );
+    }
+    for huge in ["1e300", "inf", "99999999999px"] {
+        let rows = iterm_sized(10, 40, &format!(";height={huge}")).2;
+        assert_eq!(rows, Some(16384), "height={huge}");
+    }
+}
+
+/// g-09: a multipart image is sized the same way.
+#[test]
+fn iterm_multipart_image_honours_height() {
+    let mut term = Terminal::new(80, 24);
+    osc_1337(&mut term, "MultipartFile=inline=1;height=5");
+    osc_1337(&mut term, &format!("FilePart={}", png_b64(10, 40)));
+    osc_1337(&mut term, "FileEnd");
+    assert_eq!(term.cursor().row, 5);
+}

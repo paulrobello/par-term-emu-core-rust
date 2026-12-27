@@ -1005,10 +1005,12 @@ OSC 133 ; D ; 0 ST       # Command finished with exit code 0
 - Base64-encoded image data follows colon (`:`)
 
 **Width/Height Specifications:**
-- `auto` - Original dimensions
+- `auto` - Original dimensions (also `0`, and any value that is not above zero)
 - `Npx` - Exact pixels (e.g., `100px`)
 - `N%` - Percentage of terminal width/height (e.g., `50%`)
-- `Ncells` - Terminal cells (e.g., `10cells`)
+- `N` or `Ncells` - Terminal cells (e.g., `10` or `10cells`)
+
+The size is turned into whole cells (rounded up), stored as the placement's `columns` and `rows`, and sets how far the cursor moves. With one of `width`/`height`, the other follows the aspect ratio. With both, the image is fitted inside that box, or fills it when `preserveAspectRatio=0`. The pixel data is not resampled, and `requested_width`/`requested_height` keep the values as sent.
 
 **Example:**
 ```text

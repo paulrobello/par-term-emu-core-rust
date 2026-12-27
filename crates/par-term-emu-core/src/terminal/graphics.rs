@@ -4,7 +4,9 @@
 //! Supports Sixel, iTerm2, and Kitty graphics protocols via unified GraphicsStore.
 
 use crate::debug;
-use crate::graphics::{GraphicsStore, TerminalGraphic};
+use crate::graphics::{
+    GraphicsStore, ImageDimension, ImageSizeUnit, TerminalGraphic, MAX_IMAGE_DIMENSION,
+};
 use crate::grid::Grid;
 use crate::terminal::Terminal;
 
@@ -673,6 +675,42 @@ impl Terminal {
         }
     }
 
+    /// Turn an image's `width=` and `height=` into the cells it covers. With
+    /// one of them the other follows the aspect ratio (`cell_span`); with both
+    /// the image is fitted inside the box unless `preserveAspectRatio=0`.
+    fn apply_requested_size(&self, graphic: &mut TerminalGraphic) {
+        let (cell_w, cell_h) = self.graphics.cell_dimensions;
+        let (cell_w, cell_h) = (f64::from(cell_w.max(1)), f64::from(cell_h.max(1)));
+        let (grid_cols, grid_rows) = self.size();
+        // `None` is "auto", which a value that is not above zero also means.
+        let pixels = |requested: ImageDimension, cell: f64, grid: usize| {
+            let pixels = match requested.unit {
+                ImageSizeUnit::Auto => return None,
+                ImageSizeUnit::Cells => requested.value * cell,
+                ImageSizeUnit::Pixels => requested.value,
+                ImageSizeUnit::Percent => requested.value / 100.0 * grid as f64 * cell,
+            };
+            (pixels > 0.0).then(|| pixels.min(MAX_IMAGE_DIMENSION as f64 * cell))
+        };
+        let width = pixels(graphic.placement.requested_width, cell_w, grid_cols);
+        let height = pixels(graphic.placement.requested_height, cell_h, grid_rows);
+        let cells = |pixels: f64, cell: f64| ((pixels / cell).ceil() as u32).max(1);
+
+        let mut columns = width.map(|w| cells(w, cell_w));
+        let mut rows = height.map(|h| cells(h, cell_h));
+        if let (Some(w), Some(h)) = (width, height) {
+            if graphic.placement.preserve_aspect_ratio {
+                let (src_w, src_h) = (graphic.width.max(1) as f64, graphic.height.max(1) as f64);
+                let scale = (w / src_w).min(h / src_h);
+                // The box bounds the fit: rounding error must not add a cell.
+                columns = columns.map(|c| c.min(cells(src_w * scale, cell_w)));
+                rows = rows.map(|r| r.min(cells(src_h * scale, cell_h)));
+            }
+        }
+        graphic.placement.columns = columns;
+        graphic.placement.rows = rows;
+    }
+
     /// Handle single-sequence File= transfer
     ///
     /// Routes to either inline image display (inline=1) or file download
@@ -735,9 +773,10 @@ impl Terminal {
                     // Set cell dimensions
                     let (cell_w, cell_h) = self.graphics.cell_dimensions;
                     graphic.set_cell_dimensions(cell_w, cell_h);
+                    self.apply_requested_size(&mut graphic);
 
                     // The cursor goes to the line below the image.
-                    let graphic_height_in_rows = graphic.height.div_ceil(cell_h as usize);
+                    let graphic_height_in_rows = graphic.cell_span(cell_w, cell_h).1;
                     let id = graphic.id;
                     let (width, height) = (graphic.width, graphic.height);
 
