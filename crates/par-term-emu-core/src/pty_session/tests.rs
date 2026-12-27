@@ -4043,3 +4043,24 @@ fn a_search_finds_a_prompt_that_ends_in_a_space() {
     // Other lines are still trimmed.
     assert!(!found(40, "up: \r\ndown", "up: \n"));
 }
+
+/// A spawn that fails leaves the status of the last child readable.
+#[cfg(unix)]
+#[test]
+fn a_failed_respawn_keeps_the_last_exit_status() {
+    let script_dir = tempfile::tempdir().expect("tempdir");
+    let bad = write_script(script_dir.path(), "bad", "#!/nonexistent/interpreter\n");
+    for command in ["/nope", bad.to_str().expect("utf-8")] {
+        let mut session = spawn_and_reap_exit_3();
+        session.spawn(command, &[]).expect_err(command);
+        assert_eq!(session.try_wait().expect("try_wait"), Some(3), "{command}");
+        assert_eq!(session.wait().expect("wait"), 3);
+        session.kill().expect("kill");
+        assert_eq!(session.child_pid(), None);
+        assert!(session.write(b"x").is_err());
+    }
+    let mut session = new_test_session(80, 24, 100);
+    session.spawn("/nope", &[]).expect_err("no program");
+    assert!(matches!(session.wait(), Err(PtyError::NotStartedError)));
+    assert!(matches!(session.kill(), Err(PtyError::NotStartedError)));
+}

@@ -1051,6 +1051,8 @@ impl PtySession {
             // and reaps the child, leaving the never-started shape.
             self.running.store(false, Ordering::SeqCst);
             self.cleanup_previous_session();
+            // That recorded the killed child, which never started a session.
+            self.reaped = Arc::new(Mutex::new(None));
             return Err(PtyError::ProcessSpawnError(format!(
                 "failed to start pty-reader: {e}"
             )));
@@ -1214,7 +1216,9 @@ impl PtySession {
     ) -> Result<Option<i32>, PtyError> {
         let owner = self.owner_pid;
         let Some(child) = self.child.as_mut() else {
-            return Err(PtyError::NotStartedError);
+            // A spawn that failed took the last child; its status stays.
+            let code = *self.reaped.lock();
+            return code.map(Some).ok_or(PtyError::NotStartedError);
         };
         let mut record = self.reaped.lock();
         let code = match *record {
@@ -1302,6 +1306,8 @@ impl PtySession {
                 queue.abort();
             }
             self.notify_exit();
+            Ok(())
+        } else if self.reaped.lock().is_some() {
             Ok(())
         } else {
             Err(PtyError::NotStartedError)
