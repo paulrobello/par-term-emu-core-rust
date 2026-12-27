@@ -98,3 +98,28 @@ describe('output frames', () => {
     }
   });
 });
+
+// Each repeat is a cell xterm.js writes, so a screen per sequence adds up.
+describe('REP over many sequences', () => {
+  const screen = 80 * 24;
+  const counts = (data: string, clamp: CsiCountClamp) =>
+    [...clamp.filter(data, 80, 24).matchAll(/\x1b\[(\d+)b/g)].map((m) => Number(m[1]));
+
+  it('totals four screens plus one row each, and starts over next call', () => {
+    const clamp = new CsiCountClamp();
+    const first = counts(`a\x1b[${HUGE}b`.repeat(1000), clamp);
+    expect(first.slice(0, 5)).toEqual([screen, screen, screen, screen, 80]);
+    expect(first.reduce((sum, n) => sum + n, 0)).toBe(4 * screen + 996 * 80);
+    expect(clamp.shortened).toBe(true);
+    expect(counts(`a\x1b[${HUGE}b`, clamp)).toEqual([screen]);
+    expect(clamp.shortened).toBe(false);
+  });
+
+  it('counts repeats that needed no cut', () => {
+    const clamp = new CsiCountClamp();
+    expect(counts(`a\x1b[${screen}b`.repeat(4) + 'a\x1b[500b', clamp).at(-1)).toBe(80);
+    expect(clamp.shortened).toBe(true);
+    expect(counts(`a\x1b[${screen}b`.repeat(4) + 'a\x1b[80b', clamp).at(-1)).toBe(80);
+    expect(clamp.shortened).toBe(false);
+  });
+});

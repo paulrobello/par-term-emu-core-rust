@@ -11,6 +11,7 @@ import type { TerminalConnectionCallbacks } from '@/lib/terminal-connection';
 
 const callbacks: TerminalConnectionCallbacks[] = [];
 const terms: XTermType[] = [];
+const sent: (string | undefined)[] = [];
 
 vi.mock('@/lib/terminal-connection', () => ({
   TerminalConnection: class {
@@ -20,7 +21,7 @@ vi.mock('@/lib/terminal-connection', () => ({
     getUrl() { return this.url; }
     isOpen() { return true; }
     connect() {}
-    send() {}
+    send(msg: { message: { case?: string } }) { sent.push(msg.message.case); }
     cancelRetry() {}
     stopHeartbeat() {}
     dispose() {}
@@ -84,6 +85,7 @@ afterEach(() => {
   cleanup();
   vi.advanceTimersByTime(150);
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('output still queued when the screen is replaced', () => {
@@ -292,4 +294,25 @@ describe('a screen replacement', () => {
       }
     },
   );
+});
+
+// xterm.js shows these differently from the server's terminal.
+describe('output the page asks the screen for', () => {
+  const settle = () => act(() => { vi.advanceTimersByTime(2000); });
+  const refreshesAfter = (act_: () => void) => {
+    settle();
+    sent.length = 0;
+    act_();
+    run();
+    settle();
+    return sent.filter((c) => c === 'refresh').length;
+  };
+
+  it('asks once for repeats cut short', () => {
+    expect(refreshesAfter(() => output('a\x1b[2147483647b'.repeat(10)))).toBe(1);
+  });
+
+  it('does not ask for repeats cut to one screen', () => {
+    expect(refreshesAfter(() => output('a\x1b[2147483647b'))).toBe(0);
+  });
 });

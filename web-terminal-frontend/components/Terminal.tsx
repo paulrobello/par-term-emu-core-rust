@@ -101,8 +101,9 @@ const MAX_PIECED_CHARS = 45_000_000;
 // Each xterm's clamp follows its parser state, so it lives and dies with it.
 const clamps = new WeakMap<XTerm, CsiCountClamp>();
 
-// The only way into xterm.js.
-const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
+// The only way into xterm.js. True when a count was cut further than the
+// server's terminal cuts it, so the screen should be asked for again.
+const writeTerm = (term: XTerm, data: string, done?: () => void): boolean => {
   let clamp = clamps.get(term);
   if (!clamp) {
     clamp = new CsiCountClamp();
@@ -116,6 +117,7 @@ const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
     term.write(safe.slice(from, from + WRITE_PIECE_CHARS));
   }
   term.write(from === 0 ? safe : safe.slice(from), done);
+  return clamp.shortened;
 };
 
 // Resize xterm to a size the server reported, without echoing it back. Returns
@@ -215,6 +217,11 @@ const MAX_SNAPSHOT_SIZE = 40 * 1024 * 1024;
 // Most output held for the next frame. A hidden tab gets no animation frames,
 // so without a limit the queue grows with whatever the pane prints.
 const MAX_QUEUED_CHARS = 4 * 1024 * 1024;
+
+// A screen asked for because xterm.js shows it differently: soon after the
+// output that did it, then at most once a second.
+const RESYNC_DELAY_MS = 200;
+const RESYNC_INTERVAL_MS = 1000;
 
 // Border colours until the server's theme arrives: the initial xterm theme
 // above, as a border theme.
@@ -420,6 +427,28 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     xtermRef.current?.focus();
   };
 
+  const resyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resyncSentAtRef = useRef(Number.NEGATIVE_INFINITY);
+  // Ask the server for the screen. One request waiting covers later triggers.
+  const requestResync = useCallback(() => {
+    if (document.hidden) {
+      refreshDueRef.current = true;
+      return;
+    }
+    if (resyncTimerRef.current !== null) return;
+    const wait = Math.max(RESYNC_DELAY_MS, resyncSentAtRef.current + RESYNC_INTERVAL_MS - Date.now());
+    resyncTimerRef.current = setTimeout(() => {
+      resyncTimerRef.current = null;
+      if (document.hidden) {
+        refreshDueRef.current = true;
+        return;
+      }
+      resyncSentAtRef.current = Date.now();
+      // Not sendWrite: a read-only viewer asks for the screen too.
+      connectionRef.current?.send(createRefreshMessage());
+    }, wait);
+  }, []);
+
   // Drain the apply queue - called once per animation frame
   const flushWrites = useCallback(() => {
     rafIdRef.current = null;
@@ -427,10 +456,12 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     const queue = writeQueueRef.current;
     if (!term || !queue) return;
     queue.drain(
-      (data, done) => writeTerm(term, data, done),
+      (data, done) => {
+        if (writeTerm(term, data, done)) requestResync();
+      },
       (item) => applyBorderItemRef.current(item),
     );
-  }, []);
+  }, [requestResync]);
 
   const forgetDropped = useCallback(() => {
     staleRef.current = false;
@@ -1117,6 +1148,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // We preserve the terminal to restore it on remount, then dispose after a delay if not restored.
     return () => {
       clearTimeout(resizeTimeout);
+      if (resyncTimerRef.current !== null) clearTimeout(resyncTimerRef.current);
+      resyncTimerRef.current = null;
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
