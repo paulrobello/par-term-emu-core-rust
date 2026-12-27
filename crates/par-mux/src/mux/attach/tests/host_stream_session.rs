@@ -442,3 +442,27 @@ fn a_return_to_a_pane_that_restored_no_title_gives_back_the_hosts() {
     host.process(&HOST_BYTES.take());
     assert_eq!(host.title(), "OUTER");
 }
+
+#[test]
+fn a_pane_switch_with_an_open_title_push_leaves_the_hosts_to_give_back() {
+    let mut session = session("hs-title-open");
+    let mut host = host();
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%1", b"\x1b]2;OTHER\x07");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "EDITOR");
+    host.process(TITLE_RESTORE);
+    assert_eq!(host.title(), "OUTER");
+}
+
+#[test]
+fn a_full_reset_forgets_the_saved_titles() {
+    let mut session = session("hs-title-reset");
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1bc");
+    assert_eq!(session.reporting.shown.title(), None);
+    let _ = HOST_BYTES.take();
+    send(&mut session, b"\x1b[23t");
+    assert_eq!(HOST_BYTES.take(), b"");
+}
