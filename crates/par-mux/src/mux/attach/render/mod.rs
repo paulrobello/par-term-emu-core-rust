@@ -441,12 +441,8 @@ struct WindowSession {
     /// [`Self::effective_render_opts`]. Setters update this first, then
     /// the live renderer.
     render_opts: RenderOptions,
-    /// The focused pane's clipboard state already forwarded to the host:
-    /// `(pane, content)` — the OSC 52 bridge's dedup. `None` when the
-    /// focused pane holds no clipboard content (a pane switch re-forwards
-    /// the pane it lands on).
-    clipboard_bridge: Option<(u32, String)>,
-    /// Whether that bridge forwards at all (`[client] pane-clipboard`).
+    /// Whether a pane's OSC 52 clipboard writes are forwarded to the host
+    /// (`[client] pane-clipboard`).
     relay_clipboard: bool,
     /// Whether the side panel is shown (toggled by the `sidebar`
     /// chord); its width is `render_opts.sidebar_width`.
@@ -806,7 +802,6 @@ impl WindowSession {
         let (frame_w, frame_h) = geometry.frame_size();
         Self {
             window: String::new(),
-            clipboard_bridge: None,
             relay_clipboard: true,
             renderer: PaneRenderer::new(frame_w, frame_h, RenderOptions::default().glyphs),
             pending: PendingWork::default(),
@@ -1087,42 +1082,22 @@ impl WindowSession {
     }
 
     /// Bridge the focused pane's OSC 52 clipboard writes to the host
-    /// terminal (par-term's `clipboard_sync` contract, attach side): a
-    /// pane program's copy — local or over SSH — updates the pane
-    /// emulator's clipboard state, and this re-emits the wire form to
-    /// the host when it changes. The tracker is per pane: a pane switch
-    /// forwards the pane it lands on, and a pane with no clipboard
-    /// content clears the dedup (a later identical write re-forwards,
-    /// which is correct after the user copied elsewhere). The host's OSC
-    /// 52 policy applies, the same contract the scroll-mode yank rides.
+    /// terminal: a pane program's copy, local or over SSH, updates the pane
+    /// emulator's clipboard state, and this re-emits the wire form to the
+    /// host, once. A write made in a pane out of focus waits for the focus.
+    /// The host's OSC 52 policy applies, the same contract the scroll-mode
+    /// yank rides.
     fn bridge_pane_clipboard(&mut self) {
-        use base64::Engine as _;
         if !self.relay_clipboard {
             return;
         }
-        let Some(pane) = self.renderer.focused() else {
-            self.clipboard_bridge = None;
-            return;
-        };
         let content = self
             .renderer
-            .pane_terminal(pane)
+            .focused()
+            .and_then(|pane| self.renderer.pane_terminal(pane))
             .and_then(|term| term.get_clipboard());
-        let fresh = match (&self.clipboard_bridge, &content) {
-            (Some((last_pane, last)), Some(text)) => *last_pane != pane || *last != *text,
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        if fresh {
-            if let Some(text) = content {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-                self.notify
-                    .outbox
-                    .extend_from_slice(format!("\x1b]52;c;{encoded}\x1b\\").as_bytes());
-                self.clipboard_bridge = Some((pane, text));
-            }
-        } else if content.is_none() {
-            self.clipboard_bridge = None;
+        if let Some(text) = content {
+            self.send_osc52(&text);
         }
     }
 

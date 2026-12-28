@@ -360,9 +360,8 @@ fn sidebar_groups_worktree_workspaces_under_their_repo() {
 /// A three-pane render session showing `@0` with the side panel up.
 /// A pane program's OSC 52 copy — local or over SSH — bridges to the
 /// host: the focused pane's clipboard state rides the frame's outbox as
-/// the same wire form the yank writes, deduped per pane, and a pane
-/// switch forwards the pane it lands on (par-term's clipboard_sync
-/// contract, attach side).
+/// the same wire form the yank writes, once, and a pane switch forwards
+/// a write the pane made out of focus.
 #[test]
 fn pane_osc52_clipboard_bridges_to_the_host_outbox() {
     let mut session = snapshot_session();
@@ -403,6 +402,52 @@ fn pane_osc52_clipboard_bridges_to_the_host_outbox() {
         "the landed pane forwards: {:?}",
         String::from_utf8_lossy(&out)
     );
+}
+
+/// A pane's old copy must not replace a newer one when the user comes back
+/// to that pane: neither a copy made with the mouse in another pane, nor
+/// another pane's own write.
+#[test]
+fn a_pane_switch_does_not_bring_back_an_older_copy() {
+    let sent = |session: &mut WindowSession| {
+        session.bridge_pane_clipboard();
+        String::from_utf8(std::mem::take(&mut session.notify.outbox)).expect("escapes")
+    };
+    let mut session = snapshot_session();
+    session.renderer.focus(1);
+    session.feed_pane("%1", b"\x1b]52;c;b2xk\x07", None);
+    assert!(sent(&mut session).contains("b2xk"), "the pane's own copy");
+
+    // Copied with the mouse in pane 2, then back to pane 1 to paste.
+    session.renderer.focus(2);
+    sent(&mut session);
+    session.send_osc52("new");
+    assert!(sent(&mut session).contains("bmV3"));
+    session.renderer.focus(1);
+    assert_eq!(sent(&mut session), "", "pane 1's older copy stays gone");
+
+    // A write made unseen is forwarded on arrival, once.
+    session.feed_pane("%2", b"\x1b]52;c;dW5zZWVu\x07", None);
+    assert_eq!(sent(&mut session), "", "pane 2 is not focused");
+    session.renderer.focus(2);
+    assert!(sent(&mut session).contains("dW5zZWVu"));
+    session.renderer.focus(1);
+    sent(&mut session);
+    session.renderer.focus(2);
+    assert_eq!(sent(&mut session), "", "once");
+
+    // Unless something newer was copied since.
+    session.feed_pane("%1", b"\x1b]52;c;dW5zZWVu\x07", None);
+    session.send_osc52("newer");
+    sent(&mut session);
+    session.renderer.focus(1);
+    assert_eq!(sent(&mut session), "", "the unseen write is the older one");
+
+    // The same text copied again in the pane is a new copy.
+    session.feed_pane("%1", b"\x1b]52;c;b2xk\x07", None);
+    assert!(sent(&mut session).contains("b2xk"));
+    session.feed_pane("%1", b"\x1b]52;c;b2xk\x07", None);
+    assert!(sent(&mut session).contains("b2xk"));
 }
 
 /// The move-active-tab chords (tmux's `<` / `>`): `swap-window -s
