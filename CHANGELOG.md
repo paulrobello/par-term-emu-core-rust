@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait without limit on such a daemon. `observe` and `control` exit 2, and
   `--list-servers` shows it as `(not responding)` and keeps its registry entry.
   (`27ffa97a`, `1e4e0559`)
+- par-mux: `clear-history` also clears the scrollback that attached clients,
+  `observe` and `control` streams and streamer viewers hold for the pane, not
+  only the daemon's. A passthrough attach keeps the history of your own
+  terminal. (`db362439`)
+
+### Added
+- Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
+  bytes to a session's output between the child's sequences. It has no Python
+  binding. (`db362439`)
 
 ## [0.105.0] - 2026-12-27
 
