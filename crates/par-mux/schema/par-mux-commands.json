@@ -87,7 +87,7 @@
       "flags": [
         "-t"
       ],
-      "synopsis": "-t <pane>"
+      "synopsis": "-t <pane> (drops the pane's scrollback and the images in it, and keeps the visible screen, as tmux does)"
     },
     {
       "name": "client-snapshot",
