@@ -355,7 +355,8 @@ fn list(dir: &std::path::Path) -> Result<String, String> {
         // author wrote — render every free-text field inert.
         let version = par_mux::mux::strip_controls(&record.version);
         let source = par_mux::mux::strip_controls(&record.source);
-        let manifest = std::fs::read_to_string(dir.join(&record.name).join(MANIFEST_NAME))
+        let path = dir.join(&record.name).join(MANIFEST_NAME);
+        let manifest = par_mux::mux::config::read_config_text(&path)
             .ok()
             .and_then(|text| parse_manifest(&text).ok());
         match manifest {

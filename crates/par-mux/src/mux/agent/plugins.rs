@@ -249,17 +249,24 @@ impl PluginEngine {
                 continue;
             }
             let path = entry.path().join(MANIFEST_NAME);
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // The record comes first: nothing untrusted is read.
+            let Some(record) = records.iter().find(|record| record.name == name) else {
+                if path.symlink_metadata().is_ok() {
+                    log::warn!(
+                        "par-mux: plugin {} skipped: not installed through `plugin install \
+                         --trust` (no entry in installed.json)",
+                        entry.path().display()
+                    );
+                }
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(record) = records.iter().find(|record| record.name == name) else {
-                log::warn!(
-                    "par-mux: plugin {} skipped: not installed through `plugin install --trust` \
-                     (no entry in installed.json)",
-                    entry.path().display()
-                );
-                continue;
+            let text = match crate::mux::config::read_config_text(&path) {
+                Ok(text) => text,
+                Err(err) => {
+                    log::warn!("par-mux: plugin {} skipped: {err}", entry.path().display());
+                    continue;
+                }
             };
             match &record.manifest_sha256 {
                 Some(pinned) if *pinned != manifest_digest(&text) => {
@@ -667,7 +674,7 @@ pub fn manifest_digest(text: &str) -> String {
 /// Read `installed.json` under `plugins_dir` (absent = empty).
 pub fn read_installations(plugins_dir: &Path) -> Result<Vec<InstallationRecord>, String> {
     let path = plugins_dir.join("installed.json");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::mux::config::read_config_text(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(format!("{}: {err}", path.display())),
@@ -1134,6 +1141,60 @@ mod tests {
             engine.dispatch("pane-exited", "%pane-exited %1");
         }
         assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS);
+    }
+
+    #[cfg(unix)]
+    fn fifo(path: &Path) {
+        assert!(std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("mkfifo")
+            .success());
+    }
+
+    /// Load on another thread: reading a FIFO would block for ever.
+    #[cfg(unix)]
+    fn load_bounded(dir: &Path) -> Arc<PluginEngine> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || tx.send(PluginEngine::load(&dir)));
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the load blocked")
+    }
+
+    /// r2-daemon-09: a FIFO where the loader reads neither blocks nor fails it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_does_not_block_the_load() {
+        let _window = crate::mux::test_log::lock_window();
+        let dir = tempfile::tempdir().expect("temp dir");
+        place(dir.path(), "good");
+        trust(dir.path(), "good", true);
+        // One plugin dropped in by hand, one trusted and then replaced.
+        for name in ["unrecorded", "swapped"] {
+            place(dir.path(), name);
+        }
+        trust(dir.path(), "swapped", true);
+        for name in ["unrecorded", "swapped"] {
+            let manifest = dir.path().join(name).join(MANIFEST_NAME);
+            std::fs::remove_file(&manifest).unwrap();
+            fifo(&manifest);
+        }
+        crate::mux::test_log::clear();
+        assert_eq!(load_bounded(dir.path()).plugins().len(), 1);
+        let lines = crate::mux::test_log::lines();
+        for name in ["unrecorded", "swapped"] {
+            assert!(
+                lines.iter().any(|line| line.contains(name)),
+                "{name} is skipped with a warning: {lines:?}"
+            );
+        }
+        // The load below logs, which takes the same lock.
+        drop(lines);
+
+        std::fs::remove_file(dir.path().join("installed.json")).unwrap();
+        fifo(&dir.path().join("installed.json"));
+        assert!(load_bounded(dir.path()).plugins().is_empty());
     }
 
     /// PT-046: a hook whose command fails (exit 3) or is missing (the
