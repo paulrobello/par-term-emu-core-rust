@@ -3194,7 +3194,16 @@ mod restart_marker_tests {
         assert_eq!(marked_restart(&socket), Some(target));
         drop(held);
         assert!(restart_marker(&socket).exists());
-        assert_eq!(marked_restart(&socket), None);
+        // A child that another test is spawning holds a copy of the lock
+        // until it execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while marked_restart(&socket).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a record nobody holds is still believed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
