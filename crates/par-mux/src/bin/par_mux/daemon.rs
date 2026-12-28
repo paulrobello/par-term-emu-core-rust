@@ -815,10 +815,10 @@ pub(super) fn run_daemon(
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
     // A stop leaves a link to the socket dangling, where nothing can be bound,
     // and its name is not the daemon's state file or registry entry.
-    // The app wrapper's child gets the link again, after the stop removed the
-    // socket it names.
+    // A restart follows one that is already dangling too: after a stop, and
+    // in the app wrapper's child, which gets the link again.
     #[cfg(unix)]
-    let path = match linked_socket(&path, cli.restart && cli.par_mux_in_app_wrapper) {
+    let path = match linked_socket(&path, cli.restart) {
         Some(socket) if cli.stop || cli.restart => socket,
         _ => path,
     };

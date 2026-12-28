@@ -849,6 +849,43 @@ fn a_restart_through_a_link_to_the_socket_serves_the_same_tree() {
     }
 }
 
+/// r2-new-code-02: after a stop the link's socket is gone, and a restart
+/// through the link still serves the saved tree on the socket it names.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_through_a_dangling_link_serves_the_saved_tree() {
+    for relative in [false, true] {
+        let fixture = MuxFixture::new("dangle");
+        let mut daemon = started(&fixture, &[]);
+        ok(&mut connect(&fixture), "new-session -d -s keep");
+        let target = match relative {
+            true => PathBuf::from(fixture.socket().file_name().expect("a file name")),
+            false => fixture.socket().to_path_buf(),
+        };
+        let link = fixture.dir().join("link.sock");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let out = output(par_mux_at(&fixture, &link).arg("--stop"));
+        assert!(out.status.success(), "relative {relative}: {out:?}");
+        wait_until_true("the old process is gone", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        assert!(!fixture.socket().exists(), "the stop removed the socket");
+
+        let _stop = StopOnDrop(&fixture);
+        let out = output(
+            par_mux_at(&fixture, &link)
+                .arg("--state-dir")
+                .arg(fixture.state_dir())
+                .args(["--restart", "--no-attach", "--keep-alive"]),
+        );
+        assert!(out.status.success(), "relative {relative}: {out:?}");
+        assert!(has_session(&fixture, "keep"), "relative {relative}: {out:?}");
+        assert_eq!(std::fs::read_link(&link).expect("still a link"), target);
+        let through = MuxClient::connect(&link).and_then(|mut c| c.send_checked("list-sessions"));
+        assert!(through.is_ok_and(|r| r.body.iter().any(|l| l.contains("keep"))));
+    }
+}
+
 /// r1-restart-01: a daemon that is slow to obey `kill-server` still gets its
 /// successor.
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
