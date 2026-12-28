@@ -4381,3 +4381,70 @@ mod busy_pipe {
         assert_eq!(kind, Some(std::io::ErrorKind::TimedOut));
     }
 }
+
+/// A commit before the last chunk ends the upload and frees the daemon's
+/// slot: more early commits than it has slots, then a begin it accepts.
+#[test]
+fn an_early_commit_aborts_the_upload_and_frees_the_daemon_slot() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, _control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut phone = attach_phone(&rt, &server, &session);
+    let begin = |phone: &mut _, name: String| {
+        phone_send(
+            &rt,
+            phone,
+            PhoneMessage::UploadBegin {
+                filename: name,
+                total_bytes: 10,
+            },
+        );
+        match rt.block_on(next_wire_message(phone, |m| {
+            matches!(
+                m,
+                ServerMessage::UploadStarted { .. } | ServerMessage::UploadFinished { .. }
+            )
+        })) {
+            ServerMessage::UploadStarted { .. } => {}
+            other => panic!("begin refused: {other:?}"),
+        }
+    };
+    for i in 0..=crate::mux::uploads::MAX_CONCURRENT_UPLOADS + 1 {
+        begin(&mut phone, format!("early-{i}.txt"));
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadChunk {
+                data: b"xxxx".to_vec(),
+            },
+        );
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadCommit {
+                drop_col: None,
+                drop_row: None,
+            },
+        );
+        match rt.block_on(next_wire_message(&mut phone, |m| {
+            matches!(m, ServerMessage::UploadFinished { .. })
+        })) {
+            ServerMessage::UploadFinished {
+                error: Some(reason),
+                ..
+            } => assert_eq!(
+                reason,
+                "upload incomplete: chunks still missing; the upload was aborted"
+            ),
+            other => panic!("expected the incomplete refusal, got {other:?}"),
+        }
+    }
+    begin(&mut phone, "after-early.txt".into());
+    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
+    rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    }));
+}
+

@@ -480,7 +480,7 @@ impl StreamingServer {
         if raw.starts_with("upload filename ") {
             BAD_NAME.to_string()
         } else if raw.contains("is incomplete") {
-            "upload incomplete: chunks still missing".to_string()
+            "upload incomplete: chunks still missing; the upload was aborted".to_string()
         } else if raw.contains("exceeds the") && raw.contains("cap") {
             "upload exceeds the total-size cap".to_string()
         } else if raw.contains("chunk pushes upload") {
