@@ -816,9 +816,43 @@ pub struct StreamSessionState {
     /// other connection are refused, so a second viewer of the pane cannot
     /// feed bytes into, or seal, another viewer's staged file. `None`
     /// between uploads.
-    upload_owner: parking_lot::Mutex<Option<uuid::Uuid>>,
+    upload_owner: parking_lot::Mutex<Option<UploadClaim>>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
+}
+
+/// The session's claim on its one in-progress upload.
+#[derive(Clone, Copy)]
+struct UploadClaim {
+    owner: uuid::Uuid,
+    began: std::time::Instant,
+    last_chunk: std::time::Instant,
+}
+
+impl UploadClaim {
+    fn new(owner: uuid::Uuid) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            owner,
+            began: now,
+            last_chunk: now,
+        }
+    }
+
+    /// Whether the daemon has dropped the upload by `now`.
+    fn expired(&self, now: std::time::Instant) -> bool {
+        use crate::streaming::protocol::{UPLOAD_CLAIM_IDLE_TIMEOUT, UPLOAD_CLAIM_TOTAL_TIMEOUT};
+        now.duration_since(self.last_chunk) > UPLOAD_CLAIM_IDLE_TIMEOUT
+            || now.duration_since(self.began) > UPLOAD_CLAIM_TOTAL_TIMEOUT
+    }
+}
+
+/// How [`StreamSessionState::claim_upload`] got the claim.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UploadClaimed {
+    Free,
+    /// It replaced an expired claim, whose upload the pipe may still hold.
+    TakenOver,
 }
 
 /// Puts default tab stops back after a reset: our terminal keeps custom ones
@@ -889,33 +923,44 @@ impl StreamSessionState {
     }
 
     /// Try to claim the session's single in-progress upload for
-    /// `client_id` (ST-003). Fails only when ANOTHER connection holds the
-    /// claim; the owner's redundant begin is refused at dispatch before
-    /// this claim is consulted, so this arm settles the concurrent-begin
-    /// race and nothing else.
-    pub(crate) fn claim_upload(&self, client_id: uuid::Uuid) -> bool {
-        let mut owner = self.upload_owner.lock();
-        match *owner {
-            Some(id) if id != client_id => false,
-            _ => {
-                *owner = Some(client_id);
+    /// `client_id` (ST-003). `None` while a live claim is held, by this
+    /// connection or another; an expired one is replaced.
+    pub(crate) fn claim_upload(&self, client_id: uuid::Uuid) -> Option<UploadClaimed> {
+        let mut claim = self.upload_owner.lock();
+        let claimed = match *claim {
+            Some(held) if !held.expired(std::time::Instant::now()) => return None,
+            Some(_) => UploadClaimed::TakenOver,
+            None => UploadClaimed::Free,
+        };
+        *claim = Some(UploadClaim::new(client_id));
+        Some(claimed)
+    }
+
+    /// Whether `client_id` holds the claim, restarting its idle time if so.
+    /// One step, so another begin cannot take the claim over between the
+    /// check and the verb it admits.
+    pub(crate) fn touch_upload(&self, client_id: uuid::Uuid) -> bool {
+        match self.upload_owner.lock().as_mut() {
+            Some(claim) if claim.owner == client_id => {
+                claim.last_chunk = std::time::Instant::now();
                 true
             }
+            _ => false,
         }
     }
 
     /// Release the upload claim if `client_id` holds it: a settled (or
     /// failed) begin/commit/abort, or the owner's disconnect.
     pub(crate) fn release_upload(&self, client_id: uuid::Uuid) {
-        let mut owner = self.upload_owner.lock();
-        if *owner == Some(client_id) {
-            *owner = None;
+        let mut claim = self.upload_owner.lock();
+        if claim.is_some_and(|held| held.owner == client_id) {
+            *claim = None;
         }
     }
 
     /// The connection that owns the session's in-progress upload, if any.
     pub(crate) fn upload_owner(&self) -> Option<uuid::Uuid> {
-        *self.upload_owner.lock()
+        self.upload_owner.lock().map(|claim| claim.owner)
     }
 
     /// Register a connected client in the viewer set and broadcast the new
@@ -4501,5 +4546,61 @@ mod review_tests {
             );
         }
         assert_eq!(session.images.held_bytes(), 0, "both have read it");
+    }
+}
+
+#[cfg(test)]
+mod upload_claim_tests {
+    use super::*;
+    use crate::streaming::protocol::{UPLOAD_CLAIM_IDLE_TIMEOUT, UPLOAD_CLAIM_TOTAL_TIMEOUT};
+
+    /// A claim the daemon has dropped is taken over; a live one never is.
+    #[test]
+    fn only_an_expired_upload_claim_is_taken_over() {
+        let server = crate::streaming::server::StreamingServer::new(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+        );
+        let session = server.get_session("default").expect("default session");
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let age = |began: Duration, idle: Duration| {
+            let mut claim = session.upload_owner.lock();
+            let claim = claim.as_mut().expect("claimed");
+            let now = std::time::Instant::now();
+            claim.began = now.checked_sub(began).expect("clock");
+            claim.last_chunk = now.checked_sub(idle).expect("clock");
+        };
+        let second = Duration::from_secs(1);
+
+        assert_eq!(session.claim_upload(a), Some(UploadClaimed::Free));
+        age(
+            UPLOAD_CLAIM_TOTAL_TIMEOUT - second,
+            UPLOAD_CLAIM_IDLE_TIMEOUT - second,
+        );
+        assert_eq!(session.claim_upload(b), None);
+        assert_eq!(session.claim_upload(a), None);
+        age(
+            UPLOAD_CLAIM_IDLE_TIMEOUT + second,
+            UPLOAD_CLAIM_IDLE_TIMEOUT + second,
+        );
+        assert!(session.touch_upload(a), "the owner holds an expired claim");
+        assert_eq!(
+            session.claim_upload(b),
+            None,
+            "a chunk restarts the idle time"
+        );
+        age(second, UPLOAD_CLAIM_IDLE_TIMEOUT + second);
+        assert_eq!(session.claim_upload(b), Some(UploadClaimed::TakenOver));
+        assert_eq!(session.upload_owner(), Some(b));
+        age(second, second * 2);
+        let new_claim = || {
+            let claim = session.upload_owner.lock().expect("claimed");
+            (claim.owner, claim.began, claim.last_chunk)
+        };
+        let before = new_claim();
+        assert!(!session.touch_upload(a), "the old owner holds nothing");
+        assert_eq!(new_claim(), before);
+        age(UPLOAD_CLAIM_TOTAL_TIMEOUT + second, Duration::ZERO);
+        assert_eq!(session.claim_upload(a), Some(UploadClaimed::TakenOver));
     }
 }

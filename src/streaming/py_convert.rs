@@ -118,6 +118,23 @@ pub fn mouse_event_type_from_py(value: Option<&Bound<'_, pyo3::types::PyAny>>) -
         .unwrap_or(MouseEventType::Press)
 }
 
+/// `Input.data` field -> `data` dict value: a `str`, lossy for bytes that
+/// are not UTF-8.
+pub fn input_data_to_py<'py>(
+    py: Python<'py>,
+    data: &[u8],
+) -> PyResult<Bound<'py, pyo3::types::PyAny>> {
+    Ok(pyo3::types::PyString::new(py, &String::from_utf8_lossy(data)).into_any())
+}
+
+/// `data` kwarg -> `Input.data` field; absent or not a `str` is empty.
+pub fn input_data_from_py(value: Option<&Bound<'_, pyo3::types::PyAny>>) -> Vec<u8> {
+    value
+        .and_then(|v| v.extract::<String>().ok())
+        .map(String::into_bytes)
+        .unwrap_or_default()
+}
+
 /// Whole-variant encode for `ServerMessage::SystemStats` (`#[pydict(from)]`).
 ///
 /// The Python encode API ignores all kwargs and emits the empty variant

@@ -90,24 +90,28 @@ impl MuxSessionFactory {
         match self.selector {
             MuxPaneSelector::Pane(n) => Ok(n),
             MuxPaneSelector::FromSessionId => {
-                // A `pane-N` id resolves strictly: a number that fits u32
-                // names that pane; a number that does not fit (or carries a
-                // sign) is refused — falling through would mirror the
-                // daemon's first pane under the requested label (ST-005).
+                // `pane-` and `workspace-` ids resolve strictly: falling
+                // through would mirror, and type into, the daemon's first
+                // pane under the requested label (ST-005).
+                let invalid = || {
+                    io::Error::other(format!(
+                        "session id '{session_id}' is not valid or its pane number \
+                         is out of range: pane numbers are 0..=4294967295 and the \
+                         only workspace- id is {ACTIVE_WORKSPACE_SESSION_ID}"
+                    ))
+                };
                 match pane_number_from_session_id(session_id) {
                     Ok(Some(n)) => return Ok(n),
-                    Err(()) => {
-                        return Err(io::Error::other(format!(
-                            "session id '{session_id}' is out of range: \
-                             pane numbers are 0..=4294967295"
-                        )));
-                    }
+                    Err(()) => return Err(invalid()),
                     Ok(None) => {}
                 }
                 if session_id == ACTIVE_WORKSPACE_SESSION_ID {
                     let (session, pane) = query_active_workspace_pane(writer, reader, timeout)?;
                     debug_log_active_workspace(&session, pane);
                     return Ok(pane);
+                }
+                if session_id.starts_with("workspace-") {
+                    return Err(invalid());
                 }
                 let body = command(writer, reader, "list-panes", timeout)?;
                 body.iter()
@@ -118,19 +122,16 @@ impl MuxSessionFactory {
     }
 }
 
-/// The pane number of a `pane-N` session id, `Ok(None)` when the id is not
-/// a numeric pane request (an arbitrary id or the workspace-active id — the
-/// caller falls through to those paths), `Err(())` when the id is
-/// syntactically numeric but does not fit `u32`: a signed or overflowing
-/// number is a refused request, never a silent fall-through to the
-/// daemon's first pane.
+/// The pane number of a `pane-N` session id, `Ok(None)` when the id has no
+/// `pane-` prefix, `Err(())` when what follows the prefix is not an unsigned
+/// number that fits `u32`: a refused request, never a silent fall-through to
+/// the daemon's first pane.
 pub(super) fn pane_number_from_session_id(session_id: &str) -> Result<Option<u32>, ()> {
     let Some(rest) = session_id.strip_prefix("pane-") else {
         return Ok(None);
     };
-    let digits = rest.strip_prefix(['-', '+']).unwrap_or(rest);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(None);
+    if !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
     }
     rest.parse::<u32>().map(Some).map_err(|_| ())
 }

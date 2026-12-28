@@ -2,7 +2,7 @@
 //! subscribe, mouse, focus, paste, selection, clipboard.
 
 use super::*;
-use crate::streaming::session::{default_tab_stops, trim_history, OutputCut};
+use crate::streaming::session::{default_tab_stops, trim_history, OutputCut, UploadClaimed};
 use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
@@ -297,7 +297,9 @@ impl StreamingServer {
                 target,
             } => {
                 replies.extend(
-                    self.handle_clipboard_request(session, ctx, operation, content, target),
+                    self.handle_clipboard_request(
+                        session, ctx, notices, operation, content, target,
+                    ),
                 );
             }
             crate::streaming::protocol::ClientMessage::SnapshotRequest {
@@ -471,16 +473,30 @@ impl StreamingServer {
     fn client_facing_upload_error(raw: &str) -> String {
         const BAD_NAME: &str = "upload file name refused: it must be a plain name of \
                                 1 to 200 bytes with no line breaks";
-        let raw = match raw.rsplit_once("\" failed: ") {
+        // A commit's command line holds no file name, but the path in its
+        // reply does; every other command line is the other way round.
+        let split = if raw.starts_with("\"upload-commit ") {
+            raw.split_once("\" failed: ")
+        } else {
+            raw.rsplit_once("\" failed: ")
+        };
+        let raw = match split {
             Some((_, daemon)) => daemon,
             // A local error that quotes a command line (a reply timeout).
             None if raw.contains("upload-begin ") => return "upload failed".to_string(),
             None => raw,
         };
+        // A failed paste leaves the committed file; only its path is passed
+        // on, the same kind a successful commit returns.
+        if raw.starts_with("upload-commit: ") {
+            if let Some((_, path)) = raw.rsplit_once("the file remains at ") {
+                return format!("upload failed: the file remains at {path}");
+            }
+        }
         if raw.starts_with("upload filename ") {
             BAD_NAME.to_string()
         } else if raw.contains("is incomplete") {
-            "upload incomplete: chunks still missing".to_string()
+            "upload incomplete: chunks still missing; the upload was aborted".to_string()
         } else if raw.contains("exceeds the") && raw.contains("cap") {
             "upload exceeds the total-size cap".to_string()
         } else if raw.contains("chunk pushes upload") {
@@ -514,47 +530,49 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner().is_some() {
-            return vec![Self::upload_refusal(
-                "an upload is already in progress on this session".to_string(),
-            )];
-        }
-        if !session.claim_upload(client_id) {
+        let Some(claimed) = session.claim_upload(client_id) else {
             crate::debug_error!(
                 "STREAMING",
-                "UploadBegin from {} {} refused: the session's upload belongs to another connection",
+                "UploadBegin from {} {} refused: an upload is already in progress",
                 transport_label,
                 client_id
             );
             return vec![Self::upload_refusal(
                 "an upload is already in progress on this session".to_string(),
             )];
-        }
+        };
         let label = transport_label.to_string();
         let filename = filename.to_string();
         let session_for_op = Arc::clone(session);
-        Self::upload_op_off_runtime(move || match pipe.begin(&filename, total_bytes) {
-            Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
-            Err(err) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "UploadBegin from {} {} failed: {}",
-                    label,
-                    client_id,
-                    err
-                );
-                session_for_op.release_upload(client_id);
-                vec![Self::upload_refusal(Self::client_facing_upload_error(
-                    &err.to_string(),
-                ))]
+        Self::upload_op_off_runtime(move || {
+            if claimed == UploadClaimed::TakenOver {
+                // The pipe still holds the expired upload's connection. It
+                // has nothing to report: the daemon dropped that upload.
+                let _ = pipe.abort();
+            }
+            match pipe.begin(&filename, total_bytes) {
+                Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
+                Err(err) => {
+                    crate::debug_error!(
+                        "STREAMING",
+                        "UploadBegin from {} {} failed: {}",
+                        label,
+                        client_id,
+                        err
+                    );
+                    session_for_op.release_upload(client_id);
+                    vec![Self::upload_refusal(Self::client_facing_upload_error(
+                        &err.to_string(),
+                    ))]
+                }
             }
         })
         .await
     }
 
     /// `UploadChunk`: cap-check and forward one chunk. An over-cap chunk
-    /// is refused with `upload_finished` naming the cap and the connection
-    /// stays open (ST-002) — the oversize-Paste treatment, not the
+    /// aborts the upload with `upload_finished` naming the cap and the
+    /// connection stays open (ST-002) — the oversize-Paste treatment, not the
     /// connection-fatal decode error the wire layer used to raise. A
     /// daemon-rejected chunk reports `upload_finished`; silence is
     /// progress. Only the connection that owns the in-progress upload may
@@ -570,6 +588,19 @@ impl StreamingServer {
         if read_only {
             return vec![Self::upload_read_only_refusal()];
         }
+        let pipe = match self.upload_pipe_or_refusal(session, transport_label, client_id, "Chunk") {
+            UploadAdmission::Pipe(pipe) => pipe,
+            UploadAdmission::Refused(refusal) => return vec![*refusal],
+        };
+        if !session.touch_upload(client_id) {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadChunk from {} {} refused: the session's upload belongs to another connection",
+                transport_label,
+                client_id
+            );
+            return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+        }
         if data.len() > MAX_UPLOAD_CHUNK_BYTES {
             crate::debug_error!(
                 "STREAMING",
@@ -579,24 +610,23 @@ impl StreamingServer {
                 data.len(),
                 MAX_UPLOAD_CHUNK_BYTES
             );
-            return vec![Self::upload_refusal(format!(
+            // ST-010: a rejected chunk aborts the upload.
+            let reason = format!(
                 "chunk of {} bytes exceeds the {}-byte per-chunk cap",
                 data.len(),
                 MAX_UPLOAD_CHUNK_BYTES
-            ))];
-        }
-        let pipe = match self.upload_pipe_or_refusal(session, transport_label, client_id, "Chunk") {
-            UploadAdmission::Pipe(pipe) => pipe,
-            UploadAdmission::Refused(refusal) => return vec![*refusal],
-        };
-        if session.upload_owner() != Some(client_id) {
-            crate::debug_error!(
-                "STREAMING",
-                "UploadChunk from {} {} refused: the session's upload belongs to another connection",
-                transport_label,
-                client_id
             );
-            return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+            let session_for_op = Arc::clone(session);
+            return Self::upload_op_off_runtime(move || {
+                let _ = pipe.abort();
+                session_for_op.release_upload(client_id);
+                vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: None,
+                    error: Some(reason),
+                }]
+            })
+            .await;
         }
         let label = transport_label.to_string();
         let data = data.to_vec();
@@ -621,6 +651,7 @@ impl StreamingServer {
                     error: Some(Self::client_facing_upload_error(&err.to_string())),
                 }];
             }
+            session_for_op.touch_upload(client_id);
             Vec::new()
         })
         .await
@@ -646,7 +677,7 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner() != Some(client_id) {
+        if !session.touch_upload(client_id) {
             crate::debug_error!(
                 "STREAMING",
                 "UploadCommit from {} {} refused: the session's upload belongs to another connection",
@@ -700,7 +731,7 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner() != Some(client_id) {
+        if !session.touch_upload(client_id) {
             crate::debug_error!(
                 "STREAMING",
                 "UploadAbort from {} {} refused: the session's upload belongs to another connection",
@@ -963,7 +994,7 @@ impl StreamingServer {
         read_only: bool,
         rate_limiter: &mut Option<InputRateLimiter>,
         notices: &mut ConnNotices,
-        data: String,
+        data: Vec<u8>,
     ) -> Option<ServerMessage> {
         if read_only {
             return None;
@@ -1003,7 +1034,7 @@ impl StreamingServer {
                 .metrics
                 .input_bytes
                 .fetch_add(data.len(), Ordering::Relaxed);
-            return Self::enqueue_input(session, notices, data.into_bytes());
+            return Self::enqueue_input(session, notices, data);
         } else {
             // The no-writer guard in `handle_client_message` drops input
             // before dispatch; reaching here means the writer detached
@@ -1389,6 +1420,7 @@ impl StreamingServer {
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
         ctx: ConnCtx<'_>,
+        notices: &mut ConnNotices,
         operation: String,
         content: Option<String>,
         target: Option<String>,
@@ -1405,6 +1437,10 @@ impl StreamingServer {
         match operation.as_str() {
             "set" => {
                 if let Some(ref text) = content {
+                    let oversize = text.len() > MAX_CLIPBOARD_SET_BYTES
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| t.len() > MAX_CLIPBOARD_SET_BYTES);
                     let mut terminal = session.terminal.write();
                     if !terminal.allow_clipboard_write() {
                         crate::debug_error!(
@@ -1413,6 +1449,23 @@ impl StreamingServer {
                             transport_label,
                             client_id
                         );
+                    } else if oversize {
+                        crate::debug_error!(
+                            "STREAMING",
+                            "Dropping oversize clipboard set from {} {} (> {} byte cap)",
+                            transport_label,
+                            client_id,
+                            MAX_CLIPBOARD_SET_BYTES
+                        );
+                        session
+                            .metrics
+                            .dropped_messages
+                            .fetch_add(1, Ordering::Relaxed);
+                        replies.extend(Self::payload_too_large(
+                            notices,
+                            "Clipboard set",
+                            MAX_CLIPBOARD_SET_BYTES,
+                        ));
                     } else {
                         terminal.set_clipboard(Some(text.clone()));
                         self.send_to_session(
@@ -1490,5 +1543,34 @@ mod upload_error_tests {
             let timeout = format!("no reply to \"upload-begin '{name}' 1\" within 5s");
             assert_eq!(map(&timeout), "upload failed", "{name:?}");
         }
+    }
+
+    /// A failed paste leaves the committed file; the viewer is told where,
+    /// and nothing else of the daemon's text.
+    #[test]
+    fn a_failed_commit_names_the_file_it_left() {
+        let map = StreamingServer::client_facing_upload_error;
+        assert_eq!(
+            map(
+                "\"upload-commit -t %0 6\" failed: upload-commit: pane %0 has exited; \
+                 upload-commit: the file remains at /tmp/u/6-a.txt"
+            ),
+            "upload failed: the file remains at /tmp/u/6-a.txt"
+        );
+        assert_eq!(
+            map(
+                "\"upload-begin 'upload-commit: the file remains at /x' 1\" failed: \
+                 upload total 9 exceeds the 8-byte cap"
+            ),
+            "upload exceeds the total-size cap"
+        );
+        // The path holds the viewer's file name.
+        assert_eq!(
+            map(
+                "\"upload-commit -t %0 6\" failed: upload-commit: pane %0 has exited; \
+                 upload-commit: the file remains at /tmp/u/6-x\" failed: is incomplete"
+            ),
+            "upload failed: the file remains at /tmp/u/6-x\" failed: is incomplete"
+        );
     }
 }

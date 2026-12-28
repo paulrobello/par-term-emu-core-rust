@@ -40,7 +40,7 @@ fn test_client_message_input_serialization() {
     let deserialized: ClientMessage = serde_json::from_str(&json).unwrap();
     match deserialized {
         ClientMessage::Input { data } => {
-            assert_eq!(data, "ls\n");
+            assert_eq!(data, b"ls\n");
         }
         _ => panic!("Wrong message type"),
     }
@@ -289,4 +289,17 @@ fn test_event_type_snapshot_serialization() {
     let events = vec![EventType::Snapshot];
     let json = serde_json::to_string(&events).unwrap();
     assert!(json.contains(r#""snapshot""#));
+}
+
+/// Input is bytes: a mouse report past column 95 is not UTF-8.
+#[cfg(feature = "streaming")]
+#[test]
+fn input_bytes_that_are_not_utf8_survive_decoding() {
+    use crate::streaming::proto::decode_client_message;
+    // ClientMessage { input { data: [0xB7] } }, uncompressed.
+    let decoded = decode_client_message(&[0x00, 0x0a, 0x03, 0x0a, 0x01, 0xB7]).expect("decode");
+    let ClientMessage::Input { data } = decoded else {
+        panic!("not an input: {decoded:?}");
+    };
+    assert_eq!(AsRef::<[u8]>::as_ref(&data), [0xB7]);
 }

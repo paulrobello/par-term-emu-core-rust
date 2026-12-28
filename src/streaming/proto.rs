@@ -517,6 +517,19 @@ pub(crate) mod wire {
         }
     }
 
+    /// `Input.data`: keystroke and mouse-report bytes, passed on unchanged.
+    pub(crate) mod input_data {
+        use super::Result;
+
+        pub(crate) fn to_wire(v: &[u8]) -> Vec<u8> {
+            v.to_owned()
+        }
+
+        pub(crate) fn from_wire(w: Vec<u8>) -> Result<Vec<u8>> {
+            Ok(w)
+        }
+    }
+
     /// `UploadChunk.data`: one staged chunk's bytes. The 64 KiB per-chunk
     /// cap is NOT a wire-decode rule: an over-cap frame decodes, and the
     /// server's upload handler refuses it with `upload_finished` while the
@@ -753,7 +766,7 @@ mod tests {
         let AppClientMessage::Input { data } = decoded else {
             panic!("Wrong message type");
         };
-        assert_eq!(data, "ls\n");
+        assert_eq!(data, b"ls\n");
     }
 
     #[test]
