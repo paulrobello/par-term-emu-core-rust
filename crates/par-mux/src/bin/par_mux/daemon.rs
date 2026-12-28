@@ -2875,6 +2875,34 @@ mod log_dir_tests {
     }
 }
 
+/// A listener that stopped accepting with its backlog full. Linux only, where
+/// a connect to it blocks; macOS refuses it.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod full_backlog {
+    use par_mux::mux::ipc::connect_local_stream_bounded;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    /// Keep the result alive: dropping it frees the backlog.
+    pub fn listener(path: &std::path::Path) -> (UnixListener, Vec<par_mux::mux::LocalStream>) {
+        let listener = UnixListener::bind(path).unwrap();
+        // SAFETY: listen(2) again on the live listener only shrinks its backlog.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let mut held = Vec::new();
+        loop {
+            match connect_local_stream_bounded(path, Instant::now() + Duration::from_millis(100)) {
+                Ok(stream) => held.push(stream),
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+                    return (listener, held);
+                }
+            }
+            assert!(held.len() < 8, "the backlog never filled");
+        }
+    }
+}
+
 #[cfg(test)]
 mod stop_daemon_tests {
     use super::{final_save_failure, socket_id, stop_daemon_within, Stop};
@@ -2915,25 +2943,10 @@ mod stop_daemon_tests {
     #[test]
     fn a_daemon_that_stopped_accepting_does_not_outlast_the_stop_deadline() {
         use super::mid_stop_connection_error;
-        use par_mux::mux::ipc::connect_local_stream_bounded;
-        use std::os::fd::AsRawFd as _;
         use std::time::{Duration, Instant};
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join("full.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        // SAFETY: listen(2) again on the live listener only shrinks its backlog.
-        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
-        let mut held = Vec::new();
-        loop {
-            match connect_local_stream_bounded(&path, Instant::now() + Duration::from_millis(100)) {
-                Ok(stream) => held.push(stream),
-                Err(err) => {
-                    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
-                    break;
-                }
-            }
-            assert!(held.len() < 8, "the backlog never filled");
-        }
+        let _full = super::full_backlog::listener(&path);
         // Off this thread, so a connect that ignores its deadline fails the
         // test instead of hanging it.
         let (answer, answered) = std::sync::mpsc::channel();

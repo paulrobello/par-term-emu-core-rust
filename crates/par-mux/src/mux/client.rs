@@ -138,7 +138,8 @@ impl MuxClient {
     /// bounded and a hung daemon delays the redial instead of wedging the
     /// thread forever.
     // `pub` (doc-hidden) only for callers outside this crate: the root crate's
-    // streaming roster watcher and the `par-mux` binary's stop/restart path.
+    // streaming roster watcher and the `par-mux` binary's client commands and
+    // stop/restart path.
     #[doc(hidden)]
     pub fn connect_bounded(path: &Path, deadline: Instant) -> io::Result<Self> {
         let stream = super::ipc::connect_local_stream_bounded(path, deadline)?;

@@ -1025,7 +1025,7 @@ fn pipe_server_alive_wait(path: &Path, timeout_ms: u32) -> io::Result<bool> {
 /// first does not prevent it: the wait can time out, or another client can
 /// take the freed instance. So the pipe-level connect with a timeout is used,
 /// which bounds the wait itself. The deadline surfaces as `TimedOut`,
-/// matching the Unix arm's error shape; no pipe at the name is `NotFound`.
+/// matching the Unix arm's error shape; other errors are the OS's own.
 #[cfg(windows)]
 fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Result<LocalStream> {
     use interprocess::os::windows::named_pipe::local_socket::Stream as NpStream;
@@ -1050,10 +1050,6 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
     )
     .map_err(|err| match err.kind() {
         io::ErrorKind::TimedOut => timed_out(),
-        io::ErrorKind::NotFound => io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("par-mux: no server at {}", path.display()),
-        ),
         _ => err,
     })?;
     Ok(LocalStream::wrap(interprocess::local_socket::Stream::from(
