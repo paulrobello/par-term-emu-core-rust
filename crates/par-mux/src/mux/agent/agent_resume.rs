@@ -322,9 +322,10 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
 
 /// Split a shell command string into words the way `sh` would: whitespace
 /// between words, single and double quotes grouping, backslash escaping
-/// outside quotes. `None` on an unterminated quote — an untrusted string
-/// that cannot be parsed cleanly must degrade the caller to its fallback,
-/// not mis-split a quoted argument into flag-looking tokens.
+/// outside quotes. `None` on an unterminated quote, and on anything the
+/// shell would act on rather than pass along (operators, redirections,
+/// expansions, comments): those words are not the program's arguments, so
+/// the caller must degrade to its fallback.
 pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -332,7 +333,9 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
     let mut chars = cmd.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            ' ' | '\t' | '\n' => {
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '\n' => return None,
+            '~' | '#' if !in_word => return None,
+            ' ' | '\t' => {
                 if in_word {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
@@ -364,6 +367,7 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
                             }
                             None => return None,
                         },
+                        Some('$' | '`') => return None,
                         Some(inner) => word.push(inner),
                         None => return None,
                     }
@@ -371,8 +375,11 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
             }
             '\\' => {
                 let escaped = chars.next()?;
-                in_word = true;
-                word.push(escaped);
+                // A backslash-newline continues the line: both vanish.
+                if escaped != '\n' {
+                    in_word = true;
+                    word.push(escaped);
+                }
             }
             other => {
                 in_word = true;
@@ -814,6 +821,42 @@ mod tests {
         );
         assert_eq!(parse_shell_words("claude 'unterminated"), None);
         assert_eq!(parse_shell_words("claude trailing \\"), None);
+    }
+
+    #[test]
+    fn parse_shell_words_refuses_shell_syntax() {
+        for cmd in [
+            "claude --model opus; echo done",
+            "claude && echo done",
+            "claude || true",
+            "claude | tee log",
+            "claude & wait",
+            "claude 2>/tmp/err.log",
+            "claude < /tmp/in",
+            "(claude)",
+            "claude --add-dir $HOME/x",
+            "claude --name `hostname`",
+            "claude\necho done",
+            "claude --add-dir ~/x",
+            "claude --model opus # nightly",
+            "claude --name \"$USER\"",
+            "claude --name \"`hostname`\"",
+        ] {
+            assert_eq!(parse_shell_words(cmd), None, "{cmd:?} must not parse");
+        }
+        assert_eq!(
+            parse_shell_words(
+                r#"claude 'a && b' "c; d" e\;f "\$HOME" --model opus[1m] a~b c#d x*?"#
+            ),
+            argv(&[
+                "claude", "a && b", "c; d", "e;f", "$HOME", "--model", "opus[1m]", "a~b", "c#d",
+                "x*?"
+            ])
+        );
+        assert_eq!(
+            parse_shell_words("claude \\\n--foo"),
+            argv(&["claude", "--foo"])
+        );
     }
 
     #[test]
