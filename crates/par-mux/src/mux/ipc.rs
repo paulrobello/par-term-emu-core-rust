@@ -1057,6 +1057,42 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
     )))
 }
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+pub(crate) mod answered_within {
+    use std::time::Duration;
+
+    /// `call` on its own thread, so one that waits without limit fails the
+    /// test instead of hanging it.
+    pub(crate) fn answered<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(call());
+        });
+        answered
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the connect never gave up")
+    }
+}
+
+/// A named pipe whose one instance is taken and that nobody accepts, so the
+/// next connect finds every instance busy.
+#[cfg(all(test, windows))]
+pub(crate) mod busy_pipe {
+    use super::{bind_local_listener, connect_local_stream_bounded, LocalListener, LocalStream};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    pub(crate) use super::answered_within::answered;
+
+    /// Keep the result alive: dropping it frees the pipe.
+    pub(crate) fn listener(path: &Path) -> (LocalListener, LocalStream) {
+        let listener = bind_local_listener(path).expect("bind succeeds");
+        let held = connect_local_stream_bounded(path, Instant::now() + Duration::from_secs(2))
+            .expect("the free instance connects");
+        (listener, held)
+    }
+}
+
 /// A listener that stopped accepting with its backlog full. Linux only, where
 /// a connect to it blocks; macOS refuses it.
 #[cfg(all(test, target_os = "linux"))]
@@ -1085,17 +1121,7 @@ pub(crate) mod full_backlog {
         }
     }
 
-    /// `call` on its own thread, so one that waits without limit fails the
-    /// test instead of hanging it.
-    pub(crate) fn answered<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
-        let (answer, answered) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = answer.send(call());
-        });
-        answered
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the connect never gave up")
-    }
+    pub(crate) use super::answered_within::answered;
 }
 
 /// Refuse a socket path the daemon could never bind: one longer than
@@ -1622,10 +1648,8 @@ mod tests {
     #[test]
     fn bounded_connect_to_a_busy_server_times_out_at_its_deadline() {
         let socket = temp_socket("bounded-busy");
-        let _listener = bind_local_listener(socket.path()).expect("bind succeeds");
+        let _busy = super::busy_pipe::listener(socket.path());
         let within = |ms| std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        let _held = connect_local_stream_bounded(socket.path(), within(2_000))
-            .expect("the free instance connects");
         let (answer, answered) = std::sync::mpsc::channel();
         let path = socket.path().to_path_buf();
         std::thread::spawn(move || {

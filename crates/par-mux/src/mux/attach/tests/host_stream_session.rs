@@ -638,3 +638,77 @@ fn the_detach_chord_is_read_in_every_spelling() {
     assert!(!detaches(b"\x02nd"));
     assert!(!detaches(b"\x1b[200~\x02d\x1b[201~"));
 }
+
+#[cfg(windows)]
+mod busy_pipe {
+    use super::*;
+    use crate::mux::ipc::busy_pipe::{answered, listener};
+    use std::io::ErrorKind;
+
+    fn not_taken(path: &std::path::Path, budget: &str) -> String {
+        format!(
+            "the daemon on {} is there but did not take the connection within {budget}",
+            path.display()
+        )
+    }
+
+    #[test]
+    fn attach_gives_up() {
+        let path = test_socket("bp-attach");
+        let _busy = listener(&path);
+        let connecting = path.clone();
+        let err = answered(move || conn::AttachConn::connect(&connecting).err())
+            .expect("no daemon takes the connection");
+        assert_eq!(err.kind(), ErrorKind::TimedOut, "{err}");
+        assert_eq!(err.to_string(), not_taken(&path, "5000ms"));
+    }
+
+    #[test]
+    fn the_picker_says_the_daemon_is_there() {
+        let path = test_socket("bp-picker");
+        let _busy = listener(&path);
+        let connecting = path.clone();
+        let picked = answered(move || {
+            crate::mux::attach::picker::picked_target_on_host(&connecting, None, false, true)
+        });
+        assert_eq!(picked, Err(Some(not_taken(&path, "5000ms"))));
+    }
+
+    #[test]
+    fn a_reconnect_gives_up() {
+        let path = test_socket("bp-reconnect");
+        let _busy = listener(&path);
+        let connecting = path.clone();
+        let err = answered(move || conn::AttachConn::reconnect(&connecting, &mut || false).err())
+            .expect("no daemon takes the connection");
+        assert_eq!(err.kind(), ErrorKind::TimedOut, "{err}");
+        assert_eq!(err.to_string(), not_taken(&path, "10000ms"));
+    }
+
+    #[test]
+    fn a_reconnect_wait_ends_on_an_interrupt() {
+        let path = test_socket("bp-interrupt");
+        let _busy = listener(&path);
+        let (kind, waited) = answered(move || {
+            let start = std::time::Instant::now();
+            let mut interrupted = || start.elapsed() > std::time::Duration::from_millis(300);
+            let err = conn::AttachConn::reconnect(&path, &mut interrupted).err();
+            (err.map(|err| err.kind()), start.elapsed())
+        });
+        assert_eq!(kind, Some(ErrorKind::Interrupted));
+        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    }
+
+    /// The exact message is the proof that nothing was spawned: a spawn
+    /// attempt ends in an error that names the daemon binary.
+    #[test]
+    fn connect_or_spawn_starts_no_second_daemon() {
+        let path = test_socket("bp-spawn");
+        let _busy = listener(&path);
+        let connecting = path.clone();
+        let err = answered(move || crate::mux::MuxClient::connect_or_spawn_at(&connecting).err())
+            .expect("no client from a daemon that takes no connection");
+        assert_eq!(err.kind(), ErrorKind::TimedOut, "{err}");
+        assert_eq!(err.to_string(), not_taken(&path, "10000ms"));
+    }
+}
