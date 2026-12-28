@@ -373,6 +373,7 @@ uint32_t send_ctrl_left(Terminal *term) {
 
 - `TermKeyEvent.key` is a `TERM_KEY_*` constant. These are stable FFI key ids, not wire codes — do not renumber or remap them. The bytes on the wire come from the encoder: under the kitty keyboard protocol the spec's functional-key table keeps the legacy tilde/letter forms (Delete is `CSI 3 ~`, not a PUA code — 57426+ belong to keypad/media keys).
 - For `TERM_KEY_CHAR`, set `codepoint` to the Unicode scalar: the typed form for plain text, the base form for Ctrl/Alt combinations.
+- In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does. Ctrl+?, the other digits and Ctrl+Shift on these keys send the character.
 - In the legacy encoding, Alt+Shift on an ASCII letter sends the capital (`ESC F`), whether `codepoint` holds the base or the shifted letter. For digits and punctuation the shifted character depends on the keyboard layout, so pass the shifted character; with the base one, Shift is lost.
 - Alt on Escape, Enter, Tab and Backspace sends an ESC prefix in the legacy encoding, unless the active Option mode is `TERM_OPTION_MODE_NORMAL`.
 - A `codepoint` that is not a Unicode scalar value (a surrogate or a value above U+10FFFF) encodes to zero bytes.

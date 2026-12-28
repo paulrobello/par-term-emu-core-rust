@@ -98,10 +98,14 @@ fn split_modifiers(name: &str) -> Option<(u8, &str)> {
     }
 }
 
-/// The control byte of `C-<base>`: a letter, one of `@ [ \ ] ^ _`, or `?`.
+/// The control byte of `C-<base>`: a letter, one of `@ [ \ ] ^ _ ?`, a digit
+/// `2`..`8`, or `/`.
 fn control_byte(base: &str) -> Option<u8> {
     match *base.as_bytes() {
-        [b'?'] => Some(0x7f),
+        [b'?' | b'8'] => Some(0x7f),
+        [b'2'] => Some(0x00),
+        [c @ b'3'..=b'7'] => Some(c - b'3' + 0x1b),
+        [b'/'] => Some(0x1f),
         [c] if matches!(c.to_ascii_uppercase(), b'@'..=b'_') => Some(c & 0x1f),
         _ => None,
     }
@@ -269,6 +273,30 @@ pub(super) fn parse_send_keys_payload(raw: &str) -> Result<SendKeysPayload, Stri
         out.push_bytes(b"\r");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod control_byte_tests {
+    use super::*;
+
+    /// `C-2`…`C-8` and `C-/` name the bytes the shared key encoder sends.
+    #[test]
+    fn control_digit_and_slash_names_send_control_bytes() {
+        let raw = "C-2 C-3 C-4 C-5 C-6 C-7 C-8 C-/";
+        let payload = parse_send_keys_payload(raw).expect(raw);
+        assert_eq!(
+            payload.0,
+            [SendKeysPart::Bytes(vec![
+                0x00, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x7f, 0x1f
+            ])]
+        );
+        let term = Terminal::new(80, 24);
+        let alt = parse_send_keys_payload("C-M-/").expect("C-M-/");
+        assert_eq!(alt.encode(|| &term), [0x1b, 0x1f]);
+        for raw in ["C-0", "C-1", "C-9", "C-S-2", "C-S-/", "C-M-1"] {
+            assert!(parse_send_keys_payload(raw).is_err(), "{raw}");
+        }
+    }
 }
 
 #[cfg(test)]
