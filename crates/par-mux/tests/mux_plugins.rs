@@ -117,7 +117,13 @@ fn installed(fixture: &MuxFixture) -> (String, String, String) {
 fn entries(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .expect("plugins dir")
-        .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .filter(|name| name != ".lock")
         .collect();
     names.sort();
@@ -181,10 +187,7 @@ fn an_update_that_does_not_finish_keeps_the_plugin() {
     let pin = par_mux::mux::plugins::manifest_digest(&after.1);
     assert!(after.2.contains(&pin), "{after:?}");
     assert!(plugins_dir(&fixture).join("bell/extra").is_file());
-    assert_eq!(
-        entries(&plugins_dir(&fixture)),
-        ["bell", "installed.json"]
-    );
+    assert_eq!(entries(&plugins_dir(&fixture)), ["bell", "installed.json"]);
 }
 
 /// r2-daemon-16: installs that overlap are all recorded.

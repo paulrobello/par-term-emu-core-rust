@@ -1112,7 +1112,11 @@ mod tests {
         for sent in 1..=16 {
             engine.dispatch("pane-exited", "%pane-exited %1");
             while healthy_running() > 0
-                || std::fs::read_to_string(&out).unwrap_or_default().lines().count() < sent
+                || std::fs::read_to_string(&out)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    < sent
             {
                 assert!(
                     std::time::Instant::now() < deadline,

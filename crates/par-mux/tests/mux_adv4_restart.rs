@@ -879,7 +879,10 @@ fn a_restart_through_a_dangling_link_serves_the_saved_tree() {
                 .args(["--restart", "--no-attach", "--keep-alive"]),
         );
         assert!(out.status.success(), "relative {relative}: {out:?}");
-        assert!(has_session(&fixture, "keep"), "relative {relative}: {out:?}");
+        assert!(
+            has_session(&fixture, "keep"),
+            "relative {relative}: {out:?}"
+        );
         assert_eq!(std::fs::read_link(&link).expect("still a link"), target);
         let through = MuxClient::connect(&link).and_then(|mut c| c.send_checked("list-sessions"));
         assert!(through.is_ok_and(|r| r.body.iter().any(|l| l.contains("keep"))));

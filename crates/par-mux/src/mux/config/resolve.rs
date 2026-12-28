@@ -165,7 +165,9 @@ impl EffectiveConfig {
     /// process that never called it (embedders).
     #[must_use]
     pub fn startup_platform_state_dir() -> Option<&'static std::path::Path> {
-        STARTUP_PLATFORM_STATE_DIR.get().map(std::path::PathBuf::as_path)
+        STARTUP_PLATFORM_STATE_DIR
+            .get()
+            .map(std::path::PathBuf::as_path)
     }
 }
 

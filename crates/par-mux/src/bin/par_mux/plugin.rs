@@ -230,7 +230,8 @@ fn scratch(dir: &std::path::Path, what: &str, name: &str) -> Result<std::path::P
 }
 
 fn rename(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    std::fs::rename(from, to).map_err(|err| format!("{} -> {}: {err}", from.display(), to.display()))
+    std::fs::rename(from, to)
+        .map_err(|err| format!("{} -> {}: {err}", from.display(), to.display()))
 }
 
 /// Record `fetched` as trusted from `source`, replacing any record of its name.
