@@ -1140,3 +1140,44 @@ fn clear_history_leaves_the_render_client_nothing_to_scroll_to() {
         "the client kept the cleared history: {shown}"
     );
 }
+
+/// A passthrough host's history is the user's own: `clear-history` leaves it
+/// alone, and the program's own ED 3 still reaches it.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn clear_history_leaves_the_passthrough_host_its_history() {
+    let (fixture, _daemon, mut client) = fixture_with_session("clearhost");
+    let pane = client
+        .send("list-panes")
+        .expect("list-panes")
+        .join("")
+        .split_whitespace()
+        .next()
+        .expect("a pane")
+        .to_string();
+    wait_pane_output(&mut client, &pane);
+    let (host, _stderr) = spawn_attach(&fixture, &["-t", &pane]);
+    print_marker_line(&mut client, &pane, "BEFORECLEAR");
+    expect_output(&host, b"BEFORECLEAR", common::CEILING, "live output");
+
+    common::send(&mut client, &format!("clear-history -t {pane}")).expect("clear-history");
+    print_marker_line(&mut client, &pane, "AFTERCLEAR");
+    let seen = expect_output(&host, b"AFTERCLEAR", common::CEILING, "output after");
+    for clear in [&b"\x1b[3J"[..], b"7773J"] {
+        assert!(!output_contains(&seen, clear), "the host was cleared");
+    }
+
+    common::send(
+        &mut client,
+        &format!("send-keys -t {pane} -l \"printf '\\033[3J'\""),
+    )
+    .expect("type");
+    common::send(&mut client, &format!("send-keys -t {pane} Enter")).expect("Enter");
+    expect_output(
+        &host,
+        b"\x1b[3J",
+        common::CEILING,
+        "the program's own clear",
+    );
+}

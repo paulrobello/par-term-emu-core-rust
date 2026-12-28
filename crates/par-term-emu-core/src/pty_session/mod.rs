@@ -14,7 +14,7 @@
 //! device-query responses (DA/DSR/DECRQM/etc.) back to the child through the
 //! shared writer. Raw output callbacks (if registered) fire after each read
 //! is applied to the terminal, so callback consumers that also read terminal
-//! state never see bytes the state lacks; the bytes themselves are passed
+//! state never see bytes the state lacks; the child's bytes are passed
 //! unmodified, for recording, logging, or streaming to clients.
 //!
 //! ## Lifetime signaling
@@ -172,10 +172,11 @@ pub use io::PtyInputHandle;
 /// is over age or the output ended, the callback also gets `CSI ? 2026 l`,
 /// followed by any sequence that marker interrupts, so that a terminal fed
 /// these bytes shows the update too. That chunk can arrive on its own, from
-/// another thread than the reader.
+/// another thread than the reader. Bytes given to an [`OutputInjector`]
+/// reach the callback the same way.
 ///
 /// # Arguments
-/// * `data` - The bytes read from the PTY, plus the addition above
+/// * `data` - The bytes read from the PTY, plus the additions above
 pub type OutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// The damage-aware [`OutputCallback`]: called with the raw PTY bytes, the
