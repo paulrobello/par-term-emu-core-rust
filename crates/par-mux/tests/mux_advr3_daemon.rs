@@ -580,3 +580,33 @@ fn a_foreground_restart_from_inside_a_pane_is_refused() {
     let stop = output(par_mux(&fixture).arg("--stop"));
     assert!(stop.status.success(), "{stop:?}");
 }
+
+/// r2-embed-09: a program a pane starts does not inherit the daemon's own
+/// signal choices as ignored, which a shell could never trap again.
+#[cfg(target_os = "linux")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_command_does_not_inherit_ignored_signals() {
+    let fixture = MuxFixture::new("sig");
+    let _daemon = spawn(foreground(&fixture, &[]));
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    let out = fixture.dir().join("status");
+    ok(
+        &mut client,
+        &format!(
+            "new-session -s sig -- 'cat /proc/self/status > {0}.tmp; mv {0}.tmp {0}; exec sleep 60'",
+            out.display()
+        ),
+    );
+    wait_until_true("the pane command reports", || out.is_file());
+    let status = std::fs::read_to_string(&out).expect("status");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("SigIgn line");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("hex mask");
+    for signal in [libc::SIGUSR1, libc::SIGUSR2, libc::SIGTSTP] {
+        assert_eq!(mask & (1 << (signal - 1)), 0, "{signal} ignored: {mask:x}");
+    }
+}
