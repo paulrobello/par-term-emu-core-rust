@@ -4047,6 +4047,7 @@ fn a_relay_refuses_local_verbs_and_only_those() {
 }
 
 /// r2-new-code-03: every `machine add` that reports success is in the file.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn concurrent_machine_adds_all_survive() {
     let dir = tempfile::tempdir().expect("temp dir");
