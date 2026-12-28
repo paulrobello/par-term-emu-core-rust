@@ -9,7 +9,7 @@ use par_mux::mux::machine_config::{
     machines_from, remove_machine, rename_machine, set_machine, ssh_relay_command, Machines,
 };
 
-use super::{MachineArgs, MachineCommand};
+use super::{Cli, MachineArgs, MachineCommand, Sub};
 
 /// The config file's path for machine edits — resolved the same way every
 /// other config read resolves it (the `PAR_MUX_CONFIG` override included).
@@ -202,10 +202,11 @@ fn default_label(target: &str) -> String {
 /// the binary name and the `--machine` pair, so every flag crosses
 /// verbatim; `attach` forces `--mode passthrough` (the render TUI needs a
 /// local terminal driver; the passthrough client under `ssh -tt` is the
-/// thin client). One-shot commands run under `BatchMode=yes`: a scripted
-/// relay fails fast instead of hanging on a prompt.
-pub(super) fn run_machine_relay(label: &str) -> ExitCode {
-    match machine_relay(label) {
+/// thin client).
+/// One-shot commands run under `BatchMode=yes`: a scripted relay fails fast
+/// instead of hanging on a prompt.
+pub(super) fn run_machine_relay(label: &str, cli: &Cli) -> ExitCode {
+    match machine_relay(label, cli) {
         Ok(mut child) => match child.wait() {
             Ok(status) => match status.code() {
                 Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
@@ -223,76 +224,85 @@ pub(super) fn run_machine_relay(label: &str) -> ExitCode {
     }
 }
 
-fn machine_relay(label: &str) -> Result<std::process::Child, String> {
-    // The local-only verbs have no remote meaning; refuse them up front
-    // with the reason instead of a confusing remote error.
-    // PM-020: lossy argv — see main's args_os note.
-    let raw: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    for arg in &raw {
-        if arg == "update" {
-            return Err("update manages the machine it runs on; ssh in and run it there".into());
+/// The local-only verbs and flags have no remote meaning; they are refused up
+/// front with the reason instead of a confusing remote error.
+fn refuse_local_only(cli: &Cli) -> Result<(), String> {
+    let mut foreground = cli.foreground;
+    let verb = match &cli.sub {
+        Some(Sub::Update(_)) => {
+            return Err("update manages the machine it runs on; ssh in and run it there".into())
         }
-        if matches!(
-            arg.as_str(),
-            "--gen-config"
-                | "--install-agent-hooks"
-                | "--uninstall-agent-hooks"
-                | "--install-agent-extensions"
-                | "--uninstall-agent-extensions"
-                | "--install-skill"
-                | "--agent-hooks-status"
-                | "--integration-status"
-                | "--heal-agent-hooks"
-                | "--foreground"
-                | "--restart"
-        ) {
-            return Err(format!(
-                "{arg} manages this machine; it does not relay over --machine"
-            ));
+        Some(Sub::Restart(_)) => Some("restart"),
+        Some(Sub::Config(_)) => Some("config"),
+        Some(Sub::Machine(_)) => Some("machine"),
+        Some(Sub::Start(args)) => {
+            foreground |= args.foreground;
+            None
         }
+        _ => None,
+    };
+    let flag = [
+        (cli.gen_config, "--gen-config"),
+        (cli.install_agent_hooks, "--install-agent-hooks"),
+        (cli.uninstall_agent_hooks, "--uninstall-agent-hooks"),
+        (cli.install_agent_extensions, "--install-agent-extensions"),
+        (
+            cli.uninstall_agent_extensions,
+            "--uninstall-agent-extensions",
+        ),
+        (cli.install_skill, "--install-skill"),
+        (cli.agent_hooks_status, "--agent-hooks-status"),
+        (cli.integration_status, "--integration-status"),
+        (cli.heal_agent_hooks, "--heal-agent-hooks"),
+        (foreground, "--foreground"),
+        (cli.restart, "--restart"),
+    ]
+    .into_iter()
+    .find_map(|(given, name)| given.then_some(name));
+    match verb.or(flag) {
+        Some(word) => Err(format!(
+            "{word} manages this machine; it does not relay over --machine"
+        )),
+        None => Ok(()),
     }
+}
+
+fn machine_relay(label: &str, cli: &Cli) -> Result<std::process::Child, String> {
+    refuse_local_only(cli)?;
 
     let path = config_path_or_err()?;
-    let text = config_text(&path)?;
-    let machines = load_machines(&text, Some(label))?;
+    let machines = load_machines(&config_text(&path)?, Some(label))?;
     let profile = lookup(&machines, label)?;
 
+    // PM-020: lossy argv — see main's args_os note.
+    let mut raw = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
     let mut relayed = Vec::new();
-    let mut skip_next = false;
-    let mut attach = false;
-    for arg in &raw {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
+    while let Some(arg) = raw.next() {
         if arg == "--machine" {
-            skip_next = true;
+            raw.next();
             continue;
         }
-        if let Some(rest) = arg.strip_prefix("--machine=") {
-            if rest == label {
-                continue;
-            }
+        if arg.strip_prefix("--machine=") == Some(label) {
+            continue;
         }
-        if arg == "attach" {
-            attach = true;
-        }
-        relayed.push(arg.clone());
+        relayed.push(arg);
     }
     let mut interactive = false;
-    if attach {
+    if let Some(Sub::Attach(attach)) = &cli.sub {
         interactive = true;
+        let mut extra = Vec::new();
         // The thin client rides passthrough; an explicit --mode wins.
-        let mode_given = relayed
-            .iter()
-            .any(|arg| arg == "--mode" || arg.starts_with("--mode="));
-        if !mode_given {
-            relayed.push("--mode".into());
-            relayed.push("passthrough".into());
+        if attach.mode.is_none() {
+            extra.extend(["--mode".to_string(), "passthrough".to_string()]);
         }
+        // Behind a `--`, they would be read as positionals.
+        let end = relayed
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(relayed.len());
+        relayed.splice(end..end, extra);
     }
 
     let command = ssh_relay_command(&profile.target, &relayed, interactive);

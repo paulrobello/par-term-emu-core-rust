@@ -427,7 +427,7 @@ pub(super) fn run(mut cli: Cli, mode: Mode) -> ExitCode {
     match mode {
         Mode::PrintSchema => emit_stdout(par_mux::mux::command::COMMAND_SCHEMA_JSON),
         Mode::Completions(shell) => emit_stdout(&completion_script(shell)),
-        Mode::MachineRelay(label) => run_machine_relay(&label),
+        Mode::MachineRelay(label) => run_machine_relay(&label, &cli),
         Mode::Status(path) => run_status(&path),
         Mode::Ls(path) => run_command(&path, "list-sessions"),
         Mode::Machine(args) => run_machine_command(args),

@@ -3932,3 +3932,64 @@ fn a_bad_machine_entry_does_not_block_the_others() {
         "{text}"
     );
 }
+
+/// Run a `--machine` relay with `echo` standing in for ssh: stdout is the
+/// ssh argument list, the remote command last.
+#[cfg(unix)]
+fn relay(dir: &tempfile::TempDir, config: &Path, args: &[&str]) -> Run {
+    let bin = dir.path().join("bin");
+    if !bin.exists() {
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", bin.join("ssh")).unwrap();
+    }
+    par_mux_with(
+        args,
+        &[
+            ("PATH", bin.to_str().expect("utf-8 path")),
+            ("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path")),
+        ],
+    )
+}
+
+/// r2-daemon-15: the local verbs are refused by their parsed meaning, not
+/// by the spelling of any word.
+#[cfg(unix)]
+#[test]
+fn a_relay_refuses_local_verbs_and_only_those() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(&dir, b"[machines.lab]\ntarget = \"h\"\n");
+    for args in [
+        &["restart"][..],
+        &["--restart"],
+        &["config"],
+        &["--gen-config"],
+        &["machine", "list"],
+        &["update"],
+        &["--install-skill"],
+        &["--foreground"],
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert_eq!(run.code, Some(2), "{args:?} relayed: {}", run.stdout);
+    }
+    for (args, remote) in [
+        (
+            &["attach", "-t", "update"][..],
+            "par-mux attach -t update --mode passthrough\n",
+        ),
+        (&["--stop"], "par-mux --stop\n"),
+        (&["stop"], "par-mux stop\n"),
+        (&["--cmd", "attach"], "par-mux --cmd attach\n"),
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+}
