@@ -961,3 +961,44 @@ fn a_plain_start_does_not_wait_for_a_restart_in_its_own_directory() {
     let _plain = unpinned(&fixture);
     wait_listening(fixture.socket());
 }
+
+/// A detached start of the fixture's daemon in `dir`.
+fn detached_in(fixture: &MuxFixture, dir: &std::path::Path, mode: &[&str]) -> Output {
+    output(
+        par_mux(fixture)
+            .arg("--state-dir")
+            .arg(dir)
+            .args(mode)
+            .args(["--no-attach", "--keep-alive"]),
+    )
+}
+
+/// r1-restart-08: a state directory with a control character is refused before
+/// anything is created or stopped, and `--stop` still works.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_state_directory_with_a_control_character_is_refused() {
+    let fixture = MuxFixture::new("ctrl");
+    let _stop = StopOnDrop(&fixture);
+    let bad = fixture.dir().join("new\nline");
+    let out = detached_in(&fixture, &bad, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("state-dir"),
+        "{out:?}"
+    );
+    assert!(!bad.exists() && !fixture.socket().exists(), "{out:?}");
+
+    let good = fixture.dir().join("with space \u{e9}");
+    let out = detached_in(&fixture, &good, &[]);
+    assert!(out.status.success(), "{out:?}");
+    ok(&mut connect(&fixture), "new-session -d -s keep");
+    let out = detached_in(&fixture, &bad, &["--restart"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(has_session(&fixture, "keep"), "{out:?}");
+    let out = detached_in(&fixture, &good, &["--restart"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_until_true("the tree is back", || has_session(&fixture, "keep"));
+    let out = output(par_mux(&fixture).arg("--state-dir").arg(&bad).arg("--stop"));
+    assert!(out.status.success(), "{out:?}");
+}

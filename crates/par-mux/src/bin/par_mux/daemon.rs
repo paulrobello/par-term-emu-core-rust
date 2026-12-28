@@ -838,6 +838,15 @@ pub(super) fn run_daemon(
     {
         launch.restart_mark = handed;
     }
+    // `show-options` prints the directory on one line, so a later restart
+    // would go to a cut name. `--stop` creates nothing and must still work.
+    if !launch.cli.stop && launch.eff.state_dir.chars().any(char::is_control) {
+        return Err(std::io::Error::other(format!(
+            "state-dir {:?} holds a control character; choose a directory without one \
+             (--state-dir, or state-dir under [daemon]). Nothing was stopped or created",
+            launch.eff.state_dir
+        )));
+    }
     if launch.cli.stop || launch.cli.restart {
         // macOS: a launchd-managed daemon restarts through its job, not
         // stop-and-fork (the route below refuses nothing — it declines and
