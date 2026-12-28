@@ -134,6 +134,7 @@ impl PaneRenderer {
             scrollbar_thumb: options.scrollbar_thumb,
             palette: None,
             cell_px: (10, 20),
+            daemon_cell_px: None,
             emit_borders: false,
             previous_emit_borders: false,
         }
@@ -381,12 +382,13 @@ impl PaneRenderer {
         // again re-seeds the entry.
         self.pane_colors.retain(|id, _| new_ids.contains(id));
         // Create / re-fit the rest to the pane's PTY grid.
+        let cell_px = self.image_cell_px();
         for rect in &layout {
             let (cols, rows) = self.emulator_size(rect);
             let emulator = self
                 .emulators
                 .entry(rect.pane)
-                .or_insert_with(|| PaneEmulator::with_cell_px(cols, rows, self.cell_px));
+                .or_insert_with(|| PaneEmulator::with_cell_px(cols, rows, cell_px));
             if emulator.terminal().size() != (usize::from(cols), usize::from(rows)) {
                 emulator.resize(cols, rows);
             }
@@ -732,7 +734,7 @@ impl PaneRenderer {
             .get(&pane)
             .is_some_and(|emulator| emulator.terminal().xterm_resize());
         let (cols, rows) = self.emulator_size(&rect);
-        let mut emulator = PaneEmulator::with_cell_px(cols, rows, self.cell_px);
+        let mut emulator = PaneEmulator::with_cell_px(cols, rows, self.image_cell_px());
         emulator.set_xterm_resize(reflow);
         self.emulators.insert(pane, emulator);
         self.frames.dirty = true;

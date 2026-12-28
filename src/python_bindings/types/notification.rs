@@ -271,6 +271,10 @@ impl From<&crate::tmux_control::TmuxNotification> for PyTmuxNotification {
                 exit_code: *exit_code,
                 ..PyTmuxNotification::empty(kind)
             },
+            TmuxNotification::CellSize { width, height } => PyTmuxNotification {
+                value: Some(format!("{width}x{height}")),
+                ..PyTmuxNotification::empty(kind)
+            },
             TmuxNotification::OutputDamage {
                 pane_id,
                 generation,
@@ -508,6 +512,7 @@ mod tests {
         "pane-exited | None | Some(\"p-exited\") | None | None | Some(\"3\") | Some(3) | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-exited | None | Some(\"p-exited-signal\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-respawned | None | Some(\"p-respawned\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
+        "cell-size | None | None | None | None | None | None | None | None | None | None | None | None | None | Some(\"5x10\") | None | None | None | None | None | None | None | None\n",
         "notification | None | None | None | None | Some(\"n-title\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | Some(\"n-body\") | None | None\n",
         "pause | None | Some(\"p-pause\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "extended-output | None | Some(\"p-extended\") | None | None | None | None | None | Some([101, 120, 116, 101, 110, 100, 101, 100, 45, 100, 97, 116, 97]) | None | None | None | Some(777) | None | None | None | None | None | None | None | None | None | None\n",
@@ -648,6 +653,10 @@ mod tests {
             TmuxNotification::PaneRespawned {
                 pane_id: "p-respawned".to_string(),
             },
+            TmuxNotification::CellSize {
+                width: 5,
+                height: 10,
+            },
             TmuxNotification::Notification {
                 title: "n-title".to_string(),
                 body: "n-body".to_string(),
@@ -758,6 +767,7 @@ mod tests {
                 TmuxNotification::PaneBorderColor { .. } => (),
                 TmuxNotification::PaneExited { .. } => (),
                 TmuxNotification::PaneRespawned { .. } => (),
+                TmuxNotification::CellSize { .. } => (),
                 TmuxNotification::Notification { .. } => (),
                 TmuxNotification::Pause { .. } => (),
                 TmuxNotification::ExtendedOutput { .. } => (),

@@ -389,6 +389,17 @@ pub enum TmuxNotification {
         pane_id: String,
     },
 
+    /// The pixel size of one cell of the daemon's pane terminals changed
+    /// (par-mux extension): a client that mirrors pane bytes derives image
+    /// spans from this size, not from its own host's.
+    /// Arguments: width, height
+    CellSize {
+        /// Cell width in pixels.
+        width: u16,
+        /// Cell height in pixels.
+        height: u16,
+    },
+
     /// An ad-hoc notification a script raised with `show-notification`
     /// (par-mux extension — real tmux never emits this). Clients deliver
     /// it through their configured notification channel.
@@ -457,6 +468,7 @@ impl TmuxNotification {
             Self::PaneBorderColor { .. } => "pane-border-color",
             Self::PaneExited { .. } => "pane-exited",
             Self::PaneRespawned { .. } => "pane-respawned",
+            Self::CellSize { .. } => "cell-size",
             Self::Notification { .. } => "notification",
             Self::Unknown { .. } => "unknown",
             Self::TerminalOutput { .. } => "terminal-output",

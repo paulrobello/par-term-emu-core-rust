@@ -337,3 +337,31 @@ fn a_one_pixel_frame_edit_uploads_again() {
     let after = text(&host.update(&renderer.kitty_placements(), to_host));
     assert!(after.contains("\x1b_Ga=t,"), "{after:?}");
 }
+
+/// r2-attach-14: an image without `c=` and `r=` covers the daemon's cells,
+/// whatever this client's host measures, and the offset within a cell is
+/// scaled to the host's pixels.
+#[test]
+fn an_image_spans_the_daemons_cells() {
+    for own in [(10, 20), (5, 10)] {
+        let (_rx, _conn, mut session) = two_pane_session("kitty-cells", FakeScript::default());
+        session.renderer.set_cell_px(own);
+        session.handle_event(TmuxNotification::CellSize {
+            width: 10,
+            height: 20,
+        });
+        let pixels = "A".repeat(40 * 100 * 4);
+        let image = format!("\x1b_Ga=T,f=24,s=40,v=100,X=4,Y=8;{pixels}\x1b\\");
+        session.feed_pane("%1", image.as_bytes(), None);
+        let rows = session
+            .renderer
+            .pane_terminal(1)
+            .expect("pane")
+            .cursor()
+            .row;
+        let geom = session.renderer.kitty_placements()[0].geom;
+        assert_eq!(geom.rows, 5, "100 px in 20 px rows: {own:?}");
+        assert!(rows >= 4, "the text goes below the image: {rows}");
+        assert_eq!((geom.x_off, geom.y_off), (4 * own.0 / 10, 8 * own.1 / 20));
+    }
+}

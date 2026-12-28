@@ -64,25 +64,35 @@ pub(super) fn cmd_refresh_client(
     // resize below fails, and a pixels-only report re-fits at the current
     // grid through the same sync path. This runs before pane resolution so
     // the attach handshake's target-less report takes effect.
+    let mut resized_cells = None;
     if let Some((cell_w, cell_h)) = cell_pixels {
-        ctx.tree.lock().set_client_cell_pixels(cell_w, cell_h);
+        let mut tree = ctx.tree.lock();
+        if tree.client_cell_pixels != Some((cell_w, cell_h)) {
+            resized_cells = Some(TmuxNotification::CellSize {
+                width: cell_w,
+                height: cell_h,
+            });
+        }
+        tree.set_client_cell_pixels(cell_w, cell_h);
     }
-    match (pane, size) {
+    let outcome = match (pane, size) {
         (None, Some(size)) => refresh_newest_window(ctx, size, chrome),
         // A targetless, sizeless refresh is a no-op. The one-shot
         // prelude relies on this reply even on older daemons.
         (None, None) => Outcome::ok(ctx, ""),
         (Some(pane), size) => {
             let resolved = ctx.tree.lock().resolve_pane_target(pane);
-            let pane = match resolved {
-                Ok(id) => id,
-                Err(err) => return Outcome::err(ctx, &err.to_string()),
-            };
-            match size {
-                Some(size) => refresh_pane_window(ctx, pane, size, chrome),
-                None => replay_pane_screen(ctx, pane, graphics),
+            match (resolved, size) {
+                (Ok(pane), Some(size)) => refresh_pane_window(ctx, pane, size, chrome),
+                (Ok(pane), None) => replay_pane_screen(ctx, pane, graphics),
+                (Err(err), _) => Outcome::err(ctx, &err.to_string()),
             }
         }
+    };
+    // Also when the rest of the report failed: the size has changed.
+    match resized_cells {
+        Some(notification) => outcome.notifying(notification),
+        None => outcome,
     }
 }
 
@@ -217,7 +227,9 @@ fn pane_replay_flags(
 /// after every change to the pane's row count. A client that rebuilds its
 /// mirror from the replay has no other source for the keyboard state; both
 /// tokens are written when zero, so that a missing token means a daemon that
-/// does not say. Read under the same guard as the body.
+/// does not say. `cell=<width>x<height>` is the pane terminal's cell size in
+/// pixels, which a mirror's image spans follow, written once a client has
+/// reported one. Read under the same guard as the body.
 pub(crate) fn replay_reply_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
@@ -240,7 +252,14 @@ fn closing_line_flags(
     if terminal.xterm_resize() {
         flags.push_str(" reflow=1");
     }
-    format!("{flags} kbd={keyboard} mok={modify_other_keys}")
+    flags.push_str(&format!(" kbd={keyboard} mok={modify_other_keys}"));
+    // 1x2 is the placeholder of a terminal no client has told a size: a
+    // mirror keeps its own then.
+    let (width, height) = terminal.cell_dimensions();
+    if (width, height) != (1, 2) {
+        flags.push_str(&format!(" cell={width}x{height}"));
+    }
+    flags
 }
 
 /// The streaming `Connected.graphics` replay caps the seed section

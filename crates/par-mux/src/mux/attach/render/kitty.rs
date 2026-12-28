@@ -163,13 +163,26 @@ pub(crate) fn clip(
 
 impl PaneRenderer {
     /// The cell pixel size this client reported to the daemon (the
-    /// probe's XTWINOPS answer): every emulator re-derives image spans
-    /// from it.
+    /// probe's XTWINOPS answer).
     pub(crate) fn set_cell_px(&mut self, cell_px: (u32, u32)) {
-        if self.cell_px == cell_px {
-            return;
-        }
         self.cell_px = cell_px;
+        self.refit_cell_px();
+    }
+
+    /// The daemon's cell size: the latest report of any client wins there.
+    pub(crate) fn set_daemon_cell_px(&mut self, cell_px: Option<(u32, u32)>) {
+        self.daemon_cell_px = cell_px;
+        self.refit_cell_px();
+    }
+
+    /// The cell size image spans derive from: the daemon's, so an image
+    /// covers the rows the pane left for it.
+    pub(super) fn image_cell_px(&self) -> (u32, u32) {
+        self.daemon_cell_px.unwrap_or(self.cell_px)
+    }
+
+    fn refit_cell_px(&mut self) {
+        let cell_px = self.image_cell_px();
         for emulator in self.emulators.values_mut() {
             emulator.set_cell_px(cell_px);
         }
@@ -246,10 +259,15 @@ impl PaneRenderer {
                 emulator.scroll_offset(),
                 max_cols,
                 max_rows,
-                self.cell_px,
+                self.image_cell_px(),
             ) else {
                 continue;
             };
+            // The offsets within a cell are in the daemon's pixels, and this
+            // host draws them in its own.
+            let daemon = self.image_cell_px();
+            geom.x_off = geom.x_off * self.cell_px.0 / daemon.0.max(1);
+            geom.y_off = geom.y_off * self.cell_px.1 / daemon.1.max(1);
             geom.x += origin_x;
             geom.y += origin_y;
             if let Some((tx, ty, tw, th)) = toast {
