@@ -232,6 +232,11 @@ impl PluginEngine {
             }
         };
         for entry in entries.flatten() {
+            // No plugin name starts with a dot: the installer's lock and
+            // scratch directories do.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let path = entry.path().join(MANIFEST_NAME);
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;

@@ -197,6 +197,26 @@ fn fetch(source: &str) -> Result<Fetched, String> {
     })
 }
 
+/// Held while a plugin's directory and `installed.json` change, so that
+/// overlapping commands do not lose each other's records. Read the records
+/// only after taking it. Released on drop.
+fn lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    par_mux::mux::persist::create_private_dir_all(dir)
+        .map_err(|err| format!("{}: {err}", dir.display()))?;
+    let path = dir.join(".lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&path)
+        .and_then(|file| {
+            file.lock()?;
+            Ok(file)
+        })
+        .map_err(|err| format!("{}: {err}", path.display()))
+}
+
 /// A scratch directory beside the installed plugins. No plugin name starts
 /// with a dot, so it never stands for one.
 fn scratch(dir: &std::path::Path, what: &str, name: &str) -> Result<std::path::PathBuf, String> {
@@ -279,13 +299,23 @@ fn place(
     let target = dir.join(name);
     let staged = scratch(dir, "staging", name)?;
     copy_tree(&fetched.dir, &staged)?;
-    let done = if !replace && target.exists() {
-        Err(format!(
-            "plugin {name} is already installed (update or remove it first)"
-        ))
-    } else {
-        swap_in(dir, &staged, fetched, source)
-    };
+    let done = lock(dir).and_then(|_lock| {
+        let recorded = read_installations(dir)?
+            .iter()
+            .any(|record| record.name == *name);
+        match (replace, recorded, target.symlink_metadata().is_ok()) {
+            (false, true, true) => Err(format!(
+                "plugin {name} is already installed (update or remove it first)"
+            )),
+            (false, false, true) => Err(format!(
+                "{} exists but is no installed plugin; `par-mux plugin remove {name}` \
+                 deletes it",
+                target.display()
+            )),
+            (true, false, _) => Err(format!("plugin {name} was removed during the update")),
+            _ => swap_in(dir, &staged, fetched, source),
+        }
+    });
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&staged);
     }
@@ -348,15 +378,28 @@ fn list(dir: &std::path::Path) -> Result<String, String> {
 fn remove(dir: &std::path::Path, name: &str) -> Result<String, String> {
     // The name comes off the command line and names a directory to delete.
     par_mux::mux::plugins::validate_plugin_name(name)?;
+    let missing = || format!("no installed plugin {name:?}");
+    // Nothing to remove is not worth creating the directory for.
+    if !dir.is_dir() {
+        return Err(missing());
+    }
+    let _lock = lock(dir)?;
     let mut records = read_installations(dir)?;
     let before = records.len();
     records.retain(|record| record.name != name);
-    if records.len() == before {
-        return Err(format!("no installed plugin {name:?}"));
-    }
-    write_installations(dir, &records)?;
     let target = dir.join(name);
-    if target.exists() {
+    // A directory with no record goes too: nothing else can clear it.
+    let present = target
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() || meta.is_symlink());
+    if records.len() == before {
+        if !present {
+            return Err(missing());
+        }
+    } else {
+        write_installations(dir, &records)?;
+    }
+    if present {
         std::fs::remove_dir_all(&target).map_err(|err| format!("{}: {err}", target.display()))?;
     }
     Ok(format!(

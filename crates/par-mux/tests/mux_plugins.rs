@@ -186,3 +186,65 @@ fn an_update_that_does_not_finish_keeps_the_plugin() {
         ["bell", "installed.json"]
     );
 }
+
+/// r2-daemon-16: installs that overlap are all recorded.
+#[test]
+fn overlapping_installs_are_all_recorded() {
+    let fixture = MuxFixture::new("par");
+    for round in 0..5 {
+        let names: Vec<String> = (0..6).map(|n| format!("p{round}-{n}")).collect();
+        let children: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let src = source(&fixture, name, "1");
+                par_mux(&fixture, "a")
+                    .arg("--state-dir")
+                    .arg(fixture.state_dir())
+                    .args(["plugin", "install", "--trust"])
+                    .arg(src)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("spawns")
+            })
+            .collect();
+        for child in children {
+            let out = child.wait_with_output().expect("exits");
+            assert!(out.status.success(), "{out:?}");
+        }
+        let listed = String::from_utf8_lossy(&plugin(&fixture, &["list"]).stdout).into_owned();
+        for name in &names {
+            assert!(listed.contains(&format!("{name}  v1")), "{name}: {listed}");
+        }
+    }
+}
+
+/// r2-daemon-16: a directory with no record is not overwritten, and `remove`
+/// deletes it so the plugin can be installed again.
+#[test]
+fn an_unrecorded_plugin_directory_can_be_removed_and_installed_again() {
+    let fixture = MuxFixture::new("orphan");
+    let src = source(&fixture, "bell", "1");
+    let install = ["install", "--trust", src.to_str().unwrap()];
+    let kept = plugins_dir(&fixture).join("bell/mine");
+    std::fs::create_dir_all(kept.parent().unwrap()).expect("dir");
+    std::fs::write(&kept, "mine").expect("write");
+
+    let out = plugin(&fixture, &install);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("plugin remove bell"),
+        "{out:?}"
+    );
+    assert!(kept.is_file(), "the install deleted it");
+
+    let out = plugin(&fixture, &["remove", "bell"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!kept.exists());
+    let out = plugin(&fixture, &["remove", "bell"]);
+    assert!(!out.status.success(), "{out:?}");
+    let out = plugin(&fixture, &["remove", "installed.json"]);
+    assert!(!out.status.success(), "{out:?}");
+    let out = plugin(&fixture, &install);
+    assert!(out.status.success(), "{out:?}");
+}
