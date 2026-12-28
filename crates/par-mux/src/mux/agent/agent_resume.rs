@@ -421,17 +421,45 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
     };
     let mut plain = unclaimed;
     let mut kept = Vec::with_capacity(args.len());
+    // The subcommand may stand after global flags, and flags may stand
+    // between it and its ref.
+    let mut resume_seen = false;
+    let mut ref_pending = false;
+    // An unknown flag has had the one word that may be its value.
+    let mut unknown_fed = false;
     let mut iter = args.iter().peekable();
-    if subcommand && iter.peek().map(|token| token.as_str()) == Some("resume") {
-        iter.next();
-        // The ref, or `--last` for muse: consumed with the subcommand.
-        iter.next_if(|token| !token.starts_with('-') || token.as_str() == "--last");
-    }
     while let Some(token) = iter.next() {
         if token == "--" && matches!(unclaimed, Takes::Nothing) {
             break; // only the prompt can follow
         }
+        if subcommand && !resume_seen && token == "resume" {
+            resume_seen = true;
+            ref_pending = true;
+            // The ref, or `--last` for muse: consumed with the subcommand.
+            if iter
+                .next_if(|next| !next.starts_with('-') || next.as_str() == "--last")
+                .is_some()
+            {
+                ref_pending = false;
+            }
+            plain = unclaimed;
+            continue;
+        }
+        if resume_seen && token == "--last" {
+            ref_pending = false;
+            continue;
+        }
         if !token.starts_with('-') {
+            let may_be_value = match plain {
+                Takes::Nothing => false,
+                Takes::One => true,
+                Takes::Many => !unknown_fed,
+            };
+            unknown_fed = true;
+            if ref_pending && !may_be_value {
+                ref_pending = false;
+                continue;
+            }
             match plain {
                 Takes::Nothing => continue,
                 Takes::One => plain = Takes::Nothing,
@@ -452,6 +480,7 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
             continue;
         }
         kept.push(token.clone());
+        unknown_fed = flag_takes(agent, name).is_some();
         plain = match flag_takes(agent, name) {
             _ if value.is_some() => unclaimed,
             Some(Takes::One) => Takes::One,
@@ -1038,6 +1067,31 @@ mod tests {
         assert_eq!(
             compose_restore_argv(&launch(&["codex", "-m", "o3", "fix it"]), &codex),
             argv(&["codex", "-m", "o3", "resume", "S"])
+        );
+    }
+
+    #[test]
+    fn compose_removes_an_old_resume_subcommand_wherever_it_stands() {
+        let codex = session("codex", Some("S"), None);
+        for launched in [
+            &["codex", "resume", "OLD", "--yolo"][..],
+            &["codex", "--yolo", "resume", "OLD"],
+            &["codex", "resume", "--yolo", "OLD"],
+            &["codex", "--yolo", "resume", "--last"],
+            &["codex", "resume", "--last", "--yolo"],
+        ] {
+            assert_eq!(
+                compose_restore_argv(&launch(launched), &codex),
+                argv(&["codex", "--yolo", "resume", "S"]),
+                "{launched:?}"
+            );
+        }
+        assert_eq!(
+            compose_restore_argv(
+                &launch(&["codex", "resume", "--profile", "resume", "OLD"]),
+                &codex
+            ),
+            argv(&["codex", "--profile", "resume", "resume", "S"])
         );
     }
 
