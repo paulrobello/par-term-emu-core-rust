@@ -809,13 +809,15 @@ impl WindowSession {
 
     /// `text` as an OSC 52 clipboard write — the host terminal's
     /// clipboard policy applies. The escape rides the frame's outbox
-    /// with the notifications.
+    /// with the notifications. What the panes still hold is older than this
+    /// and must not replace it when the focus reaches them.
     pub(super) fn send_osc52(&mut self, text: &str) {
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
         self.notify
             .outbox
             .extend_from_slice(format!("\x1b]52;c;{encoded}\x1b\\").as_bytes());
+        self.renderer.forget_clipboards();
     }
 }
 

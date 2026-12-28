@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait without limit on such a daemon. `observe` and `control` exit 2, and
   `--list-servers` shows it as `(not responding)` and keeps its registry entry.
   (`27ffa97a`, `1e4e0559`)
+- par-mux: in the attach client, switching to a pane no longer puts that pane's
+  older copy back on the system clipboard in place of a newer one. (`37aaaa0d`)
 - par-mux: `clear-history` also clears the scrollback that attached clients,
   `observe` and `control` streams and streamer viewers hold for the pane, not
   only the daemon's. A passthrough attach keeps the history of your own

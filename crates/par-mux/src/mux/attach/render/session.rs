@@ -376,7 +376,6 @@ impl WindowSession {
         if chords.pane_clipboard && !self.relay_clipboard {
             // Writes made while the relay was off stay off the host.
             self.renderer.forget_clipboards();
-            self.clipboard_bridge = None;
         }
         self.relay_clipboard = chords.pane_clipboard;
         self.renderer.set_relay_links(chords.pane_hyperlinks);
