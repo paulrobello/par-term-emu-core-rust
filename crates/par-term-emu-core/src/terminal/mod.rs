@@ -1024,8 +1024,10 @@ impl Terminal {
         }
         for (slot, moved) in self.saved_state.iter_mut().zip([&primary, &alternate]) {
             if let Some(saved) = slot.saved_cursor.as_mut() {
-                slot.saved_dec.pending_wrap &=
-                    (saved.col, saved.row) == (moved.saved_col, moved.saved_row);
+                // A wrap ends if it moved, or a new width leaves it off the edge.
+                slot.saved_dec.pending_wrap &= (saved.col, saved.row)
+                    == (moved.saved_col, moved.saved_row)
+                    && (cols == old_cols || moved.saved_col + 1 == cols);
                 saved.col = moved.saved_col;
                 saved.row = moved.saved_row;
             }

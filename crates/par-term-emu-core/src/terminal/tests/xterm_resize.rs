@@ -543,6 +543,44 @@ fn a_printed_space_before_a_wrapping_wide_character_survives() {
     }
 }
 
+#[test]
+fn a_saved_wrap_ends_when_its_column_leaves_the_edge() {
+    // (saved on the alternate screen, new size, the wrap is still pending)
+    for alt in [false, true] {
+        for (cols, rows, kept) in [(14, 4, false), (8, 4, false), (10, 6, true), (10, 3, true)] {
+            let mut source = terminal(10, 4, 50);
+            if alt {
+                source.process(b"\x1b[?1049h\x1b[H");
+            }
+            source.process(b"0123456789\x1b7");
+            source.resize(cols, rows);
+            let mut replay = terminal(cols, rows, 50);
+            replay.process(source.export_screen_restore_sequence().as_bytes());
+            let what = format!("alt {alt}, {cols}x{rows}");
+            for term in [&mut source, &mut replay] {
+                term.process(b"\x1b8");
+            }
+            if (cols, rows) == (10, 6) || (cols, rows) == (10, 3) {
+                assert_eq!(source.pending_wrap, kept, "{what}");
+            }
+            assert_eq!(source.pending_wrap, replay.pending_wrap, "{what}");
+            for term in [&mut source, &mut replay] {
+                term.process(b"X");
+            }
+            assert_eq!(
+                (source.cursor().col, source.cursor().row),
+                (replay.cursor().col, replay.cursor().row),
+                "{what}"
+            );
+            assert_eq!(
+                screen(source.active_grid()),
+                screen(replay.active_grid()),
+                "{what}"
+            );
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(500))]
 
