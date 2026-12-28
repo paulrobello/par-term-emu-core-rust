@@ -74,7 +74,7 @@ Screen content and metadata changes:
 | `GraphicsAdded` | Graphics image added |
 | `HyperlinkAdded` | Hyperlink detected |
 | `DirtyRegion` | Reserved. Never emitted; use the damage APIs |
-| `ScreenCleared` | Screen cleared via ED (ESC[2J or ESC[3J) or a full reset (ESC c) |
+| `ScreenCleared` | Screen cleared via ED 2 (ESC[2J), scrollback cleared with the screen kept (ESC[3J), or both by a full reset (ESC c) |
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
 | `UserVarChanged` | User variable set via OSC 1337 |
 | `ProgressBarChanged` | Progress bar updated via OSC 934 |
@@ -572,7 +572,7 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
 # Screen Cleared
 {
     "type": "screen_cleared",
-    "include_scrollback": False,  # True when ED 3J also cleared scrollback
+    "include_scrollback": False,  # True when scrollback was cleared (ED 3J keeps the screen; ESC c does not)
 }
 
 # Inline Image Dropped

@@ -103,7 +103,6 @@ fn an_erased_command_output_is_forgotten() {
         "\x1b[H\x1b[J",
         "\x1b[H\x1b[?J",
         "\x1b[H\x1b[?2J",
-        "\x1b[H\x1b[?3J",
     ] {
         let mut t = Terminal::with_scrollback(40, 6, 1000);
         for i in 0..3 {
@@ -157,7 +156,8 @@ fn a_restore_forgets_the_output_rows_and_ed3_restarts_the_count() {
     }
     t.process(b"\x1b[3J");
     assert_eq!(t.grid().total_lines_scrolled(), 0);
-    assert!(t.get_command_outputs().is_empty());
+    assert_own_outputs(&t, "after ED 3");
+    assert_eq!(output(&t, 4), None, "cmd5 left with the history");
 }
 
 /// The text of every zone, without the line breaks a wrap adds nothing to.

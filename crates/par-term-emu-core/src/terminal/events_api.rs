@@ -107,8 +107,9 @@ impl Terminal {
     /// Drain any pending `ScreenCleared` events.
     ///
     /// Returns a `Vec<bool>` where each element corresponds to one clear event;
-    /// `true` means the scrollback was also cleared (ESC[3J), `false` means
-    /// only the visible screen was cleared (ESC[2J).
+    /// `true` means the scrollback was cleared (ESC[3J, which keeps the
+    /// screen, or ESC c, which clears both), `false` means only the visible
+    /// screen was cleared (ESC[2J).
     pub fn poll_screen_cleared_events(&mut self) -> Vec<bool> {
         self.events.extract(|event| match event {
             TerminalEvent::ScreenCleared { include_scrollback } => Ok(include_scrollback),

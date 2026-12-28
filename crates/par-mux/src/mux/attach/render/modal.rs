@@ -4,7 +4,7 @@
 
 use super::renderer::{cols_overlap, rows_overlap};
 use super::row_text::RowText;
-use super::{copy_mode, Modal, Selection, WindowSession};
+use super::{copy_mode, Modal, Selection, TextDrag, WindowSession};
 use par_term_emu_core::keyboard::TermKey;
 use par_term_emu_core::keyboard::TermKeyEvent;
 
@@ -150,6 +150,32 @@ impl WindowSession {
     pub(super) fn rebase_copy_state(&mut self, pane: u32, pushed: usize) {
         if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
             self.modals.with_copy_state(|s| s.rebase(pushed));
+        }
+    }
+
+    /// The pane's history was cleared: copy mode drops what pointed into it
+    /// and counts the rest from line 0, and a scrolled view returns to live.
+    pub(super) fn drop_copy_history(&mut self, pane: u32) {
+        // A press not yet dragged holds a line of that history too.
+        if matches!(&self.text_drag, Some(TextDrag::Pending { pane: p, .. }) if *p == pane) {
+            self.text_drag = None;
+        }
+        let copying =
+            matches!(self.modals.current, Modal::Copy(_)) && self.renderer.focused() == Some(pane);
+        if copying {
+            self.modals.with_copy_state(|s| s.drop_history());
+            self.modals.scroll_matches.clear();
+            self.modals.scroll_match_ix = 0;
+        } else {
+            // A wheel-scrolled view has nothing left to hold.
+            self.renderer.exit_scroll_mode(pane);
+        }
+    }
+
+    /// Repaint copy mode's cursor and selection after its lines moved.
+    pub(super) fn sync_copy_view(&mut self, pane: u32) {
+        if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
+            self.after_copy_motion();
         }
     }
 

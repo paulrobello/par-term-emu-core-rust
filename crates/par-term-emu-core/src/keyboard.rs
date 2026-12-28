@@ -449,8 +449,9 @@ fn encode_legacy(
 }
 
 /// Legacy encoding of a text key (`TermKey::Char`) outside the
-/// modifyOtherKeys form: plain text, Ctrl control bytes, and Alt per the
-/// option modes.
+/// modifyOtherKeys form: plain text, Ctrl control bytes (letters, `@`..`_`,
+/// Space, and xterm's set for `2`..`8` and `/`), and Alt per the option
+/// modes.
 fn encode_legacy_char(ev: &TermKeyEvent, opts: &KeyEncodeOptions, out: &mut Vec<u8>) {
     // A surrogate or out-of-range value is not a key, as in the kitty path.
     let Some(c) = char::from_u32(ev.codepoint) else {
@@ -459,15 +460,19 @@ fn encode_legacy_char(ev: &TermKeyEvent, opts: &KeyEncodeOptions, out: &mut Vec<
     if ev.text_like() {
         push_utf8(c, out);
     } else if ev.ctrl() {
-        // Ctrl+letter/@.._ → control bytes; Ctrl+Space → NUL.
+        // Ctrl+letter/@.._ → control bytes; Ctrl+Space → NUL. The digit
+        // and `/` bytes are xterm's, without Shift only.
         let byte = match c.to_ascii_lowercase() {
             'a'..='z' => (c.to_ascii_lowercase() as u8) - b'a' + 1,
             '@'..='_' => c as u8 & 0x1f,
             ' ' => 0,
+            '2' if !ev.shift() => 0,
+            d @ '3'..='7' if !ev.shift() => d as u8 - b'3' + 0x1b,
+            '8' if !ev.shift() => 0x7f,
+            '/' if !ev.shift() => 0x1f,
             _ => {
-                // Ctrl over a non-control character has no legacy
-                // form; par-term falls back to the plain character,
-                // with the option mode applied when Alt is held.
+                // No legacy control byte: send the plain character, with
+                // the option mode applied when Alt is held.
                 if ev.alt() {
                     push_alt_text(ev, c, opts, out);
                 } else {
@@ -1310,6 +1315,70 @@ mod tests {
             b"?",
             "Ctrl+?"
         );
+    }
+
+    /// The bytes xterm sends for Ctrl over the digit row and `/`, with Alt
+    /// on top following the option mode like every other control byte.
+    #[test]
+    fn ctrl_digits_and_slash_send_xterm_control_bytes() {
+        let t = legacy();
+        let keys = [
+            ('2', 0x00u8),
+            ('3', 0x1b),
+            ('4', 0x1c),
+            ('5', 0x1d),
+            ('6', 0x1e),
+            ('7', 0x1f),
+            ('8', 0x7f),
+            ('/', 0x1f),
+        ];
+        for (c, byte) in keys {
+            let ctrl = TermKeyEvent::char_(c, modifiers::CTRL);
+            assert_eq!(enc(&ctrl, &t), &[byte], "Ctrl+{c}");
+            let alt = TermKeyEvent::char_(c, modifiers::CTRL | modifiers::ALT);
+            for (mode, expected) in [
+                (option_modes::NORMAL, vec![0x1b, byte]),
+                (option_modes::ESC, vec![0x1b, byte]),
+                (option_modes::META, vec![byte | 0x80]),
+            ] {
+                assert_eq!(
+                    enc_with(&alt, &t, &opts_mode(mode)),
+                    expected,
+                    "Ctrl+Alt+{c} mode {mode}"
+                );
+            }
+        }
+    }
+
+    /// The keys beside them keep the plain character: Ctrl+?, the other
+    /// digits and every Ctrl+Shift combination.
+    #[test]
+    fn ctrl_keys_without_a_control_byte_send_the_character() {
+        let t = legacy();
+        for c in ['0', '1', '9', '?'] {
+            let ctrl = TermKeyEvent::char_(c, modifiers::CTRL);
+            assert_eq!(enc(&ctrl, &t), c.to_string().as_bytes(), "Ctrl+{c}");
+        }
+        for c in ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '/', '?'] {
+            let shift = TermKeyEvent::char_(c, modifiers::CTRL | modifiers::SHIFT);
+            assert_eq!(enc(&shift, &t), c.to_string().as_bytes(), "Ctrl+Shift+{c}");
+            let alt = TermKeyEvent::char_(c, modifiers::CTRL | modifiers::ALT | modifiers::SHIFT);
+            assert_eq!(
+                enc(&alt, &t),
+                format!("\x1b{c}").as_bytes(),
+                "Ctrl+Alt+Shift+{c}"
+            );
+        }
+    }
+
+    /// The protocols that report the key itself are not affected.
+    #[test]
+    fn ctrl_digit_keeps_its_protocol_forms() {
+        let ctrl = TermKeyEvent::char_('2', modifiers::CTRL);
+        assert_eq!(enc(&ctrl, &mok(2)), b"\x1b[27;5;50~");
+        let mut kitty = Terminal::new(80, 24);
+        kitty.process(b"\x1b[=1u");
+        assert_eq!(enc(&ctrl, &kitty), b"\x1b[50;5u");
     }
 
     /// par-term: `ctrl_non_ascii_char_is_sent_as_utf8_not_truncated` — a

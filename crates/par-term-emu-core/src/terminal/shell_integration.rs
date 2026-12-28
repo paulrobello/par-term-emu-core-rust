@@ -104,6 +104,19 @@ impl CommandHistoryState {
         self.map_output_rows(|_, _| None);
     }
 
+    /// Count the output rows from row `top`, the screen's first, after the
+    /// saved lines above it were dropped. Output that began in them is
+    /// forgotten.
+    pub(crate) fn drop_output_rows_above(&mut self, top: usize) {
+        self.map_output_rows(|start, end| {
+            // Printed nothing: the end stays above the start.
+            let empty = end.is_some_and(|end| end < start);
+            let start = start.checked_sub(top)?.max(usize::from(empty));
+            let end = end.map(|end| if empty { start - 1 } else { end - top });
+            Some((start, end))
+        });
+    }
+
     /// Forget the output of the commands whose output reaches row `top` or
     /// below, which an erase of the screen removed. A running command's output
     /// reaches the screen; `finished_only` keeps it.

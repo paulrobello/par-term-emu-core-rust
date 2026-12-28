@@ -103,7 +103,7 @@ CSI (Control Sequence Introducer) sequences follow the pattern: `ESC [ params in
 
 | Sequence | Name | VT Level | Notes |
 |----------|------|----------|-------|
-| `CSI n J` | ED (Erase in Display) | VT100 | 0=below, 1=above, 2=all, 3=all+scrollback |
+| `CSI n J` | ED (Erase in Display) | VT100 | 0=below, 1=above, 2=all, 3=scrollback only (the screen stays) |
 | `CSI n K` | EL (Erase in Line) | VT100 | 0=right, 1=left, 2=entire line |
 | `CSI n X` | ECH (Erase Characters) | VT220 | Param 0→1, erase n chars from cursor |
 
@@ -379,7 +379,7 @@ CSI 49 m    - Default background
 
 **Notes:**
 - When protection is enabled (Ps=1), subsequently printed characters are marked as "guarded"
-- DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`) skip protected cells over the same ranges as ED and EL, which themselves erase protected cells; `CSI ? 3 J` clears the saved lines like ED 3
+- DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`) skip protected cells over the same ranges as ED and EL, which themselves erase protected cells; `CSI ? 3 J` clears the saved lines like ED 3, and keeps the screen as it does
 - DECSERA (Selective Erase Rectangular Area) respects the guarded flag and skips protected cells
 - DECERA (Erase Rectangular Area) does NOT respect protection and erases all cells
 - The guarded flag is stored per-cell as the `GUARDED` bit in `CellFlags` (`crates/par-term-emu-core/src/cell.rs`, accessed via `CellFlags::guarded()`)
@@ -1034,7 +1034,7 @@ is distinguishable from a sequence never sent.
 - Aspect ratio preservation
 - Base64 decoding with padding tolerance; bits past the last byte are ignored (Kitty image data too)
 
-**Security:** `disable_insecure_sequences` does not block OSC 1337.
+**Security:** `disable_insecure_sequences` drops the OSC 1337 `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload` commands without an image, event or reply.
 
 **Note:** Graphics are converted to RGBA pixel data and stored in the unified `GraphicsStore` alongside Sixel and Kitty graphics.
 

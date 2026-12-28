@@ -8,11 +8,11 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// `clear-history` wipes scrollback and the visible screen through the
+/// `clear-history` wipes scrollback and keeps the visible screen, through the
 /// pane's own emulator (ED 3), so neither a grid-length check nor the
 /// daemon's own capture path finds the prefilled content afterward.
 #[test]
-fn clear_history_wipes_scrollback_and_screen() {
+fn clear_history_wipes_scrollback_and_keeps_the_screen() {
     let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
         ShellPaneFactory::default(),
     ))));
@@ -68,8 +68,8 @@ fn clear_history_wipes_scrollback_and_screen() {
     );
     let capture = run(&format!("capture-pane -t {pane}"));
     assert!(
-        !capture.contains("line-"),
-        "the visible screen must be wiped: {capture}"
+        capture.contains("line-59") && !capture.contains("line-0\n"),
+        "the visible screen must stay: {capture}"
     );
 }
 

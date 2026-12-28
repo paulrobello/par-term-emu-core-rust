@@ -213,10 +213,17 @@ impl Terminal {
 
     /// Set whether to filter potentially insecure escape sequences
     ///
-    /// When enabled, certain sequences that could pose security risks are blocked.
+    /// When enabled, certain sequences that could pose security risks are blocked:
+    /// OSC 8, 9, 52, 99 and 777, the color changes (OSC 4, 10-12, 104,
+    /// 110-112), Sixel graphics, and the OSC 1337 `File`, `MultipartFile`,
+    /// `FilePart`, `FileEnd` and `RequestUpload` commands. Enabling it ends an
+    /// open multipart transfer as failed.
     /// When disabled (default), all standard sequences are processed normally.
     pub fn set_disable_insecure_sequences(&mut self, disable: bool) {
         self.security_state.disable_insecure_sequences = disable;
+        if disable {
+            self.fail_multipart_transfer("insecure sequences disabled".to_string());
+        }
     }
 
     /// Maximum total OSC data length in bytes before a sequence is rejected

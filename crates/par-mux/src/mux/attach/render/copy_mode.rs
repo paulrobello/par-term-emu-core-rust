@@ -189,6 +189,24 @@ impl CopyModeState {
         self.cursor_absolute_line = self.cursor_absolute_line.min(self.max_line());
     }
 
+    /// Forget the scrollback. A position in it lands on the first screen
+    /// line, and the selection or a mark that started there is dropped.
+    pub(crate) fn drop_history(&mut self) {
+        let dropped = std::mem::take(&mut self.scrollback_len);
+        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(dropped);
+        self.selection_anchor = self
+            .selection_anchor
+            .and_then(|(line, col)| Some((line.checked_sub(dropped)?, col)));
+        if self.selection_anchor.is_none() {
+            self.visual_mode = VisualMode::None;
+        }
+        self.marks.retain(|_, mark| {
+            let kept = mark.absolute_line.checked_sub(dropped);
+            mark.absolute_line = kept.unwrap_or(0);
+            kept.is_some()
+        });
+    }
+
     /// Absolute line `line`: scrollback lines come from the live grid
     /// (immutable history), screen lines from the frozen entry snapshot.
     /// `grid_line` supplies a scrollback line.

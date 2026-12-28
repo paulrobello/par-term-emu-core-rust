@@ -150,7 +150,7 @@ graph TB
 - Support for nested TUI applications
 
 **Output Sequence Gating**:
-- Disable flag for insecure sequences (OSC 52/8/9/777/99, color sets/resets, Sixel DCS)
+- Disable flag for insecure sequences (OSC 52/8/9/777/99, color sets/resets, Sixel DCS, OSC 1337 file transfers)
 - OSC 7 directory-report acceptance control
 - OSC 52 clipboard reads disabled by default
 
@@ -606,9 +606,15 @@ below executes). When enabled, it blocks:
 - **Sixel graphics** (DCS … q) — blocked at the DCS hook. Sixel payload limits
   (raster size, repeat count, retained graphics) live in the
   [Resource Limits Reference](#resource-limits-reference)
+- **OSC 1337 `File`, `MultipartFile`, `FilePart`, `FileEnd` and
+  `RequestUpload`** (inline images, file downloads, upload requests) — dropped
+  whole, well formed or not: no image, transfer, event or reply, also for a
+  sequence over the OSC length limit. Enabling the flag during a multipart
+  transfer ends it as failed (`FileTransferFailed` for a download,
+  `InlineImageDropped` for an image). The other OSC 1337 commands still run
 
-Kitty and iTerm2 inline-image sequences are **not** gated by this flag; their
-exposure is bounded by the decode caps in the
+Kitty graphics sequences are **not** gated by this flag; their exposure is
+bounded by the decode caps in the
 [Resource Limits Reference](#resource-limits-reference). Blocked sequences are
 logged at Debug level under the `SECURITY` target.
 

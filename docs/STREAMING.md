@@ -920,7 +920,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `error` | `message: string`, `code?: string` | Error occurred. Not always fatal: after `input_dropped`, `payload_too_large` or `read_only` the connection stays open |
 | `shutdown` | `reason: string` | Server shutting down |
 | `pong` | (none) | Keepalive response |
-| `screen_cleared` | `include_scrollback: bool` | Screen cleared (ED 2J or ED 3J) |
+| `screen_cleared` | `include_scrollback: bool` | Screen cleared (ED 2J), or scrollback cleared with the screen kept (ED 3J, `include_scrollback` true) |
 | `agent_roster` | `agents: AgentEntry[]` | Full agent roster snapshot (pane-id ascending), pushed once per client connect in mux-backed sessions |
 | `agent_state_changed` | `agent?: AgentEntry`, `released: bool` | Roster delta: upsert `agent`, or remove it when `released` is `true` |
 | `mux_tree_snapshot` | `workspaces: MuxTreeWorkspace[]` | Full par-mux tree snapshot (every workspace, session, window and pane). Pushed on connect and after every structural change in mux-backed servers; also the reply to `mux_tree_request`. See [Mux tree metadata](#mux-tree-metadata) |
@@ -1110,7 +1110,7 @@ Clients can subscribe to specific event types to filter server messages and redu
 | `SNAPSHOT` | 23 | Semantic snapshot events |
 | `FILE_TRANSFER` | 24 | File transfer events (started, progress, completed, failed) |
 | `UPLOAD_REQUEST` | 25 | Upload request events |
-| `SCREEN_CLEARED` | 26 | Screen cleared events (ED 2J / ED 3J) |
+| `SCREEN_CLEARED` | 26 | Screen or scrollback cleared (ED 2J / ED 3J) |
 | `POINTER_SHAPE` | 27 | Pointer shape changes (OSC 22) |
 
 **Example (TypeScript):**

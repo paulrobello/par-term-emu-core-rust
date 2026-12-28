@@ -251,7 +251,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 **Note:** Mode resets to 0 on terminal reset and when exiting alternate screen.
 
 #### Key Encoding
-- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
+- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does; Ctrl+?, the other digits and Ctrl+Shift on these keys send the character. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
 
 ```python
 term = Terminal(80, 24)
@@ -384,7 +384,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `shell_integration_state() -> ShellIntegration`: Get shell integration state
 - `record_cwd_change(new_cwd: str, hostname: str | None = None, username: str | None = None)`: Manually record a CWD change (updates history + session variables; `hostname`/`username` default to `None` for localhost / when unknown)
 - `disable_insecure_sequences() -> bool`: Check if insecure sequences are disabled
-- `set_disable_insecure_sequences(disable: bool)`: Disable insecure/dangerous sequences
+- `set_disable_insecure_sequences(disable: bool)`: Disable insecure/dangerous sequences: OSC 8/9/52/99/777, color changes, Sixel, and OSC 1337 inline images, file transfers and upload requests (see [SECURITY.md](SECURITY.md#insecure-sequence-filter)). Enabling it ends an open multipart transfer as failed
 - `answerback_string() -> str | None`: Get the configured ENQ answerback payload (None if disabled)
 - `set_answerback_string(answerback: str | None)`: Configure ENQ answerback string (None disables; default)
 - `max_osc_data_length() -> int`: Current cap, in bytes, on a single OSC sequence's payload (memory-exhaustion guard; default 1 MiB, `DEFAULT_MAX_OSC_DATA_LENGTH`). Enforced incrementally — payload bytes past the cap are never fed to the parser and the sequence is dropped whole at dispatch. See [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) → Core Security Settings
@@ -988,7 +988,7 @@ Single active progress bar state, separate from the multiple concurrent [Named P
 - `poll_cwd_events() -> list[dict]`: Drain only CWD change events (fields: new_cwd, old_cwd?, hostname?, username?, timestamp — still stringly-typed)
 - `poll_shell_integration_events() -> list[dict]`: Drain only shell integration events (fields: event_type, command?, exit_code?, timestamp?, cursor_line?)
 - `poll_upload_requests() -> list[str]`: Drain only upload request events, returning format strings from pending `UploadRequested` events
-- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was also cleared (ED 3J, or a program's full reset `ESC c`), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
+- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was cleared (ED 3J, which keeps the visible screen, or a program's full reset `ESC c`, which clears both), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
 
 **Event types returned by `poll_events()` / `poll_subscribed_events()`:**
 `bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region` (reserved, never emitted), `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
@@ -2362,7 +2362,7 @@ Encode a server message into binary protobuf format.
 | `"file_transfer_completed"` | `id`, `filename`, `size` | Transfer finished successfully |
 | `"file_transfer_failed"` | `id`, `reason` | Transfer failed (decode error, size exceeded, cancelled) |
 | `"upload_requested"` | `format` | Host requested a file upload (e.g., `"tgz"`) |
-| `"screen_cleared"` | `include_scrollback` | Screen cleared (`True` if scrollback was also cleared, via ED 3J or `ESC c`) |
+| `"screen_cleared"` | `include_scrollback` | Screen or scrollback cleared (`True` if scrollback was cleared: ED 3J, which keeps the screen, or `ESC c`) |
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
 
 **Example:**

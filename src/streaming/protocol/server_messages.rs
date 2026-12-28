@@ -803,7 +803,7 @@ pub enum ServerMessage {
         format: String,
     },
 
-    /// Screen cleared (ED 2J or ED 3J)
+    /// Screen cleared (ED 2J or `ESC c`), or scrollback cleared (ED 3J, screen kept)
     #[serde(rename = "screen_cleared")]
     ScreenCleared {
         /// Whether scrollback was also cleared (ED 3J vs ED 2J)

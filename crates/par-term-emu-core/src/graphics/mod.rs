@@ -2006,10 +2006,12 @@ impl GraphicsStore {
                         if only != PlacementBuffer::Alternate && top == 0 {
                             // Beside the line its first row was on, which
                             // left with the rows already cut.
-                            let mut entry = g.clone();
-                            entry.scrollback_row =
-                                Some((len + graphic_row).saturating_sub(cut_before));
-                            to_scrollback.push(entry);
+                            // A line no longer saved takes its image along.
+                            if let Some(line) = (len + graphic_row).checked_sub(cut_before) {
+                                let mut entry = g.clone();
+                                entry.scrollback_row = Some(line);
+                                to_scrollback.push(entry);
+                            }
                         }
                     }
                     removed = true;
