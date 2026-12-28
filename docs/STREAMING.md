@@ -980,7 +980,7 @@ The replies to `refresh` and the lag resync replay the stored images the same wa
 | `focus` | `focused: bool` | Window focus change (in/out) |
 | `paste` | `content: string` | Paste content (auto-wrapped in bracketed paste when active) |
 | `selection` | `start_col: uint32`, `start_row: uint32`, `end_col: uint32`, `end_row: uint32`, `mode: string` | Selection request (chars/line/block/word/clear) |
-| `clipboard` | `operation: string`, `content?: string`, `target?: string` | Clipboard get/set request |
+| `clipboard` | `operation: string`, `content?: string`, `target?: string` | Clipboard get/set request. A `set` whose text or target is over 1 MiB (`MAX_CLIPBOARD_SET_BYTES`) is dropped with an `error` of code `payload_too_large` |
 | `snapshot_request` | `scope: string`, `max_commands?: uint32` | Request a semantic snapshot (scope: "visible", "recent", "full") |
 | `upload_begin` | `filename: string`, `total_bytes: uint64` | Begin a chunked upload into the session's pane (mux-backed sessions); replies `upload_started`/`upload_finished`. See [MUX.md — Client uploads](MUX.md#client-uploads) |
 | `upload_chunk` | `data: bytes` | One chunk (≤ `MAX_UPLOAD_CHUNK_BYTES`, 64 KiB); a rejected chunk aborts the upload daemon-side |
@@ -1653,7 +1653,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 
 | Cause | Behavior |
 |-------|----------|
-| Input or Paste payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`) | That message is dropped, and the client that sent it gets an `error` with code `payload_too_large` naming the kind and the cap in bytes, at most one per second. The connection stays open |
+| Input, Paste or clipboard `set` payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`, `MAX_CLIPBOARD_SET_BYTES`) | That message is dropped, and the client that sent it gets an `error` with code `payload_too_large` naming the kind and the cap in bytes, at most one per second. The connection stays open |
 | Client over its `--input-rate-limit` budget | That message is dropped |
 | Session input queue over its byte budget (`MAX_QUEUED_INPUT_BYTES`, in `src/streaming/session.rs`; each queued message also costs 64 bytes), because the child is not reading stdin | That message is dropped, and the client that sent it gets an `error` with code `input_dropped`, at most one per second. The connection stays open |
 | Session has no PTY writer | That message is dropped; the connection stays open (see below) |

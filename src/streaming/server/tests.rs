@@ -1364,6 +1364,7 @@ async fn clipboard_set_applies_and_broadcasts_by_default() {
             client_id: uuid::Uuid::new_v4(),
             read_only: false,
         },
+        &mut super::ConnNotices::default(),
         "set".to_string(),
         Some("hi".to_string()),
         None,
@@ -1396,6 +1397,7 @@ async fn clipboard_set_denied_when_allow_clipboard_write_is_off() {
             client_id: uuid::Uuid::new_v4(),
             read_only: false,
         },
+        &mut super::ConnNotices::default(),
         "set".to_string(),
         Some("hi".to_string()),
         None,
@@ -2901,4 +2903,56 @@ async fn a_serve_that_cannot_listen_still_drains_the_output() {
         .await
         .expect("the output blocked")
         .expect("pumping thread");
+}
+
+/// A clipboard "set" is capped where an OSC 52 write is: at the cap it is
+/// stored, one byte over it is refused and reported.
+#[tokio::test]
+async fn clipboard_set_over_the_cap_is_refused() {
+    use crate::streaming::protocol::ClientMessage;
+
+    const CAP: usize = 1024 * 1024;
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    let session = server.get_session("default").expect("default session");
+    let mut notices = super::ConnNotices::default();
+    for (len, stored) in [(CAP, true), (CAP + 1, false)] {
+        session.terminal.write().set_clipboard(None);
+        let dropped = || session.metrics.dropped_messages.load(Ordering::Relaxed);
+        let before = dropped();
+        let replies = server
+            .handle_client_message(
+                &session,
+                super::ConnCtx {
+                    transport_label: "ws-test",
+                    client_id: uuid::Uuid::new_v4(),
+                    read_only: false,
+                },
+                &mut None,
+                &mut None,
+                &mut notices,
+                ClientMessage::ClipboardRequest {
+                    operation: "set".to_string(),
+                    content: Some("x".repeat(len)),
+                    target: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            session.terminal.read().clipboard().is_some(),
+            stored,
+            "{len}"
+        );
+        assert_eq!(replies.is_empty(), stored, "{len}: {replies:?}");
+        if !stored {
+            assert_eq!(dropped(), before + 1, "the refusal is counted");
+            assert!(
+                matches!(&replies[0], ServerMessage::Error { code: Some(c), .. }
+                    if c == "payload_too_large"),
+                "{replies:?}"
+            );
+        }
+    }
 }

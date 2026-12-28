@@ -56,6 +56,10 @@ const MAX_INPUT_PAYLOAD_BYTES: usize = 64 * 1024;
 /// transfers, so the cap is higher than single keystroke Input.
 /// cap: Bytes accepted in one Paste message payload from a streaming client.
 const MAX_PASTE_PAYLOAD_BYTES: usize = 256 * 1024;
+/// Maximum accepted clipboard "set" text or target: the default limit of an
+/// OSC 52 write. Each accepted set is queued for every viewer.
+/// cap: Bytes accepted in one clipboard "set" request from a streaming client.
+const MAX_CLIPBOARD_SET_BYTES: usize = 1024 * 1024;
 // The upload-chunk wire cap lives beside the other protocol caps in
 // `protocol.rs`; re-exported here so the upload handlers (and the caps
 // generator, via protocol.rs's `/// cap:` comment) see one definition.

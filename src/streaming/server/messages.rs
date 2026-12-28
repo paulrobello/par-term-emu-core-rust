@@ -297,7 +297,9 @@ impl StreamingServer {
                 target,
             } => {
                 replies.extend(
-                    self.handle_clipboard_request(session, ctx, operation, content, target),
+                    self.handle_clipboard_request(
+                        session, ctx, notices, operation, content, target,
+                    ),
                 );
             }
             crate::streaming::protocol::ClientMessage::SnapshotRequest {
@@ -1418,6 +1420,7 @@ impl StreamingServer {
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
         ctx: ConnCtx<'_>,
+        notices: &mut ConnNotices,
         operation: String,
         content: Option<String>,
         target: Option<String>,
@@ -1434,6 +1437,10 @@ impl StreamingServer {
         match operation.as_str() {
             "set" => {
                 if let Some(ref text) = content {
+                    let oversize = text.len() > MAX_CLIPBOARD_SET_BYTES
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| t.len() > MAX_CLIPBOARD_SET_BYTES);
                     let mut terminal = session.terminal.write();
                     if !terminal.allow_clipboard_write() {
                         crate::debug_error!(
@@ -1442,6 +1449,23 @@ impl StreamingServer {
                             transport_label,
                             client_id
                         );
+                    } else if oversize {
+                        crate::debug_error!(
+                            "STREAMING",
+                            "Dropping oversize clipboard set from {} {} (> {} byte cap)",
+                            transport_label,
+                            client_id,
+                            MAX_CLIPBOARD_SET_BYTES
+                        );
+                        session
+                            .metrics
+                            .dropped_messages
+                            .fetch_add(1, Ordering::Relaxed);
+                        replies.extend(Self::payload_too_large(
+                            notices,
+                            "Clipboard set",
+                            MAX_CLIPBOARD_SET_BYTES,
+                        ));
                     } else {
                         terminal.set_clipboard(Some(text.clone()));
                         self.send_to_session(
