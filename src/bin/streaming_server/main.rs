@@ -216,7 +216,11 @@ fn check_mux_socket(path: &std::path::Path) -> MuxSocketCheck {
         let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
         return match par_term_emu_core_rust::mux::ipc::connect_local_stream_bounded(path, by) {
             Ok(_) => MuxSocketCheck::Live,
-            Err(err) if matches!(err.kind(), TimedOut | PermissionDenied) => MuxSocketCheck::Live,
+            Err(err) if err.kind() == TimedOut => MuxSocketCheck::Live,
+            // With no OS code, the refusal is of another user's server.
+            Err(err) if err.kind() == PermissionDenied && err.raw_os_error().is_none() => {
+                MuxSocketCheck::Live
+            }
             Err(_) => MuxSocketCheck::NoListener,
         };
     }

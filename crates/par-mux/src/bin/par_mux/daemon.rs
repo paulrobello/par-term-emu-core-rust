@@ -116,6 +116,14 @@ fn still_served(path: &std::path::Path, deadline: std::time::Instant) -> bool {
     }
 }
 
+/// [`still_served`] for one look, with time for the connect to be made.
+fn is_served(path: &std::path::Path) -> bool {
+    still_served(
+        path,
+        std::time::Instant::now() + std::time::Duration::from_millis(250),
+    )
+}
+
 /// Wait until the daemon whose socket was `id` no longer serves `path`.
 fn await_gone(path: &std::path::Path, id: SocketId, deadline: std::time::Instant) -> bool {
     loop {
@@ -805,7 +813,7 @@ pub(super) fn run_daemon(
     let inherited_lock: Option<par_mux::mux::persist::StateLock> = None;
     #[cfg(unix)]
     if !launch.cli.foreground {
-        let socket_is_live = || still_served(&launch.path, std::time::Instant::now());
+        let socket_is_live = || is_served(&launch.path);
         if let Some(code) = launch.detach_phase(
             par_mux::mux::nested_daemon_refusal(),
             socket_is_live,
@@ -832,7 +840,7 @@ pub(super) fn run_daemon(
     // `--restart --foreground` waits for the claim as long as the fork does.
     #[cfg(unix)]
     if launch.cli.restart && inherited_lock.is_none() {
-        let socket_is_live = || still_served(&launch.path, std::time::Instant::now());
+        let socket_is_live = || is_served(&launch.path);
         match claim_for_detached_start(&launch.state_path, socket_is_live, RESTART_CLAIM_DEADLINE)?
         {
             Some(lock) => inherited_lock = Some(lock),
@@ -899,7 +907,7 @@ pub(super) fn run_daemon(
             let autostart_noop = launch.cli.name.is_none()
                 && launch.cli.foreground
                 && !std::io::stdin().is_terminal();
-            if autostart_noop && still_served(&launch.path, std::time::Instant::now()) {
+            if autostart_noop && is_served(&launch.path) {
                 note!(
                     "par-mux: a daemon is already serving on {}; nothing to start",
                     launch.path.display()
@@ -1408,7 +1416,7 @@ impl DaemonLaunch {
     /// which is all that process reads.
     #[cfg(target_os = "macos")]
     fn leave_state_to_another_process(&self) {
-        let socket_is_live = || still_served(&self.path, std::time::Instant::now());
+        let socket_is_live = || is_served(&self.path);
         match claim_for_detached_start(&self.state_path, socket_is_live, RESTART_CLAIM_DEADLINE) {
             Ok(Some(claim)) => {
                 if let Some(pane) = self.restore_pane {
