@@ -825,6 +825,9 @@ fn spawn_restored_pane(
     if let Some(raw) = pane.agent_launch_argv.as_deref() {
         created.set_metadata("agent_launch_argv", raw);
     }
+    // Without a command (a superseded or generated one was dropped) the
+    // flag would keep a later agent in this pane from ever resuming.
+    created.set_restore_start_command(pane.restore_start_command && spawn_command.is_some());
     // A re-restored pane keeps a cwd floor too: its spawn cwd is the
     // persisted cwd the restore just used (None only when the state had
     // none and the factory default answered).
