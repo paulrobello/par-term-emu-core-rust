@@ -4045,3 +4045,48 @@ fn a_relayed_attach_uses_the_saved_session() {
     assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
     assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
 }
+
+/// r2-new-code-04: the written config is private, stays linked, and survives
+/// a write that fails.
+#[cfg(unix)]
+#[test]
+fn gen_config_writes_a_private_file_atomically() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target.toml");
+    let link = dir.path().join("config.toml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let env = [("PAR_MUX_CONFIG", link.to_str().expect("utf-8 path"))];
+
+    let run = par_mux_with(&["--gen-config"], &env);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(mode(&target), 0o600);
+
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let run = par_mux_with(&["--gen-config", "--force"], &env);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(mode(&target), 0o644);
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+
+    let before = std::fs::read(&target).unwrap();
+    let mut limited = Command::new("/bin/sh");
+    limited
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0; exec \"$0\" --gen-config --force",
+        ])
+        .arg(env!("CARGO_BIN_EXE_par-mux"))
+        .env(env[0].0, env[0].1)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let run = run_par_mux(limited);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+
+    let run = par_mux_with(
+        &["--gen-config", "--force"],
+        &[("PAR_MUX_CONFIG", "/dev/null")],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}

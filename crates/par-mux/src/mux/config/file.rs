@@ -459,20 +459,30 @@ fn keep_file_settings(file: &mut ConfigFile, old: ConfigFile) {
 /// Write `eff` as the config file at `path`, refusing to overwrite an
 /// existing file unless `force`. A forced rewrite of a file that parses
 /// keeps its other settings, machines and themes; comments and dropped
-/// entries are lost. Returns an error message on refusal or I/O failure.
+/// entries are lost. The write is atomic. Returns
+/// an error message on refusal or I/O failure.
 pub fn write_file(path: &Path, eff: &EffectiveConfig, force: bool) -> Result<(), String> {
+    let at = |err: std::io::Error| format!("{}: {err}", path.display());
     if path.exists() && !force {
         return Err(format!(
             "{} already exists; pass --force to overwrite",
             path.display()
         ));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    // A file nobody can read may hold anything, and the rename would
+    // replace it. One that is not UTF-8 is only a file that does not parse.
+    if let Err(err) = read_config_text(path) {
+        use std::io::ErrorKind::{InvalidData, NotFound, Other};
+        if !matches!(err.kind(), NotFound | InvalidData | Other) {
+            return Err(at(err));
+        }
     }
     let mut file = effective_file(eff);
     if let Ok(Some(old)) = load_file(path) {
         keep_file_settings(&mut file, old);
     }
-    std::fs::write(path, render_file(&file)).map_err(|err| format!("{}: {err}", path.display()))
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    super::write::replace(path, &render_file(&file)).map_err(at)
 }
