@@ -777,6 +777,19 @@ impl PaneRenderer {
         }
     }
 
+    /// Whether the last feed cleared `pane`'s history.
+    /// A selection counts lines from the start of that history, so it goes.
+    pub(crate) fn take_history_dropped(&mut self, pane: u32) -> bool {
+        let dropped = self
+            .emulators
+            .get_mut(&pane)
+            .is_some_and(|e| e.take_history_dropped());
+        if dropped && self.selection.is_some_and(|s| s.pane() == pane) {
+            self.selection = None;
+        }
+        dropped
+    }
+
     /// Whether any fed bytes or layout/focus changes have not been framed
     /// yet. A flood of ten thousand feeds between two frames still yields
     /// exactly one true here.

@@ -36,6 +36,8 @@ mod detection;
 #[cfg(test)]
 mod editing;
 #[cfg(test)]
+mod erase_saved_lines;
+#[cfg(test)]
 mod fast_paths;
 #[cfg(test)]
 mod grid_integration_tests;

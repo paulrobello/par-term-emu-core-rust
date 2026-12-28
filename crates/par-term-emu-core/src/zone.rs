@@ -31,7 +31,8 @@ impl std::fmt::Display for ZoneType {
 /// lines since the start of the primary screen, the screen's first row being
 /// [`Grid::total_lines_scrolled`](crate::grid::Grid::total_lines_scrolled). A
 /// row keeps its number while the history drops older lines, so it stops being
-/// a scrollback index once a line has been dropped.
+/// a scrollback index once a line has been dropped. Clearing the history (ED 3)
+/// restarts the numbers at the screen's first row.
 /// They are created by OSC 133 shell integration markers and stored in a
 /// Vec on the Grid, sorted by `abs_row_start`.
 #[derive(Debug, Clone, PartialEq, Eq)]

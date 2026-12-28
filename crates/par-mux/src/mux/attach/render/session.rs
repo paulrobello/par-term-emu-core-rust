@@ -1168,8 +1168,15 @@ impl WindowSession {
             }
             super::trace_input(format_args!("feed pane %{n} {} bytes", data.len()));
             let pushed = self.renderer.feed_output(n, data);
+            let dropped = self.renderer.take_history_dropped(n);
+            if dropped {
+                self.drop_copy_history(n);
+            }
             if pushed > 0 {
                 self.rebase_copy_state(n, pushed);
+            }
+            if dropped {
+                self.sync_copy_view(n);
             }
         }
     }

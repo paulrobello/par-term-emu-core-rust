@@ -215,14 +215,13 @@ pub enum TerminalEvent {
         /// Upload format (e.g., "base64")
         format: String,
     },
-    /// The screen was cleared (ESC[2J or ESC[3J, or a full reset, ESC c).
+    /// The screen (ESC[2J), the saved lines (ESC[3J) or both (a full reset,
+    /// ESC c) were cleared.
     ///
-    /// `include_scrollback` is true when ESC[3J (erase display + scrollback)
-    /// or ESC c was received.  Consumers such as par-term use this to invalidate
-    /// scrollback zone/mark metadata so the scrollbar is consistent with the
-    /// visible terminal state.
+    /// `include_scrollback` is true when the saved lines were cleared. After
+    /// ESC[3J the screen keeps its contents; only ESC c clears both.
     ScreenCleared {
-        /// Whether the scrollback buffer was also cleared (ESC[3J vs ESC[2J).
+        /// Whether the scrollback buffer was cleared (ESC[3J or ESC c).
         include_scrollback: bool,
     },
     /// An OSC 1337 `File=`/`MultipartFile=`/`FilePart=` sequence was dropped:

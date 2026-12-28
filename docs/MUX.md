@@ -1198,7 +1198,7 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 | `pane-exited-replay` | — | empty; the held panes' `%pane-exited %N [code]` lines (one per held pane, sorted by id) are pushed to the issuing client only, ahead of the reply block, exactly as registration replay frames them (ENH-042). No held panes = no lines | — |
 | `window-add-replay` | `-t <session>` | empty; the session's live windows' `%window-add @N <layout> <visible-layout> [flags]` lines (one per window, sorted by id, the same form the spawn sites broadcast) are pushed to the issuing client only, ahead of the reply block — first-attach adoption rebuilt from the live tree when the ring has evicted the original event (card 01a1981a). Unknown session = `%error` | `window-add-replay` |
 | `events` | `[--since <seq>]` | First body line `head <seq>` (the highest recorded sequence number, `0` before the first event), then one line per retained lifecycle event with a sequence number strictly greater than `--since` (default 0): `<seq> <epoch-ms> <wire-line>` — the wire line exactly as a live client would have received it on the push stream. Feature token `since` | — |
-| `clear-history` | `-t <pane>` | empty | — |
+| `clear-history` | `-t <pane>` (drops the pane's scrollback and the images in it, and keeps the visible screen, as tmux does) | empty | — |
 | `resize-pane` | `-t <pane> (-L\|-R\|-U\|-D [cells] \| -x COLS [-y ROWS] \| -Z)` | empty | `%layout-change` |
 | `swap-pane` | `-t <pane> -s <pane>` | empty | `%layout-change` |
 | `select-layout` | `-t <window\|session\|pane> <preset>` (required target resolves to a window: the window itself, a session's active window, or a pane's owning window) | empty | `%layout-change` |
