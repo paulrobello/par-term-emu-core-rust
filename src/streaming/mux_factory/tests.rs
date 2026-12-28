@@ -4464,3 +4464,17 @@ fn an_invalid_reserved_id_is_refused_not_first_pane() {
     }
 }
 
+/// The server's claim limits are the daemon's: a claim the daemon has
+/// already dropped must not block, and a live one must not be taken.
+#[test]
+fn upload_claim_limits_match_the_daemon() {
+    use crate::streaming::protocol;
+    assert_eq!(
+        protocol::UPLOAD_CLAIM_IDLE_TIMEOUT,
+        crate::mux::uploads::UPLOAD_IDLE_TIMEOUT
+    );
+    assert_eq!(
+        protocol::UPLOAD_CLAIM_TOTAL_TIMEOUT,
+        crate::mux::uploads::UPLOAD_TOTAL_TIMEOUT
+    );
+}

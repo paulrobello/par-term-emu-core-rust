@@ -2,7 +2,7 @@
 //! subscribe, mouse, focus, paste, selection, clipboard.
 
 use super::*;
-use crate::streaming::session::{default_tab_stops, trim_history, OutputCut};
+use crate::streaming::session::{default_tab_stops, trim_history, OutputCut, UploadClaimed};
 use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
@@ -528,39 +528,41 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner().is_some() {
-            return vec![Self::upload_refusal(
-                "an upload is already in progress on this session".to_string(),
-            )];
-        }
-        if !session.claim_upload(client_id) {
+        let Some(claimed) = session.claim_upload(client_id) else {
             crate::debug_error!(
                 "STREAMING",
-                "UploadBegin from {} {} refused: the session's upload belongs to another connection",
+                "UploadBegin from {} {} refused: an upload is already in progress",
                 transport_label,
                 client_id
             );
             return vec![Self::upload_refusal(
                 "an upload is already in progress on this session".to_string(),
             )];
-        }
+        };
         let label = transport_label.to_string();
         let filename = filename.to_string();
         let session_for_op = Arc::clone(session);
-        Self::upload_op_off_runtime(move || match pipe.begin(&filename, total_bytes) {
-            Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
-            Err(err) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "UploadBegin from {} {} failed: {}",
-                    label,
-                    client_id,
-                    err
-                );
-                session_for_op.release_upload(client_id);
-                vec![Self::upload_refusal(Self::client_facing_upload_error(
-                    &err.to_string(),
-                ))]
+        Self::upload_op_off_runtime(move || {
+            if claimed == UploadClaimed::TakenOver {
+                // The pipe still holds the expired upload's connection. It
+                // has nothing to report: the daemon dropped that upload.
+                let _ = pipe.abort();
+            }
+            match pipe.begin(&filename, total_bytes) {
+                Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
+                Err(err) => {
+                    crate::debug_error!(
+                        "STREAMING",
+                        "UploadBegin from {} {} failed: {}",
+                        label,
+                        client_id,
+                        err
+                    );
+                    session_for_op.release_upload(client_id);
+                    vec![Self::upload_refusal(Self::client_facing_upload_error(
+                        &err.to_string(),
+                    ))]
+                }
             }
         })
         .await
@@ -588,7 +590,7 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner() != Some(client_id) {
+        if !session.touch_upload(client_id) {
             crate::debug_error!(
                 "STREAMING",
                 "UploadChunk from {} {} refused: the session's upload belongs to another connection",
@@ -647,6 +649,7 @@ impl StreamingServer {
                     error: Some(Self::client_facing_upload_error(&err.to_string())),
                 }];
             }
+            session_for_op.touch_upload(client_id);
             Vec::new()
         })
         .await
@@ -672,7 +675,7 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner() != Some(client_id) {
+        if !session.touch_upload(client_id) {
             crate::debug_error!(
                 "STREAMING",
                 "UploadCommit from {} {} refused: the session's upload belongs to another connection",
@@ -726,7 +729,7 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        if session.upload_owner() != Some(client_id) {
+        if !session.touch_upload(client_id) {
             crate::debug_error!(
                 "STREAMING",
                 "UploadAbort from {} {} refused: the session's upload belongs to another connection",

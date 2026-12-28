@@ -30,6 +30,7 @@ pub use client_messages::{ClientMessage, MouseEventType};
 pub use common::{
     CpuStats, DamageRange, DiskStats, InlineImageFrame, LoadAverage, MemoryStats,
     NetworkInterfaceStats, ThemeInfo, MAX_INLINE_IMAGE_BYTES, MAX_UPLOAD_CHUNK_BYTES,
+    UPLOAD_CLAIM_IDLE_TIMEOUT, UPLOAD_CLAIM_TOTAL_TIMEOUT,
 };
 pub use events::{terminal_event_to_server_message, EventType};
 pub use mux_types::{AgentEntry, MuxTreePane, MuxTreeSession, MuxTreeWindow, MuxTreeWorkspace};
