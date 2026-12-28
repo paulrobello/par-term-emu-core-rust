@@ -6124,6 +6124,11 @@ fn a_state_with_colliding_ids_or_orphan_sessions_is_refused() {
     let mut state = good.clone();
     state.workspaces[0].sessions = vec![77];
     bad.push(("orphan", state));
+    let mut state = good.clone();
+    let mut workspace = state.workspaces[0].clone();
+    workspace.sessions.clear();
+    state.workspaces.push(workspace);
+    bad.push(("workspaces", state));
     for (name, state) in bad {
         save_layout_state_in(base.path(), &state, name).expect("save");
         let loaded = load_layout_in(base.path(), name);
