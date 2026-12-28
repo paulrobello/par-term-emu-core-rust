@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- `CSI 3 J` and `CSI ? 3 J` clear only the scrollback and its images, as xterm
+  and tmux do. The screen and the cursor stay, so par-mux `clear-history` keeps
+  the screen too. Zones and command rows on the screen are renumbered from its
+  first row: read them again after `ScreenCleared` with `include_scrollback`.
+  (`d6d9c75a`, `51f1174f`)
+- Ctrl+2 to Ctrl+8 and Ctrl+/ send xterm's control bytes in the legacy key
+  encoding instead of the plain character. par-mux `send-keys` accepts `C-2` to
+  `C-8` and `C-/`. (`b8e80291`)
+
+### Security
+- `disable_insecure_sequences` (off by default) also drops the OSC 1337 commands
+  `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload`: inline
+  images, file transfers and upload requests. Turning it on ends an open
+  transfer as failed. (`656cbed5`)
+
 ### Fixed
 - par-mux: `attach`, its reconnect, the session picker and
   `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
