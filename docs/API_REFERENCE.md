@@ -384,7 +384,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `shell_integration_state() -> ShellIntegration`: Get shell integration state
 - `record_cwd_change(new_cwd: str, hostname: str | None = None, username: str | None = None)`: Manually record a CWD change (updates history + session variables; `hostname`/`username` default to `None` for localhost / when unknown)
 - `disable_insecure_sequences() -> bool`: Check if insecure sequences are disabled
-- `set_disable_insecure_sequences(disable: bool)`: Disable insecure/dangerous sequences
+- `set_disable_insecure_sequences(disable: bool)`: Disable insecure/dangerous sequences: OSC 8/9/52/99/777, color changes, Sixel, and OSC 1337 inline images, file transfers and upload requests (see [SECURITY.md](SECURITY.md#insecure-sequence-filter)). Enabling it ends an open multipart transfer as failed
 - `answerback_string() -> str | None`: Get the configured ENQ answerback payload (None if disabled)
 - `set_answerback_string(answerback: str | None)`: Configure ENQ answerback string (None disables; default)
 - `max_osc_data_length() -> int`: Current cap, in bytes, on a single OSC sequence's payload (memory-exhaustion guard; default 1 MiB, `DEFAULT_MAX_OSC_DATA_LENGTH`). Enforced incrementally — payload bytes past the cap are never fed to the parser and the sequence is dropped whole at dispatch. See [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) → Core Security Settings

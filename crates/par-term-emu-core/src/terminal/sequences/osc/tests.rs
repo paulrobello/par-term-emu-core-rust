@@ -2674,3 +2674,167 @@ fn iterm_multipart_image_honours_height() {
     osc_1337(&mut term, "FileEnd");
     assert_eq!(term.cursor().row, 5);
 }
+
+// OSC 1337 file transfers under `disable_insecure_sequences`.
+
+/// 4x4 red PNG.
+const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlEQVR4nGP8z8DwnwEJMCFziBMAAIPRAgYEvCRHAAAAAElFTkSuQmCC";
+
+fn osc1337(body: &str) -> Vec<u8> {
+    format!("\x1b]1337;{body}\x07").into_bytes()
+}
+
+/// Every file-transfer command, well formed and not.
+fn transfer_sequences() -> Vec<Vec<u8>> {
+    let too_big = usize::MAX;
+    let mut all: Vec<Vec<u8>> = [
+        format!("File=inline=1:{PNG_B64}"),
+        "File=name=aGV5LnR4dA==;inline=0:ZGF0YQ==".to_string(),
+        "File=inline=0:@@@bad@@@".to_string(),
+        "File=inline=1".to_string(),
+        "File".to_string(),
+        "File:ZGF0YQ==".to_string(),
+        "MultipartFile=inline=1;size=4".to_string(),
+        "MultipartFile=name=aGV5LnR4dA==;size=4".to_string(),
+        format!("MultipartFile=inline=1;size={too_big}"),
+        format!("MultipartFile=size={too_big}"),
+        "MultipartFile".to_string(),
+        "FilePart=AAAA".to_string(),
+        "FilePart".to_string(),
+        "FileEnd".to_string(),
+        "FileEnd=".to_string(),
+        "RequestUpload=format=tgz".to_string(),
+        "RequestUpload".to_string(),
+    ]
+    .iter()
+    .map(|body| osc1337(body))
+    .collect();
+    // The handler skips a parameter that is not UTF-8, so what follows it is
+    // still read as the command.
+    let mut skipped = b"\x1b]1337;\xff;".to_vec();
+    skipped.extend_from_slice(format!("File=inline=1:{PNG_B64}\x07").as_bytes());
+    all.push(skipped);
+    all
+}
+
+fn blocking_terminal() -> Terminal {
+    let mut term = Terminal::new(80, 24);
+    term.set_disable_insecure_sequences(true);
+    term
+}
+
+fn assert_nothing_happened(term: &mut Terminal, what: &str) {
+    assert_eq!(term.graphics_count(), 0, "{what}: graphics");
+    assert_eq!(term.poll_events(), Vec::new(), "{what}: events");
+    assert!(term.drain_responses().is_empty(), "{what}: reply");
+    assert!(
+        term.graphics.iterm_multipart_buffer.is_none(),
+        "{what}: multipart buffer"
+    );
+    let manager = &term.graphics.file_transfer_manager;
+    assert!(manager.active_transfers().is_empty(), "{what}: active");
+    assert!(
+        manager.completed_transfers().is_empty(),
+        "{what}: completed"
+    );
+    assert_eq!(term.output_budget.budget.used(), 0, "{what}: budget");
+    assert_eq!((term.cursor.col, term.cursor.row), (0, 0), "{what}: cursor");
+}
+
+#[test]
+fn osc1337_file_commands_are_dropped_when_insecure_sequences_are_disabled() {
+    for sequence in transfer_sequences() {
+        let mut term = blocking_terminal();
+        term.process(&sequence);
+        assert_nothing_happened(&mut term, &String::from_utf8_lossy(&sequence));
+    }
+}
+
+#[test]
+fn osc1337_over_the_length_limit_is_dropped_silently() {
+    for key in ["File", "MultipartFile", "FilePart"] {
+        let payload = "A".repeat(200);
+        let sequence = osc1337(&format!("{key}=inline=1:{payload}"));
+
+        // The incremental guard drops the payload before the dispatch.
+        let mut term = blocking_terminal();
+        term.set_max_osc_data_length(64);
+        term.process(&sequence);
+        assert_nothing_happened(&mut term, key);
+
+        // The limit lowered inside a sequence reaches the dispatch check.
+        let mut term = blocking_terminal();
+        term.process(&sequence[..sequence.len() - 1]);
+        term.set_max_osc_data_length(64);
+        term.process(b"\x07");
+        assert_nothing_happened(&mut term, key);
+    }
+}
+
+#[test]
+fn osc1337_inside_a_passthrough_wrapper_is_dropped() {
+    let image = format!("\x1b]1337;File=inline=1:{PNG_B64}\x07");
+    let tmux = format!("\x1bPtmux;\x1b{image}\x1b\\");
+    let screen = format!("\x1bP{image}\x1b\\");
+    for wrapped in [tmux, screen] {
+        let mut open = Terminal::new(80, 24);
+        open.process(wrapped.as_bytes());
+        assert_eq!(open.graphics_count(), 1, "{wrapped:?} reaches the handler");
+
+        let mut term = blocking_terminal();
+        term.process(wrapped.as_bytes());
+        assert_nothing_happened(&mut term, &wrapped);
+    }
+}
+
+#[test]
+fn disabling_insecure_sequences_ends_an_open_multipart_transfer() {
+    for (start, is_download) in [
+        ("MultipartFile=inline=1;size=64", false),
+        ("MultipartFile=name=aGV5LnR4dA==;size=64", true),
+    ] {
+        let mut term = Terminal::new(80, 24);
+        term.process(&osc1337(start));
+        term.process(&osc1337("FilePart=AAAA"));
+        term.poll_events();
+
+        term.set_disable_insecure_sequences(true);
+
+        let events = term.poll_events();
+        let ended = match events.as_slice() {
+            [crate::terminal::TerminalEvent::FileTransferFailed { .. }] => is_download,
+            [crate::terminal::TerminalEvent::InlineImageDropped { .. }] => !is_download,
+            _ => false,
+        };
+        assert!(ended, "{start}: {events:?}");
+        assert!(term.graphics.iterm_multipart_buffer.is_none());
+        assert!(term
+            .graphics
+            .file_transfer_manager
+            .active_transfers()
+            .is_empty());
+        assert_eq!(term.output_budget.budget.multipart_bytes(), 0);
+
+        // The rest of the transfer is dropped without a report.
+        term.process(&osc1337("FilePart=AAAA"));
+        term.process(&osc1337("FileEnd"));
+        assert_eq!(term.poll_events(), Vec::new());
+        assert_eq!(term.graphics_count(), 0);
+        assert!(term.drain_responses().is_empty());
+    }
+}
+
+#[test]
+fn other_osc1337_commands_still_work_when_insecure_sequences_are_disabled() {
+    let mut term = blocking_terminal();
+    term.set_accept_osc7(true);
+    term.process(&osc1337("CurrentDir=/srv"));
+    term.process(&osc1337("RemoteHost=me@box"));
+    term.process(&osc1337("SetUserVar=k=dg=="));
+    term.process(&osc1337("SetBadgeFormat=aGk="));
+    assert_eq!(term.shell_integration().cwd(), Some("/srv"));
+    assert_eq!(term.shell_integration().hostname(), Some("box"));
+    assert_eq!(term.get_user_var("k"), Some("v"));
+    assert_eq!(term.badge_format(), Some("hi"));
+    assert!(!super::is_insecure_osc(&term.security_state, "1337"));
+}

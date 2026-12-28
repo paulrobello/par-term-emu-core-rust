@@ -254,7 +254,8 @@ impl Terminal {
         else {
             return;
         };
-        if crate::terminal::sequences::osc::is_insecure_osc(&self.security_state, "1337") {
+        // Every command named above is blocked, so is the report of it.
+        if self.security_state.disable_insecure_sequences {
             return;
         }
 
@@ -288,7 +289,7 @@ impl Terminal {
 
     /// End the open multipart transfer as failed: a download as
     /// `FileTransferFailed`, an inline image as `InlineImageDropped`.
-    fn fail_multipart_transfer(&mut self, reason: String) {
+    pub(super) fn fail_multipart_transfer(&mut self, reason: String) {
         let Some(state) = self.graphics.iterm_multipart_buffer.as_ref() else {
             return;
         };

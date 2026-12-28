@@ -464,7 +464,7 @@ Parameters for `set`:
 
 Shell integration scripts use these to report session information. Variables are decoded and stored on the terminal.
 
-**Security:** Notifications, color changes, hyperlinks, and Sixel graphics can be disabled via `disable_insecure_sequences`.
+**Security:** Notifications, color changes, hyperlinks, Sixel graphics, and OSC 1337 inline images, file transfers and upload requests can be disabled via `disable_insecure_sequences`.
 
 > See [VT_TECHNICAL_REFERENCE.md#osc-sequences](VT_TECHNICAL_REFERENCE.md#osc-sequences) for detailed format specifications and security controls.
 

@@ -72,6 +72,16 @@ impl Terminal {
             }
             let data = data_parts.join(";");
 
+            // Checked on the joined text the branches below read, so a
+            // parameter skipped above cannot move a command past the check.
+            if self.security_state.disable_insecure_sequences && is_file_command(&data) {
+                crate::debug_log!(
+                    "SECURITY",
+                    "Blocked OSC 1337 file command (disable_insecure_sequences=true)"
+                );
+                return;
+            }
+
             if let Some(encoded) = data.strip_prefix("SetBadgeFormat=") {
                 handle_set_badge_format(&mut self.badge_state, &mut self.events, encoded);
             } else if let Some(payload) = data.strip_prefix("SetUserVar=") {
@@ -102,6 +112,16 @@ impl Terminal {
             }
         }
     }
+}
+
+/// Whether an OSC 1337 body is an inline image, file transfer or upload
+/// command, well formed or not.
+fn is_file_command(data: &str) -> bool {
+    let name = data.split(['=', ':', ';']).next().unwrap_or_default();
+    matches!(
+        name,
+        "File" | "MultipartFile" | "FilePart" | "FileEnd" | "RequestUpload"
+    )
 }
 
 pub(crate) fn handle_set_badge_format(

@@ -2626,8 +2626,11 @@ class PtyTerminal:
         When enabled, certain sequences that could pose security risks are blocked:
         - OSC 52 (clipboard operations - can leak data)
         - OSC 8 (hyperlinks - can be used for phishing)
-        - OSC 9/777 (notifications - can be annoying/misleading)
+        - OSC 9/99/777 (notifications - can be annoying/misleading)
+        - OSC 4, 10-12, 104 and 110-112 color changes
         - Sixel graphics (can consume excessive memory)
+        - OSC 1337 File/MultipartFile/FilePart/FileEnd/RequestUpload (inline
+          images, file transfers, upload requests)
 
         When disabled (default), all standard sequences are processed normally.
 
@@ -8417,8 +8420,11 @@ class Terminal:
         When enabled, certain sequences that could pose security risks are blocked:
         - OSC 52 (clipboard operations - can leak data)
         - OSC 8 (hyperlinks - can be used for phishing)
-        - OSC 9/777 (notifications - can be annoying/misleading)
+        - OSC 9/99/777 (notifications - can be annoying/misleading)
+        - OSC 4, 10-12, 104 and 110-112 color changes
         - Sixel graphics (can consume excessive memory)
+        - OSC 1337 File/MultipartFile/FilePart/FileEnd/RequestUpload (inline
+          images, file transfers, upload requests)
 
         When disabled (default), all standard sequences are processed normally.
 

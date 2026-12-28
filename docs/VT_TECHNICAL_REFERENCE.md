@@ -1034,7 +1034,7 @@ is distinguishable from a sequence never sent.
 - Aspect ratio preservation
 - Base64 decoding with padding tolerance; bits past the last byte are ignored (Kitty image data too)
 
-**Security:** `disable_insecure_sequences` does not block OSC 1337.
+**Security:** `disable_insecure_sequences` drops the OSC 1337 `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload` commands without an image, event or reply.
 
 **Note:** Graphics are converted to RGBA pixel data and stored in the unified `GraphicsStore` alongside Sixel and Kitty graphics.
 
