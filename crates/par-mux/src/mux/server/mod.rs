@@ -199,6 +199,10 @@ const PARTIAL_LINE_STALL: Duration = Duration::from_secs(10);
 /// (SEC-133).
 const PROBE_JOIN_BOUND: Duration = Duration::from_secs(1);
 
+/// How long shutdown waits for replies still owed to clients. Only a client
+/// that does not read costs any of it.
+const REPLY_FLUSH_BOUND: Duration = Duration::from_secs(2);
+
 /// The badge refresher's shutdown join bound: a `git status` read may be
 /// in flight (bounded at 2 s), plus slack.
 const BADGE_JOIN_BOUND: Duration = Duration::from_secs(3);
@@ -341,7 +345,7 @@ pub struct MuxServer {
     /// raises it, so the shutdown save can order itself after every
     /// acknowledged command and mutating commands are fenced once the
     /// shutdown is requested.
-    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    in_flight: Arc<InFlight>,
     /// Test seam: how many times each idle loop was ended by its backstop
     /// rather than by a wake, and the passes the cadence worker ran.
     #[cfg(test)]
@@ -507,6 +511,7 @@ impl MuxServer {
         if let Err(err) = self.run_with_state_path(None) {
             log::error!("par-mux: {err}");
         }
+        self.in_flight.wait_for_replies(REPLY_FLUSH_BOUND);
         release_socket_path(&self.path);
     }
 
@@ -573,7 +578,7 @@ impl MuxServer {
         // shutdown is requested, so this window only drains work that
         // started before it.
         let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while self.in_flight.load(Ordering::Relaxed) > 0
+        while self.in_flight.dispatching.load(Ordering::Relaxed) > 0
             && std::time::Instant::now() < drain_deadline
         {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -588,6 +593,9 @@ impl MuxServer {
         }
         // Every pane's kill escalation finishes before the process can exit.
         kill_panes(&self.tree);
+        // The writer threads die with the process, and the `kill-server`
+        // reply may still be in one's queue.
+        self.in_flight.wait_for_replies(REPLY_FLUSH_BOUND);
         // The socket path is released only AFTER the final save is on disk.
         // `par-mux --stop`/`--restart` waits for the socket to stop
         // accepting, so an unlink inside the accept-loop teardown made that
