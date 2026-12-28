@@ -460,7 +460,7 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
 
     let inputs = [
         ClientMessage::Input {
-            data: "q".to_string(),
+            data: b"q".to_vec(),
         },
         ClientMessage::Paste {
             content: "pasted".to_string(),
@@ -504,7 +504,7 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
     let replies = dispatch(
         true,
         ClientMessage::Input {
-            data: "q".to_string(),
+            data: b"q".to_vec(),
         },
     )
     .await;
@@ -1863,12 +1863,12 @@ async fn mouse_move_rides_the_serialized_input_path_with_keystrokes() {
     };
 
     dispatch(ClientMessage::Input {
-        data: "q".to_string(),
+        data: b"q".to_vec(),
     })
     .await;
     dispatch_mouse(&server, &session, false, 0, MouseEventType::Move).await;
     dispatch(ClientMessage::Input {
-        data: "x".to_string(),
+        data: b"x".to_vec(),
     })
     .await;
 
@@ -1928,7 +1928,7 @@ async fn dropped_input_is_reported_to_the_client_that_sent_it() {
                     &mut None,
                     notices,
                     ClientMessage::Input {
-                        data: "x".repeat(64 * 1024),
+                        data: vec![b'x'; 64 * 1024],
                     },
                 )
                 .await;
@@ -1981,7 +1981,7 @@ async fn oversize_input_and_paste_are_reported_to_the_client_that_sent_it() {
     session.set_pty_writer(writer);
 
     let oversize_input = || ClientMessage::Input {
-        data: "x".repeat(super::MAX_INPUT_PAYLOAD_BYTES + 1),
+        data: vec![b'x'; super::MAX_INPUT_PAYLOAD_BYTES + 1],
     };
     let oversize_paste = || ClientMessage::Paste {
         content: "x".repeat(super::MAX_PASTE_PAYLOAD_BYTES + 1),

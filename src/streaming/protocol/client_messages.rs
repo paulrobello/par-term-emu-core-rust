@@ -4,6 +4,19 @@
 use super::EventType;
 use serde::{Deserialize, Serialize};
 
+/// `Input.data` in serde form: a string, as it was before it held bytes.
+mod input_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&String::from_utf8_lossy(data))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        String::deserialize(d).map(String::into_bytes)
+    }
+}
+
 /// Messages sent from client to server
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(
@@ -37,8 +50,25 @@ pub enum ClientMessage {
     },
     /// User input (keyboard)
     Input {
-        /// Input data (can include escape sequences)
-        data: String,
+        /// Input bytes (can include escape sequences). Not always UTF-8: a
+        /// mouse report in the default encoding carries raw bytes. Serde and
+        /// the Python dict show them as text, lossily.
+        #[serde(with = "input_text")]
+        #[cfg_attr(
+            feature = "streaming",
+            proto(with = "crate::streaming::proto::wire::input_data")
+        )]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(
+                to_with = "crate::streaming::py_convert::input_data_to_py",
+                from_with = "crate::streaming::py_convert::input_data_from_py"
+            )
+        )]
+        data: Vec<u8>,
     },
 
     /// Terminal resize request
@@ -336,7 +366,9 @@ impl MouseEventType {
 impl ClientMessage {
     /// Create a new input message
     pub fn input(data: String) -> Self {
-        Self::Input { data }
+        Self::Input {
+            data: data.into_bytes(),
+        }
     }
 
     /// Create a new resize message

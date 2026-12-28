@@ -135,7 +135,7 @@ S 9203a3010a80010807127c0a1a0820120a0a0372676210b78b8304180128033206646f75626c65
 S 920300
   = Ok(CellBorderRows { sets: [], rows: [] })
 C 0a050a03696e03
-  = Ok(Input { data: "in\u{3}" })
+  = Ok(Input { data: [105, 110, 3] })
 C 1204085a1021
   = Ok(Resize { cols: 90, rows: 33 })
 C 62080a066d6f62696c65
@@ -213,7 +213,7 @@ LS cell border rows: short stroke list, missing set and colour default
 LC empty client oneof
   = Err(InvalidMessage("Empty client message"))
 LC input invalid utf8
-  = Ok(Input { data: "�z" })
+  = Ok(Input { data: [255, 122] })
 LC mouse button clamps to 255
   = Ok(Mouse { col: 65535, row: 3, button: 255, shift: false, ctrl: true, alt: false, event_type: Release })
 LC mouse unknown event type is press

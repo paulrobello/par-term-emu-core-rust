@@ -989,7 +989,7 @@ impl StreamingServer {
         read_only: bool,
         rate_limiter: &mut Option<InputRateLimiter>,
         notices: &mut ConnNotices,
-        data: String,
+        data: Vec<u8>,
     ) -> Option<ServerMessage> {
         if read_only {
             return None;
@@ -1029,7 +1029,7 @@ impl StreamingServer {
                 .metrics
                 .input_bytes
                 .fetch_add(data.len(), Ordering::Relaxed);
-            return Self::enqueue_input(session, notices, data.into_bytes());
+            return Self::enqueue_input(session, notices, data);
         } else {
             // The no-writer guard in `handle_client_message` drops input
             // before dispatch; reaching here means the writer detached

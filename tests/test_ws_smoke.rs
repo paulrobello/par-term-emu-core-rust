@@ -165,7 +165,7 @@ async fn stalled_pty_write_does_not_block_ping_round_trip() {
 
     // An Input whose PTY write stalls for 3s, then an immediate Ping.
     let input = ClientMessage::Input {
-        data: "x".repeat(16),
+        data: vec![b'x'; 16],
     };
     ws.send(Message::Binary(
         encode_client_message(&input).unwrap().into(),
@@ -503,7 +503,7 @@ async fn sequential_inputs_reach_the_pty_in_order() {
         let token = format!("{:04}", i);
         ws.send(Message::Binary(
             encode_client_message(&ClientMessage::Input {
-                data: token.clone(),
+                data: token.clone().into_bytes(),
             })
             .unwrap()
             .into(),
