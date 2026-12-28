@@ -3793,6 +3793,7 @@ fn exit_flush_survives_scripted_writer_delay() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    let _serial = super::client::TEST_WRITER_DELAY_SERIAL.lock();
     test_writer_delay_arm();
     let _guard = ReleaseGuard;
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
@@ -5985,4 +5986,94 @@ fn the_persist_worker_never_writes_an_older_capture_over_a_newer() {
     exit_tx.send(()).expect("worker owns the exit receiver");
     worker.join().expect("worker");
     assert_eq!(wrote_rx.try_iter().collect::<Vec<_>>(), vec![5]);
+}
+
+/// A persisting server whose client writers are held, and one client that
+/// has sent `kill-server` to it.
+#[cfg(unix)]
+struct HeldReply {
+    client: BufReader<LocalStream>,
+    done: std::sync::mpsc::Receiver<()>,
+    state_path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+    _serial: parking_lot::MutexGuard<'static, ()>,
+}
+
+#[cfg(unix)]
+impl Drop for HeldReply {
+    fn drop(&mut self) {
+        super::client::test_writer_delay_release();
+    }
+}
+
+#[cfg(unix)]
+fn kill_server_with_the_writer_held() -> HeldReply {
+    let serial = super::client::TEST_WRITER_DELAY_SERIAL.lock();
+    let dir = temp_dir();
+    let path = dir.path().join("held-reply.sock");
+    let state_path = dir.path().join("state.json");
+    let server = MuxServer::bind(&path).expect("bind");
+    let shutdown = server.shutdown_signal();
+    let (done_tx, done) = channel();
+    let saved = state_path.clone();
+    std::thread::spawn(move || {
+        server.run_persisting(saved);
+        let _ = done_tx.send(());
+    });
+    // Armed before the connection exists: a writer checks the delay before
+    // it waits for its first item.
+    super::client::test_writer_delay_arm();
+    let mut stream = crate::mux::ipc::connect_local_stream(&path).expect("connect");
+    writeln!(stream, "kill-server").expect("write");
+    let asked = std::time::Instant::now();
+    while !shutdown.requested() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "never dispatched"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    HeldReply {
+        client: BufReader::new(stream),
+        done,
+        state_path,
+        _dir: dir,
+        _serial: serial,
+    }
+}
+
+/// The process exits when the server returns, so a return ahead of the
+/// writer loses the `kill-server` reply.
+#[cfg(unix)]
+#[test]
+fn shutdown_waits_for_the_kill_server_reply_to_be_written() {
+    let mut held = kill_server_with_the_writer_held();
+    assert!(
+        held.done.recv_timeout(Duration::from_millis(600)).is_err(),
+        "the server returned with the kill-server reply unwritten"
+    );
+    super::client::test_writer_delay_release();
+    held.done
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the server returns once the reply is written");
+    let mut seen = String::new();
+    while !seen.contains("%end") {
+        assert_ne!(
+            held.client.read_line(&mut seen).expect("read"),
+            0,
+            "closed before the reply: {seen:?}"
+        );
+    }
+}
+
+/// A reply that cannot be written holds the exit only for a bound.
+#[cfg(unix)]
+#[test]
+fn an_unwritable_reply_does_not_hold_the_shutdown() {
+    let held = kill_server_with_the_writer_held();
+    // Under the writer delay's own 10 s release.
+    held.done
+        .recv_timeout(Duration::from_secs(8))
+        .expect("the server returns with the reply still unwritten");
+    assert!(held.state_path.exists(), "the final save ran");
 }
