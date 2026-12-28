@@ -567,8 +567,8 @@ impl StreamingServer {
     }
 
     /// `UploadChunk`: cap-check and forward one chunk. An over-cap chunk
-    /// is refused with `upload_finished` naming the cap and the connection
-    /// stays open (ST-002) — the oversize-Paste treatment, not the
+    /// aborts the upload with `upload_finished` naming the cap and the
+    /// connection stays open (ST-002) — the oversize-Paste treatment, not the
     /// connection-fatal decode error the wire layer used to raise. A
     /// daemon-rejected chunk reports `upload_finished`; silence is
     /// progress. Only the connection that owns the in-progress upload may
@@ -584,21 +584,6 @@ impl StreamingServer {
         if read_only {
             return vec![Self::upload_read_only_refusal()];
         }
-        if data.len() > MAX_UPLOAD_CHUNK_BYTES {
-            crate::debug_error!(
-                "STREAMING",
-                "UploadChunk from {} {} refused: {} bytes > {} cap",
-                transport_label,
-                client_id,
-                data.len(),
-                MAX_UPLOAD_CHUNK_BYTES
-            );
-            return vec![Self::upload_refusal(format!(
-                "chunk of {} bytes exceeds the {}-byte per-chunk cap",
-                data.len(),
-                MAX_UPLOAD_CHUNK_BYTES
-            ))];
-        }
         let pipe = match self.upload_pipe_or_refusal(session, transport_label, client_id, "Chunk") {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
@@ -611,6 +596,33 @@ impl StreamingServer {
                 client_id
             );
             return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+        }
+        if data.len() > MAX_UPLOAD_CHUNK_BYTES {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadChunk from {} {} refused: {} bytes > {} cap",
+                transport_label,
+                client_id,
+                data.len(),
+                MAX_UPLOAD_CHUNK_BYTES
+            );
+            // ST-010: a rejected chunk aborts the upload.
+            let reason = format!(
+                "chunk of {} bytes exceeds the {}-byte per-chunk cap",
+                data.len(),
+                MAX_UPLOAD_CHUNK_BYTES
+            );
+            let session_for_op = Arc::clone(session);
+            return Self::upload_op_off_runtime(move || {
+                let _ = pipe.abort();
+                session_for_op.release_upload(client_id);
+                vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: None,
+                    error: Some(reason),
+                }]
+            })
+            .await;
         }
         let label = transport_label.to_string();
         let data = data.to_vec();

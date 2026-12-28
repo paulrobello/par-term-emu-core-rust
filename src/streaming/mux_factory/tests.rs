@@ -1949,9 +1949,11 @@ fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
         matches!(m, ServerMessage::UploadFinished { .. })
     })) {
         ServerMessage::UploadFinished {
+            upload_id: finished_id,
             error: Some(reason),
             ..
         } => {
+            assert_eq!(finished_id, upload_id, "the settlement names the upload");
             assert!(
                 reason.contains("cap"),
                 "the refusal must name the per-chunk cap: {reason}"
@@ -1960,20 +1962,8 @@ fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
         other => panic!("expected the over-cap refusal, got {other:?}"),
     }
 
-    // The owner keeps control: its abort settles the still-open upload
-    // (an over-cap chunk never killed it), then the SAME connection
-    // begins a fresh upload and aborts it so nothing strands behind the
-    // test.
-    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
-    match rt.block_on(next_wire_message(&mut phone, |m| {
-        matches!(m, ServerMessage::UploadFinished { .. })
-    })) {
-        ServerMessage::UploadFinished {
-            error: Some(reason),
-            ..
-        } => assert_eq!(reason, "aborted"),
-        other => panic!("expected the first upload's abort settlement, got {other:?}"),
-    }
+    // The rejected chunk aborted the upload (ST-010), so the SAME connection
+    // begins a fresh one at once.
     phone_send(
         &rt,
         &mut phone,
