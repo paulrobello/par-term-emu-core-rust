@@ -252,6 +252,91 @@ fn type_line(session: &StreamSessionState, line: &str) {
     w.flush().expect("flush");
 }
 
+/// How long [`type_until`] waits before it types the line again.
+const RESEND: Duration = Duration::from_secs(2);
+
+/// For the FIRST line typed into a fresh pane: send it until `pending` is
+/// `None`. A shell that is not yet reading input can lose the start of a line
+/// (cmd.exe under ConPTY, even with its prompt on screen). `send` is true on a
+/// repeat and must then press Enter first, which ends any remnant still on the
+/// input line. Only for a line that may safely run more than once.
+fn type_until<C: ?Sized>(
+    what: &str,
+    ctx: &mut C,
+    mut send: impl FnMut(&mut C, bool),
+    mut pending: impl FnMut(&mut C) -> Option<String>,
+) {
+    send(ctx, false);
+    let mut next = Instant::now() + RESEND;
+    wait(what, || {
+        let state = pending(ctx)?;
+        if Instant::now() >= next {
+            send(ctx, true);
+            next = Instant::now() + RESEND;
+        }
+        Some(state)
+    });
+}
+
+/// [`type_line`] for a fresh pane, then [`wait_mirror`].
+fn type_first_line(session: &StreamSessionState, line: &str, marker: &str) {
+    type_until(
+        marker,
+        &mut (),
+        |_, again| type_again(session, line, again),
+        |_| {
+            let text = session.terminal.read().content();
+            (!has_line(&text, marker)).then_some(text)
+        },
+    );
+}
+
+fn type_again(session: &StreamSessionState, line: &str, again: bool) {
+    if again {
+        type_line(session, "");
+    }
+    type_line(session, line);
+}
+
+/// Type `line` + Enter into `pane` over the control connection.
+fn send_line(control: &mut MuxClient, pane: &str, line: &str, again: bool) {
+    if again {
+        control
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("send-keys");
+    }
+    control
+        .send(&format!("send-keys -t {pane} '{line}' Enter"))
+        .expect("send-keys");
+}
+
+/// [`send_line`] for a fresh pane, then [`wait_pane`].
+fn send_first_line(control: &mut MuxClient, pane: &str, line: &str, marker: &str) {
+    type_until(
+        marker,
+        control,
+        |control, again| send_line(control, pane, line, again),
+        |control| {
+            let text = control
+                .send(&format!("capture-pane -t {pane}"))
+                .expect("capture")
+                .join("\n");
+            (!has_line(&text, marker)).then_some(text)
+        },
+    );
+}
+
+/// Return once a fresh pane's shell is running typed lines. For a test whose
+/// own first line must run exactly once.
+fn await_shell(control: &mut MuxClient, pane: &str) {
+    let line = if cfg!(windows) {
+        "echo SHELL^-UP"
+    } else {
+        r#"echo SHELL""-UP"#
+    };
+    send_first_line(control, pane, line, "SHELL-UP");
+}
+
 fn pane_size(control: &mut MuxClient, pane: &str) -> (usize, usize) {
     let info = control
         .send(&format!("pane-info -t {pane}"))
@@ -534,14 +619,8 @@ fn a_workspace_active_mirror_follows_a_desktop_workspace_switch() {
         .expect("back to main");
 
     // Seed each pane's screen with its workspace marker.
-    control
-        .send(&format!("send-keys -t {pane0} 'echo WS1-MARKER' Enter"))
-        .expect("send-keys");
-    wait_pane(&mut control, &pane0, "WS1-MARKER");
-    control
-        .send(&format!("send-keys -t {pane1} 'echo WS2-MARKER' Enter"))
-        .expect("send-keys");
-    wait_pane(&mut control, &pane1, "WS2-MARKER");
+    send_first_line(&mut control, &pane0, "echo WS1-MARKER", "WS1-MARKER");
+    send_first_line(&mut control, &pane1, "echo WS2-MARKER", "WS2-MARKER");
 
     // Criterion 1: `workspace-active` resolves the ACTIVE workspace's
     // pane (main's), seeded from it, with nothing of workspace two.
@@ -707,10 +786,7 @@ fn a_workspace_active_handshake_names_the_resolved_pane() {
 
     // After a desktop workspace switch a fresh handshake names the
     // pane being mirrored NOW: the retarget wrote the shared pane.
-    control
-        .send(&format!("send-keys -t {pane1} 'echo WS2-MARKER' Enter"))
-        .expect("send-keys");
-    wait_pane(&mut control, &pane1, "WS2-MARKER");
+    send_first_line(&mut control, &pane1, "echo WS2-MARKER", "WS2-MARKER");
     control.send("select-workspace -t second").expect("switch");
     wait_mirror(&session, "WS2-MARKER");
     let connected = session.build_connect_message("late-joiner", false, false);
@@ -753,6 +829,9 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
     control
         .send("select-workspace -t main")
         .expect("back to main");
+
+    await_shell(&mut control, &pane0);
+    await_shell(&mut control, &pane1);
 
     // Pane 0 (the active workspace's pane) holds a graphic BEFORE the
     // mirror attaches, so its replayed frame carries the OLD pane's tag.
@@ -867,16 +946,7 @@ fn a_mirror_is_seeded_from_the_pane_then_follows_its_output() {
     let (_dir, socket, _serving, mut control, pane) = daemon();
 
     // Output that exists BEFORE the viewer attaches arrives via the seed.
-    control
-        .send(&format!("send-keys -t {pane} '{TYPED_BEFORE}' Enter"))
-        .expect("send-keys");
-    wait("SEED-BEFORE in the pane", || {
-        let text = control
-            .send(&format!("capture-pane -t {pane}"))
-            .expect("capture")
-            .join("\n");
-        (!has_line(&text, "SEED-BEFORE")).then_some(text)
-    });
+    send_first_line(&mut control, &pane, TYPED_BEFORE, "SEED-BEFORE");
 
     let server = streaming(&socket);
     let session = mirror(&server, &pane);
@@ -903,6 +973,8 @@ fn a_pane_graphic_streams_as_an_inline_image_frame() {
     let _entered = rt.enter();
     let (_dir, socket, _serving, mut control, pane) = daemon();
     let pane_num: u32 = pane.trim_start_matches('%').parse().expect("pane number");
+
+    await_shell(&mut control, &pane);
 
     let server = streaming(&socket);
     let session = mirror(&server, &pane);
@@ -1017,6 +1089,8 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     let _entered = rt.enter();
     let (_dir, socket, _serving, mut control, pane) = daemon();
     let pane_num: u32 = pane.trim_start_matches('%').parse().expect("pane number");
+
+    await_shell(&mut control, &pane);
 
     // The image emission and a marker ride one send-keys: the marker
     // reaching the pane capture proves the pane terminal processed
@@ -1306,8 +1380,11 @@ fn xterm_resize_reflow_flows_from_the_daemon_pane_to_the_mirror_and_client() {
     // so chars 41.. continue at col 0 of the next row.
     let head = "H".repeat(40);
     let tail = "T".repeat(15);
-    type_line(&session, &format!("echo {}{}", head, tail));
-    wait_mirror(&session, &format!("{head}{tail}"));
+    type_first_line(
+        &session,
+        &format!("echo {}{}", head, tail),
+        &format!("{head}{tail}"),
+    );
     session.resize_tx.send((40, 30)).expect("narrow the pane");
     wait("the pane and mirror at 40x30", || {
         let pane_now = pane_size(&mut control, &pane);
@@ -2403,8 +2480,7 @@ fn last_websocket_disconnect_releases_the_mirror() {
     assert!(server.get_session(&session.id).is_none());
     let reconnected = mirror(&server, &pane);
     assert_eq!(reconnected.terminal.read().size(), (100, 30));
-    type_line(&reconnected, TYPED_AFTER);
-    wait_mirror(&reconnected, "DELTA-AFTER");
+    type_first_line(&reconnected, TYPED_AFTER, "DELTA-AFTER");
 }
 
 /// Mouse reports: the server's Mouse arm encodes with the session
@@ -2466,8 +2542,7 @@ fn two_viewers_of_one_pane_both_stay_live() {
     let a = mirror(&viewer_a, &pane);
     let b = mirror(&viewer_b, &pane);
 
-    type_line(&a, TYPED_AFTER);
-    wait_mirror(&a, "DELTA-AFTER");
+    type_first_line(&a, TYPED_AFTER, "DELTA-AFTER");
     wait_mirror(&b, "DELTA-AFTER");
 }
 
@@ -2478,7 +2553,8 @@ fn two_viewers_of_one_pane_both_stay_live() {
 fn stress_input_frames_of_varied_sizes_all_land_exactly_once() {
     let rt = runtime();
     let _entered = rt.enter();
-    let (dir, socket, _serving, _control, pane) = daemon();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    await_shell(&mut control, &pane);
     let viewer_a = streaming(&socket);
     // A second viewer doubles the pane's %output fanout and the daemon
     // connections racing the input socket.
@@ -2732,8 +2808,7 @@ fn dead_upstream_closes_the_mirror_off_the_runtime() {
 
     // The mirror is live: typed input lands in the pane and its echo
     // reaches the mirror's terminal.
-    type_line(&session, "echo MIRROR-ALIVE-MARKER");
-    wait_mirror(&session, "MIRROR-ALIVE-MARKER");
+    type_first_line(&session, "echo MIRROR-ALIVE-MARKER", "MIRROR-ALIVE-MARKER");
 
     // Kill the upstream: the drain thread sees EOF and closes the
     // session from a plain std thread, outside any Tokio context.
@@ -2957,8 +3032,22 @@ fn held_pane_exit_and_respawn_keep_one_stream_open() {
 
     // The process exits with a known status; remain-on-exit holds the
     // pane, and the daemon's `%pane-exited %N 7` is the evidence.
-    type_line(&session, "exit 7");
-    let event = recv_process_event(&mut rx).expect("exited event within the ceiling");
+    let mut event = None;
+    type_until(
+        "the exited event",
+        &mut (),
+        |_, again| type_again(&session, "exit 7", again),
+        |_| {
+            while let Ok(msg) = rx.try_recv() {
+                if matches!(msg, ServerMessage::PaneProcessState { .. }) {
+                    event = Some(msg);
+                    return None;
+                }
+            }
+            Some("no exited event yet".to_string())
+        },
+    );
+    let event = event.expect("type_until returns only with the event");
     assert!(
         matches!(
             &event,
@@ -3013,12 +3102,11 @@ fn late_joiner_connects_with_the_current_process_state() {
 
     // The process dies BEFORE any mirror exists: the shell runs `exit 5`
     // and the daemon holds the pane with the status.
-    control
-        .send(&format!("send-keys -t {pane} 'exit 5' Enter"))
-        .expect("send-keys");
-    wait(
+    type_until(
         "the daemon reads the held pane's exit",
-        || match daemon_exited(&mut control, &pane) {
+        &mut control,
+        |control, again| send_line(control, &pane, "exit 5", again),
+        |control| match daemon_exited(control, &pane) {
             Some(Some(5)) => None,
             state => Some(format!("{state:?}")),
         },
@@ -3089,16 +3177,20 @@ fn a_plain_shell_cd_reaches_a_streaming_client_as_cwd_changed() {
     let session = mirror(&server, &pane);
     let mut updates = session.broadcast_tx.subscribe();
 
-    type_line(&session, &format!("cd {target_path}"));
-    wait("the daemon's pane cwd token to name the target", || {
-        let row = control
-            .send(&format!("pane-info -t {pane} -M"))
-            .expect("pane-info");
-        match super::control::parse_cwd_token(row.join("").as_str()) {
-            Some(cwd) if cwd == target_path => None,
-            state => Some(format!("{state:?}")),
-        }
-    });
+    type_until(
+        "the daemon's pane cwd token to name the target",
+        &mut control,
+        |_, again| type_again(&session, &format!("cd {target_path}"), again),
+        |control| {
+            let row = control
+                .send(&format!("pane-info -t {pane} -M"))
+                .expect("pane-info");
+            match super::control::parse_cwd_token(row.join("").as_str()) {
+                Some(cwd) if cwd == target_path => None,
+                state => Some(format!("{state:?}")),
+            }
+        },
+    );
 
     wait("the streaming client to receive the CwdChanged", || {
         while let Ok(msg) = updates.try_recv() {
@@ -3210,30 +3302,40 @@ fn a_remote_osc7_report_arrives_marked_remote() {
     #[cfg(windows)]
     {
         let _ = &mut control;
-        type_line(
-            &session,
-            r"printf '\033]7;file://remote.invalid/remote/path\007'",
-        );
     }
 
-    wait("the mirror to forward the remote CwdChanged", || {
-        while let Ok(msg) = updates.try_recv() {
-            if let ServerMessage::CwdChanged {
-                new_cwd,
-                hostname,
-                is_local,
-                ..
-            } = &msg
-            {
-                if new_cwd == "/remote/path" {
-                    assert_eq!(hostname.as_deref(), Some("remote.invalid"));
-                    assert_eq!(is_local, &Some(false), "a foreign host is not local");
-                    return None;
+    type_until(
+        "the mirror to forward the remote CwdChanged",
+        &mut (),
+        |_, again| {
+            // Unix fed the sequence to `cat` above.
+            if cfg!(windows) {
+                type_again(
+                    &session,
+                    r"printf '\033]7;file://remote.invalid/remote/path\007'",
+                    again,
+                );
+            }
+        },
+        |_| {
+            while let Ok(msg) = updates.try_recv() {
+                if let ServerMessage::CwdChanged {
+                    new_cwd,
+                    hostname,
+                    is_local,
+                    ..
+                } = &msg
+                {
+                    if new_cwd == "/remote/path" {
+                        assert_eq!(hostname.as_deref(), Some("remote.invalid"));
+                        assert_eq!(is_local, &Some(false), "a foreign host is not local");
+                        return None;
+                    }
                 }
             }
-        }
-        Some("no remote CwdChanged yet".to_string())
-    });
+            Some("no remote CwdChanged yet".to_string())
+        },
+    );
 
     // The handshake agrees: the mirror terminal now holds the OSC 7 state.
     let connected = session.build_connect_message("test-client", false, false);
@@ -3286,19 +3388,16 @@ fn workspace_retarget_carries_the_new_pane_lifecycle() {
 
     // Kill the second workspace's pane process (held), seed a marker on
     // the live main pane, then attach the following mirror.
-    control
-        .send(&format!("send-keys -t {pane1} 'exit 3' Enter"))
-        .expect("send-keys");
-    wait("the second pane held dead", || {
-        match daemon_exited(&mut control, &pane1) {
+    type_until(
+        "the second pane held dead",
+        &mut control,
+        |control, again| send_line(control, &pane1, "exit 3", again),
+        |control| match daemon_exited(control, &pane1) {
             Some(Some(3)) => None,
             state => Some(format!("{state:?}")),
-        }
-    });
-    control
-        .send(&format!("send-keys -t {pane0} 'echo MAIN-MARKER' Enter"))
-        .expect("send-keys");
-    wait_pane(&mut control, &pane0, "MAIN-MARKER");
+        },
+    );
+    send_first_line(&mut control, &pane0, "echo MAIN-MARKER", "MAIN-MARKER");
 
     let server = streaming(&socket);
     let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
@@ -3442,8 +3541,7 @@ fn streamed_damage_matches_dirty_rows_and_the_late_seed_carries_none() {
     // flushed after the baseline may hold bytes the mirror applied before it
     // (cmd.exe's banner).
     let mut rx = session.broadcast_tx.subscribe();
-    type_line(&session, TYPED_BEFORE);
-    wait_mirror(&session, "SEED-BEFORE");
+    type_first_line(&session, TYPED_BEFORE, "SEED-BEFORE");
     let deadline = Instant::now() + CEILING;
     let mut quiet_since = Instant::now();
     while quiet_since.elapsed() < Duration::from_millis(300) {
@@ -3619,10 +3717,8 @@ fn a_bare_bell_in_a_pane_bells_only_that_panes_mirror() {
     // not duplicated bytes). The typed length must leave the cursor
     // strictly inside the row; keep it <= 12 chars against a worst-case
     // 25-char runner prompt ("runner@ip-10-0-130-60:~$ ").
-    type_line(&session_a, "echo BELLA");
-    wait_mirror(&session_a, "BELLA");
-    type_line(&session_b, "echo BELLB");
-    wait_mirror(&session_b, "BELLB");
+    type_first_line(&session_a, "echo BELLA", "BELLA");
+    type_first_line(&session_b, "echo BELLB", "BELLB");
 
     // Drop the replay buffers so later receives are only fresh frames.
     while frames_a.try_recv().is_ok() {}
@@ -3702,8 +3798,7 @@ fn an_osc_terminated_by_bell_does_not_ring_the_mirror() {
     let session = mirror(&server, &pane);
     let mut frames = session.broadcast_tx.subscribe();
 
-    type_line(&session, "echo OSC-ARM");
-    wait_mirror(&session, "OSC-ARM");
+    type_first_line(&session, "echo OSC-ARM", "OSC-ARM");
     while frames.try_recv().is_ok() {}
 
     // OSC 0 title set, terminated by BEL: the terminator never reaches
