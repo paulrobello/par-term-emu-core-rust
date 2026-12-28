@@ -270,10 +270,15 @@ pub fn socket_value_to_path(value: &str) -> PathBuf {
 /// header. Round-trips through [`load_file`].
 #[must_use]
 pub fn render(eff: &EffectiveConfig) -> String {
+    render_file(&effective_file(eff))
+}
+
+/// `eff` with every display setting at its built-in default.
+fn effective_file(eff: &EffectiveConfig) -> ConfigFile {
     // The display defaults come from the one canonical chord set, so the
     // generated file cannot drift from what the client applies (ARC-131).
     let defaults = Chords::with_defaults();
-    let file = ConfigFile {
+    ConfigFile {
         client: ClientSection {
             prefix: Some(eff.prefix.clone()),
             mode: Some(eff.mode.clone()),
@@ -388,13 +393,17 @@ pub fn render(eff: &EffectiveConfig) -> String {
         },
         machines: Default::default(),
         themes: Default::default(),
-    };
+    }
+}
+
+/// The file text: header, the tables, the theme example.
+fn render_file(file: &ConfigFile) -> String {
     let mut out = String::from(
         "# par-mux configuration.\n\
          # Precedence: CLI flags > environment > this file > built-in defaults.\n\
          # Regenerate with: par-mux --gen-config [--force]\n",
     );
-    let body = toml::to_string_pretty(&file).unwrap_or_default();
+    let body = toml::to_string_pretty(file).unwrap_or_default();
     out.push_str(&body);
     out.push_str(&theme_example());
     out
@@ -417,9 +426,40 @@ fn theme_example() -> String {
     )
 }
 
+/// The `[client]` keys [`EffectiveConfig`] supplies: a forced rewrite takes
+/// them from it, not from the file being replaced.
+const EFFECTIVE_CLIENT_KEYS: [&str; 8] = [
+    "prefix",
+    "mode",
+    "reload",
+    "git-poll-secs",
+    "border-active-color",
+    "border-color",
+    "scrollbar-thumb-color",
+    "background-color",
+];
+
+/// Carry what `old` set, and `eff` does not supply, into `file`: the other
+/// `[client]` keys, the machines and the themes.
+fn keep_file_settings(file: &mut ConfigFile, old: ConfigFile) {
+    let table = |client: &ClientSection| toml::Table::try_from(client).unwrap_or_default();
+    let mut client = table(&file.client);
+    client.extend(
+        table(&old.client)
+            .into_iter()
+            .filter(|(key, _)| !EFFECTIVE_CLIENT_KEYS.contains(&key.as_str())),
+    );
+    if let Ok(merged) = ClientSection::deserialize(toml::Value::Table(client)) {
+        file.client = merged;
+    }
+    file.machines = old.machines;
+    file.themes = old.themes;
+}
+
 /// Write `eff` as the config file at `path`, refusing to overwrite an
-/// existing file unless `force`. Returns an error message on refusal or
-/// I/O failure.
+/// existing file unless `force`. A forced rewrite of a file that parses
+/// keeps its other settings, machines and themes; comments and dropped
+/// entries are lost. Returns an error message on refusal or I/O failure.
 pub fn write_file(path: &Path, eff: &EffectiveConfig, force: bool) -> Result<(), String> {
     if path.exists() && !force {
         return Err(format!(
@@ -430,5 +470,9 @@ pub fn write_file(path: &Path, eff: &EffectiveConfig, force: bool) -> Result<(),
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
-    std::fs::write(path, render(eff)).map_err(|err| format!("{}: {err}", path.display()))
+    let mut file = effective_file(eff);
+    if let Ok(Some(old)) = load_file(path) {
+        keep_file_settings(&mut file, old);
+    }
+    std::fs::write(path, render_file(&file)).map_err(|err| format!("{}: {err}", path.display()))
 }
