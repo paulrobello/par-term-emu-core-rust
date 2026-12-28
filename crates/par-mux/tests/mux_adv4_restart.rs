@@ -886,6 +886,48 @@ fn a_restart_through_a_dangling_link_serves_the_saved_tree() {
     }
 }
 
+/// A command whose platform state directory lies under `home`.
+fn at_home(fixture: &MuxFixture, home: &str) -> Command {
+    let home = fixture.dir().join(home);
+    let mut command = par_mux(fixture);
+    command
+        .env("HOME", &home)
+        .env("XDG_STATE_HOME", home.join("state"));
+    command
+}
+
+/// r2-new-code-01: a restart from a shell with another platform state
+/// directory continues in the daemon's, and one from the same shell leaves
+/// `state-dir` empty.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_from_another_environment_keeps_the_platform_directory() {
+    let fixture = MuxFixture::new("env");
+    let _stop = StopOnDrop(&fixture);
+    let run = |home: &str, mode: &[&str]| {
+        let out = output(
+            at_home(&fixture, home)
+                .args(mode)
+                .args(["--no-attach", "--keep-alive"]),
+        );
+        assert!(out.status.success(), "{home} {mode:?}: {out:?}");
+        out
+    };
+    let state_dir = || {
+        ok(&mut connect(&fixture), "show-options")
+            .into_iter()
+            .find(|line| line.starts_with("state-dir="))
+            .expect("a state-dir line")
+    };
+    run("a", &[]);
+    ok(&mut connect(&fixture), "new-session -d -s keep");
+    run("a", &["--restart"]);
+    assert_eq!(state_dir(), "state-dir=");
+    let out = run("b", &["--restart"]);
+    assert!(has_session(&fixture, "keep"), "{out:?}");
+    assert!(state_dir().contains("/a/"), "{}", state_dir());
+}
+
 /// r1-restart-01: a daemon that is slow to obey `kill-server` still gets its
 /// successor.
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]

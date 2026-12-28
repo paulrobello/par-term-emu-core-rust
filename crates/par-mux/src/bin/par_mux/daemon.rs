@@ -1070,6 +1070,7 @@ impl DaemonLaunch {
         // Now, from the caller's environment: a restart run in a pane swaps
         // the environment before it serves.
         eff.config_path = config::config_file_path();
+        config::EffectiveConfig::remember_platform_state_dir();
         let state_dir_pinned = !eff.state_dir.is_empty();
         let state_path = match eff.state_dir.as_str() {
             "" => par_mux::mux::persist::state_file_path(&path),
