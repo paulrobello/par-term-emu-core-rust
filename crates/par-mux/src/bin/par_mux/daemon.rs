@@ -22,8 +22,8 @@ const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a restart waits for the old daemon's state claim. A 0.104.0
 /// daemon being upgraded can hold it 2 s per pane after it released its
-/// socket.
-#[cfg(unix)]
+/// socket. Also how long a restart waits for a stop it has already sent, which
+/// cannot be withdrawn.
 const RESTART_CLAIM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Where the app wrapper hand-off carries this restart's record across the exec.
@@ -358,16 +358,20 @@ fn adopt_environment(env: Option<Environment>) {
 }
 
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
-/// the socket stops accepting. `Ok(false)` means nothing was running. The
-/// reply-read bound and the exit poll share one budget in tests; the
+/// the socket stops accepting. `Ok(false)` means nothing was running.
+/// `deadline_in` bounds everything up to the send; the reply read and the exit
+/// poll after it share `sent_in`, counted from the same start. The
 /// at-capacity fallback (PM-029) signals the registry pid when the stop's
 /// reply names the reader limit.
 fn stop_daemon_within(
     path: &std::path::Path,
     deadline_in: std::time::Duration,
+    sent_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<Stop> {
-    let deadline = std::time::Instant::now() + deadline_in;
+    let start = std::time::Instant::now();
+    let deadline = start + deadline_in;
+    let sent = (start + sent_in, sent_in);
     // The identity must be the one of the daemon that answered.
     let (stream, id) = loop {
         let id = socket_id(path);
@@ -382,7 +386,7 @@ fn stop_daemon_within(
             break (stream, id);
         }
     };
-    stop_on_connection(stream, id, path, deadline, deadline_in, at_capacity)
+    stop_on_connection(stream, id, path, deadline, sent, at_capacity)
 }
 
 /// How long one read of a stop's connection waits before it reports silence.
@@ -501,11 +505,12 @@ fn stop_on_connection(
     id: SocketId,
     path: &std::path::Path,
     deadline: std::time::Instant,
-    deadline_in: std::time::Duration,
+    sent: (std::time::Instant, std::time::Duration),
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<Stop> {
     use std::io::Write as _;
     let lost = |err| mid_stop_connection_error(path, id, deadline, err);
+    let (sent_by, sent_in) = sent;
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
     // PM-029: a daemon at the reader limit writes its refusal AT ACCEPT,
     // before any command — so read FIRST, before kill-server goes out. A
@@ -516,7 +521,7 @@ fn stop_on_connection(
     let mut reader = StopReader::new(stream)?;
     match reader.next() {
         Ok(StopRead::Line(line)) if line.contains("max-active-readers") => {
-            return stop_by_signal(id, path, deadline, deadline_in, at_capacity);
+            return stop_by_signal(id, path, sent, at_capacity);
         }
         // Silence: a live daemon waiting for its command.
         Ok(StopRead::Line(_) | StopRead::Silent) => {}
@@ -530,24 +535,17 @@ fn stop_on_connection(
     if let Err(err) = writeln!(writer, "kill-server").and_then(|()| writer.flush()) {
         return lost(err);
     }
+    let lost = |err| mid_stop_connection_error(path, id, sent_by, err);
     loop {
         let line = match reader.next() {
             Ok(StopRead::Closed) => break,
             Ok(StopRead::Line(line)) if line.contains("max-active-readers") => {
-                return stop_by_signal(id, path, deadline, deadline_in, at_capacity);
+                return stop_by_signal(id, path, sent, at_capacity);
             }
             Ok(StopRead::Line(line)) => line,
             Ok(StopRead::Silent) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!(
-                            "the daemon on {} did not exit within {}s (no reply to \
-                             kill-server)",
-                            path.display(),
-                            deadline_in.as_secs()
-                        ),
-                    ));
+                if std::time::Instant::now() >= sent_by {
+                    return Err(still_pending(path, sent_in, " (no reply to kill-server)"));
                 }
                 continue;
             }
@@ -565,11 +563,11 @@ fn stop_on_connection(
         }
     }
     drop(writer);
-    reader.close(deadline);
+    reader.close(sent_by);
     // The exit poll shares the deadline (PM-003): expiry here names the
     // exit, expiry above names the reply read.
-    if !await_gone(path, id, deadline) {
-        return Err(did_not_exit(path, deadline_in));
+    if !await_gone(path, id, sent_by) {
+        return Err(still_pending(path, sent_in, ""));
     }
     Ok(stopped(path))
 }
@@ -581,6 +579,21 @@ fn did_not_exit(path: &std::path::Path, deadline_in: std::time::Duration) -> std
             "the daemon on {} did not exit within {}s",
             path.display(),
             deadline_in.as_secs()
+        ),
+    )
+}
+
+/// [`did_not_exit`] once the stop is out.
+fn still_pending(
+    path: &std::path::Path,
+    sent_in: std::time::Duration,
+    detail: &str,
+) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "{}{detail}; the stop is still pending and the daemon will exit when it gets to it",
+            did_not_exit(path, sent_in)
         ),
     )
 }
@@ -609,13 +622,12 @@ fn mid_stop_connection_error(
 /// PM-029: `--stop` against a daemon at the reader limit — kill-server
 /// cannot be served, so signal the registry pid instead. SIGTERM reaches
 /// the daemon's clean-shutdown handler (final save, registry out), and the
-/// exit poll shares the stop deadline like the served stop's does.
+/// exit poll is bounded like the served stop's.
 #[cfg(unix)]
 fn stop_by_signal(
     id: SocketId,
     path: &std::path::Path,
-    deadline: std::time::Instant,
-    deadline_in: std::time::Duration,
+    (sent_by, sent_in): (std::time::Instant, std::time::Duration),
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<Stop> {
     let Some(pid) = at_capacity() else {
@@ -634,8 +646,8 @@ fn stop_by_signal(
     if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    if !await_gone(path, id, deadline) {
-        return Err(did_not_exit(path, deadline_in));
+    if !await_gone(path, id, sent_by) {
+        return Err(still_pending(path, sent_in, ""));
     }
     Ok(stopped(path))
 }
@@ -646,11 +658,10 @@ fn stop_by_signal(
 fn stop_by_signal(
     id: SocketId,
     path: &std::path::Path,
-    deadline: std::time::Instant,
-    deadline_in: std::time::Duration,
+    sent: (std::time::Instant, std::time::Duration),
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<Stop> {
-    let _ = (id, path, deadline, deadline_in, at_capacity);
+    let _ = (id, path, sent, at_capacity);
     Err(std::io::Error::other(
         "the daemon is at max-active-readers; the signal fallback is unix-only",
     ))
@@ -1171,7 +1182,14 @@ impl DaemonLaunch {
         if self.cli.restart && self.state_dir_pinned {
             self.restart_mark = mark_restart(&self.path, &self.eff.state_dir);
         }
-        let stop = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity);
+        // Giving up on a sent stop would leave the socket with no daemon once
+        // the old one obeys it.
+        let sent_in = if self.cli.restart {
+            RESTART_CLAIM_DEADLINE
+        } else {
+            STOP_DEADLINE
+        };
+        let stop = stop_daemon_within(&self.path, STOP_DEADLINE, sent_in, &at_capacity);
         #[cfg(unix)]
         if let Some(report) = report {
             match &stop {
@@ -2948,6 +2966,46 @@ mod stop_daemon_tests {
     /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
     /// reply read shares the STOP_DEADLINE budget and expires with the
     /// canonical message instead of blocking forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_sent_stop_is_waited_for_past_the_first_deadline() {
+        use interprocess::local_socket::traits::Listener as _;
+        use std::io::BufRead as _;
+        use std::time::Duration;
+        let base = tempfile::tempdir().unwrap();
+        for (sent_in, closes) in [
+            (Duration::from_secs(20), true),
+            (Duration::from_millis(1200), false),
+        ] {
+            let path = base.path().join(format!("slow{closes}.sock"));
+            let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let held = std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(listener.accept().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "kill-server\n");
+                if closes {
+                    // The daemon's stall, past the first deadline.
+                    std::thread::sleep(Duration::from_millis(1500));
+                    drop((reader, listener));
+                } else {
+                    let _ = finished.recv_timeout(Duration::from_secs(20));
+                }
+            });
+            let stop = stop_daemon_within(&path, Duration::from_millis(500), sent_in, &|| None);
+            drop(done);
+            held.join().unwrap();
+            if closes {
+                assert_eq!(stop.unwrap(), Stop::Stopped { save_error: None });
+            } else {
+                let err = stop.unwrap_err().to_string();
+                assert!(err.contains("did not exit within 1s"), "{err}");
+                assert!(err.contains("still pending"), "{err}");
+            }
+        }
+    }
+
     #[test]
     fn a_daemon_that_never_answers_does_not_wedge_the_stop() {
         #[cfg(unix)]
@@ -2961,8 +3019,13 @@ mod stop_daemon_tests {
             std::thread::sleep(std::time::Duration::from_millis(2500));
         });
         let started = std::time::Instant::now();
-        let err = stop_daemon_within(&path, std::time::Duration::from_millis(700), &|| None)
-            .expect_err("a wedged daemon must time out");
+        let err = stop_daemon_within(
+            &path,
+            std::time::Duration::from_millis(700),
+            std::time::Duration::from_millis(700),
+            &|| None,
+        )
+        .expect_err("a wedged daemon must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not exit within"));
         assert!(
@@ -2990,7 +3053,7 @@ mod stop_daemon_tests {
         let probe = path.clone();
         std::thread::spawn(move || {
             let wait = Duration::from_millis(500);
-            let stop = stop_daemon_within(&probe, wait, &|| None)
+            let stop = stop_daemon_within(&probe, wait, wait, &|| None)
                 .map_err(|err| (err.kind(), err.to_string()));
             let lost = mid_stop_connection_error(
                 &probe,
@@ -3066,8 +3129,13 @@ mod stop_daemon_tests {
             .spawn()
             .expect("spawn the stand-in daemon pid");
         let pid = child.id();
-        let stopped = stop_daemon_within(&path, std::time::Duration::from_secs(6), &|| Some(pid))
-            .expect("the stop reaches the signal fallback and succeeds");
+        let stopped = stop_daemon_within(
+            &path,
+            std::time::Duration::from_secs(6),
+            std::time::Duration::from_secs(6),
+            &|| Some(pid),
+        )
+        .expect("the stop reaches the signal fallback and succeeds");
         assert_eq!(stopped, Stop::Stopped { save_error: None });
         let status = child.wait().expect("reap the stand-in");
         assert!(
@@ -3097,7 +3165,14 @@ mod stop_daemon_tests {
         });
         let deadline_in = std::time::Duration::from_secs(6);
         let deadline = std::time::Instant::now() + deadline_in;
-        let stopped = stop_on_connection(stream, id, &path, deadline, deadline_in, &|| None);
+        let stopped = stop_on_connection(
+            stream,
+            id,
+            &path,
+            deadline,
+            (deadline, deadline_in),
+            &|| None,
+        );
         assert_eq!(stopped.unwrap(), Stop::Stopped { save_error: None });
         exit.join().unwrap();
     }
@@ -3171,7 +3246,7 @@ mod stop_daemon_tests {
             socket_id(&path),
             &path,
             std::time::Instant::now() + deadline_in,
-            deadline_in,
+            (std::time::Instant::now() + deadline_in, deadline_in),
             &|| Some(pid),
         )
         .expect("a closed refusal still reaches the signal fallback");

@@ -848,3 +848,31 @@ fn a_restart_through_a_link_to_the_socket_serves_the_same_tree() {
         assert!(through.is_ok_and(|r| r.body.iter().any(|l| l.contains("keep"))));
     }
 }
+
+/// r1-restart-01: a daemon that is slow to obey `kill-server` still gets its
+/// successor.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_outwaits_a_daemon_that_is_slow_to_stop() {
+    let fixture = MuxFixture::new("stall");
+    let listener = std::os::unix::net::UnixListener::bind(fixture.socket()).expect("bind");
+    let _stop = StopOnDrop(&fixture);
+    let child = restart(&fixture)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    let (mut stream, _) = listener.accept().expect("accept");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().expect("clone"))
+        .read_line(&mut line)
+        .expect("read");
+    assert_eq!(line, "kill-server\n");
+    // The stall itself, past the 10 s a `--stop` allows.
+    std::thread::sleep(Duration::from_secs(12));
+    let _ = stream.write_all(b"%end 0 0 0\n");
+    drop((stream, listener));
+    let out = child.wait_with_output().expect("exits");
+    assert!(out.status.success(), "{out:?}");
+    wait_listening(fixture.socket());
+}
