@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A restart in progress now records its state directory in
   `<socket>.restarting`, so an overlapping one keeps it instead of serving an empty tree.
   (`2d2594f2`)
+- par-mux no longer hangs against a daemon that is running but has stopped taking
+  connections. `--stop` and `--restart` end at their deadline and report that the
+  daemon did not exit. `--cmd` and `status` give up within their time limit (at
+  most 10 s for the connect), say that the daemon is there but did not take the
+  connection, and exit 2. On Windows, the bounded connect that other clients use
+  now honours its deadline too. (`72c739f3`, `36a83928`)
 - par-mux: the daemon writes the `kill-server` reply before it exits, waiting at
   most 2 s for a client that does not read. The client could see "server closed
   the connection" instead. (`692a57d7`)
