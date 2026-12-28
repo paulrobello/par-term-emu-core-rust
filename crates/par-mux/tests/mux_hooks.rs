@@ -160,9 +160,26 @@ fn stage(tag: &str) -> Stage {
     stage_with(tag, &[])
 }
 
+/// The command of a pane that holds a stand-in `label` agent. The liveness
+/// sweep releases a hook claim whose pane has no such process after two
+/// scrapes about a second apart, which empties the roster row.
+fn agent_command(label: &str) -> String {
+    format!("/bin/bash -c 'exec -a {label} sleep 300'")
+}
+
+/// [`stage`] with [`agent_command`] in place of the pane's shell, for a test
+/// that reads the roster and never types into the pane.
+fn stage_agent(tag: &str, label: &str) -> Stage {
+    stage_running(tag, &[], &format!(" -- {}", agent_command(label)))
+}
+
 /// [`stage`] on a daemon started with extra flags — `--pane-endpoints` and
 /// friends (ENH-039). Everything else is the same stage.
 fn stage_with(tag: &str, daemon_args: &[&str]) -> Stage {
+    stage_running(tag, daemon_args, "")
+}
+
+fn stage_running(tag: &str, daemon_args: &[&str], pane_command: &str) -> Stage {
     use std::process::Stdio;
     let fixture = MuxFixture::new(tag);
     let path = fixture.socket().to_path_buf();
@@ -185,7 +202,7 @@ fn stage_with(tag: &str, daemon_args: &[&str]) -> Stage {
     let daemon = common::DaemonGuard::wrap(child);
     wait_listening(&path);
     let mut control = Control::connect(&path);
-    control.command("new-session -s hooks");
+    control.command(&format!("new-session -s hooks{pane_command}"));
     let pane = pane_ids(&control.command("list-panes").join(""))
         .first()
         .expect("new-session created a pane")
@@ -209,6 +226,47 @@ impl Drop for Stage {
         let _ = signal::kill(Pid::from_raw(self.daemon.id() as i32), Signal::SIGTERM);
         let _ = self.daemon.wait();
     }
+}
+
+/// Start a stand-in `label` agent from the shell in `pane` (see
+/// [`agent_command`]) and wait for it. The shell must already have answered
+/// a command: keys typed at a starting shell can be lost. The scrape tier
+/// may push its own guess for the stand-in, so a caller waits for
+/// [`hook_push`].
+fn run_stand_in_agent(stage: &mut Stage, pane: &str, label: &str) {
+    let script = stage
+        .path
+        .parent()
+        .expect("the control socket has a parent dir")
+        .join(label);
+    // The trailing `:` keeps the shell from exec'ing `sleep`, which would
+    // drop the label from the process's argv.
+    std::fs::write(&script, "echo AGENT-$((1+1))\nsleep 300\n:\n").expect("write the stand-in");
+    stage.control.command(&format!(
+        "send-keys -t {pane} -l 'sh {}'",
+        script.to_str().expect("utf-8 script path")
+    ));
+    stage.control.command(&format!("send-keys -t {pane} Enter"));
+    let deadline = Instant::now() + common::CEILING;
+    loop {
+        let screen = stage
+            .control
+            .command(&format!("refresh-client -t {pane}"))
+            .join("");
+        if screen.contains("AGENT-2") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stand-in {label} never started: {screen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether a line is a state push that a hook report caused.
+fn hook_push(line: &str) -> bool {
+    line.starts_with("%agent-state-changed") && line.contains(" source=hook ")
 }
 
 /// Send one hook report line on a fresh connection and read the one reply.
@@ -468,7 +526,7 @@ fn a_bom_prefixed_hook_frame_still_answers_in_json() {
 
 #[test]
 fn a_blocked_reason_rides_the_roster_line_and_leaves_with_the_state() {
-    let mut stage = stage("reason");
+    let mut stage = stage_agent("reason", "pi");
 
     // The reply block's body lines, with protocol framing stripped (the
     // roster test's local helper, repeated here).
@@ -495,10 +553,7 @@ fn a_blocked_reason_rides_the_roster_line_and_leaves_with_the_state() {
         ),
     );
     assert!(reply.contains(r#""result":"ok""#), "accepted: {reply}");
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the blocked broadcast",
-    );
+    stage.control.line_until(hook_push, "the blocked broadcast");
 
     // The reason is readable through list-agents without waiting for a
     // broadcast — the reattaching-client case the roster serves. It rides
@@ -527,10 +582,7 @@ fn a_blocked_reason_rides_the_roster_line_and_leaves_with_the_state() {
         &stage.path,
         &report_with_message(&stage.pane, "working", "", 2_000),
     );
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the working broadcast",
-    );
+    stage.control.line_until(hook_push, "the working broadcast");
     let roster = stage.control.command("list-agents").join("");
     let lines = body_lines(&roster);
     assert!(
@@ -551,7 +603,7 @@ fn a_blocked_reason_rides_the_roster_line_and_leaves_with_the_state() {
 /// remaining token split on its first `=`) recovers every field.
 #[test]
 fn roster_reason_and_telemetry_tokens_parse_positionally() {
-    let mut stage = stage("reason-telemetry");
+    let mut stage = stage_agent("reason-telemetry", "pi");
 
     // The reply block's body lines, with protocol framing stripped (the
     // roster test's local helper, repeated here).
@@ -572,10 +624,7 @@ fn roster_reason_and_telemetry_tokens_parse_positionally() {
         &report_with_message(&stage.pane, "blocked", "waiting on telemetry=x hook", 1_000),
     );
     assert!(reply.contains(r#""result":"ok""#), "accepted: {reply}");
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the blocked broadcast",
-    );
+    stage.control.line_until(hook_push, "the blocked broadcast");
 
     let sampled_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -622,7 +671,7 @@ fn roster_reason_and_telemetry_tokens_parse_positionally() {
 
 #[test]
 fn a_pi_shaped_session_report_with_resume_argv_drives_the_daemon() {
-    let mut stage = stage("resume-argv");
+    let mut stage = stage_agent("resume-argv", "pi");
 
     // A state report first, so the session report has a state to
     // rebroadcast — acceptance over the wire is observable only through
@@ -636,10 +685,7 @@ fn a_pi_shaped_session_report_with_resume_argv_drives_the_daemon() {
     );
     let reply = hook_round_trip(&stage.path, &pi_state_report);
     assert!(reply.contains(r#""result":"ok""#), "accepted: {reply}");
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the state broadcast",
-    );
+    stage.control.line_until(hook_push, "the state broadcast");
 
     // The exact shape the shipped pi asset sends: path-only ref plus its
     // resume invocation. Before the id-or-path contract this report was
@@ -657,10 +703,9 @@ fn a_pi_shaped_session_report_with_resume_argv_drives_the_daemon() {
     // only an accepted session report re-announces the known state. The
     // ws token is read from the roster afterwards, so the push and
     // list-agents are asserted to agree (ENH-061).
-    let rebroadcast = stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the session report's rebroadcast",
-    );
+    let rebroadcast = stage
+        .control
+        .line_until(hook_push, "the session report's rebroadcast");
     let ws = roster_ws(&mut stage.control, &stage.pane);
     assert!(
         rebroadcast.contains(format!("{} pi working source=hook ws={ws}", stage.pane).as_str()),
@@ -681,17 +726,14 @@ fn a_pi_shaped_session_report_with_resume_argv_drives_the_daemon() {
 
 #[test]
 fn hook_report_replies_in_place_and_broadcasts_to_control_clients() {
-    let mut stage = stage("report");
+    let mut stage = stage_agent("report", "kimi");
     let reply = hook_round_trip(&stage.path, &report(&stage.pane, "working", 1_000));
     assert!(
         reply.contains(r#""id":"probe-1000""#) && reply.contains(r#""result":"ok""#),
         "one-shot JSON reply echoes the id: {reply}"
     );
 
-    let broadcast = stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the state broadcast",
-    );
+    let broadcast = stage.control.line_until(hook_push, "the state broadcast");
     let ws = roster_ws(&mut stage.control, &stage.pane);
     assert_eq!(
         broadcast,
@@ -717,8 +759,7 @@ fn list_agents_agrees_with_hook_reports_and_omits_hookless_panes() {
     stage
         .control
         .command(&format!("split-window -t {} -h", stage.pane));
-    let claimed = stage.pane.clone();
-    let hookless = "%1".to_string();
+    let hookless = [stage.pane.clone(), "%1".to_string()];
 
     // The reply block's body lines, with protocol framing and interleaved
     // %output pushes stripped.
@@ -743,17 +784,23 @@ fn list_agents_agrees_with_hook_reports_and_omits_hookless_panes() {
         body_lines(&empty)
     );
 
-    // Claim the first pane through the hook path, exactly as a ported
+    // The claimed pane joins after that check: the scrape tier can roster a
+    // running agent before any report.
+    stage.control.command(&format!(
+        "split-window -t {} -v -- {}",
+        stage.pane,
+        agent_command("kimi")
+    ));
+    let claimed = "%2".to_string();
+
+    // Claim the new pane through the hook path, exactly as a ported
     // script would.
     let reply = hook_round_trip(&stage.path, &report(&claimed, "blocked", 2_000));
     assert!(
         reply.contains(r#""result":"ok""#),
         "claim accepted: {reply}"
     );
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the claim's broadcast",
-    );
+    stage.control.line_until(hook_push, "the claim's broadcast");
 
     let roster = stage.control.command("list-agents").join("");
     let lines = body_lines(&roster);
@@ -764,8 +811,10 @@ fn list_agents_agrees_with_hook_reports_and_omits_hookless_panes() {
         "the roster line matches the hook's claim, provenance included: {lines:?}"
     );
     assert!(
-        !lines.iter().any(|l| l.starts_with(&hookless)),
-        "the hookless pane is absent: {lines:?}"
+        !lines
+            .iter()
+            .any(|l| hookless.iter().any(|pane| l.starts_with(pane.as_str()))),
+        "the hookless panes are absent: {lines:?}"
     );
 
     drop(stage.control.0.shutdown(Shutdown::Both));
@@ -815,7 +864,7 @@ fn stale_report_over_the_wire_writes_and_broadcasts_nothing() {
 /// and every client hears the flip.
 #[test]
 fn a_finish_out_of_view_is_done_until_a_client_views_the_pane() {
-    let mut stage = stage("done");
+    let mut stage = stage_agent("done", "kimi");
     let pane = stage.pane.clone();
     // The control client is not a viewer yet (no size report).
     for (state, seq) in [("working", 1_000_u64), ("idle", 1_001)] {
@@ -823,7 +872,7 @@ fn a_finish_out_of_view_is_done_until_a_client_views_the_pane() {
         assert!(reply.contains(r#""result":"ok""#), "{reply}");
     }
     let done = stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed") && !line.contains(" working "),
+        |line| hook_push(line) && !line.contains(" working "),
         "the finish broadcast",
     );
     assert!(
@@ -946,7 +995,7 @@ fn a_hook_connection_that_never_reads_is_evicted() {
 /// connection closes.
 #[test]
 fn a_hook_connection_carries_json_only_and_a_split_frame_runs_nothing() {
-    let mut stage = stage("split-hook");
+    let mut stage = stage_agent("split-hook", "claude");
     let whole_report = |state: &str, seq: u32| {
         format!(
             r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{}","agent":"claude","seq":{seq},"state":"{state}"}}}}"#,
@@ -1088,6 +1137,9 @@ fn herdr_kimi_script_env_renamed_drives(pane_endpoints: bool) {
         stage.path.to_str().expect("utf-8 socket path").to_string()
     };
 
+    // The script runs outside the pane, so the pane needs its own "kimi".
+    run_stand_in_agent(&mut stage, &pane, "kimi");
+
     // herdr's own script, env-renamed, driving the daemon from outside.
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/assets/par-mux-agent-state.sh");
@@ -1102,10 +1154,9 @@ fn herdr_kimi_script_env_renamed_drives(pane_endpoints: bool) {
             .output()
             .expect("script runs");
         assert!(out.status.success(), "the ported script exits 0: {out:?}");
-        let broadcast = stage.control.line_until(
-            |line| line.starts_with("%agent-state-changed"),
-            &format!("the {action} broadcast"),
-        );
+        let broadcast = stage
+            .control
+            .line_until(hook_push, &format!("the {action} broadcast"));
         // Read once the row exists (the first report created it), so the
         // push and the roster are asserted to agree (ENH-061).
         let ws = roster_ws(&mut stage.control, &pane);
@@ -1232,6 +1283,7 @@ fn a_pane_endpoint_binds_hook_reports_to_its_own_pane() {
         .command(&format!("split-window -t {} -h", stage.pane));
     let bound = "%1".to_string();
     let endpoint = pane_endpoint_of(&mut stage, &bound);
+    run_stand_in_agent(&mut stage, &bound, "kimi");
 
     // A report for another pane over %1's endpoint is refused before
     // anything is looked up or written: %0 never reaches the roster.
@@ -1247,10 +1299,9 @@ fn a_pane_endpoint_binds_hook_reports_to_its_own_pane() {
         own.contains(r#""result":"ok""#),
         "the bound pane's own report is accepted: {own}"
     );
-    let broadcast = stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the bound pane's broadcast",
-    );
+    let broadcast = stage
+        .control
+        .line_until(hook_push, "the bound pane's broadcast");
     let ws = roster_ws(&mut stage.control, &bound);
     assert_eq!(
         broadcast,
@@ -1268,10 +1319,9 @@ fn a_pane_endpoint_binds_hook_reports_to_its_own_pane() {
         omitted.contains(r#""result":"ok""#),
         "a report without pane_id is accepted: {omitted}"
     );
-    stage.control.line_until(
-        |line| line.starts_with("%agent-state-changed"),
-        "the pane-less report's broadcast",
-    );
+    stage
+        .control
+        .line_until(hook_push, "the pane-less report's broadcast");
 
     // The roster carries %1's latest state and never %0's.
     let roster = stage.control.command("list-agents").join("");
@@ -1291,16 +1341,15 @@ fn a_pane_endpoint_binds_hook_reports_to_its_own_pane() {
 /// The pane's owning-workspace token from `list-agents`, so a push and the
 /// roster are asserted to agree (ENH-061).
 fn roster_ws(control: &mut Control, pane: &str) -> String {
-    control
-        .command("list-agents")
-        .into_iter()
+    let lines = control.command("list-agents");
+    let row = lines
+        .iter()
         .find(|line| line.split_whitespace().next() == Some(pane))
-        .and_then(|line| {
-            line.split_whitespace()
-                .rev()
-                .find_map(|token| token.strip_prefix("ws="))
-                .map(str::to_string)
-        })
+        .unwrap_or_else(|| panic!("no roster row for {pane}: {lines:?}"));
+    row.split_whitespace()
+        .rev()
+        .find_map(|token| token.strip_prefix("ws="))
+        .map(str::to_string)
         .unwrap_or_default()
 }
 
