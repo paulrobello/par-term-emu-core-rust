@@ -896,7 +896,16 @@ impl WindowSession {
                 }
                 self.end_reason = Some(EndReason::ServerLost);
             }
-            if self.end_reason != Some(EndReason::ServerLost) || !self.reconnect(conn, sink) {
+            if self.end_reason != Some(EndReason::ServerLost) {
+                return Ok(());
+            }
+            let prefix = self.chords.input_route.prefix;
+            let pending = self.chords.input_route.prefix_pending;
+            let mut interrupted = || {
+                crate::mux::attach::lifecycle::pending_signal().is_some()
+                    || stdin.ends_while_waiting(prefix, pending)
+            };
+            if !self.reconnect(conn, sink, &mut interrupted) {
                 return Ok(());
             }
         }
@@ -1821,6 +1830,9 @@ impl WindowSession {
 pub(crate) enum EndReason {
     /// The daemon closed or died under the client: an error exit.
     ServerLost,
+    /// The connection was lost and the daemon, still there, did not take a
+    /// new one: an error exit.
+    DaemonBusy,
     /// The daemon announced `%exit` (a graceful shutdown).
     DaemonExited,
     /// The shown session, and every session to land on, is gone.

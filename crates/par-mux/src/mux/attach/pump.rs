@@ -546,8 +546,13 @@ impl Session {
                         // Socket closed: %exit delivered, eviction, or
                         // process death. One reconnect-and-requery; a
                         // client that cannot reattach reports the close.
-                        if !self.reconnect() {
-                            return PumpOutcome::ConnectionClosed;
+                        let (prefix, pending) = (self.prefix, self.prefix_pending);
+                        let mut interrupted = || {
+                            super::lifecycle::pending_signal().is_some()
+                                || stdin.ends_while_waiting(prefix, pending)
+                        };
+                        if let Err(ended) = self.reconnect(&mut interrupted) {
+                            return ended;
                         }
                         self.report_border_features(*features);
                         break;
@@ -622,14 +627,24 @@ impl Session {
 
     /// One reconnect-and-requery after a connection loss: re-handshake on
     /// the same socket, verify the pane still exists (a held pane keeps
-    /// its id), and resync. False when the daemon is really gone.
-    pub(super) fn reconnect(&mut self) -> bool {
+    /// its id), and resync. `Err` is how the pump ends: the daemon is really
+    /// gone or too busy to take the connection, or `interrupted` ended the
+    /// wait, which is a detach.
+    pub(super) fn reconnect(
+        &mut self,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> Result<(), PumpOutcome> {
         // A respawn may have gone unseen while the connection was down.
         self.dead_reset = false;
         self.reporting.clear();
-        let Ok(mut conn) = conn::AttachConn::connect(&self.socket_path) else {
-            return false;
-        };
+        let mut conn =
+            conn::AttachConn::reconnect(&self.socket_path, interrupted).map_err(|err| match err
+                .kind()
+            {
+                std::io::ErrorKind::Interrupted => PumpOutcome::Detached,
+                _ if crate::mux::client::is_not_taken(&err) => PumpOutcome::DaemonBusy,
+                _ => PumpOutcome::ConnectionClosed,
+            })?;
         conn.report_host_as(&self.conn);
         self.conn = conn;
         let _replay = self.conn.drain_pending_events();
@@ -638,9 +653,9 @@ impl Session {
             self.resync();
             self.refresh_status();
             self.draw_status();
-            true
+            Ok(())
         } else {
-            false
+            Err(PumpOutcome::ConnectionClosed)
         }
     }
 

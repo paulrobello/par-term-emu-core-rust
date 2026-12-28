@@ -72,6 +72,35 @@ const CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS: usize =
 /// How long `connect_or_spawn_at` keeps retrying after spawning a daemon.
 const SPAWN_CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 
+/// A connect that expired: the daemon is there and did not take it.
+#[derive(Debug)]
+struct NotTaken(String);
+
+impl std::fmt::Display for NotTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTaken {}
+
+pub(crate) fn not_taken(path: &Path, budget: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        NotTaken(format!(
+            "the daemon on {} is there but did not take the connection within {}ms",
+            path.display(),
+            budget.as_millis()
+        )),
+    )
+}
+
+/// Whether `err` is [`not_taken`]'s: it already names the daemon's path.
+#[cfg(feature = "attach")]
+pub(crate) fn is_not_taken(err: &io::Error) -> bool {
+    err.get_ref().is_some_and(|inner| inner.is::<NotTaken>())
+}
+
 /// First command on a one-shot control connection. Older daemons ignore the
 /// option and acknowledge a targetless, sizeless refresh as a no-op.
 #[doc(hidden)]
@@ -146,6 +175,18 @@ impl MuxClient {
         Self::from_stream(stream)
     }
 
+    /// [`Self::connect_bounded`] with `budget` as the wait. Its expiry names
+    /// the daemon as there, so no caller reports it as absent or replaces it.
+    pub(crate) fn connect_within(path: &Path, budget: Duration) -> io::Result<Self> {
+        Self::connect_bounded(path, Instant::now() + budget).map_err(|err| {
+            if err.kind() == io::ErrorKind::TimedOut {
+                not_taken(path, budget)
+            } else {
+                err
+            }
+        })
+    }
+
     /// The transparency entry point: connect to the default socket for `name`,
     /// starting a daemon if none is running.
     ///
@@ -183,14 +224,18 @@ impl MuxClient {
     /// `legacy` is the pre-0.52 path to probe before spawning (Unix only).
     /// Tests pass paths here instead of mutating the process env (QA-196).
     fn connect_or_spawn_paths(path: &Path, legacy: Option<&Path>) -> io::Result<Self> {
-        if let Ok(client) = Self::connect(path) {
-            return Ok(client);
+        match Self::connect_within(path, REPLY_TIMEOUT) {
+            Ok(client) => return Ok(client),
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),
+            Err(_) => {}
         }
         #[cfg(unix)]
         if let Some(legacy) = legacy {
             if crate::mux::ipc::legacy_socket_is_trustworthy(legacy) {
-                if let Ok(client) = Self::connect(legacy) {
-                    return Ok(client);
+                match Self::connect_within(legacy, REPLY_TIMEOUT) {
+                    Ok(client) => return Ok(client),
+                    Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),
+                    Err(_) => {}
                 }
             }
         }
@@ -201,6 +246,9 @@ impl MuxClient {
 
     /// Connect to a daemon at `path`, spawning one when no live server owns it.
     ///
+    /// A daemon that is there but takes no connection within
+    /// [`REPLY_TIMEOUT`] is a `TimedOut` error, and nothing is spawned.
+    ///
     /// Losing the spawn race is not an error: another client's daemon won the
     /// path, and connecting to the winner is the correct outcome.
     ///
@@ -210,8 +258,10 @@ impl MuxClient {
     /// retrying a socket nothing will ever bind buries the real cause under
     /// ten seconds of generic connect errors.
     pub fn connect_or_spawn_at(path: &Path) -> io::Result<Self> {
-        if let Ok(client) = Self::connect(path) {
-            return Ok(client);
+        match Self::connect_within(path, REPLY_TIMEOUT) {
+            Ok(client) => return Ok(client),
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),
+            Err(_) => {}
         }
         // Auto-spawning from inside a pane would start a nested daemon: the
         // spawn inherits this env, PAR_MUX_ENV included, so the daemon's own
@@ -274,7 +324,10 @@ impl MuxClient {
         let daemon = spawn_daemon(bin, socket)?;
         let deadline = Instant::now() + SPAWN_CONNECT_DEADLINE;
         loop {
-            match Self::connect(socket) {
+            // Every attempt gets time to run: one refused for an expired
+            // deadline would read as a daemon that is there.
+            let by = deadline.max(Instant::now() + Duration::from_millis(100));
+            match Self::connect_bounded(socket, by) {
                 Ok(mut client) => {
                     client.spawned_daemon = Some(daemon);
                     return Ok(client);
@@ -1350,6 +1403,44 @@ mod tests {
         drop((via_paths, via_at));
         holder.join().expect("holder thread");
         drop(dir);
+    }
+
+    /// A busy daemon is there: the error is `TimedOut`, and nothing is
+    /// spawned in its place, which would fail with another message.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_or_spawn_gives_up_on_a_daemon_that_takes_no_connection() {
+        use crate::mux::ipc::full_backlog::{answered, listener};
+        let (_dir, socket) = temp_socket("busy.sock");
+        let _full = listener(&socket);
+        let path = socket.clone();
+        let err = answered(move || MuxClient::connect_or_spawn_at(&path).err())
+            .expect("no client from a daemon that takes no connection");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the daemon on {} is there but did not take the connection within 10000ms",
+                socket.display()
+            )
+        );
+    }
+
+    /// The same for the daemon still on the pre-0.52 path: it is not stranded
+    /// behind a new one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_or_spawn_gives_up_on_a_busy_legacy_daemon() {
+        use crate::mux::ipc::full_backlog::{answered, listener};
+        let (dir, legacy) = temp_socket("legacy.sock");
+        let _full = listener(&legacy);
+        let path = dir.path().join("new.sock");
+        let new_path = path.clone();
+        let err =
+            answered(move || MuxClient::connect_or_spawn_paths(&new_path, Some(&legacy)).err())
+                .expect("no client from a daemon that takes no connection");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+        assert!(!path.exists(), "a second daemon was started");
     }
 
     /// Connecting where nothing listens is an error, not a hang or a

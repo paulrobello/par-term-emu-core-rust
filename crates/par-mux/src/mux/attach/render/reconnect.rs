@@ -19,13 +19,28 @@ impl WindowSession {
 
     /// Replace `conn` and seed the view again on the focused pane (the
     /// window when the pane is gone). False when the daemon is really gone
-    /// or there is nothing left to show; the lost connection then stands.
-    pub(super) fn reconnect(&mut self, conn: &mut AttachConn, sink: &mut dyn FlushSink) -> bool {
+    /// or too busy to take the connection, `interrupted` ended the wait (a
+    /// detach), or there is nothing left to show; the lost connection then
+    /// stands.
+    pub(super) fn reconnect(
+        &mut self,
+        conn: &mut AttachConn,
+        sink: &mut dyn FlushSink,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let Some(path) = self.modals.socket.clone() else {
             return false;
         };
-        let Ok(mut fresh) = AttachConn::connect(&path) else {
-            return false;
+        let mut fresh = match AttachConn::reconnect(&path, interrupted) {
+            Ok(fresh) => fresh,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    self.end_reason = None;
+                } else if crate::mux::client::is_not_taken(&err) {
+                    self.end_reason = Some(EndReason::DaemonBusy);
+                }
+                return false;
+            }
         };
         self.report_colors(&mut fresh, false);
         *conn = fresh;

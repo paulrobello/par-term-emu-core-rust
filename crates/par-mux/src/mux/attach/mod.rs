@@ -383,6 +383,10 @@ fn outcome_result(outcome: PumpOutcome, path: &std::path::Path) -> Result<(), At
             Ok(())
         }
         PumpOutcome::ConnectionClosed => Err(AttachError::ConnectionLost(path.to_path_buf())),
+        PumpOutcome::DaemonBusy => Err(AttachError::Handshake(crate::mux::client::not_taken(
+            path,
+            crate::mux::client::REPLY_TIMEOUT,
+        ))),
         PumpOutcome::DaemonExited => {
             eprintln!("par-mux: daemon exited");
             Ok(())
@@ -403,6 +407,9 @@ enum PumpOutcome {
     SessionEnded,
     /// The daemon (or the socket) went away; the one reconnect failed.
     ConnectionClosed,
+    /// The connection was lost and the daemon, still there, did not take a
+    /// new one.
+    DaemonBusy,
     /// The daemon said `%exit` (graceful shutdown).
     DaemonExited,
 }
@@ -1169,6 +1176,28 @@ pub(crate) struct Stdin {
 }
 
 impl Stdin {
+    /// For a wait with no daemon to route keys to: whether what was typed
+    /// ends the client (the detach chord, or end of input). Everything read
+    /// stays for the pump, in order.
+    fn ends_while_waiting(&mut self, prefix: u8, prefix_pending: bool) -> bool {
+        let mut typed = Vec::new();
+        let mut ended = false;
+        while let Some(read) = self.read_available() {
+            match read {
+                Ok(bytes) if !bytes.is_empty() => typed.extend_from_slice(&bytes),
+                _ => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        let detached = keys::types_detach(&typed, prefix, prefix_pending);
+        if !typed.is_empty() {
+            self.front = Some(Ok(typed));
+        }
+        ended || detached
+    }
+
     /// Like [`Self::new`], but `primer` bytes are delivered to the pump
     /// BEFORE anything the tty delivers afterward. The OSC 11 background
     /// probe consumes stdin bytes during its window (keystrokes that land

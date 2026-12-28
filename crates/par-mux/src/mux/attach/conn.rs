@@ -7,7 +7,7 @@
 //! phase re-opens the wire.
 
 use crate::mux::build_stamp;
-use crate::mux::client::{MuxClient, Reply};
+use crate::mux::client::{not_taken, MuxClient, Reply, REPLY_TIMEOUT};
 #[cfg(test)]
 pub(crate) use crate::mux::handshake::stamp_mismatch_is_quiet;
 use crate::mux::handshake::{assess_linked, served_stamp, skew_note};
@@ -26,6 +26,9 @@ pub(crate) const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The one deadline startup's reads share: a daemon that answers nothing
 /// fails the attach here instead of after one reply timeout per read.
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a reconnect's wait looks for an interrupt.
+const RECONNECT_SLICE: Duration = Duration::from_millis(100);
 
 /// Everything one attach session knows about its daemon connection.
 pub struct AttachConn {
@@ -72,9 +75,37 @@ impl AttachConn {
     /// Connect to the daemon already listening at `path` and run the attach
     /// handshake. Never spawns a daemon: a connect error means no live
     /// server owns the path, and the caller reports it with the standard
-    /// "no daemon running on <path>" message.
+    /// "no daemon running on <path>" message. `TimedOut` is not that: the
+    /// daemon is there and did not take the connection, or did not answer,
+    /// within [`STARTUP_TIMEOUT`].
     pub fn connect(path: &Path) -> io::Result<Self> {
-        let client = MuxClient::connect(path)?;
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let client = MuxClient::connect_within(path, STARTUP_TIMEOUT)?;
+        Self::handshake(client, deadline)
+    }
+
+    /// [`Self::connect`] for a client that lost its daemon: one that is busy
+    /// is retried for [`REPLY_TIMEOUT`], and `interrupted`, asked once an
+    /// attempt has waited its slice out, ends the wait with
+    /// `ErrorKind::Interrupted`.
+    pub(crate) fn reconnect(
+        path: &Path,
+        interrupted: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Self> {
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        loop {
+            let slice = deadline.min(Instant::now() + RECONNECT_SLICE);
+            match MuxClient::connect_bounded(path, slice) {
+                Ok(client) => return Self::handshake(client, Instant::now() + STARTUP_TIMEOUT),
+                Err(err) if err.kind() != io::ErrorKind::TimedOut => return Err(err),
+                Err(_) if interrupted() => return Err(io::ErrorKind::Interrupted.into()),
+                Err(_) if Instant::now() < deadline => {}
+                Err(_) => return Err(not_taken(path, REPLY_TIMEOUT)),
+            }
+        }
+    }
+
+    fn handshake(client: MuxClient, deadline: Instant) -> io::Result<Self> {
         let mut conn = Self {
             client,
             daemon_stamp: None,
@@ -87,7 +118,7 @@ impl AttachConn {
             host_foreground: None,
             host_cell_pixels: None,
         };
-        conn.run_handshake()?;
+        conn.run_handshake(deadline)?;
         Ok(conn)
     }
 
@@ -111,10 +142,9 @@ impl AttachConn {
     /// `%layout-change` per zoomed window) is queued on the push stream by
     /// the time this returns — or lands moments later; it is broadcast, not
     /// reply. The caller drains it through [`Self::drain_pending_events`].
-    fn run_handshake(&mut self) -> io::Result<()> {
+    fn run_handshake(&mut self, deadline: Instant) -> io::Result<()> {
         // 1. Version stamp. Both sides read crate::mux::build_stamp() — the
         //    daemon serves its own compile's value.
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
         let served = match self.startup_read("version", deadline) {
             Ok(reply) => served_stamp(reply.ok, &reply.body),
             Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),

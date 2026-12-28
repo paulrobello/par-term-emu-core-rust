@@ -1057,6 +1057,47 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
     )))
 }
 
+/// A listener that stopped accepting with its backlog full. Linux only, where
+/// a connect to it blocks; macOS refuses it.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod full_backlog {
+    use super::{connect_local_stream_bounded, LocalStream};
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// Keep the result alive: dropping it frees the backlog.
+    pub(crate) fn listener(path: &Path) -> (UnixListener, Vec<LocalStream>) {
+        let listener = UnixListener::bind(path).unwrap();
+        // SAFETY: listen(2) again on the live listener only shrinks its backlog.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let mut held = Vec::new();
+        loop {
+            match connect_local_stream_bounded(path, Instant::now() + Duration::from_millis(100)) {
+                Ok(stream) => held.push(stream),
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+                    return (listener, held);
+                }
+            }
+            assert!(held.len() < 8, "the backlog never filled");
+        }
+    }
+
+    /// `call` on its own thread, so one that waits without limit fails the
+    /// test instead of hanging it.
+    pub(crate) fn answered<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(call());
+        });
+        answered
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the connect never gave up")
+    }
+}
+
 /// Refuse a socket path the daemon could never bind: one longer than
 /// `sun_path` holds, or one that something other than a socket occupies.
 ///

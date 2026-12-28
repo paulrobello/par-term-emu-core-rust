@@ -313,7 +313,8 @@ fn a_reconnect_reports_the_setting() {
     rig.reload("background-color = \"#102030\"\n");
     rig.session.modals.socket = Some(path);
     let mut sink = RecordingSink::default();
-    rig.session.reconnect(&mut rig.conn, &mut sink);
+    rig.session
+        .reconnect(&mut rig.conn, &mut sink, &mut || false);
     let told = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(5)).ok())
         .find(|line| line.starts_with("set-client-colors"));
     assert_eq!(

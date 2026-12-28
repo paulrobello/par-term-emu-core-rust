@@ -359,7 +359,8 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
 /// report makes a connection a viewer (it resizes the newest session's
 /// window and clears its panes' `done`) — state a picker held open for
 /// minutes must not create. `Err(None)` is a failed connect (the caller
-/// reports no daemon).
+/// reports no daemon); a daemon that did not take the connection within
+/// [`conn::STARTUP_TIMEOUT`] is `Err(Some)`.
 pub(crate) fn picked_target_on_host(
     socket: &std::path::Path,
     target: Option<&str>,
@@ -378,7 +379,9 @@ pub(crate) fn picked_target_on_host(
     if !active && !prefer_default {
         return Ok(None);
     }
-    let mut client = crate::mux::client::MuxClient::connect(socket).map_err(|_| None)?;
+    let mut client =
+        crate::mux::client::MuxClient::connect_within(socket, conn::STARTUP_TIMEOUT)
+            .map_err(|err| (err.kind() == std::io::ErrorKind::TimedOut).then(|| err.to_string()))?;
     super::targets::picked_target(
         &mut |command| client.send_checked_timeout(command, conn::STARTUP_TIMEOUT),
         None,

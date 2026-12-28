@@ -272,6 +272,40 @@ fn key_of(params: &[u8], last: u8) -> Option<Key> {
     })
 }
 
+/// Whether `bytes` type the detach chord, for a client with no daemon to
+/// route them to. `pending` is a prefix already typed.
+pub(super) fn types_detach(bytes: &[u8], prefix: u8, mut pending: bool) -> bool {
+    let mut at = 0;
+    while at < bytes.len() {
+        let (typed, len) = match scan(&bytes[at..], pending) {
+            Unit::Byte => (Some(Some(ChordKey::plain(bytes[at]))), 1),
+            Unit::Key(key, len) if key.event != RELEASE && !key.is_modifier() => {
+                (Some(key.chord()), len)
+            }
+            Unit::Key(_, len) | Unit::Report(len) => (None, len),
+            Unit::Alt(_) => (Some(None), 2),
+            // A paste body is text, never a chord.
+            Unit::PasteStart(len) => {
+                let body = &bytes[at + len..];
+                let end = body.windows(PASTE_END.len()).position(|w| w == PASTE_END);
+                (
+                    None,
+                    len + end.map_or(body.len(), |end| end + PASTE_END.len()),
+                )
+            }
+            Unit::Partial => return false,
+        };
+        at += len;
+        let Some(chord) = typed else { continue };
+        let key = chord.filter(|chord| !chord.alt).map(|chord| chord.key);
+        if pending && key == Some(b'd') {
+            return true;
+        }
+        pending = !pending && key == Some(prefix);
+    }
+    false
+}
+
 impl Session {
     /// Route one stdin burst through the prefix scanner and the chunked
     /// forwarder. Returns true if the burst detached.

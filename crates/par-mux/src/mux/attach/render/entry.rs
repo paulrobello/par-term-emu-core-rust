@@ -35,6 +35,14 @@ pub(crate) fn run_render_session(
             );
             std::process::ExitCode::FAILURE
         }
+        Ok(Some(EndReason::DaemonBusy)) => {
+            let err = crate::mux::client::not_taken(
+                &options.socket_path(),
+                crate::mux::client::REPLY_TIMEOUT,
+            );
+            eprintln!("par-mux: attach failed: {err}");
+            std::process::ExitCode::FAILURE
+        }
         Err(err) => {
             eprintln!("par-mux: attach failed: {err}");
             std::process::ExitCode::FAILURE
@@ -58,7 +66,9 @@ fn render_session_inner(
     )
     .map_err(|err| err.unwrap_or_else(no_daemon))?;
     let mut conn = crate::mux::attach::conn::AttachConn::connect(&path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::TimedOut {
+        if crate::mux::client::is_not_taken(&err) {
+            err.to_string()
+        } else if err.kind() == std::io::ErrorKind::TimedOut {
             format!("the daemon on {} is not answering: {err}", path.display())
         } else {
             no_daemon()

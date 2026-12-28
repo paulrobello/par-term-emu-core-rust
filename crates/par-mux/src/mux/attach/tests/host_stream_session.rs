@@ -239,7 +239,7 @@ fn a_reconnect_reports_the_hosts_colors_again() {
     let mut session = passthrough_session(conn, "@0", "%0");
     session.socket_path = path;
     session.conn.report_host(Some((1, 2, 3)), Some((9, 18)));
-    assert!(session.reconnect());
+    assert!(session.reconnect(&mut || false).is_ok());
     let told: Vec<String> =
         std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(1)).ok())
             .filter(|line| line.contains("-b 010203") || line.contains("-p 9x18"))
@@ -266,7 +266,7 @@ fn a_reconnect_reports_no_color_the_host_never_gave() {
     let conn = conn::AttachConn::connect(&path).expect("connect");
     let mut session = passthrough_session(conn, "@0", "%0");
     session.socket_path = path;
-    assert!(session.reconnect());
+    assert!(session.reconnect(&mut || false).is_ok());
     let told: Vec<String> =
         std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(1)).ok())
             .filter(|(name, _)| name == "set-client-colors")
@@ -493,4 +493,145 @@ fn a_full_reset_forgets_the_saved_titles() {
     let _ = HOST_BYTES.take();
     send(&mut session, b"\x1b[23t");
     assert_eq!(HOST_BYTES.take(), b"");
+}
+
+#[cfg(target_os = "linux")]
+mod busy_daemon {
+    use super::*;
+    use crate::mux::attach::tests::prefix_and_resync::test_dead_conn;
+    use crate::mux::ipc::full_backlog::{answered, listener};
+
+    fn assert_not_taken(message: &str, budget: &str) {
+        assert!(
+            message.contains("is there but did not take the connection within"),
+            "{message}"
+        );
+        assert!(message.ends_with(budget), "{message}");
+    }
+
+    #[test]
+    fn attach_gives_up_on_a_daemon_that_takes_no_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _full = listener(&path);
+        let err = answered(move || conn::AttachConn::connect(&path).err())
+            .expect("no daemon takes the connection");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert_not_taken(&err.to_string(), "5000ms");
+    }
+
+    #[test]
+    fn the_picker_reports_a_busy_daemon_as_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _full = listener(&path);
+        let picked = answered(move || {
+            crate::mux::attach::picker::picked_target_on_host(&path, None, false, true)
+        });
+        let message = picked
+            .expect_err("no daemon takes the connection")
+            .expect("a busy daemon is not \"no daemon\"");
+        assert_not_taken(&message, "5000ms");
+    }
+
+    #[test]
+    fn a_reconnect_to_a_busy_daemon_ends_saying_it_is_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _full = listener(&path);
+        let (ended, waited) = answered(move || {
+            let mut session = passthrough_session(test_dead_conn("busy"), "@0", "%0");
+            session.socket_path = path;
+            let start = std::time::Instant::now();
+            (session.reconnect(&mut || false), start.elapsed())
+        });
+        assert_eq!(ended, Err(PumpOutcome::DaemonBusy));
+        assert!(waited >= std::time::Duration::from_secs(9), "{waited:?}");
+    }
+
+    #[test]
+    fn a_reconnect_wait_ends_on_an_interrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _full = listener(&path);
+        let (kind, waited) = answered(move || {
+            let start = std::time::Instant::now();
+            let mut interrupted = || start.elapsed() > std::time::Duration::from_millis(300);
+            let err = conn::AttachConn::reconnect(&path, &mut interrupted).err();
+            (err.map(|err| err.kind()), start.elapsed())
+        });
+        assert_eq!(kind, Some(std::io::ErrorKind::Interrupted));
+        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    }
+
+    #[test]
+    fn a_reconnect_reaches_a_daemon_that_frees_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let full = listener(&path);
+        let reconnected = answered(move || {
+            let serving = path.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                // Renamed over the full one, so the path is never absent.
+                let next = serving.with_extension("next");
+                let listener = crate::mux::bind_local_listener(&next).expect("bind");
+                std::fs::rename(&next, &serving).expect("rename");
+                let stream = listener.accept().expect("accept");
+                let (named, _lines) = channel();
+                serve_one(stream, named, "list-commands\n");
+                drop(full);
+            });
+            conn::AttachConn::reconnect(&path, &mut || false).map(|_| ())
+        });
+        reconnected.expect("retried until the daemon took the connection");
+    }
+
+    #[test]
+    fn the_detach_chord_ends_a_reconnect_wait() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _full = listener(&path);
+        let (ended, waited) = answered(move || {
+            let mut session = passthrough_session(test_dead_conn("detach"), "@0", "%0");
+            session.socket_path = path;
+            let (tx, mut stdin) = typed();
+            tx.send(Ok(vec![C_B, b'd'])).expect("typed");
+            let start = std::time::Instant::now();
+            let ended = session.reconnect(&mut || stdin.ends_while_waiting(C_B, false));
+            (ended, start.elapsed())
+        });
+        assert_eq!(ended, Err(PumpOutcome::Detached));
+        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+    }
+}
+
+fn typed() -> (crossbeam_channel::Sender<StdinMsg>, Stdin) {
+    let (tx, rx) = crossbeam_channel::bounded(8);
+    (tx, Stdin { rx, front: None })
+}
+
+#[test]
+fn a_wait_keeps_what_was_typed_in_order() {
+    let (tx, mut stdin) = typed();
+    tx.send(Ok(b"ls".to_vec())).expect("typed");
+    assert!(!stdin.ends_while_waiting(C_B, false));
+    tx.send(Ok(b" -l\r".to_vec())).expect("typed");
+    assert!(!stdin.ends_while_waiting(C_B, false));
+    let held = stdin.read_available().expect("held").expect("bytes");
+    assert_eq!(held, b"ls -l\r");
+    tx.send(Ok(Vec::new())).expect("end of input");
+    assert!(stdin.ends_while_waiting(C_B, false));
+}
+
+#[test]
+fn the_detach_chord_is_read_in_every_spelling() {
+    let detaches = |bytes: &[u8]| keys::types_detach(bytes, C_B, false);
+    assert!(detaches(b"ls\x02d"));
+    assert!(detaches(b"\x1b[98;5u\x1b[98;5:3u\x1b[100u"));
+    assert!(keys::types_detach(b"d", C_B, true));
+    assert!(!detaches(b"d\x03"));
+    assert!(!detaches(b"\x02\x02d"));
+    assert!(!detaches(b"\x02nd"));
+    assert!(!detaches(b"\x1b[200~\x02d\x1b[201~"));
 }
