@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use par_mux::mux::config::{config_file_path, MachineProfile};
+use par_mux::mux::config::{config_file_path, edit_config_file, MachineProfile};
 use par_mux::mux::machine_config::{
     machines_from, remove_machine, rename_machine, set_machine, ssh_relay_command, Machines,
 };
@@ -64,7 +64,6 @@ fn lookup<'a>(machines: &'a Machines, label: &str) -> Result<&'a MachineProfile,
 
 fn run_machine(command: MachineCommand) -> Result<String, String> {
     let path = config_path_or_err()?;
-    let text = config_text(&path)?;
     match command {
         MachineCommand::Add {
             target,
@@ -78,12 +77,14 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
                 session,
                 enabled: true,
             };
-            load_machines(&text, Some(&label))?;
-            write_config(&path, &set_machine(&text, &label, &profile)?)?;
+            edit_config_file(&path, |text| {
+                load_machines(text, Some(&label))?;
+                set_machine(text, &label, &profile)
+            })?;
             Ok(format!("machine {label} saved: {target}\n"))
         }
         MachineCommand::List => {
-            let machines = load_machines(&text, None)?;
+            let machines = load_machines(&config_text(&path)?, None)?;
             if machines.good.is_empty() {
                 return Ok("no saved machines; add one with par-mux machine add <target>\n".into());
             }
@@ -94,20 +95,24 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             Ok(out)
         }
         MachineCommand::Remove { label } => {
-            let machines = load_machines(&text, Some(&label))?;
-            if !machines.bad.contains_key(&label) {
-                lookup(&machines, &label)?;
-            }
-            write_config(&path, &remove_machine(&text, &label)?)?;
+            edit_config_file(&path, |text| {
+                let machines = load_machines(text, Some(&label))?;
+                if !machines.bad.contains_key(&label) {
+                    lookup(&machines, &label)?;
+                }
+                remove_machine(text, &label)
+            })?;
             Ok(format!("machine {label} removed\n"))
         }
         MachineCommand::Rename { label, to } => {
-            lookup(&load_machines(&text, Some(&label))?, &label)?;
-            write_config(&path, &rename_machine(&text, &label, &to)?)?;
+            edit_config_file(&path, |text| {
+                lookup(&load_machines(text, Some(&label))?, &label)?;
+                rename_machine(text, &label, &to)
+            })?;
             Ok(format!("machine {label} renamed to {to}\n"))
         }
-        MachineCommand::Enable { label } => set_enabled(&text, &path, &label, true),
-        MachineCommand::Disable { label } => set_enabled(&text, &path, &label, false),
+        MachineCommand::Enable { label } => set_enabled(&path, &label, true),
+        MachineCommand::Disable { label } => set_enabled(&path, &label, false),
     }
 }
 
@@ -142,28 +147,17 @@ fn list_row(label: &str, profile: &MachineProfile) -> String {
     format!("{label}  {}  {session}  {state}\n", profile.target)
 }
 
-fn set_enabled(
-    text: &str,
-    path: &std::path::Path,
-    label: &str,
-    enabled: bool,
-) -> Result<String, String> {
-    let machines = load_machines(text, Some(label))?;
-    let mut profile = lookup(&machines, label)?.clone();
-    profile.enabled = enabled;
-    write_config(path, &set_machine(text, label, &profile)?)?;
+fn set_enabled(path: &std::path::Path, label: &str, enabled: bool) -> Result<String, String> {
+    edit_config_file(path, |text| {
+        let machines = load_machines(text, Some(label))?;
+        let mut profile = lookup(&machines, label)?.clone();
+        profile.enabled = enabled;
+        set_machine(text, label, &profile)
+    })?;
     Ok(format!(
         "machine {label} {}\n",
         if enabled { "enabled" } else { "disabled" }
     ))
-}
-
-fn write_config(path: &std::path::Path, contents: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-    }
-    par_mux::mux::integrations::save_config_atomic(path, contents)
-        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn unknown(label: &str, machines: &std::collections::BTreeMap<String, MachineProfile>) -> String {

@@ -3951,49 +3951,6 @@ fn relay(dir: &tempfile::TempDir, config: &Path, args: &[&str]) -> Run {
     )
 }
 
-/// r2-daemon-15: the local verbs are refused by their parsed meaning, not
-/// by the spelling of any word.
-#[cfg(unix)]
-#[test]
-fn a_relay_refuses_local_verbs_and_only_those() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let config = config_in(&dir, b"[machines.lab]\ntarget = \"h\"\n");
-    for args in [
-        &["restart"][..],
-        &["--restart"],
-        &["config"],
-        &["--gen-config"],
-        &["machine", "list"],
-        &["update"],
-        &["--install-skill"],
-        &["--foreground"],
-    ] {
-        let mut argv = vec!["--machine", "lab"];
-        argv.extend_from_slice(args);
-        let run = relay(&dir, &config, &argv);
-        assert_eq!(run.code, Some(2), "{args:?} relayed: {}", run.stdout);
-    }
-    for (args, remote) in [
-        (
-            &["attach", "-t", "update"][..],
-            "par-mux attach -t update --mode passthrough\n",
-        ),
-        (&["--stop"], "par-mux --stop\n"),
-        (&["stop"], "par-mux stop\n"),
-        (&["--cmd", "attach"], "par-mux --cmd attach\n"),
-    ] {
-        let mut argv = vec!["--machine", "lab"];
-        argv.extend_from_slice(args);
-        let run = relay(&dir, &config, &argv);
-        assert!(
-            run.stdout.ends_with(remote),
-            "{args:?}: {}{}",
-            run.stdout,
-            run.stderr
-        );
-    }
-}
-
 /// r2-daemon-14 (and 13's relay): a relayed attach lands on the saved
 /// session unless it names a target.
 #[cfg(unix)]
@@ -4044,6 +4001,70 @@ fn a_relayed_attach_uses_the_saved_session() {
     let run = relay(&dir, &config, &["--machine", "bad", "ls"]);
     assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
     assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+}
+
+/// r2-daemon-15: the local verbs are refused by their parsed meaning, not
+/// by the spelling of any word.
+#[cfg(unix)]
+#[test]
+fn a_relay_refuses_local_verbs_and_only_those() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(&dir, b"[machines.lab]\ntarget = \"h\"\n");
+    for args in [
+        &["restart"][..],
+        &["--restart"],
+        &["config"],
+        &["--gen-config"],
+        &["machine", "list"],
+        &["update"],
+        &["--install-skill"],
+        &["--foreground"],
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert_eq!(run.code, Some(2), "{args:?} relayed: {}", run.stdout);
+    }
+    for (args, remote) in [
+        (
+            &["attach", "-t", "update"][..],
+            "par-mux attach -t update --mode passthrough\n",
+        ),
+        (&["--stop"], "par-mux --stop\n"),
+        (&["stop"], "par-mux stop\n"),
+        (&["--cmd", "attach"], "par-mux --cmd attach\n"),
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+}
+
+/// r2-new-code-03: every `machine add` that reports success is in the file.
+#[test]
+fn concurrent_machine_adds_all_survive() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(&dir, b"");
+    for round in 0..5 {
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let config = &config;
+                scope.spawn(move || {
+                    let label = format!("m{round}-{n}");
+                    let run = machine(config, &["add", "host", "--label", &label]);
+                    assert_eq!(run.code, Some(0), "{}", run.stderr);
+                });
+            }
+        });
+    }
+    let run = machine(&config, &["list"]);
+    assert_eq!(run.stdout.lines().count(), 40, "{}", run.stdout);
 }
 
 /// r2-new-code-04: the written config is private, stays linked, and survives

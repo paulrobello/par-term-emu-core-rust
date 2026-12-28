@@ -1,13 +1,40 @@
-//! Writing the config file: the atomic replace every writer uses.
+//! Writing the config file: the atomic replace every writer uses, and the
+//! lock that keeps two read-edit-write cycles from losing each other's work.
 
+use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a writer waits for another one. The settings dialog writes from
+/// the attach client's UI, so the wait must be short.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Replace a user's config file atomically: an existing target keeps its mode
 /// (group and other write bits are dropped), a new file is 0600, and a
 /// symlink is written through.
 pub fn save_config_atomic(path: &Path, contents: &str) -> io::Result<()> {
     atomic::save_string_atomic_preserving_mode(path, contents)
+}
+
+/// Replace the config file at `path` with `edit` of its text (empty when the
+/// file is absent), holding the config lock from the read to the write. An
+/// `Err`, from `edit` or from reading the file, writes nothing. Do not call
+/// it from inside `edit`: the second lock would wait for the first.
+pub fn edit_config_file(
+    path: &Path,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    let at = |err: io::Error| format!("{}: {err}", path.display());
+    locked(path, || {
+        let text = match super::read_config_text(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(at(err)),
+        };
+        let updated = edit(&text)?;
+        replace(path, &updated).map_err(at)
+    })
 }
 
 /// [`save_config_atomic`], except for an existing target that is no regular
@@ -17,6 +44,52 @@ pub(super) fn replace(path: &Path, contents: &str) -> io::Result<()> {
         std::fs::write(path, contents)
     } else {
         save_config_atomic(path, contents)
+    }
+}
+
+/// Run `write` while holding the config file's lock.
+pub(super) fn locked(
+    path: &Path,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let _lock = lock(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    write()
+}
+
+/// An exclusive advisory lock on `<config>.lock` beside the file `path`
+/// resolves to; the config itself cannot carry it, since a save replaces its
+/// inode. The lock file is never deleted. `Ok(None)` = go on unlocked: the
+/// target is no regular file, or no lock can be taken here.
+fn lock(path: &Path) -> io::Result<Option<File>> {
+    if std::fs::metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        return Ok(None);
+    }
+    let mut name = atomic::resolve_symlink_leaf(path)?.into_os_string();
+    name.push(".lock");
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let Ok(file) = options.open(PathBuf::from(name)) else {
+        return Ok(None);
+    };
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::other(
+                    "another par-mux process is writing the config; nothing was written",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+        }
     }
 }
 
@@ -66,7 +139,7 @@ mod atomic {
 
     /// The file `path` names once its symlink chain is followed.
     #[cfg_attr(not(unix), allow(unused_variables))]
-    fn resolve_symlink_leaf(path: &Path) -> io::Result<PathBuf> {
+    pub(super) fn resolve_symlink_leaf(path: &Path) -> io::Result<PathBuf> {
         #[cfg(not(unix))]
         return Ok(path.to_path_buf());
         #[cfg(unix)]
@@ -232,5 +305,26 @@ mod atomic {
             save_string_atomic_preserving_mode(&path, "{}\n").unwrap();
             assert_eq!(mode_of(&path), 0o640, "every other bit is kept");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A held lock bounds the wait and writes nothing; once it is free the
+    /// same edit goes through.
+    #[test]
+    fn a_held_lock_refuses_the_edit_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "a\n").unwrap();
+        let held = lock(&path).unwrap().expect("a lock");
+        let err = edit_config_file(&path, |_| Ok("b\n".into())).unwrap_err();
+        assert!(err.contains("config.toml: another par-mux"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
+        drop(held);
+        edit_config_file(&path, |text| Ok(format!("{text}b\n"))).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
     }
 }
