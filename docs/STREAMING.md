@@ -885,7 +885,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | Message | Fields | Description |
 |---------|--------|-------------|
 | `output` | `data: bytes`, `timestamp?: uint64`, `damage?: DamageRange[]`, `damage_generation?: uint64` | Terminal output data (the timestamp is never populated; see the note below the table). `damage` is a list of `{start_row, end_row}` — 0-based, inclusive, viewport-relative, ascending, non-overlapping — the rows those `data` bytes changed relative to the pane’s previous state. Absent damage fields (both keys missing) mean `“unknown — full scan”`; `damage_generation` present with an empty `damage` list means the chunk changed no viewport row. A chunk whose change cannot be expressed compactly (scroll, alternate-screen switch, RIS, resize, snapshot restore) carries ranges covering the whole viewport — the complete-coverage form; there is no sentinel variant. Clients may always ignore the fields and full-scan. Damage flows end-to-end from the pane terminal’s tracker through `%pane-damage` (docs/MUX.md “Notifications”); mux-backed mirrors attach it when the daemon supplied it, and any chunk without damage information flushes with the fields absent |
-| `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed |
+| `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed. A client must send `refresh` after applying it: a screen built from `initial_screen` or `refresh` carries no soft-wrap marks and may reflow differently |
 | `title` | `title: string` | Terminal title changed. Also sent right after `connected` when the session already has a title; empty means none |
 | `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate`, `drop_cell_supported?: bool` | Connection established. The `cwd` fields are set only for mux-backed sessions and by embedders that call `set_accept_osc7(true)`. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server. `drop_cell_supported` says whether `drop_col` and `drop_row` on `upload_commit` are honoured: `true` only when this streamer and its par-mux daemon both support them and the connection may write. `false` or absent means unsupported, so a client that wants the pane to get a drop report sends it as input itself. A daemon restart ends the session, and the next `connected` carries the new answer |
 | `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content. It restores input modes, origin mode, the scroll region and the cursor, and drops the oldest scrollback lines to keep the snapshot within 1 MiB; the visible screen is always sent whole. An `inline_image` frame follows for each image stored on the current screen, oldest first and within the connect replay caps, to a viewer that takes the `Graphics` event: the client resets on a refresh, so draw them after the screen |
@@ -1456,6 +1456,8 @@ import {
   ServerMessageSchema,
   ClientResizeSchema,
   InputSchema,
+  RequestRefreshSchema,
+  type ClientMessage,
   type ServerMessage,
 } from "@/lib/proto/terminal_pb";
 
@@ -1536,6 +1538,15 @@ ws.onmessage = (event) => {
 
     case 'resize':
       terminal.resize(msg.message.value.cols, msg.message.value.rows);
+      // The screen may hold lines this client cannot reflow as the terminal did.
+      ws.send(encodeClientMessage(create(ClientMessageSchema, {
+        message: { case: "refresh", value: create(RequestRefreshSchema, {}) },
+      })));
+      break;
+
+    case 'refresh':
+      terminal.reset();
+      terminal.write(new TextDecoder().decode(msg.message.value.screenContent));
       break;
   }
 };
