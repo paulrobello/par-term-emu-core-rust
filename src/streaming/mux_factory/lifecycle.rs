@@ -276,9 +276,6 @@ impl SessionFactory for MuxSessionFactory {
             .try_clone()
             .map_err(|e| fail("cannot clone stream", e))?;
         let reader = MuxLines::spawn(stream).map_err(|e| fail("cannot start reader", e))?;
-        // A change the daemon reports between two queries is not in their
-        // replies: the drain applies it.
-        reader.pushed.replace(Some(Vec::new()));
 
         // Version exchange first: skew with an older daemon is a supported
         // state, so it degrades to a logged note, never a refusal.
@@ -302,7 +299,10 @@ impl SessionFactory for MuxSessionFactory {
             })
         };
 
-        // Any %output these queries race is superseded by the seed below.
+        // Any %output these queries race is superseded by the seed below. A
+        // change the daemon reports between two of them is not in their
+        // replies: the drain applies it.
+        reader.pushed.replace(Some(Vec::new()));
         let pane = self
             .pane_for(session_id, &mut writer, &reader, timeout())
             .map_err(|e| fail("cannot select a pane", e))?;

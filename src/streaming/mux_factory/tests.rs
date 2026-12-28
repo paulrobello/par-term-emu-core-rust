@@ -4645,3 +4645,42 @@ fn a_workspace_switch_during_the_handshake_is_followed() {
         (link.pane() != 2).then(|| format!("pane %{}", link.pane()))
     });
 }
+
+#[test]
+fn a_workspace_mirror_outlives_the_window_it_shows() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, _pane0) = daemon();
+    control.send("new-window -t stream").expect("new-window");
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    let (window, pane) = (link.window(), link.pane());
+
+    control
+        .send(&format!("kill-window -t {window}"))
+        .expect("kill-window");
+
+    wait("the mirror to move", || {
+        (link.pane() == pane).then(|| format!("pane %{pane}"))
+    });
+    assert!(link.alive.load(Ordering::Relaxed), "the link stays live");
+    assert!(server.get_session(ACTIVE_WORKSPACE_SESSION_ID).is_some());
+}
+
+#[test]
+fn a_workspace_mirror_ends_with_the_last_workspace() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, _pane0) = daemon();
+    let (_factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    control.send("kill-session -t stream").expect("kill");
+
+    wait("the end of the session", || {
+        server
+            .get_session(ACTIVE_WORKSPACE_SESSION_ID)
+            .map(|_| "open".to_string())
+    });
+}

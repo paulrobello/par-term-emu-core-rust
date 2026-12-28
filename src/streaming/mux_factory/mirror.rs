@@ -675,8 +675,8 @@ pub(super) fn ingest_graphics_seed(
     ingested
 }
 
-/// Re-resolve the daemon's active workspace pane and, when it moved,
-/// re-seed the mirror IN PLACE — same streaming session, no reconnect
+/// Re-resolve the daemon's active workspace pane and, when it moved (the
+/// answer), re-seed the mirror IN PLACE — same streaming session, no reconnect
 /// (card 01a16ab7): reset the mirror terminal, replay the new pane's
 /// screen, and push a fresh screen-restore sequence to the attached
 /// viewers as an `Output` frame.
@@ -694,15 +694,19 @@ pub(super) fn follow_active_workspace(
     socket: &std::path::Path,
     timeout: Duration,
     server: &Option<std::sync::Weak<StreamingServer>>,
-) {
+) -> bool {
     if link.closed.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
     match resolve_workspace_target(socket, link, timeout) {
-        Ok(Some(target)) => apply_workspace_target(link, session_id, server, target),
-        Ok(None) => {}
+        Ok(Some(target)) => {
+            apply_workspace_target(link, session_id, server, target);
+            true
+        }
+        Ok(None) => false,
         Err(err) => {
-            crate::debug_error!("STREAMING", "workspace-active re-resolution failed: {err}")
+            crate::debug_error!("STREAMING", "workspace-active re-resolution failed: {err}");
+            false
         }
     }
 }
@@ -720,9 +724,6 @@ fn resolve_workspace_target(
     let mut writer = stream.try_clone()?;
     let reader = MuxLines::spawn(stream)?;
     let (session, pane) = query_active_workspace_pane(&mut writer, &reader, timeout)?;
-    if pane == link.pane() {
-        return Ok(None);
-    }
     let info = command(
         &mut writer,
         &reader,
@@ -733,6 +734,10 @@ fn resolve_workspace_target(
         .first()
         .and_then(|l| parse_pane_info(l))
         .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
+    // `break-pane` keeps the pane and changes its window.
+    if pane == link.pane() && window == link.window() {
+        return Ok(None);
+    }
     let status_line = info.first().cloned().unwrap_or_default();
     let title = pane_title(&mut writer, &reader, pane, timeout)?;
     let seed = seed_reply(&mut writer, &reader, pane, timeout)?;

@@ -618,20 +618,10 @@ impl Drain {
             // idempotent — a rename or add resolves to the same
             // pane and applies nothing.
             TmuxNotification::WorkspacesChanged if self.link.follows_active => {
-                let pane = self.link.pane();
-                follow_active_workspace(
-                    &self.link,
-                    &self.session_id,
-                    &self.socket,
-                    MUX_REPLY_TIMEOUT,
-                    &self.server,
-                );
-                if self.link.pane() != pane {
-                    self.replaced();
-                }
+                self.follow();
             }
             TmuxNotification::WindowClose { window_id } if window_id == self.link.window() => {
-                self.link.alive.store(false, Ordering::Relaxed);
+                self.follow_or_end();
             }
             // Held-pane process lifecycle: the daemon names the
             // pane (and the status when it read one) as the
@@ -663,6 +653,30 @@ impl Drain {
                 self.link.alive.store(false, Ordering::Relaxed);
             }
             _ => {}
+        }
+    }
+
+    /// Move a `workspace-active` mirror to the active pane; `true` when it
+    /// moved.
+    fn follow(&mut self) -> bool {
+        let moved = follow_active_workspace(
+            &self.link,
+            &self.session_id,
+            &self.socket,
+            MUX_REPLY_TIMEOUT,
+            &self.server,
+        );
+        if moved {
+            self.replaced();
+        }
+        moved
+    }
+
+    /// The shown pane left its window. A `workspace-active` mirror ends only
+    /// when there is no other pane to show; any other mirror ends.
+    fn follow_or_end(&mut self) {
+        if !(self.link.follows_active && self.follow()) {
+            self.link.alive.store(false, Ordering::Relaxed);
         }
     }
 
@@ -751,8 +765,8 @@ impl Drain {
     fn on_layout_change(&mut self, window_layout: &str) {
         if pane_size_in_layout(window_layout, self.link.pane()).is_none() {
             // The window's new layout no longer holds the
-            // pane: it was killed or reaped.
-            self.link.alive.store(false, Ordering::Relaxed);
+            // pane: it was killed, reaped or moved away.
+            self.follow_or_end();
             return;
         }
         if query_viewer_status(&self.link).is_ok() {
