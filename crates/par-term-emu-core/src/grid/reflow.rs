@@ -621,7 +621,7 @@ impl XtermBuffer {
     /// `_getCorrectBufferLength`.
     fn correct_buffer_length(&self, rows: usize) -> usize {
         if self.has_scrollback {
-            rows + self.scrollback
+            rows.saturating_add(self.scrollback)
         } else {
             rows
         }

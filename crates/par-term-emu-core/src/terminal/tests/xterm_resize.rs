@@ -515,3 +515,19 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_unlimited_history_keeps_its_lines_through_resizes() {
+    let mut term = terminal(20, 5, usize::MAX);
+    for line in 0..100 {
+        term.process(format!("line {line:02} abcdefg\r\n").as_bytes());
+    }
+    for (cols, rows) in [(10, 5), (30, 5), (30, 8), (30, 3)] {
+        term.resize(cols, rows);
+        assert_eq!(
+            term.export_text().matches("line ").count(),
+            100,
+            "at {cols}x{rows}"
+        );
+    }
+}
