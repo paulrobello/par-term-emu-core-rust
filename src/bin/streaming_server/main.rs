@@ -211,8 +211,12 @@ fn check_mux_socket(path: &std::path::Path) -> MuxSocketCheck {
         }
     };
     if meta.file_type().is_socket() {
-        return match std::os::unix::net::UnixStream::connect(path) {
+        use std::io::ErrorKind::{PermissionDenied, TimedOut};
+        // A daemon that takes no connection, or another user's, still listens.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        return match par_term_emu_core_rust::mux::ipc::connect_local_stream_bounded(path, by) {
             Ok(_) => MuxSocketCheck::Live,
+            Err(err) if matches!(err.kind(), TimedOut | PermissionDenied) => MuxSocketCheck::Live,
             Err(_) => MuxSocketCheck::NoListener,
         };
     }

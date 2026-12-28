@@ -24,7 +24,10 @@ impl InputConn {
     pub(super) fn open(socket: &std::path::Path) -> io::Result<Self> {
         #[cfg(unix)]
         use interprocess::local_socket::traits::Stream as _;
-        let mut writer = crate::mux::connect_local_stream(socket)?;
+        let mut writer = crate::mux::ipc::connect_local_stream_bounded(
+            socket,
+            Instant::now() + super::MUX_REPLY_TIMEOUT,
+        )?;
         let reader = writer.try_clone()?;
         // Named pipes take no timeout; there a blocked write just blocks.
         let _ = writer.set_send_timeout(Some(INPUT_SEND_TIMEOUT));

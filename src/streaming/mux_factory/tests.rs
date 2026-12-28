@@ -4312,3 +4312,72 @@ fn main_screen_images_reach_a_viewer_who_joined_on_the_alternate_screen() {
         });
     }
 }
+
+/// A daemon that is there and takes no connection: a full accept backlog on
+/// Linux, a pipe with every instance taken on Windows.
+#[cfg(any(target_os = "linux", windows))]
+mod busy_pipe {
+    use super::*;
+    use crate::mux::ipc::connect_local_stream_bounded;
+    use std::path::Path;
+
+    /// Keep the result alive: dropping it frees the daemon.
+    #[cfg(windows)]
+    fn busy(path: &Path) -> impl Sized {
+        let listener = crate::mux::bind_local_listener(path).expect("bind");
+        let held = connect_local_stream_bounded(path, Instant::now() + Duration::from_secs(2))
+            .expect("the free instance connects");
+        (listener, held)
+    }
+
+    /// Keep the result alive: dropping it frees the daemon.
+    #[cfg(target_os = "linux")]
+    fn busy(path: &Path) -> impl Sized {
+        use std::os::fd::AsRawFd as _;
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
+        // SAFETY: listen(2) again on the live listener only shrinks its backlog.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let mut held = Vec::new();
+        while let Ok(stream) =
+            connect_local_stream_bounded(path, Instant::now() + Duration::from_millis(100))
+        {
+            held.push(stream);
+            assert!(held.len() < 8, "the backlog never filled");
+        }
+        (listener, held)
+    }
+
+    /// The error kind `call` ends with, on its own thread so that one that
+    /// waits without limit fails the test instead of hanging it.
+    fn ends_with(
+        call: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> Option<std::io::ErrorKind> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(call().err().map(|err| err.kind()));
+        });
+        answered
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the connect never gave up")
+    }
+
+    #[test]
+    fn pane_create_gives_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _busy = busy(&path);
+        let factory = MuxSessionFactory::new(path, MuxPaneSelector::SessionName)
+            .with_reply_timeout(Duration::from_millis(300));
+        let kind = ends_with(move || factory.pane_create("s", None).map(drop));
+        assert_eq!(kind, Some(std::io::ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn the_input_connection_gives_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.sock");
+        let _busy = busy(&path);
+        let kind = ends_with(move || super::super::control::InputConn::open(&path).map(drop));
+        assert_eq!(kind, Some(std::io::ErrorKind::TimedOut));
+    }
+}

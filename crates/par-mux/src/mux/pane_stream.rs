@@ -15,7 +15,7 @@
 //! module reads the socket itself.
 
 use crate::mux::host_stream::{HostFilter, Target};
-use crate::mux::ipc::{connect_local_stream, LocalStream};
+use crate::mux::ipc::{connect_local_stream_bounded, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
 use interprocess::TryClone as _;
 use par_term_emu_core::terminal::Terminal;
@@ -227,11 +227,23 @@ fn seed_event(body: &[String]) -> StreamEvent {
 /// Open a pane stream on the daemon at `socket`: `control = false` sends
 /// `observe-pane -t <target>`, `true` sends `control-pane -t <target>`.
 /// Returns the reader and, for a control stream, the writer the input and
-/// size reports go through.
+/// size reports go through. A daemon that is there but takes no connection
+/// within [`REPLY_TIMEOUT`](crate::mux::client::REPLY_TIMEOUT) is a
+/// `TimedOut` error.
 pub fn open(
     socket: &Path,
     target: &str,
     control: bool,
+) -> io::Result<(StreamReader, Option<StreamWriter>)> {
+    open_within(socket, target, control, crate::mux::client::REPLY_TIMEOUT)
+}
+
+/// [`open`] with `budget` as the wait for the connection.
+pub(crate) fn open_within(
+    socket: &Path,
+    target: &str,
+    control: bool,
+    budget: Duration,
 ) -> io::Result<(StreamReader, Option<StreamWriter>)> {
     // PM-001: the wire is line-based; an unvalidated target with a newline
     // pasted a second command line onto the daemon connection and the
@@ -239,7 +251,14 @@ pub fn open(
     // connect, so a bad target contributes no bytes to any socket.
     let wire = crate::mux::ipc::wire_target(target)
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-    let stream = connect_local_stream(socket)?;
+    let deadline = std::time::Instant::now() + budget;
+    let stream = connect_local_stream_bounded(socket, deadline).map_err(|err| {
+        if err.kind() == io::ErrorKind::TimedOut {
+            crate::mux::client::not_taken(socket, budget)
+        } else {
+            err
+        }
+    })?;
     let mut writer = stream.try_clone()?;
     let verb = if control {
         "control-pane"
@@ -569,8 +588,15 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
         eprintln!("par-mux: {message}");
         return 1;
     }
-    let (mut reader, mut writer) = match open(socket, target, options.control) {
+    let budget = options
+        .seed_timeout
+        .unwrap_or(crate::mux::client::REPLY_TIMEOUT);
+    let (mut reader, mut writer) = match open_within(socket, target, options.control, budget) {
         Ok(opened) => opened,
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            eprintln!("par-mux: {err}");
+            return 2;
+        }
         Err(err) => {
             eprintln!("par-mux: no daemon running on {} ({err})", socket.display());
             return 1;
@@ -1033,5 +1059,44 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod busy_pipe {
+    use super::*;
+    #[cfg(windows)]
+    use crate::mux::ipc::busy_pipe::{answered, listener};
+    #[cfg(target_os = "linux")]
+    use crate::mux::ipc::full_backlog::{answered, listener};
+
+    #[test]
+    fn a_pane_stream_gives_up_saying_the_daemon_is_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s.sock");
+        let _busy = listener(&socket);
+        let path = socket.clone();
+        let err = answered(move || open(&path, "%0", true).err())
+            .expect("no daemon takes the connection");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "the daemon on {} is there but did not take the connection within 10000ms",
+                socket.display()
+            )
+        );
+    }
+
+    #[test]
+    fn observe_exits_2_against_a_busy_daemon() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s.sock");
+        let _busy = listener(&socket);
+        let options = StreamOptions {
+            seed_timeout: Some(Duration::from_millis(300)),
+            ..Default::default()
+        };
+        assert_eq!(answered(move || run(&socket, "%0", &options)), 2);
     }
 }

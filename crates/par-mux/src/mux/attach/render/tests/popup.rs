@@ -471,3 +471,24 @@ fn a_paste_past_the_hold_cap_is_one_paste_in_a_popup() {
     let got = paste_in_reads(&mut session, &mut conn, &rx, "%9", &payload, 5);
     assert_same_bytes(&got, &framed);
 }
+
+#[cfg(any(target_os = "linux", windows))]
+mod busy_pipe {
+    #[cfg(windows)]
+    use crate::mux::ipc::busy_pipe::{answered, listener};
+    #[cfg(target_os = "linux")]
+    use crate::mux::ipc::full_backlog::{answered, listener};
+
+    #[test]
+    fn the_popup_stream_gives_up_within_the_interactive_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s.sock");
+        let _busy = listener(&socket);
+        let err = answered(move || {
+            crate::mux::attach::render::popup::open_stream(Some(&socket), "%0").err()
+        })
+        .expect("no daemon takes the connection");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert!(err.to_string().ends_with("within 1000ms"), "{err}");
+    }
+}

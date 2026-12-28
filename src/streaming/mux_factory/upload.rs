@@ -3,7 +3,8 @@
 
 use super::control::{command, MuxLines};
 use super::mirror::MirrorLink;
-use crate::mux::{connect_local_stream, LocalStream};
+use crate::mux::ipc::connect_local_stream_bounded;
+use crate::mux::LocalStream;
 use crate::streaming::server::UploadForwarder;
 use base64::Engine as _;
 use interprocess::TryClone as _;
@@ -11,7 +12,7 @@ use parking_lot::Mutex;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One session's client-upload pipe ([`UploadForwarder`]). The upload
 /// verbs run on their OWN short-lived daemon control connection — the
@@ -89,7 +90,8 @@ struct UploadWorker {
 
 impl UploadWorker {
     fn connect(&mut self) -> io::Result<PipeConn> {
-        let stream = connect_local_stream(&self.socket).inspect_err(|_| {
+        let deadline = Instant::now() + self.reply_timeout;
+        let stream = connect_local_stream_bounded(&self.socket, deadline).inspect_err(|_| {
             crate::streaming::metrics::Metrics::global().mux_socket_error("upload-connect");
         })?;
         let writer = stream.try_clone()?;

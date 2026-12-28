@@ -16,7 +16,8 @@ use super::{
     MuxPaneSelector, MuxSessionFactory, ACTIVE_WORKSPACE_SESSION_ID, MUX_CONNECT_DEADLINE,
     MUX_REPLY_TIMEOUT,
 };
-use crate::mux::{connect_local_stream, LocalStream};
+use crate::mux::ipc::connect_local_stream_bounded;
+use crate::mux::LocalStream;
 use crate::streaming::error::StreamingError;
 use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::{
@@ -251,7 +252,9 @@ impl SessionFactory for MuxSessionFactory {
                 self.socket.display()
             ))
         };
-        let stream = connect_local_stream(&self.socket).map_err(|e| fail("cannot connect", e))?;
+        let stream =
+            connect_local_stream_bounded(&self.socket, Instant::now() + MUX_CONNECT_DEADLINE)
+                .map_err(|e| fail("cannot connect", e))?;
         // Serialize handshakes (ARC-003): a simultaneous connect to the
         // same new id re-checks below and joins via the fast path instead
         // of building a second mirror. This lock is factory-local — the
@@ -547,7 +550,8 @@ impl SessionFactory for MuxSessionFactory {
         // by its drain thread, so a request/reply verb cannot share one.
         // The window's single pane is resolved with `list-panes -t` right
         // after the create, on the same connection.
-        let stream = connect_local_stream(&self.socket).inspect_err(|_| {
+        let deadline = Instant::now() + self.reply_timeout;
+        let stream = connect_local_stream_bounded(&self.socket, deadline).inspect_err(|_| {
             crate::streaming::metrics::Metrics::global().mux_socket_error("pane-create-connect");
         })?;
         let mut writer = stream.try_clone()?;

@@ -343,11 +343,26 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Probe one socket: connect, ask `version` and `list-sessions`.
 ///
-/// `None` means nothing live owns the path. A connect that succeeds but
-/// never answers is bounded by [`PROBE_TIMEOUT`], so a non-par-mux server
-/// squatting on a default-named path delays the list instead of hanging it.
+/// `None` means nothing live owns the path. The connect and each answer are
+/// bounded by [`PROBE_TIMEOUT`], so a server that is stopped, or a
+/// non-par-mux one squatting on a default-named path, delays the list instead
+/// of hanging it. One that takes no connection is still there: it is listed
+/// as not responding, and its registry entry stays.
 fn probe(socket: &Path) -> Option<ServerInfo> {
-    let mut client = MuxClient::connect(socket).ok()?;
+    let mut client = match MuxClient::connect_within(socket, PROBE_TIMEOUT) {
+        Ok(client) => client,
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            return Some(ServerInfo {
+                socket: socket.to_path_buf(),
+                stamp: None,
+                sessions: None,
+                pid: None,
+                started_unix_ms: None,
+                responding: false,
+            });
+        }
+        Err(_) => return None,
+    };
     let mut responding = true;
     let mut ask = |command: &str| {
         // One unanswered command is enough: asking again only waits again.
@@ -840,5 +855,31 @@ mod tests {
         // probe-then-unregister path: listed dead, file pruned.
         assert_eq!(found.dead, vec![std::path::PathBuf::from(real)]);
         assert!(!dir.join("par-mux-real.json").exists());
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    mod busy_pipe {
+        use super::*;
+        #[cfg(windows)]
+        use crate::mux::ipc::busy_pipe::{answered, listener};
+        #[cfg(target_os = "linux")]
+        use crate::mux::ipc::full_backlog::{answered, listener};
+
+        #[test]
+        fn a_busy_daemon_is_listed_and_keeps_its_registry_entry() {
+            let base = temp_base("busy");
+            let socket = base.path().join("busy.sock");
+            let _busy = listener(&socket);
+            register(base.path(), &socket).expect("register");
+            let listing = base.path().to_path_buf();
+            let found = answered(move || enumerate(&listing));
+            assert!(found.dead.is_empty(), "{:?}", found.dead);
+            assert_eq!(found.live.len(), 1);
+            assert!(!found.live[0].responding);
+            assert_eq!(
+                registered_pid(base.path(), &socket),
+                Some(std::process::id())
+            );
+        }
     }
 }

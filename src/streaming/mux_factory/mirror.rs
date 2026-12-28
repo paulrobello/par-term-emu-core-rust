@@ -8,7 +8,8 @@ use super::control::{
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
-use crate::mux::{connect_local_stream, LocalStream};
+use crate::mux::ipc::connect_local_stream_bounded;
+use crate::mux::LocalStream;
 use crate::streaming::protocol::{InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES};
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
@@ -23,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The pane descriptor cells that change together on a retarget: the
 /// pane, its window, and the viewer-status, process-state and cwd
@@ -715,7 +716,7 @@ fn resolve_workspace_target(
     link: &MirrorLink,
     timeout: Duration,
 ) -> io::Result<Option<WorkspaceTarget>> {
-    let stream = connect_local_stream(socket)?;
+    let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
     let mut writer = stream.try_clone()?;
     let reader = MuxLines::spawn(stream)?;
     let (session, pane) = query_active_workspace_pane(&mut writer, &reader, timeout)?;
@@ -1197,7 +1198,7 @@ pub(super) fn reseed_after_respawn(
     }
     let pane = link.pane();
     let result = (|| -> io::Result<WorkspaceTarget> {
-        let stream = connect_local_stream(socket)?;
+        let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
         let mut writer = stream.try_clone()?;
         let reader = MuxLines::spawn(stream)?;
         let info = command(

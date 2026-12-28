@@ -891,9 +891,22 @@ pub fn prepare_socket_path(path: &Path) -> io::Result<()> {
         }
     }
 
+    // A server too busy to take the probe (`TimedOut`) owns the path too.
     #[cfg(unix)]
-    match connect_local_stream(path) {
-        Ok(_) => {
+    let probe = || {
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        match connect_local_stream_bounded(path, by) {
+            Ok(_) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("another server owns {}", path.display()),
+            )),
+            Err(err) => Err(err),
+        }
+    };
+    #[cfg(unix)]
+    match probe() {
+        Ok(()) => {
             // A just-closed listener can still complete one connect while the
             // kernel tears the socket down (QA-223, observed on macOS with no
             // process holding the file), so re-probe before refusing: a live
@@ -904,8 +917,8 @@ pub fn prepare_socket_path(path: &Path) -> io::Result<()> {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(2));
-                match connect_local_stream(path) {
-                    Ok(_) => {
+                match probe() {
+                    Ok(()) => {
                         if std::time::Instant::now() >= deadline {
                             return Err(io::Error::new(
                                 io::ErrorKind::AddrInUse,
@@ -1713,6 +1726,18 @@ mod tests {
         let socket = temp_socket("legacy-live");
         let _listener = bind_local_listener(socket.path()).expect("bind succeeds");
         assert!(legacy_socket_is_trustworthy(socket.path()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepare_refuses_a_busy_server_instead_of_waiting_on_it() {
+        use super::full_backlog::{answered, listener};
+        let socket = temp_socket("prepare-busy");
+        let _busy = listener(socket.path());
+        let path = socket.path().to_path_buf();
+        let kind = answered(move || prepare_socket_path(&path).map_err(|err| err.kind()));
+        assert_eq!(kind, Err(std::io::ErrorKind::AddrInUse));
+        assert!(socket.path().exists(), "a busy server's socket was removed");
     }
 
     #[test]

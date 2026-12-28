@@ -59,7 +59,13 @@ pub(super) fn open_stream(
     pane: &str,
 ) -> std::io::Result<PopupLink> {
     let socket = socket.ok_or_else(|| std::io::Error::other("no daemon socket known"))?;
-    let (mut reader, writer) = crate::mux::pane_stream::open(socket, pane, true)?;
+    // The view's thread waits here, so the budget is the interactive one.
+    let (mut reader, writer) = crate::mux::pane_stream::open_within(
+        socket,
+        pane,
+        true,
+        crate::mux::attach::conn::INTERACTIVE_TIMEOUT,
+    )?;
     let mut writer = writer.ok_or_else(|| std::io::Error::other("no control writer"))?;
     writer.set_pane(pane);
     let (tx, events) = std::sync::mpsc::channel();
