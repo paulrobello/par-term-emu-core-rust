@@ -43,9 +43,8 @@ pub(crate) fn set_client_key(
     if !doc.contains_key("client") {
         doc["client"] = toml_edit::table();
     }
-    let client = doc["client"]
-        .as_table_mut()
-        .ok_or_else(|| "config.toml's `client` is not a table".to_string())?;
+    let inline = doc["client"].is_inline_table();
+    let client = table_like(&mut doc["client"], "client")?;
     if let SettingValue::Tables(entries) = value {
         if entries.is_empty() {
             // An empty array, not a removed key: a reload keeps the live
@@ -64,7 +63,12 @@ pub(crate) fn set_client_key(
                 }
                 tables.push(table);
             }
-            client[key] = toml_edit::Item::ArrayOfTables(tables);
+            let mut item = toml_edit::Item::ArrayOfTables(tables);
+            // An inline table cannot serialise an array of tables.
+            if inline {
+                item.make_value();
+            }
+            put(client, key, item);
         }
         return Ok(doc.to_string());
     }
@@ -101,9 +105,19 @@ pub(crate) fn set_client_key(
                 *existing = value;
             }
         }
-        None => client[key] = new,
+        None => put(client, key, new),
     }
     Ok(doc.to_string())
+}
+
+/// `table[key] = item`: an existing entry keeps its key and the key's decor.
+fn put(table: &mut dyn TableLike, key: &str, item: Item) {
+    match table.get_mut(key) {
+        Some(existing) => *existing = item,
+        None => {
+            table.insert(key, item);
+        }
+    }
 }
 
 /// Set `[client] <key>` in the file at `path` (created when absent).
@@ -516,5 +530,43 @@ mod tests {
         )
         .unwrap();
         kept("[themes.mine]");
+    }
+
+    /// r1-restart-07: an inline `client` table loads, so it is writable.
+    #[test]
+    fn write_client_key_writes_into_an_inline_client_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "client = { sidebar-width = 20 }\n").unwrap();
+        let popup = |key: &str| {
+            SettingValue::Tables(vec![vec![
+                ("key".to_string(), TableField::Str(key.to_string())),
+                ("command".to_string(), TableField::Str("top".to_string())),
+            ]])
+        };
+        let load = || {
+            let (file, ignored) = crate::mux::config::load_file_reporting(&path)
+                .unwrap()
+                .unwrap();
+            assert_eq!(ignored, Vec::<String>::new());
+            file.client
+        };
+
+        write_client_key(&path, "sidebar-on-launch", &SettingValue::Bool(false)).unwrap();
+        let states = SettingValue::List(vec!["blocked".to_string()]);
+        write_client_key(&path, "notify-states", &states).unwrap();
+        // Twice: the second write replaces the entry the first one made.
+        for key in ["G", "H"] {
+            write_client_key(&path, "popup", &popup(key)).unwrap();
+            let client = load();
+            assert_eq!(client.sidebar_width, Some(20));
+            assert_eq!(client.sidebar_on_launch, Some(false));
+            assert_eq!(client.notify_states, Some(vec!["blocked".to_string()]));
+            let popups = client.popup.unwrap();
+            assert_eq!(popups.len(), 1);
+            assert_eq!(popups[0].key, key);
+        }
+        write_client_key(&path, "popup", &SettingValue::Tables(Vec::new())).unwrap();
+        assert_eq!(load().popup, Some(Vec::new()));
     }
 }
