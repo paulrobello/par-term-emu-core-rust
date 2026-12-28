@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.105.0] - 2026-12-27
+
 ### Breaking
 - Zone, zone-event and command output rows count lines since the start. Once
   history has been dropped they are no longer buffer indexes, so do not index the
@@ -173,15 +175,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminals. A failed write of the config, skill and installer lines exits 2.
   (`e3524d4a`, `c8b3b7d8`, `857e9dbf`, `628ec741`, `2cff4bb3`, `6d3b4333`)
   A restart in progress now records its state directory in
-  `<socket>.restarting`, so an overlapping one never serves an empty tree.
+  `<socket>.restarting`, so an overlapping one keeps it instead of serving an empty tree.
   (`2d2594f2`)
-- par-mux: a client that sends `kill-server` always receives its reply. It
-  could see "server closed the connection" instead. (`692a57d7`)
+- par-mux: the daemon writes the `kill-server` reply before it exits, waiting at
+  most 2 s for a client that does not read. The client could see "server closed
+  the connection" instead. (`692a57d7`)
 - par-mux: a kill at the thread limit keeps the tree whole, stopping the daemon
   waits for kills in progress, `load-layout` kills the replaced panes' process
   groups, concurrent layout saves no longer tear the file, and a window that
   exits at once is not left announced. (`0752d433`, `8b2b5777`, `486aba70`,
-  `39a7896a`, `730da9a1`)
+  `39a7896a`, `730da9a1`, `bfbabd43`)
+- Windows: the crates pass clippy with `-D warnings`; no behaviour change.
+  (`f25a3e0f`)
 - Streaming: images drawn on the alternate screen reach viewers and survive pane
   switches, respawns and resizes; a viewer who joins during a full-screen
   program gets the main screen's images when it ends; and a refresh keeps
@@ -5235,7 +5240,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.104.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.105.0...HEAD
+[0.105.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.104.0...v0.105.0
 [0.104.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.103.0...v0.104.0
 [0.103.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.102.0...v0.103.0
 [0.102.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...v0.102.0
