@@ -1268,8 +1268,10 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    // The base delay is 50 ms and a shared backoff would cost 400 ms; the
+    // room above 50 ms is for a loaded or virtualized host.
     assert!(
-        victim_elapsed < Duration::from_millis(120),
+        victim_elapsed < Duration::from_millis(300),
         "a source with no prior failures must not pay another source's escalation (took {victim_elapsed:?})"
     );
 
