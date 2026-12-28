@@ -1703,9 +1703,12 @@ fn fake_daemon(
         flag_replies,
         close_on,
     } = script;
+    // The same 103-byte macOS limit as the attach tests' `test_socket`: 49
+    // for the temp dir, 19 for "pr-", the pid, the sequence and ".sock".
+    assert!(tag.len() <= 103 - 49 - 19, "socket tag too long: {tag}");
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "par-mux-render-{tag}-{}-{}.sock",
+        "pr-{tag}-{}-{}.sock",
         std::process::id(),
         FAKE_DAEMON_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     ));

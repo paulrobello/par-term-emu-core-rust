@@ -29,13 +29,14 @@ mod targets;
 /// A temp-dir socket path unique to this call: Windows refuses to bind a pipe
 /// name again while a handle to its last listener is open.
 fn test_socket(tag: &str) -> PathBuf {
+    // A Unix socket path holds 103 bytes on macOS. Its temp dir takes 49
+    // with the slash, "pa-", a 5-digit pid, a 4-digit sequence, two dashes
+    // and ".sock" 19 more. Asserted everywhere, so that Linux shows it too.
+    assert!(tag.len() <= 103 - 49 - 19, "socket tag too long: {tag}");
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut path = std::env::temp_dir();
-    path.push(format!(
-        "par-mux-attach-{}-{seq}-{tag}.sock",
-        std::process::id()
-    ));
+    path.push(format!("pa-{}-{seq}-{tag}.sock", std::process::id()));
     path
 }
 
