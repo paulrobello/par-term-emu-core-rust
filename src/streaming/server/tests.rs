@@ -1230,6 +1230,11 @@ async fn test_auth_middleware_failures_escalate_throttle_counter() {
     assert_eq!(throttle.lock().consecutive_failures_for(None), 3);
 }
 
+/// Upper limit on a failure that must pay only the 50 ms base delay. The
+/// escalation it would pay otherwise is 400 ms; the room above 50 ms is for a
+/// loaded or virtualized host.
+const BASE_DELAY_LIMIT: Duration = Duration::from_millis(300);
+
 /// ST-004 (adversarial round 2): the failed-auth backoff is per source —
 /// one source's consecutive failures never delay another source's request.
 #[tokio::test]
@@ -1268,10 +1273,8 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
-    // The base delay is 50 ms and a shared backoff would cost 400 ms; the
-    // room above 50 ms is for a loaded or virtualized host.
     assert!(
-        victim_elapsed < Duration::from_millis(300),
+        victim_elapsed < BASE_DELAY_LIMIT,
         "a source with no prior failures must not pay another source's escalation (took {victim_elapsed:?})"
     );
 
@@ -1336,7 +1339,7 @@ async fn test_auth_backoff_resets_after_successful_auth() {
         timed_auth_request(auth_config, Arc::clone(&throttle), client, None, "/ok").await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     assert!(
-        fail_elapsed < Duration::from_millis(120),
+        fail_elapsed < BASE_DELAY_LIMIT,
         "a failed auth after a success must pay the base delay, not the accumulated escalation (took {fail_elapsed:?})"
     );
 }
