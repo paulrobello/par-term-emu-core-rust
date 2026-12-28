@@ -4381,3 +4381,39 @@ mod busy_pipe {
         assert_eq!(kind, Some(std::io::ErrorKind::TimedOut));
     }
 }
+
+/// `clear-history` empties the history of the daemon's terminal, so it has to
+/// reach the terminals that follow the pane too.
+#[test]
+fn clear_history_reaches_the_mirror_and_its_viewers() {
+    let runtime = runtime();
+    let _enter = runtime.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let fill = if cfg!(windows) {
+        "for /l %i in (1,1,60) do @echo HIST-%i"
+    } else {
+        "i=0; while [ $i -lt 60 ]; do i=$((i+1)); echo HIST-$i; done"
+    };
+    type_first_line(&session, fill, "HIST-60");
+    assert!(session.terminal.read().grid().scrollback_len() > 0);
+    let mut viewer = session.broadcast_tx.subscribe();
+
+    control
+        .send(&format!("clear-history -t {pane}"))
+        .expect("clear-history");
+
+    wait("the mirror's history to go", || {
+        let lines = session.terminal.read().grid().scrollback_len();
+        (lines != 0).then(|| format!("{lines} lines of history"))
+    });
+    wait("the viewer to be sent the clear", || {
+        while let Ok(msg) = viewer.try_recv() {
+            if matches!(&msg, ServerMessage::Output { data, .. } if data.contains("\x1b[3;")) {
+                return None;
+            }
+        }
+        Some("no output carrying ED 3".into())
+    });
+}

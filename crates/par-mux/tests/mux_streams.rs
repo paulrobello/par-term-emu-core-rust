@@ -247,6 +247,34 @@ fn several_observers_each_get_only_their_panes_output() {
     let _ = rest;
 }
 
+/// `clear-history` reaches a pane's followers as ED 3 in its output.
+#[test]
+fn clear_history_is_sent_to_control_and_observe_clients() {
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes("obs-clear");
+    let mut observer = Conn::connect(fixture.socket());
+    observer.command(&format!("observe-pane -t {a}"));
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {a}"),
+        |screen: &str| !screen.trim().is_empty(),
+        common::CEILING,
+        "the pane's first prompt",
+    );
+
+    let mut other = Conn::connect(fixture.socket());
+    let reply = other.command(&format!("clear-history -t {a}"));
+    assert!(
+        reply.last().is_some_and(|l| l.starts_with("%end")),
+        "cleared: {reply:?}"
+    );
+    for client in [&mut ctl, &mut observer] {
+        client.until(
+            |l| l.starts_with(&format!("%output {a} ")) && l.contains("\\033[3;7773J"),
+            "the clear",
+        );
+    }
+}
+
 #[test]
 fn an_observer_is_read_only_and_its_stream_ends_with_the_pane() {
     let (fixture, _daemon, mut ctl, a, _b) = two_panes("obs-ro");

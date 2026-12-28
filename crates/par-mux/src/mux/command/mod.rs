@@ -414,7 +414,7 @@ pub enum MuxCommand {
         /// The session whose live windows to replay.
         session: Target<SessionId>,
     },
-    /// Clear a pane's scrollback and wipe its visible screen (tmux's
+    /// Clear a pane's scrollback, keeping its visible screen (tmux's
     /// `clear-history`). Structural: the cleared scrollback is what a
     /// restart-restore replays, so a content classification would
     /// resurrect the history the command just erased.

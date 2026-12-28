@@ -87,7 +87,7 @@
       "flags": [
         "-t"
       ],
-      "synopsis": "-t <pane> (drops the pane's scrollback and the images in it, and keeps the visible screen, as tmux does)"
+      "synopsis": "-t <pane> (drops the pane's scrollback and the images in it, and keeps the visible screen; on the alternate screen the primary screen's history stays, where tmux drops it)"
     },
     {
       "name": "client-snapshot",

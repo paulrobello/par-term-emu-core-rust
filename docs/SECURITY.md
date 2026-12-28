@@ -1640,7 +1640,7 @@ sections; the numbers live here.
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:199` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |
-| `MAX_HELD` | 128 | `crates/par-mux/src/mux/host_stream.rs:16` | Bytes of one undecided sequence the pane output filter holds back. |
+| `MAX_HELD` | 128 | `crates/par-mux/src/mux/host_stream.rs:21` | Bytes of one undecided sequence the pane output filter holds back. |
 | `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:325` | Nested splits one window layout may hold. |
 | `DEFAULT_SCROLLBACK_BUDGET_CELLS` | 0 | `crates/par-mux/src/mux/pane/lifecycle.rs:19` | Scrollback cells the daemon reserves across all live panes before new panes shrink (0 = no budget). |
 | `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:31` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |

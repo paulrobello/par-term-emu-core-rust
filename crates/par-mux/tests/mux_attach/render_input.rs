@@ -1068,3 +1068,75 @@ fn an_unclosed_synchronized_update_reaches_the_screen() {
         started.elapsed()
     );
 }
+
+/// `clear-history` empties the attached client's own history, not only the
+/// daemon's: nothing is left to scroll back to.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn clear_history_leaves_the_render_client_nothing_to_scroll_to() {
+    let (fixture, _daemon, mut client) = fixture_with_session("clearhist");
+    let pane = client
+        .send("list-panes")
+        .expect("list-panes")
+        .join("")
+        .split_whitespace()
+        .next()
+        .expect("a pane")
+        .to_string();
+    wait_pane_output(&mut client, &pane);
+    client
+        .send(&format!(
+            "send-keys -t {pane} -l 'for i in $(seq 1 60); do echo HIST\"\"LINE-$i-; done'"
+        ))
+        .expect("fill");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("enter");
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {pane}"),
+        |s| s.contains("HISTLINE-60-"),
+        common::CEILING,
+        "the fill ran to its last line",
+    );
+
+    let (mut host, _stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
+    let mut all = Vec::new();
+    screen_until(&host, &mut all, common::CEILING, |s| {
+        s.contains("HISTLINE-60-")
+    });
+    let wheel = |host: &mut AttachHost, button: u8| {
+        for _ in 0..40 {
+            write!(host.to_child, "\x1b[<{button};10;5M").expect("wheel");
+        }
+        host.to_child.flush().ok();
+    };
+    wheel(&mut host, 64);
+    let shown = screen_until(&host, &mut all, common::CEILING, |s| {
+        s.contains("HISTLINE-1-")
+    });
+    assert!(
+        shown.contains("HISTLINE-1-"),
+        "no history to clear: {shown}"
+    );
+    wheel(&mut host, 65);
+    screen_until(&host, &mut all, common::CEILING, |s| {
+        s.contains("HISTLINE-60-")
+    });
+
+    common::send(&mut client, &format!("clear-history -t {pane}")).expect("clear-history");
+    // Printed after the clear: once it shows, the client has had the clear.
+    print_marker_line(&mut client, &pane, "AFTERCLEAR");
+    screen_until(&host, &mut all, common::CEILING, |s| {
+        s.contains("AFTERCLEAR")
+    });
+    wheel(&mut host, 64);
+    let shown = screen_until(&host, &mut all, Duration::from_secs(2), |s| {
+        s.contains("HISTLINE-1-")
+    });
+    assert!(
+        !shown.contains("HISTLINE-1-"),
+        "the client kept the cleared history: {shown}"
+    );
+}

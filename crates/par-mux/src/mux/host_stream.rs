@@ -13,6 +13,11 @@ use std::borrow::Cow;
 /// The cell border capability query, `DCS 1 + b cell-border;q ST`.
 pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
 
+/// ED 3 as the daemon's `clear-history` puts it into a pane's output. The
+/// extra parameter changes nothing in a terminal that follows the pane, and
+/// marks what must not erase the history of a user's own terminal.
+pub(crate) const CLEAR_HISTORY: &[u8] = b"\x1b[3;7773J";
+
 /// cap: Bytes of one undecided sequence the pane output filter holds back.
 /// Bytes of an undecided sequence held back. A longer one is no sequence
 /// this filter looks for, and passes.
@@ -396,7 +401,9 @@ impl HostFilter {
                 let (controls, body): (Vec<u8>, Vec<u8>) =
                     held[1..].iter().partition(|&&b| b < 0x20);
                 let csi = Csi::parse(&body[1..]);
-                if csi.answered(byte) {
+                let own_clear =
+                    byte == b'J' && body[..] == CLEAR_HISTORY[1..CLEAR_HISTORY.len() - 1];
+                if csi.answered(byte) || own_clear {
                     self.discard(out);
                     out.extend_from_slice(&controls);
                     return None;
@@ -569,6 +576,25 @@ mod tests {
         let mut filter = HostFilter::default();
         let output = filter.feed(CELL_BORDER_QUERY, Target::default());
         assert_eq!(&*output.bytes, CELL_BORDER_QUERY);
+    }
+
+    #[test]
+    fn the_daemons_history_clear_stays_off_a_host_and_the_programs_passes() {
+        let program: &[u8] = b"a\x1b[3Jb\x1b[?3;7773Jc";
+        let stream = [b"x", CLEAR_HISTORY, b"y\x1b[3;\r7773J", program].concat();
+        for split in 0..=stream.len() {
+            let mut filter = HostFilter::default();
+            let mut output = filter
+                .feed(&stream[..split], Target::default())
+                .bytes
+                .into_owned();
+            output.extend_from_slice(&filter.feed(&stream[split..], Target::default()).bytes);
+            assert_eq!(
+                output.escape_ascii().to_string(),
+                [b"xy\r", program].concat().escape_ascii().to_string(),
+                "split at {split}"
+            );
+        }
     }
 
     /// Without a row below the pane, only queries and title operations are

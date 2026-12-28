@@ -130,18 +130,20 @@ fn reader_dead(
 
 /// What one application of output to the terminal starts from.
 #[derive(Clone, Copy)]
-enum Input<'a> {
+pub(super) enum Input<'a> {
     /// Bytes read from the PTY.
     Chunk(&'a [u8]),
     /// The release timer fired.
     Overdue,
     /// The output ended.
     End,
+    /// Bytes an [`OutputInjector`] puts into the output.
+    Inject(&'static [u8]),
 }
 
 /// Everything that applying output touches, shared by the reader and its
 /// release thread.
-struct Applier {
+pub(super) struct Applier {
     terminal: Arc<parking_lot::RwLock<crate::terminal::Terminal>>,
     update_generation: Arc<AtomicU64>,
     update_signal: Arc<(Mutex<()>, Condvar)>,
@@ -152,7 +154,7 @@ struct Applier {
     output_listeners: Arc<Mutex<super::OutputListeners>>,
     applied_output: Arc<Mutex<super::AppliedHooks>>,
     input_queue: Option<Arc<super::io::InputWriterQueue>>,
-    gate: Arc<super::ReaderGate>,
+    pub(super) gate: Arc<super::ReaderGate>,
     #[cfg(unix)]
     child_pid: Option<u32>,
     #[cfg(unix)]
@@ -163,7 +165,79 @@ struct Applier {
     panic_on_output: Option<&'static str>,
 }
 
+/// Adds bytes to a session's output as if the child had printed them, with
+/// nothing written to the child and no output activity stamped. From
+/// [`PtySession::output_injector`].
+pub struct OutputInjector {
+    applier: Arc<Applier>,
+    /// Without a reader thread no later output can end an open sequence.
+    reading: bool,
+}
+
+impl OutputInjector {
+    /// Apply `bytes` (whole sequences) to the terminal and hand them to the
+    /// output callbacks, in order with the child's output. While that output
+    /// ends inside a sequence, a character or a synchronized update, they
+    /// wait for the first later chunk that does not. Only the last bytes
+    /// given while waiting are kept.
+    ///
+    /// Blocks while output is being delivered, so call it without any lock
+    /// an output callback takes.
+    pub fn inject(&self, bytes: &'static [u8]) {
+        if !self.reading {
+            self.applier.gate.delivery.lock().ended = true;
+        }
+        self.applier.apply(Input::Inject(bytes));
+    }
+}
+
+impl PtySession {
+    /// A handle for [`OutputInjector::inject`] that borrows nothing from the
+    /// session.
+    pub fn output_injector(&self) -> OutputInjector {
+        OutputInjector {
+            applier: Arc::new(self.applier(Arc::clone(&self.reader_gate), None)),
+            reading: self.reader_thread.is_some(),
+        }
+    }
+
+    pub(super) fn applier(&self, gate: Arc<super::ReaderGate>, child_pid: Option<u32>) -> Applier {
+        // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
+        #[cfg(not(unix))]
+        let _ = child_pid;
+        Applier {
+            terminal: Arc::clone(&self.terminal),
+            update_generation: Arc::clone(&self.update_generation),
+            update_signal: Arc::clone(&self.update_signal),
+            reply_xtwinops: Arc::clone(&self.reply_xtwinops),
+            geometry: Arc::clone(&self.geometry),
+            output_callback: Arc::clone(&self.output_callback),
+            output_damage_callback: Arc::clone(&self.output_damage_callback),
+            output_listeners: Arc::clone(&self.output_listeners),
+            applied_output: Arc::clone(&self.applied_output_callback),
+            input_queue: self.input_queue.clone(),
+            gate,
+            #[cfg(unix)]
+            child_pid,
+            #[cfg(unix)]
+            reaped: Arc::clone(&self.reaped),
+            #[cfg(all(test, unix))]
+            signals_sent: Arc::clone(&self.signals_sent),
+            #[cfg(test)]
+            panic_on_output: self.panic_on_output,
+        }
+    }
+}
+
 impl Applier {
+    /// Start the damage chain at the screen as it is. The terminal lock is
+    /// given up before `delivery` is taken: an injection holds `delivery`
+    /// while it takes the terminal.
+    pub(super) fn anchor_damage(&self) {
+        let generation = self.terminal.read().damage_generation();
+        self.gate.delivery.lock().damage_gen = generation;
+    }
+
     fn arm(self: &Arc<Self>, deadline: Instant) {
         let applier = Arc::clone(self);
         self.gate.sync_timer.arm(deadline, move || {
@@ -197,11 +271,17 @@ impl Applier {
 
     /// Apply `input`, then do everything that follows a change of the
     /// screen. `false` once this reader is retired.
-    fn apply(self: &Arc<Self>, input: Input<'_>) -> bool {
+    pub(super) fn apply(self: &Arc<Self>, input: Input<'_>) -> bool {
         let mut delivery = self.gate.delivery.lock();
         let current = self.gate.busy.lock();
-        if self.gate.retired.load(Ordering::SeqCst) {
+        // Retiring stops a stale reader, not the session's own injections.
+        let retired =
+            || !matches!(input, Input::Inject(_)) && self.gate.retired.load(Ordering::SeqCst);
+        if retired() {
             return false;
+        }
+        if matches!(input, Input::End) {
+            delivery.ended = true;
         }
         let mut forward: Cow<'_, [u8]>;
         // Process the bytes through the terminal.
@@ -220,26 +300,37 @@ impl Applier {
         // Assigned inside the write guard below; the output
         // callback dispatch after it reads the pair.
         let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
+        let mut injected_batch = None;
         let dispatch_batch = {
             let mut term = self.terminal.write();
             // The cleanup stops waiting for a reader that
             // is stuck here behind someone's read guard.
-            if self.gate.retired.load(Ordering::SeqCst) {
+            if retired() {
                 return false;
             }
             let held_since = term.held_update_since();
             let release = match input {
-                Input::Chunk(_) => false,
+                Input::Chunk(_) | Input::Inject(_) => false,
                 Input::Overdue => match held_since {
                     Some(since) if since.elapsed() > MAX_SYNC_UPDATE_AGE => true,
                     _ => return true,
                 },
-                Input::End if held_since.is_some() || delivery.marker_owed => true,
+                Input::End
+                    if held_since.is_some()
+                        || delivery.marker_owed
+                        || delivery.injection_owed.is_some() =>
+                {
+                    true
+                }
                 Input::End => return true,
             };
             let chunk = match input {
                 Input::Chunk(chunk) => chunk,
                 Input::Overdue | Input::End => &[],
+                Input::Inject(bytes) => {
+                    delivery.injection_owed = Some(bytes);
+                    &[]
+                }
             };
             let was_alt_screen = term.is_alt_screen_active();
             // A panic must not end this thread: the pane
@@ -255,6 +346,8 @@ impl Applier {
                 }
                 if release {
                     term.release_update_deferred()
+                } else if matches!(input, Input::Inject(_)) {
+                    Default::default()
                 } else {
                     term.process_deferred(chunk)
                 }
@@ -297,7 +390,29 @@ impl Applier {
                     delivery.marker_owed = false;
                 }
             }
-            if let Some(since) = held_until {
+            if let Some(bytes) = delivery.injection_owed {
+                let whole = term.held_update_since().is_none()
+                    && term.unfinished_character().is_empty()
+                    && term.unfinished_sequence().is_empty();
+                if whole || delivery.ended {
+                    let mut bytes = Cow::Borrowed(bytes);
+                    // An update holding nothing yet would hold these.
+                    if term.synchronized_updates() {
+                        bytes = Cow::Owned([b"\x1b[?2026l", &*bytes, b"\x1b[?2026h"].concat());
+                    }
+                    if !whole {
+                        // CAN ends what the child left open and never will,
+                        // and ST a Kitty string, which CAN does not reach.
+                        bytes = Cow::Owned([b"\x18\x1b\\", &*bytes].concat());
+                    }
+                    injected_batch =
+                        super::isolate("terminal parser", || term.process_deferred(&bytes));
+                    forward.to_mut().extend_from_slice(&bytes);
+                    delivery.injection_owed = None;
+                }
+            }
+            // The chunk that began the hold armed the reader's own release.
+            if let Some(since) = held_until.filter(|_| !matches!(input, Input::Inject(_))) {
                 self.arm(since + MAX_SYNC_UPDATE_AGE + Duration::from_millis(1));
             }
             // Process trigger scans on dirty rows
@@ -309,7 +424,7 @@ impl Applier {
             // Check for device query responses and stage them for
             // writing back to the PTY after the write guard drops.
             // This enables nested TUI applications (vim, htop, etc.) to work correctly
-            if term.has_pending_responses() {
+            if !matches!(input, Input::Inject(_)) && term.has_pending_responses() {
                 let mut responses = term.drain_responses();
 
                 // Optional: filter out XTWINOPS (CSI t) replies to avoid shells
@@ -450,7 +565,7 @@ impl Applier {
         // callback, when set, takes the chunk's slot instead
         // of the plain one, with the (generation, ranges)
         // pair computed under the write guard above.
-        if self.gate.retired.load(Ordering::SeqCst) {
+        if retired() {
             return false;
         }
         if !forward.is_empty() || matches!(input, Input::Chunk(_)) {
@@ -475,6 +590,9 @@ impl Applier {
         // guard is released, so slow/re-entrant observers don't
         // block concurrent readers of this terminal.
         dispatch_batch.deliver();
+        if let Some(batch) = injected_batch {
+            batch.deliver();
+        }
         true
     }
 }
@@ -491,50 +609,17 @@ impl PtySession {
         let update_generation = Arc::clone(&self.update_generation);
         let last_output_at = Arc::clone(&self.last_output_at);
         let update_signal = Arc::clone(&self.update_signal);
-        let reply_xtwinops = Arc::clone(&self.reply_xtwinops);
-        let geometry = Arc::clone(&self.geometry);
-        let output_callback = Arc::clone(&self.output_callback);
-        let output_damage_callback = Arc::clone(&self.output_damage_callback);
         let exit_callback = Arc::clone(&self.exit_callback);
-        let output_listeners = Arc::clone(&self.output_listeners);
         let exit_seen_at = Arc::clone(&self.exit_seen_at);
         let applied_output = Arc::clone(&self.applied_output_callback);
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
-        let reaped = Arc::clone(&self.reaped);
         let input_queue = self.input_queue.clone();
         let gate = Arc::new(super::ReaderGate::default());
         self.reader_gate = Arc::clone(&gate);
-        // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
-        #[cfg(not(unix))]
-        let _ = (child_pid, reaped);
-        #[cfg(all(test, unix))]
-        let signals_sent = Arc::clone(&self.signals_sent);
         #[cfg(test)]
         let first_read_delay = self.first_read_delay;
-        #[cfg(test)]
-        let panic_on_output = self.panic_on_output;
 
-        let applier = Arc::new(Applier {
-            terminal: Arc::clone(&terminal),
-            update_generation: Arc::clone(&update_generation),
-            update_signal: Arc::clone(&update_signal),
-            reply_xtwinops,
-            geometry,
-            output_callback,
-            output_damage_callback,
-            output_listeners,
-            applied_output: Arc::clone(&applied_output),
-            input_queue: input_queue.clone(),
-            gate: Arc::clone(&gate),
-            #[cfg(unix)]
-            child_pid,
-            #[cfg(unix)]
-            reaped,
-            #[cfg(all(test, unix))]
-            signals_sent,
-            #[cfg(test)]
-            panic_on_output,
-        });
+        let applier = Arc::new(self.applier(Arc::clone(&gate), child_pid));
 
         let handle = super::spawn_worker("pty-reader", move || {
             let mut buffer = [0u8; 16384];
@@ -545,7 +630,7 @@ impl PtySession {
             // start is the only discontinuity — the first chunk's ranges
             // may over-cover (harmless: over-coverage redraws extra rows,
             // under-coverage would leave stale ones).
-            applier.gate.delivery.lock().damage_gen = terminal.read().damage_generation();
+            applier.anchor_damage();
             #[cfg(test)]
             if let Some(delay) = first_read_delay {
                 thread::sleep(delay);

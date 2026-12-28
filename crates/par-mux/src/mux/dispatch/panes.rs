@@ -705,22 +705,26 @@ pub(super) fn cmd_window_add_replay(
 
 pub(super) fn cmd_clear_history(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome {
     // ARC-005: scoped lock; the closure extent is the old guard's scope.
-    crate::mux::tree::with_tree(ctx.tree, |guard| {
+    let injector = crate::mux::tree::with_tree(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
         };
         match guard.pane(pane) {
-            Some(target) => {
-                // The clear rides the emulator's own ED 3 path, so graphics
-                // teardown and the ScreenCleared event stay in sync with the
-                // core instead of a parallel grid-only reimplementation.
-                target.with_terminal_mut(|term| term.process(b"\x1b[3J"));
-                Outcome::ok(ctx, "")
-            }
-            None => Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
+            Some(target) => Ok(target.output_injector()),
+            None => Err(Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string())),
         }
-    })
+    });
+    match injector {
+        // The clear joins the pane's output as ED 3, so every terminal that
+        // follows the pane clears where this one does. The tree lock is
+        // dropped first: output delivery runs callbacks under its own lock.
+        Ok(injector) => {
+            injector.inject(crate::mux::host_stream::CLEAR_HISTORY);
+            Outcome::ok(ctx, "")
+        }
+        Err(outcome) => outcome,
+    }
 }
 
 pub(super) fn cmd_resize_pane(

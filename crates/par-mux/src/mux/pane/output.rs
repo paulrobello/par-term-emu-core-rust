@@ -2,7 +2,7 @@
 
 use super::{MuxError, MuxPane};
 use par_term_emu_core::pty_error::PtyError;
-use par_term_emu_core::pty_session::{OutputDamageCallback, PtyInputHandle};
+use par_term_emu_core::pty_session::{OutputDamageCallback, OutputInjector, PtyInputHandle};
 use par_term_emu_core::terminal::{ObserverDispatchBatch, Terminal};
 use parking_lot::RwLock;
 use std::sync::Arc;
@@ -102,6 +102,12 @@ impl MuxPane {
     /// batch until that lock drops.
     pub(crate) fn write_note_deferred(&self, bytes: &[u8]) -> ObserverDispatchBatch {
         self.with_terminal_mut(|term| term.process_deferred(bytes))
+    }
+
+    /// A handle that adds bytes to this pane's output, used with the tree
+    /// lock dropped: injecting waits for output being delivered.
+    pub(crate) fn output_injector(&self) -> OutputInjector {
+        self.session.output_injector()
     }
 
     /// Stop forwarding this pane's output (ARC-089). On return, no sink

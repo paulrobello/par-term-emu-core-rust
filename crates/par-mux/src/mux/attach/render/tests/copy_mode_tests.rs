@@ -475,7 +475,7 @@ fn a_cleared_history_leaves_copy_mode_on_the_screen() {
     let row = before.cursor_absolute_line - before.scrollback_len;
     let want = before.live_rows[row].text().trim_end().to_string();
 
-    session.feed_pane("%1", b"\x1b[3J", None);
+    session.feed_pane("%1", crate::mux::host_stream::CLEAR_HISTORY, None);
 
     let state = session.copy_state();
     assert_eq!(state.scrollback_len, 0);

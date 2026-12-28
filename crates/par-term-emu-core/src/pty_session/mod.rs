@@ -47,7 +47,10 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+#[cfg(test)]
+mod inject_tests;
 mod reader;
+pub use reader::OutputInjector;
 mod sync_timer;
 
 /// Keeps a reader thread that was given up on away from what the next child
@@ -74,6 +77,10 @@ struct Delivery {
     /// An update was released here and copies of the terminal, fed the
     /// forwarded bytes, have not been told yet.
     marker_owed: bool,
+    /// Injected bytes waiting for the output to be between sequences.
+    injection_owed: Option<&'static [u8]>,
+    /// No more output is coming.
+    ended: bool,
 }
 
 /// Spawn a named PTY worker thread (input writer, reader). A spawn failure
