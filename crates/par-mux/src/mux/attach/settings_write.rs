@@ -112,21 +112,16 @@ pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> 
 }
 
 /// Replace the file at `path` with `edit` of its text (empty when absent),
-/// through a sibling temp file and a rename. An `Err` writes nothing.
+/// atomically, keeping its mode and writing through a symlink. An `Err`
+/// writes nothing.
 fn rewrite(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
     let text = read_or_empty(path)?;
     let updated = edit(&text)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
-    let mut temp = path.as_os_str().to_os_string();
-    temp.push(format!(".tmp-{}", std::process::id()));
-    let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, updated).map_err(|err| format!("{}: {err}", temp.display()))?;
-    std::fs::rename(&temp, path).map_err(|err| {
-        let _ = std::fs::remove_file(&temp);
-        format!("{}: {err}", path.display())
-    })
+    crate::mux::integrations::save_config_atomic(path, &updated)
+        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn read_or_empty(path: &Path) -> Result<String, String> {
@@ -481,5 +476,45 @@ mod tests {
             .expect("the write blocked on the FIFO")
             .unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    /// r1-restart-05: a config a dotfiles manager symlinks is written
+    /// through the link, and keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn writes_keep_a_symlinked_private_config() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dots.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&real, "[client]\nsidebar-width = 20\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let kept = |written: &str| {
+            assert!(
+                std::fs::symlink_metadata(&link).unwrap().is_symlink(),
+                "{written}: the link was replaced"
+            );
+            let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{written}: the mode changed");
+            let text = std::fs::read_to_string(&real).unwrap();
+            assert!(text.contains(written), "{text}");
+        };
+
+        write_client_key(&link, "border-lines", &SettingValue::Str("heavy".into())).unwrap();
+        kept("border-lines");
+        save_theme(
+            &link,
+            &ThemeSave {
+                original: None,
+                name: "mine",
+                base: "nord",
+                colors: &[None; 11],
+                use_in: Some("theme"),
+            },
+        )
+        .unwrap();
+        kept("[themes.mine]");
     }
 }

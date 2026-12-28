@@ -149,11 +149,8 @@ fn write_config(path: &std::path::Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
-    let mut temp = path.as_os_str().to_os_string();
-    temp.push(format!(".tmp-{}", std::process::id()));
-    let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, contents).map_err(|err| format!("{}: {err}", temp.display()))?;
-    std::fs::rename(&temp, path).map_err(|err| format!("{}: {err}", path.display()))
+    par_mux::mux::integrations::save_config_atomic(path, contents)
+        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn unknown(label: &str, machines: &std::collections::BTreeMap<String, MachineProfile>) -> String {

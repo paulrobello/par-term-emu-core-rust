@@ -1445,6 +1445,13 @@ fn append_to_container(
     updated
 }
 
+/// Replace a user's config file atomically: an existing target keeps its mode
+/// (group and other write bits are dropped), a new file is 0600, and a
+/// symlink is written through.
+pub fn save_config_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    atomic::save_string_atomic_preserving_mode(path, contents)
+}
+
 /// Crash-safe atomic config writes, ported from par-term-config
 /// `atomic_save` (the durability and permission contracts live there).
 /// Only what the hook installers need: write bytes to a sibling temp
