@@ -308,17 +308,21 @@ fn handed_restart_mark() -> Option<std::fs::File> {
 
 /// The socket a symlink at `path` names, following a chain of them. Only the
 /// last component: the registry, the launchd gate and `PAR_MUX_SOCKET` compare
-/// paths as spelled, and `/tmp` is itself a link on macOS.
+/// paths as spelled, and `/tmp` is itself a link on macOS. `dangling` also
+/// takes a link whose final target does not exist.
 #[cfg(unix)]
-fn linked_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
+fn linked_socket(path: &std::path::Path, dangling: bool) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::FileTypeExt as _;
     let mut at = path.to_path_buf();
     let mut followed = false;
     // The kernel's own bound on a chain of links.
     for _ in 0..40 {
         let Ok(target) = std::fs::read_link(&at) else {
-            let socket = std::fs::metadata(&at).ok()?.file_type().is_socket();
-            return (followed && socket).then_some(at);
+            let usable = match std::fs::metadata(&at) {
+                Ok(meta) => meta.file_type().is_socket(),
+                Err(err) => dangling && err.kind() == std::io::ErrorKind::NotFound,
+            };
+            return (followed && usable).then_some(at);
         };
         // An absolute target replaces the whole path.
         at = at.parent().unwrap_or(std::path::Path::new("")).join(target);
@@ -811,8 +815,10 @@ pub(super) fn run_daemon(
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
     // A stop leaves a link to the socket dangling, where nothing can be bound,
     // and its name is not the daemon's state file or registry entry.
+    // The app wrapper's child gets the link again, after the stop removed the
+    // socket it names.
     #[cfg(unix)]
-    let path = match linked_socket(&path) {
+    let path = match linked_socket(&path, cli.restart && cli.par_mux_in_app_wrapper) {
         Some(socket) if cli.stop || cli.restart => socket,
         _ => path,
     };
@@ -878,6 +884,26 @@ pub(super) fn run_daemon(
         return Err(err);
     }
 
+    // A restart into another directory holds no claim this start would meet, so
+    // it would take the socket in the gap. A start in the same directory goes
+    // on: that is the launchd job the restart itself kickstarts.
+    if !launch.cli.stop
+        && !launch.cli.restart
+        && !launch.state_dir_pinned
+        && par_mux::mux::nested_daemon_refusal().is_none()
+        && await_marked_restart(&launch.path, &launch.state_path, RESTART_CLAIM_DEADLINE)?
+    {
+        #[cfg(unix)]
+        if !launch.cli.foreground {
+            return attach_to_ready_daemon(&launch.cli, &launch.path);
+        }
+        note!(
+            "par-mux: a daemon is already serving on {}; nothing to start",
+            launch.path.display()
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+
     // Detach policy (unix): fork-to-background is the DEFAULT for both a
     // fresh start and --restart — herdr's launch shape. The forked child
     // serves with no controlling tty and stderr on the daemon log beside
@@ -902,26 +928,6 @@ pub(super) fn run_daemon(
     // additionally macOS-gated and never fires inside a pane — an
     // inside-pane start keeps its deliberate serve-refusal and
     // --restart-exemption semantics byte for byte.
-    // A restart into another directory holds no claim this start would meet, so
-    // it would take the socket in the gap. A start in the same directory goes
-    // on: that is the launchd job the restart itself kickstarts.
-    if !launch.cli.stop
-        && !launch.cli.restart
-        && !launch.state_dir_pinned
-        && par_mux::mux::nested_daemon_refusal().is_none()
-        && await_marked_restart(&launch.path, &launch.state_path, RESTART_CLAIM_DEADLINE)?
-    {
-        #[cfg(unix)]
-        if !launch.cli.foreground {
-            return attach_to_ready_daemon(&launch.cli, &launch.path);
-        }
-        note!(
-            "par-mux: a daemon is already serving on {}; nothing to start",
-            launch.path.display()
-        );
-        return Ok(std::process::ExitCode::SUCCESS);
-    }
-
     #[cfg(unix)]
     let mut inherited_lock = None;
     #[cfg(not(unix))]
@@ -3038,10 +3044,6 @@ pub(super) mod full_backlog {
 mod stop_daemon_tests {
     use super::{final_save_failure, socket_id, stop_daemon_within, Stop};
 
-    /// PM-003: a daemon that accepts the connection but never replies
-    /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
-    /// reply read shares the STOP_DEADLINE budget and expires with the
-    /// canonical message instead of blocking forever.
     #[cfg(unix)]
     #[test]
     fn a_sent_stop_is_waited_for_past_the_first_deadline() {
@@ -3082,6 +3084,10 @@ mod stop_daemon_tests {
         }
     }
 
+    /// PM-003: a daemon that accepts the connection but never replies
+    /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
+    /// reply read shares the STOP_DEADLINE budget and expires with the
+    /// canonical message instead of blocking forever.
     #[test]
     fn a_daemon_that_never_answers_does_not_wedge_the_stop() {
         #[cfg(unix)]
@@ -3362,6 +3368,36 @@ mod stop_daemon_tests {
         let err = mid_stop_connection_error(&gone, socket_id(&gone), soon(), err)
             .expect_err("an unrelated error propagates untouched");
         assert_eq!(err.to_string(), "unrelated");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod linked_socket_tests {
+    use super::linked_socket;
+
+    #[test]
+    fn a_dangling_link_resolves_only_when_asked() {
+        let base = tempfile::tempdir().unwrap();
+        let gone = base.path().join("gone.sock");
+        let link = |name: &str, target: &std::path::Path| {
+            let link = base.path().join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            link
+        };
+        let absolute = link("abs", &gone);
+        let relative = link("rel", std::path::Path::new("gone.sock"));
+        let chained = link("chain", std::path::Path::new("rel"));
+        for path in [&absolute, &relative, &chained] {
+            assert_eq!(linked_socket(path, true), Some(gone.clone()), "{path:?}");
+            assert_eq!(linked_socket(path, false), None, "{path:?}");
+        }
+        // Not a link, so there is nothing to follow.
+        assert_eq!(linked_socket(&gone, true), None);
+        let file = base.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let to_file = link("to-file", &file);
+        assert_eq!(linked_socket(&to_file, true), None);
+        assert_eq!(linked_socket(&to_file, false), None);
     }
 }
 
