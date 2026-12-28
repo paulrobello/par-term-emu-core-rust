@@ -5,7 +5,9 @@
 use std::process::ExitCode;
 
 use par_mux::mux::config::{config_file_path, MachineProfile};
-use par_mux::mux::machine_config::{machines_from, remove_machine, set_machine, ssh_relay_command};
+use par_mux::mux::machine_config::{
+    machines_from, remove_machine, rename_machine, set_machine, ssh_relay_command,
+};
 
 use super::{MachineArgs, MachineCommand};
 
@@ -78,15 +80,11 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             Ok(format!("machine {label} removed\n"))
         }
         MachineCommand::Rename { label, to } => {
-            let mut machines = machines_from(&text)?;
-            let profile = machines
-                .remove(&label)
-                .ok_or_else(|| unknown(&label, &machines))?;
-            if to != label && machines.contains_key(&to) {
-                return Err(format!("machine {to:?} already exists; remove it first"));
+            let machines = machines_from(&text)?;
+            if !machines.contains_key(&label) {
+                return Err(unknown(&label, &machines));
             }
-            let mut updated = remove_machine(&text, &label)?;
-            updated = set_machine(&updated, &to, &profile)?;
+            let updated = rename_machine(&text, &label, &to)?;
             write_config(&path, &updated)?;
             Ok(format!("machine {label} renamed to {to}\n"))
         }

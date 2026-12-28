@@ -4,8 +4,9 @@
 //! and askpass own authentication.
 //!
 //! The config edits are surgical (`toml_edit`), the same comment-preserving
-//! discipline the attach settings writer uses: a machine add/remove
-//! replaces only its own table and leaves every other line byte-equal.
+//! discipline the attach settings writer uses: an existing entry is edited in
+//! place, so its comments and unknown keys stay, and every other line is left
+//! byte-equal.
 
 use std::collections::BTreeMap;
 
@@ -51,26 +52,27 @@ pub fn machines_from(text: &str) -> Result<BTreeMap<String, MachineProfile>, Str
     Ok(machines)
 }
 
-/// `text` with `[machines.<label>]` upserted to `profile`: the table's own
-/// lines are replaced, everything else — comments included — stays
-/// byte-equal. `Err` names a parse failure; the caller writes nothing then.
-pub fn set_machine(text: &str, label: &str, profile: &MachineProfile) -> Result<String, String> {
+fn parse(text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|err| format!("config.toml does not parse: {err}"))
+}
+
+fn check_label(label: &str) -> Result<(), String> {
     if label.is_empty() || !label.chars().all(is_label_char) {
         return Err(format!(
             "machine labels are letters, digits, dashes, dots, and underscores: {label:?}"
         ));
     }
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|err| format!("config.toml does not parse: {err}"))?;
-    let mut table = toml_edit::Table::new();
-    table["target"] = toml_edit::value(profile.target.as_str());
-    if let Some(session) = profile.session.as_deref() {
-        table["session"] = toml_edit::value(session);
-    }
-    if !profile.enabled {
-        table["enabled"] = toml_edit::value(false);
-    }
+    Ok(())
+}
+
+/// `text` with `[machines.<label>]` upserted to `profile`. An existing entry
+/// is edited where its values differ; everything else, comments and unknown
+/// keys included, stays. `Err` names a parse failure; the caller writes
+/// nothing then.
+pub fn set_machine(text: &str, label: &str, profile: &MachineProfile) -> Result<String, String> {
+    check_label(label)?;
+    let mut doc = parse(text)?;
     let machines = doc
         .entry("machines")
         .or_insert_with(|| {
@@ -80,7 +82,92 @@ pub fn set_machine(text: &str, label: &str, profile: &MachineProfile) -> Result<
         })
         .as_table_like_mut()
         .ok_or_else(|| "config.toml's `machines` is not a table".to_string())?;
-    machines.insert(label, toml_edit::Item::Table(table));
+    match machines
+        .get_mut(label)
+        .and_then(|item| item.as_table_like_mut())
+    {
+        Some(entry) => edit_entry(entry, profile),
+        None => {
+            let mut table = toml_edit::Table::new();
+            edit_entry(&mut table, profile);
+            machines.insert(label, toml_edit::Item::Table(table));
+        }
+    }
+    Ok(doc.to_string())
+}
+
+fn edit_entry(entry: &mut dyn toml_edit::TableLike, profile: &MachineProfile) {
+    set_string(entry, "target", &profile.target);
+    match profile.session.as_deref() {
+        Some(session) => set_string(entry, "session", session),
+        None => {
+            entry.remove("session");
+        }
+    }
+    let written = entry.get("enabled").map(|item| item.as_bool());
+    match (written, profile.enabled) {
+        (None, true) => {}
+        (Some(Some(current)), wanted) if current == wanted => {}
+        (_, true) => {
+            entry.remove("enabled");
+        }
+        (_, false) => set_value(entry, "enabled", false.into()),
+    }
+}
+
+fn set_string(entry: &mut dyn toml_edit::TableLike, key: &str, new: &str) {
+    if entry.get(key).and_then(|item| item.as_str()) != Some(new) {
+        set_value(entry, key, new.into());
+    }
+}
+
+/// `entry[key] = new`, keeping the decor (an inline comment) of a value that
+/// was there.
+fn set_value(entry: &mut dyn toml_edit::TableLike, key: &str, mut new: toml_edit::Value) {
+    match entry.get_mut(key) {
+        Some(toml_edit::Item::Value(old)) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        _ => {
+            entry.insert(key, toml_edit::Item::Value(new));
+        }
+    }
+}
+
+/// `text` with the `[machines.<from>]` entry moved, as it is written, to
+/// `to`. Refused when `to` names another entry, a damaged one included.
+pub fn rename_machine(text: &str, from: &str, to: &str) -> Result<String, String> {
+    check_label(to)?;
+    let mut doc = parse(text)?;
+    if from == to {
+        return Ok(text.to_string());
+    }
+    let missing = || format!("no saved machine {from:?}");
+    let renamed = |old: &toml_edit::Key| {
+        let mut key = toml_edit::Key::new(to);
+        *key.leaf_decor_mut() = old.leaf_decor().clone();
+        *key.dotted_decor_mut() = old.dotted_decor().clone();
+        key
+    };
+    let taken = || format!("machine {to:?} already exists; remove it first");
+    match doc.get_mut("machines") {
+        Some(toml_edit::Item::Table(machines)) => {
+            if machines.contains_key(to) {
+                return Err(taken());
+            }
+            let (key, item) = machines.remove_entry(from).ok_or_else(missing)?;
+            machines.insert_formatted(&renamed(&key), item);
+        }
+        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(machines))) => {
+            if machines.contains_key(to) {
+                return Err(taken());
+            }
+            let (key, value) = machines.remove_entry(from).ok_or_else(missing)?;
+            machines.insert_formatted(&renamed(&key), value);
+        }
+        _ => return Err(missing()),
+    }
     Ok(doc.to_string())
 }
 

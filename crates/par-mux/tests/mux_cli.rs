@@ -3855,3 +3855,44 @@ fn renaming_a_machine_onto_another_is_refused() {
         assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
     }
 }
+
+/// r2-daemon-12: an edit keeps the entry's comments and unknown keys.
+#[test]
+fn editing_a_machine_keeps_its_comments_and_unknown_keys() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"# above\n[machines.lab] # header\n# inner\ntarget = \"h\" # inline\nextra = 1\n\n\
+          [machines]\n# short\nbox = { target = \"h2\", extra = 2 }\n",
+    );
+    for args in [
+        &["disable", "lab"][..],
+        &["enable", "lab"],
+        &["rename", "lab", "--to", "den"],
+        &["add", "h9", "--label", "den"],
+        &["disable", "box"],
+        &["rename", "box", "--to", "crate"],
+    ] {
+        let run = machine(&config, args);
+        assert_eq!(run.code, Some(0), "{args:?}: {}", run.stderr);
+    }
+    let text = std::fs::read_to_string(&config).unwrap();
+    for kept in [
+        "# above",
+        "# header",
+        "# inner",
+        "# inline",
+        "# short",
+        "extra = 1",
+        "extra = 2",
+        "[machines.den]",
+        "target = \"h9\"",
+    ] {
+        assert!(text.contains(kept), "{kept} is gone:\n{text}");
+    }
+    let run = machine(&config, &["list"]);
+    assert_eq!(
+        run.stdout, "crate  h2  -  disabled\nden  h9  -  enabled\n",
+        "{text}"
+    );
+}
