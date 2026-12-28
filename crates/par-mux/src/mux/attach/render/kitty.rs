@@ -178,15 +178,13 @@ impl PaneRenderer {
 
     /// Feed a pane's `refresh-client -t` replay ([`PaneEmulator::replay`]):
     /// the rebuilt emulator holds no images, since the replay carries none.
-    /// Returns the lines a held view's history grew by.
-    pub(crate) fn feed_replay(&mut self, pane: u32, bytes: &[u8]) -> usize {
+    pub(crate) fn feed_replay(&mut self, pane: u32, bytes: &[u8]) {
         let Some(emulator) = self.emulators.get_mut(&pane) else {
-            return 0;
+            return;
         };
-        let grew = emulator.replay(bytes);
+        let _ = emulator.replay(bytes);
         self.frames.forget_pane_refs(pane);
         self.frames.dirty = true;
-        grew
     }
 
     /// Drop every mirror's graphics (a re-seed replaced the view): the

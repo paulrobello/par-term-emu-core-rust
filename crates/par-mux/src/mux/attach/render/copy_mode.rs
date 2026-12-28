@@ -5,17 +5,18 @@
 //! without rendering. The key tables and the pane plumbing (viewport
 //! scrolling, OSC 52, painting) live in the modal + session layers.
 //!
-//! Absolute line indexing: line 0 is the oldest scrollback line, line
-//! `scrollback_len - 1` the newest, and `scrollback_len + row` the
-//! live grid's row — the same coordinate the renderer's
-//! [`Selection`] paints and reads. The live rows are snapshotted at
-//! entry (`live_rows`): lines past the scrollback read that frozen
-//! snapshot, so output that rewrites the screen under an open mode
-//! cannot move the text under the cursor.
+//! Absolute line indexing: line 0 is the oldest scrollback line, and
+//! `scrollback_len + row` is screen row `row` as it was at entry — the
+//! same coordinate the renderer's [`Selection`] paints and reads.
+//! `scrollback_len` is the history's length at entry: a line keeps its
+//! number while the pane prints, and only a full history's eviction
+//! moves it. Lines from `scrollback_len` on read the screen frozen at
+//! entry (`live_rows`), which the renderer paints too.
 
 use std::collections::HashMap;
 
 use super::row_text::RowText;
+use super::selection::shift_line;
 use super::Selection;
 
 /// Visual selection mode in copy mode.
@@ -48,6 +49,8 @@ pub(crate) struct Mark {
 /// Copy mode state machine (see the module docs for the coordinates).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CopyModeState {
+    /// The pane the mode was entered on, whichever pane has the focus now.
+    pub(crate) pane: u32,
     /// Cursor column position
     pub(crate) cursor_col: usize,
     /// Cursor absolute line position
@@ -64,8 +67,12 @@ pub(crate) struct CopyModeState {
     pub(crate) cols: usize,
     /// Terminal rows
     pub(crate) rows: usize,
-    /// Scrollback buffer length (kept current; rebased on pushed lines)
+    /// History length at entry: the first frozen line's number
     pub(crate) scrollback_len: usize,
+    /// Rows of the frozen screen
+    screen_rows: usize,
+    /// One past the last line the cursor can reach
+    end: usize,
     /// The visible live rows at entry — the frozen screen lines read
     /// past the scrollback.
     pub(crate) live_rows: Vec<RowText>,
@@ -93,6 +100,9 @@ impl CopyModeState {
     /// Create a new copy mode state (not entered yet).
     pub(crate) fn new() -> Self {
         Self {
+            pane: 0,
+            screen_rows: 0,
+            end: 0,
             cursor_col: 0,
             cursor_absolute_line: 0,
             visual_mode: VisualMode::None,
@@ -124,6 +134,8 @@ impl CopyModeState {
         self.cols = cols;
         self.rows = rows;
         self.scrollback_len = scrollback_len;
+        self.screen_rows = rows;
+        self.end = scrollback_len + rows;
         // Convert screen row to absolute line
         self.cursor_absolute_line = scrollback_len + cursor_row;
         self.cursor_col = cursor_col.min(cols.saturating_sub(1));
@@ -137,9 +149,9 @@ impl CopyModeState {
         self.pending_mark_goto = false;
     }
 
-    /// Total number of lines (scrollback + screen)
+    /// Total number of lines (scrollback + frozen screen)
     pub(crate) fn total_lines(&self) -> usize {
-        self.scrollback_len + self.rows
+        self.end
     }
 
     /// Maximum valid absolute line index
@@ -160,39 +172,37 @@ impl CopyModeState {
         c
     }
 
-    /// Track a resize or scrollback growth: clamps the cursor into the
-    /// valid range without moving it off its content.
-    pub(crate) fn update_dimensions(&mut self, cols: usize, rows: usize, scrollback_len: usize) {
+    /// Track a resize: the view is `cols` x `rows` over `history` lines
+    /// now, and the cursor stays within what it can show.
+    pub(crate) fn update_dimensions(&mut self, cols: usize, rows: usize, history: usize) {
         self.cols = cols;
         self.rows = rows;
-        self.scrollback_len = scrollback_len;
+        self.end = (self.scrollback_len + self.screen_rows).min(history + rows);
         self.cursor_col = self.cursor_col.min(cols.saturating_sub(1));
         self.cursor_absolute_line = self.cursor_absolute_line.min(self.max_line());
     }
 
-    /// Rebase every absolute-line coordinate by `pushed` — the lines
-    /// the pane pushed into scrollback while the mode was open. The
-    /// frozen snapshot stays: the cursor rides the screen rows it
-    /// occupied at entry and its lines keep reading frozen text.
-    pub(crate) fn rebase(&mut self, pushed: usize) {
-        if pushed == 0 {
-            return;
-        }
-        self.scrollback_len += pushed;
-        self.cursor_absolute_line += pushed;
+    /// The full history evicted `evicted` lines: every position follows its
+    /// text, and one whose line is gone lands on line 0.
+    pub(crate) fn shift(&mut self, evicted: usize) {
+        let base = self.scrollback_len;
+        let moved = |line| shift_line(line, base, evicted);
+        self.cursor_absolute_line = moved(self.cursor_absolute_line);
         if let Some((line, _)) = &mut self.selection_anchor {
-            *line += pushed;
+            *line = moved(*line);
         }
         for mark in self.marks.values_mut() {
-            mark.absolute_line += pushed;
+            mark.absolute_line = moved(mark.absolute_line);
         }
-        self.cursor_absolute_line = self.cursor_absolute_line.min(self.max_line());
+        self.end = moved(self.end);
+        self.scrollback_len = base.saturating_sub(evicted);
     }
 
     /// Forget the scrollback. A position in it lands on the first screen
     /// line, and the selection or a mark that started there is dropped.
     pub(crate) fn drop_history(&mut self) {
         let dropped = std::mem::take(&mut self.scrollback_len);
+        self.end = self.end.saturating_sub(dropped);
         self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(dropped);
         self.selection_anchor = self
             .selection_anchor
@@ -526,26 +536,23 @@ impl CopyModeState {
     ///
     /// Returns `Some(new_offset)` if scrolling is needed, `None` if the
     /// cursor already sits in the viewport.
-    pub(crate) fn required_scroll_offset(&self, current_offset: usize) -> Option<usize> {
-        let viewport_top = self.scrollback_len.saturating_sub(current_offset);
+    pub(crate) fn required_scroll_offset(
+        &self,
+        current_offset: usize,
+        history: usize,
+    ) -> Option<usize> {
+        let viewport_top = history.saturating_sub(current_offset);
         let viewport_bottom = viewport_top + self.rows;
         if self.cursor_absolute_line < viewport_top {
             // Cursor above the viewport: scroll to the buffer top.
-            Some(
-                self.scrollback_len
-                    .saturating_sub(self.cursor_absolute_line),
-            )
+            Some(history.saturating_sub(self.cursor_absolute_line))
         } else if self.cursor_absolute_line >= viewport_bottom {
             // Cursor below the viewport: scroll so it sits on the
             // viewport's bottom row.
             let target_viewport_top = self
                 .cursor_absolute_line
                 .saturating_sub(self.rows.saturating_sub(1));
-            Some(
-                self.scrollback_len
-                    .saturating_sub(target_viewport_top)
-                    .min(self.scrollback_len),
-            )
+            Some(history.saturating_sub(target_viewport_top))
         } else {
             None
         }
@@ -790,24 +797,22 @@ mod tests {
         assert_eq!((cm.cursor_absolute_line, cm.cursor_col), (12, 7));
         assert!(!cm.goto_mark('z'), "unset marks refuse");
 
-        cm.rebase(3);
-        assert_eq!(cm.cursor_absolute_line, 15, "the jump target rebased");
-        assert_eq!(cm.marks[&'a'].absolute_line, 15);
+        cm.shift(3);
+        assert_eq!(cm.cursor_absolute_line, 9, "the jump target moved");
+        assert_eq!(cm.marks[&'a'].absolute_line, 9);
     }
 
     #[test]
-    fn rebase_moves_cursor_anchor_and_scroll_length() {
+    fn eviction_moves_history_and_frozen_lines_to_their_new_numbers() {
         let mut cm = at(3, 5, 10);
+        cm.cursor_absolute_line = 4;
         cm.toggle_visual(VisualMode::Char);
-        cm.move_down();
-        cm.rebase(4);
-        assert_eq!(cm.scrollback_len, 14);
-        assert_eq!(cm.cursor_absolute_line, 16 + 4, "cursor rode the push");
-        assert_eq!(
-            cm.selection_anchor,
-            Some((15 + 4, 3)),
-            "the anchor rode the push"
-        );
+        cm.cursor_absolute_line = 10 + 5;
+        cm.shift(14);
+        assert_eq!(cm.scrollback_len, 0);
+        assert_eq!(cm.cursor_absolute_line, 5, "screen row 5 is still row 5");
+        assert_eq!(cm.selection_anchor, Some((0, 3)), "a gone line is line 0");
+        assert_eq!(cm.total_lines(), 24);
     }
 
     #[test]

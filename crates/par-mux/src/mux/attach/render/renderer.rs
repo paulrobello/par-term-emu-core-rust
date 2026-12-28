@@ -3,6 +3,7 @@
 
 use super::cell_borders::{symbol_width, CellBorder};
 use super::row_text::RowText;
+use super::selection::shift_line;
 use super::{DividerHit, Glyphs, PaneChrome, PaneEmulator, PaneRect, PaneRenderer};
 use par_term_emu_core::terminal::Terminal;
 use ratatui::buffer::Cell as RtCell;
@@ -764,14 +765,22 @@ impl PaneRenderer {
     /// strictly contains every chunk it broadcast (the PTY reader
     /// invokes the output sink under the terminal write lock —
     /// `MuxPane::detach_output`'s contract, mux/pane/output.rs). Returns the
-    /// lines pushed into scrollback while the pane's scroll hold is
-    /// set — copy mode's rebase delta.
+    /// lines the pane's full history evicted: what absolute line numbers
+    /// move down by.
     pub fn feed_output(&mut self, pane: u32, bytes: &[u8]) -> usize {
         match self.emulators.get_mut(&pane) {
             Some(emulator) => {
-                let pushed = emulator.feed(bytes);
+                let base = emulator.frozen_base().unwrap_or(usize::MAX);
+                let evicted = emulator.feed(bytes);
                 self.frames.dirty = true;
-                pushed
+                if evicted > 0 {
+                    if let Some(selection) = &mut self.selection {
+                        if selection.pane() == pane {
+                            selection.map_lines(|line| shift_line(line, base, evicted));
+                        }
+                    }
+                }
+                evicted
             }
             None => 0,
         }
@@ -830,7 +839,8 @@ impl PaneRenderer {
     /// the freshly-live view back up into history.
     pub fn snap_to_live(&mut self, pane: u32) {
         if let Some(emulator) = self.emulators.get_mut(&pane) {
-            if emulator.scroll_offset() != 0 {
+            // A frozen screen stays: copy mode's own exit releases it.
+            if emulator.scroll != 0 && emulator.frozen_base().is_none() {
                 emulator.scroll_to_live();
                 emulator.set_scroll_hold(false);
                 self.frames.dirty = true;
@@ -847,7 +857,7 @@ impl PaneRenderer {
         let Some(emulator) = self.emulators.get_mut(&pane) else {
             return false;
         };
-        emulator.set_scroll_hold(true);
+        emulator.freeze();
         self.frames.dirty = true;
         true
     }
@@ -903,8 +913,11 @@ impl PaneRenderer {
     /// live rows (the selection's coordinate).
     pub(crate) fn viewport_top_line(&self, pane: u32) -> Option<usize> {
         let emulator = self.emulators.get(&pane)?;
-        let len = emulator.terminal().active_grid().scrollback_len();
-        Some(len.saturating_sub(emulator.scroll_offset()))
+        Some(
+            emulator
+                .history_len()
+                .saturating_sub(emulator.scroll_offset()),
+        )
     }
 
     /// Map content coordinates onto the cell the pointer is over: the
@@ -929,7 +942,7 @@ impl PaneRenderer {
                 .min(view_h.saturating_sub(1)),
         );
         let scroll = emulator.scroll_offset();
-        let len = emulator.terminal().active_grid().scrollback_len();
+        let len = emulator.history_len();
         // View row r: the live grid's row r - S when r >= S, else the
         // scrollback line len - S + r — the paint path's mapping.
         let line = if row < scroll {
@@ -945,19 +958,42 @@ impl PaneRenderer {
     /// first and last rows at its cells; the rows between ride whole.
     pub(crate) fn selection_text(&self) -> Option<String> {
         let selection = self.selection?;
-        let grid = self
-            .emulators
-            .get(&selection.pane())?
-            .terminal()
-            .active_grid();
-        let len = grid.scrollback_len();
-        Some(selection.text(|line| {
-            if line < len {
-                RowText::scrollback(grid, line).unwrap_or_default()
-            } else {
-                RowText::screen(grid, line - len)
-            }
-        }))
+        let emulator = self.emulators.get(&selection.pane())?;
+        Some(selection.text(|line| emulator.line_text(line)))
+    }
+
+    /// The history lines `pane`'s view counts from (0 for an unknown pane).
+    pub(crate) fn history_len(&self, pane: u32) -> usize {
+        self.emulators.get(&pane).map_or(0, |e| e.history_len())
+    }
+
+    /// The first line of `pane`'s frozen screen, while copy mode holds one.
+    pub(crate) fn frozen_base(&self, pane: u32) -> Option<usize> {
+        self.emulators.get(&pane)?.frozen_base()
+    }
+
+    /// The text of `pane`'s frozen screen.
+    pub(crate) fn frozen_text(&self, pane: u32) -> Vec<RowText> {
+        self.emulators
+            .get(&pane)
+            .map(|e| e.frozen_text())
+            .unwrap_or_default()
+    }
+
+    /// Absolute line `line` of `pane` as its view paints it.
+    pub(crate) fn line_text(&self, pane: u32, line: usize) -> RowText {
+        self.emulators
+            .get(&pane)
+            .map(|e| e.line_text(line))
+            .unwrap_or_default()
+    }
+
+    /// The history before `pane`'s frozen screen was cleared.
+    pub(crate) fn drop_frozen_history(&mut self, pane: u32) {
+        if let Some(emulator) = self.emulators.get_mut(&pane) {
+            emulator.drop_frozen_history();
+            self.frames.dirty = true;
+        }
     }
 
     /// `pane`'s client scroll offset (0 for an unknown pane).
@@ -988,7 +1024,8 @@ impl PaneRenderer {
         };
         let was_held = emulator.hold_scroll;
         emulator.set_scroll_hold(false);
-        if was_held || emulator.scroll_offset() != 0 {
+        emulator.thaw();
+        if was_held || emulator.scroll != 0 {
             emulator.scroll_to_live();
             self.frames.dirty = true;
         }
@@ -1018,9 +1055,14 @@ impl PaneRenderer {
         if emulator.owns_mouse() {
             return false;
         }
+        // The alternate screen has nothing to scroll, and the hold on the
+        // main screen's view must survive the wheel.
+        if emulator.frozen_base().is_none() && emulator.terminal().is_alt_screen_active() {
+            return false;
+        }
         let before = emulator.scroll_offset();
         let after = emulator.scroll_by(delta);
-        emulator.set_scroll_hold(after > 0);
+        emulator.set_scroll_hold(after > 0 || emulator.frozen_base().is_some());
         let moved = after != before;
         if moved {
             self.frames.dirty = true;

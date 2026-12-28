@@ -1265,6 +1265,10 @@ impl WindowSession {
         }
         // Joined to the layout's replays, so a pane is asked for once.
         for pane in std::mem::take(&mut self.pending.respawned) {
+            // A respawned pane holds nothing copy mode pointed at.
+            if self.modals.copy_pane() == Some(pane) {
+                self.leave_copy_mode();
+            }
             self.renderer.reset_pane(pane);
             if !replay.contains(&pane) {
                 replay.push(pane);

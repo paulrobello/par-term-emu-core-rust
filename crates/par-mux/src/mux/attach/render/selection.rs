@@ -68,7 +68,27 @@ pub(crate) enum Selection {
     },
 }
 
+/// Where absolute line `line` is after the history evicted `evicted` lines.
+/// Lines from `base` on are a frozen screen's and keep their place in it;
+/// without one, pass `usize::MAX`.
+pub(crate) fn shift_line(line: usize, base: usize, evicted: usize) -> usize {
+    if line >= base {
+        line - base + base.saturating_sub(evicted)
+    } else {
+        line.saturating_sub(evicted)
+    }
+}
+
 impl Selection {
+    /// Move every line of the selection through `f`.
+    pub(crate) fn map_lines(&mut self, f: impl Fn(usize) -> usize) {
+        match self {
+            Selection::Lines { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Selection::Chars { anchor, head, .. } => (anchor.0, head.0) = (f(anchor.0), f(head.0)),
+            Selection::Block { top, bottom, .. } => (*top, *bottom) = (f(*top), f(*bottom)),
+        }
+    }
+
     /// The inclusive columns selected on absolute line `line` (a
     /// whole line ends at `usize::MAX`), `None` outside the selection.
     fn row_span(&self, line: usize) -> Option<(usize, usize)> {
