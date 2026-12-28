@@ -19,10 +19,15 @@ const BIN: &str = env!("CARGO_BIN_EXE_par-mux");
 
 /// A `par-mux` command on the fixture's socket with a hermetic config.
 fn par_mux(fixture: &MuxFixture) -> Command {
+    par_mux_at(fixture, fixture.socket())
+}
+
+/// [`par_mux`] on another path to a socket.
+fn par_mux_at(fixture: &MuxFixture, socket: &std::path::Path) -> Command {
     let mut command = Command::new(BIN);
     command
         .arg("--socket")
-        .arg(fixture.socket())
+        .arg(socket)
         .env("PAR_MUX_CONFIG", "/dev/null")
         .env("PAR_MUX_NO_APP_WRAPPER", "1")
         .env("PAR_MUX_NO_LAUNCHD", "1")
@@ -809,4 +814,191 @@ fn installer_and_config_reports_report_a_failed_write() {
         assert!(stderr.contains("write error"), "{args:?}: {stderr}");
     }
     assert!(home.join("made.toml").is_file());
+}
+
+/// r1-restart-10: a restart through a link to the socket restarts the daemon on
+/// the socket the link names, and the link keeps working.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_through_a_link_to_the_socket_serves_the_same_tree() {
+    for relative in [false, true] {
+        let fixture = MuxFixture::new("link");
+        let mut daemon = started(&fixture, &[]);
+        ok(&mut connect(&fixture), "new-session -d -s keep");
+        let target = match relative {
+            true => PathBuf::from(fixture.socket().file_name().expect("a file name")),
+            false => fixture.socket().to_path_buf(),
+        };
+        let link = fixture.dir().join("link.sock");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let _stop = StopOnDrop(&fixture);
+        let out = output(
+            par_mux_at(&fixture, &link)
+                .arg("--state-dir")
+                .arg(fixture.state_dir())
+                .args(["--restart", "--no-attach", "--keep-alive"]),
+        );
+        assert!(out.status.success(), "relative {relative}: {out:?}");
+        wait_until_true("the old process is gone", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        assert!(has_session(&fixture, "keep"), "{out:?}");
+        assert_eq!(std::fs::read_link(&link).expect("still a link"), target);
+        let through = MuxClient::connect(&link).and_then(|mut c| c.send_checked("list-sessions"));
+        assert!(through.is_ok_and(|r| r.body.iter().any(|l| l.contains("keep"))));
+    }
+}
+
+/// r1-restart-01: a daemon that is slow to obey `kill-server` still gets its
+/// successor.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_outwaits_a_daemon_that_is_slow_to_stop() {
+    let fixture = MuxFixture::new("stall");
+    let listener = std::os::unix::net::UnixListener::bind(fixture.socket()).expect("bind");
+    let _stop = StopOnDrop(&fixture);
+    let child = restart(&fixture)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    let (mut stream, _) = listener.accept().expect("accept");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().expect("clone"))
+        .read_line(&mut line)
+        .expect("read");
+    assert_eq!(line, "kill-server\n");
+    // The stall itself, past the 10 s a `--stop` allows.
+    std::thread::sleep(Duration::from_secs(12));
+    let _ = stream.write_all(b"%end 0 0 0\n");
+    drop((stream, listener));
+    let out = child.wait_with_output().expect("exits");
+    assert!(out.status.success(), "{out:?}");
+    wait_listening(fixture.socket());
+}
+
+/// The state base an unpinned daemon of this fixture uses.
+fn default_state_base(fixture: &MuxFixture) -> PathBuf {
+    match cfg!(target_os = "macos") {
+        true => fixture.dir().join("Library/Application Support"),
+        false => fixture.dir().join("xdg"),
+    }
+}
+
+/// A plain `--foreground` start without a state directory, its stderr in `err`.
+fn unpinned(fixture: &MuxFixture) -> DaemonGuard {
+    let mut command = par_mux(fixture);
+    command
+        .args(["--foreground", "--keep-alive"])
+        .env("XDG_STATE_HOME", fixture.dir().join("xdg"))
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(fixture.dir().join("err")).expect("err file"));
+    spawn(command)
+}
+
+/// The record a restart of the fixture's socket holds while it runs.
+fn restart_record(fixture: &MuxFixture, state_base: &std::path::Path) -> std::fs::File {
+    let mut marker = fixture.socket().as_os_str().to_os_string();
+    marker.push(".restarting");
+    std::fs::write(&marker, state_base.to_str().expect("utf-8")).expect("write");
+    let record = std::fs::File::open(&marker).expect("open");
+    record.lock().expect("lock");
+    record
+}
+
+fn listening(fixture: &MuxFixture) -> bool {
+    std::os::unix::net::UnixStream::connect(fixture.socket()).is_ok()
+}
+
+fn wait_for_the_note(fixture: &MuxFixture) {
+    wait_until_true("the plain start waits or serves", || {
+        listening(fixture)
+            || std::fs::read_to_string(fixture.dir().join("err"))
+                .is_ok_and(|text| text.contains("in progress"))
+    });
+    assert!(!listening(fixture), "the plain start took the socket");
+}
+
+/// r1-restart-02: a plain start in the gap of a restart leaves the socket to
+/// the restart's daemon.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_waits_for_a_restart_in_another_directory() {
+    let fixture = MuxFixture::new("gap");
+    let record = restart_record(&fixture, &fixture.state_dir());
+    let mut plain = unpinned(&fixture);
+    wait_for_the_note(&fixture);
+    let _successor = started(&fixture, &[]);
+    ok(&mut connect(&fixture), "new-session -d -s keep");
+    drop(record);
+    wait_until_true("the plain start ends", || {
+        plain.try_wait().expect("try_wait").is_some()
+    });
+    assert!(plain.try_wait().expect("try_wait").unwrap().success());
+    assert!(has_session(&fixture, "keep"));
+}
+
+/// r1-restart-02: and serves once that restart gave up.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_goes_on_when_the_restart_leaves_nothing_serving() {
+    let fixture = MuxFixture::new("gave");
+    let record = restart_record(&fixture, &fixture.state_dir());
+    let _plain = unpinned(&fixture);
+    wait_for_the_note(&fixture);
+    drop(record);
+    wait_listening(fixture.socket());
+}
+
+/// r1-restart-02: a launchd job a restart kickstarts is such a start, in the
+/// restart's own directory, and must not wait for it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_does_not_wait_for_a_restart_in_its_own_directory() {
+    let fixture = MuxFixture::new("own");
+    let _record = restart_record(&fixture, &default_state_base(&fixture));
+    let _plain = unpinned(&fixture);
+    wait_listening(fixture.socket());
+}
+
+/// A detached start of the fixture's daemon in `dir`.
+fn detached_in(fixture: &MuxFixture, dir: &std::path::Path, mode: &[&str]) -> Output {
+    output(
+        par_mux(fixture)
+            .arg("--state-dir")
+            .arg(dir)
+            .args(mode)
+            .args(["--no-attach", "--keep-alive"]),
+    )
+}
+
+/// r1-restart-08: a state directory with a control character is refused before
+/// anything is created or stopped, and `--stop` still works.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_state_directory_with_a_control_character_is_refused() {
+    let fixture = MuxFixture::new("ctrl");
+    let _stop = StopOnDrop(&fixture);
+    let bad = fixture.dir().join("new\nline");
+    let out = detached_in(&fixture, &bad, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("state-dir"),
+        "{out:?}"
+    );
+    assert!(!bad.exists() && !fixture.socket().exists(), "{out:?}");
+
+    let good = fixture.dir().join("with space \u{e9}");
+    let out = detached_in(&fixture, &good, &[]);
+    assert!(out.status.success(), "{out:?}");
+    ok(&mut connect(&fixture), "new-session -d -s keep");
+    let out = detached_in(&fixture, &bad, &["--restart"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(has_session(&fixture, "keep"), "{out:?}");
+    let out = detached_in(&fixture, &good, &["--restart"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_until_true("the tree is back", || has_session(&fixture, "keep"));
+    let out = output(par_mux(&fixture).arg("--state-dir").arg(&bad).arg("--stop"));
+    assert!(out.status.success(), "{out:?}");
 }

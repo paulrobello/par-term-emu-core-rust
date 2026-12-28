@@ -524,7 +524,7 @@ mod streaming_tests {
             let msg = ClientMessage::input("hello\n".to_string());
             match msg {
                 ClientMessage::Input { data } => {
-                    assert_eq!(data, "hello\n");
+                    assert_eq!(data, b"hello\n");
                 }
                 _ => panic!("Expected Input variant"),
             }
@@ -1082,7 +1082,7 @@ mod streaming_tests {
             let encoded = encode_client_message(&msg).unwrap();
             let decoded = decode_client_message(&encoded).unwrap();
             match decoded {
-                ClientMessage::Input { data } => assert_eq!(data, "ls -la\n"),
+                ClientMessage::Input { data } => assert_eq!(data, b"ls -la\n"),
                 _ => panic!("Expected Input"),
             }
 

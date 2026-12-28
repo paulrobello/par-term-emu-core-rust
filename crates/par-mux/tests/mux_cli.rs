@@ -2477,6 +2477,34 @@ fn machine_edits_preserve_the_users_comments() {
     assert!(text.contains("prefix = \"C-a\""));
 }
 
+/// r1-restart-05: `machine add` writes a symlinked config through the link
+/// and keeps its mode.
+#[cfg(unix)]
+#[test]
+fn machine_edits_keep_a_symlinked_private_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let real = root.path().join("dots.toml");
+    let config = root.path().join("config.toml");
+    std::fs::write(&real, "[client]\nprefix = \"C-a\"\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &config).unwrap();
+    let env = [("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path"))];
+
+    let run = par_mux_with(&["machine", "add", "lab", "--label", "lab"], &env);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+
+    assert!(
+        std::fs::symlink_metadata(&config).unwrap().is_symlink(),
+        "the link was replaced"
+    );
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "the mode changed");
+    let text = std::fs::read_to_string(&real).unwrap();
+    assert!(text.contains("[machines.lab]"), "{text}");
+}
+
 /// The `--machine` relay rebuilds the invocation as an ssh command line:
 /// non-interactive one-shots (BatchMode), attach forcing passthrough under
 /// -tt, `--machine` stripped, and ssh's exit code relayed. A stub ssh on

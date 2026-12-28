@@ -43,6 +43,19 @@ pub fn valid_layout_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Whether layout `name` may be saved: a [`valid_layout_name`] that does not
+/// end in `.state`, because `x.state` and `x` share one screen and environment
+/// store. Loading, listing and killing accept such a name, so a layout already
+/// saved under one stays usable.
+pub fn check_layout_save_name(name: &str) -> Result<(), PersistError> {
+    if valid_layout_name(name) && !name.ends_with(".state") {
+        return Ok(());
+    }
+    Err(PersistError::InvalidLayoutName {
+        name: name.to_string(),
+    })
+}
+
 /// The layouts file for `name` under an explicit layouts directory — the
 /// seam a persisting daemon dispatches through, so a `--state-dir` daemon
 /// keeps the store beside its state file. A rejected name never reaches
@@ -77,6 +90,7 @@ pub fn save_layout_state_in_dir(
     state: &PersistState,
     name: &str,
 ) -> Result<PathBuf, PersistError> {
+    check_layout_save_name(name)?;
     let target = layout_file_in_dir(dir, name)?;
     let _store = STORE.lock();
     // `Reap` skips the last-good and snapshot-history siblings, which exist
@@ -208,6 +222,21 @@ pub fn kill_layout_in_dir(dir: &Path, name: &str) -> Result<(), PersistError> {
     let target = layout_file_in_dir(dir, name)?;
     let _store = STORE.lock();
     fs::remove_file(&target)?;
+    // The other of an `x` / `x.state` pair reads the same stores.
+    let other_of_pair = [
+        Some(format!("{name}.state.json")),
+        name.strip_suffix(".state")
+            .map(|stem| format!("{stem}.json")),
+    ];
+    let shared = other_of_pair.into_iter().flatten().any(|file| {
+        let other = dir.join(file);
+        other.is_file()
+            && super::grid_store::grid_store_dir(&other)
+                == super::grid_store::grid_store_dir(&target)
+    });
+    if shared {
+        return Ok(());
+    }
     for sidecar in [
         super::grid_store::grid_store_dir(&target),
         super::env_store::env_store_dir(&target),

@@ -224,7 +224,22 @@ impl UploadWorker {
             // the upload id (MUX.md's Command Reference row).
             &format!("upload-commit -t %{pane}{drop} {upload_id}"),
             self.reply_timeout,
-        )?;
+        );
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(err) => {
+                // The daemon keeps a refused upload staged, and this
+                // settles it for the client. For an id the commit already
+                // consumed the abort is refused and the file stays.
+                let _ = command(
+                    &mut conn.writer,
+                    &conn.reader,
+                    &format!("upload-abort {upload_id}"),
+                    self.reply_timeout,
+                );
+                return Err(err);
+            }
+        };
         let path = reply.first().cloned().unwrap_or_default();
         if path.is_empty() {
             return Err(io::Error::other("upload-commit reply carried no path"));

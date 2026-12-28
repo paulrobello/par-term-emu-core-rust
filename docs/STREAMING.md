@@ -885,13 +885,13 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | Message | Fields | Description |
 |---------|--------|-------------|
 | `output` | `data: bytes`, `timestamp?: uint64`, `damage?: DamageRange[]`, `damage_generation?: uint64` | Terminal output data (the timestamp is never populated; see the note below the table). `damage` is a list of `{start_row, end_row}` — 0-based, inclusive, viewport-relative, ascending, non-overlapping — the rows those `data` bytes changed relative to the pane’s previous state. Absent damage fields (both keys missing) mean `“unknown — full scan”`; `damage_generation` present with an empty `damage` list means the chunk changed no viewport row. A chunk whose change cannot be expressed compactly (scroll, alternate-screen switch, RIS, resize, snapshot restore) carries ranges covering the whole viewport — the complete-coverage form; there is no sentinel variant. Clients may always ignore the fields and full-scan. Damage flows end-to-end from the pane terminal’s tracker through `%pane-damage` (docs/MUX.md “Notifications”); mux-backed mirrors attach it when the daemon supplied it, and any chunk without damage information flushes with the fields absent |
-| `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed |
+| `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed. A client must send `refresh` after applying it: a screen built from `initial_screen` or `refresh` carries no soft-wrap marks and may reflow differently |
 | `title` | `title: string` | Terminal title changed. Also sent right after `connected` when the session already has a title; empty means none |
-| `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate`, `drop_cell_supported?: bool` | Connection established. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server. `drop_cell_supported` says whether `drop_col` and `drop_row` on `upload_commit` are honoured: `true` only when this streamer and its par-mux daemon both support them and the connection may write. `false` or absent means unsupported, so a client that wants the pane to get a drop report sends it as input itself. A daemon restart ends the session, and the next `connected` carries the new answer |
+| `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate`, `drop_cell_supported?: bool` | Connection established. The `cwd` fields are set only for mux-backed sessions and by embedders that call `set_accept_osc7(true)`. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server. `drop_cell_supported` says whether `drop_col` and `drop_row` on `upload_commit` are honoured: `true` only when this streamer and its par-mux daemon both support them and the connection may write. `false` or absent means unsupported, so a client that wants the pane to get a drop report sends it as input itself. A daemon restart ends the session, and the next `connected` carries the new answer |
 | `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content. It restores input modes, origin mode, the scroll region and the cursor, and drops the oldest scrollback lines to keep the snapshot within 1 MiB; the visible screen is always sent whole. An `inline_image` frame follows for each image stored on the current screen, oldest first and within the connect replay caps, to a viewer that takes the `Graphics` event: the client resets on a refresh, so draw them after the screen |
 | `cursor` | `col: uint32`, `row: uint32`, `visible: bool` | Cursor position |
 | `bell` | (none) | Bell event |
-| `cwd_changed` | `old_cwd?: string`, `new_cwd: string`, `hostname?: string`, `username?: string`, `is_local?: bool`, `timestamp?: uint64` | Working directory changed (OSC 7); `is_local` is the SEC-128 locality verdict of the reported host, absent on pre-feature servers |
+| `cwd_changed` | `old_cwd?: string`, `new_cwd: string`, `hostname?: string`, `username?: string`, `is_local?: bool`, `timestamp?: uint64` | Working directory changed (OSC 7), sent by mux-backed sessions and by embedders that call `set_accept_osc7(true)`, never by `par-term-streamer` shell sessions; `is_local` is the SEC-128 locality verdict of the reported host, absent on pre-feature servers |
 | `trigger_matched` | `trigger_id: uint64`, `row: uint32`, `col: uint32`, `end_col: uint32`, `text: string`, `captures: string[]`, `timestamp: uint64` | Trigger pattern matched |
 | `action_notify` | `trigger_id: uint64`, `title: string`, `message: string` | Trigger action: notification |
 | `action_mark_line` | `trigger_id: uint64`, `row: uint32`, `label?: string`, `color?: Color` | Trigger action: mark line |
@@ -931,7 +931,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `pointer_shape_changed` | `shape?: string` | Pointer shape changed (OSC 22); absent = the client's own pointer applies |
 | `inline_image` | `image_id: uint64`, `pane_id?: uint32`, `format: string`, `width: uint32`, `height: uint32`, `data: bytes`, `col: uint32`, `row: uint32`, `pane?: string`, `cols?: uint32`, `rows?: uint32` | One image frame a pane app placed (OSC 1337, Sixel, or Kitty), placed at its stored cell; subscription-gated under the Graphics event. See [Inline Images](#inline-images) |
 | `upload_started` | `upload_id: uint64` | A client upload began staging daemon-side; `upload_id` keys the matching `upload_finished` |
-| `upload_finished` | `upload_id: uint64`, `path?: string`, `error?: string` | An upload settled: committed (`path` = the bracket-pasted file), or failed/aborted (`error`; a failed commit leaves the file in place and names it in the message). Sent to the uploading session only |
+| `upload_finished` | `upload_id: uint64`, `path?: string`, `error?: string` | An upload settled: committed (`path` = the bracket-pasted file), or failed/aborted (`error`; a failed commit leaves the file in place and names it in the message; a commit that times out cannot name one). Sent to the uploading session only |
 
 `AgentEntry` fields: `pane_id` (par-mux pane `%N`), `agent`, `state`, `source` (`hook` or `scrape`), `reason` (decoded blocked reason, empty when none), `workspace` (par-mux workspace id from the roster row's `ws=` token, empty when unknown), `project` (host-probe-attributed project from the roster row's `host_telemetry` token, empty when unattributed), and `pane_label` (the pane's effective title from the watcher's one bounded `list-panes -F '#{pane_id} #{pane_title}'` query, refreshed by `%pane-title-changed` pushes, empty when none is set). The v0.72 activity/presence stats ride the entry additively: `last_activity_at` (unix ms of the pane's last processed output read or accepted hook report), `last_report_at` (unix ms of the last accepted hook report; scrape classification never sets it), `last_input_at` (unix ms of the last CLIENT-sent keystroke or paste — the human-presence clock), `viewer_count` (attached clients whose focused window shows the pane), `last_viewed_at` (unix ms a viewer last held the pane; live while viewed, frozen at the last viewer's leave), `cpu_ms` (cumulative CPU milliseconds of the pane's child process tree), and `stalled` (`working` with no activity for the daemon's stall window). All timestamps are `0` and `viewer_count`/`cpu_ms` are `0` when the daemon pre-dates the token or the value is absent — absent beats guessed. Both roster messages are always sent — event subscriptions do not filter them. State-change deltas carry a full entry per pane, enriched from the watcher's cache: a pane the watcher has already fetched keeps its last known `project`, `pane_label`, and activity/presence stats on every upsert, because the wire push itself is identity-only (the state push carries none of those tokens, so the fetched values hold until the next full snapshot refetches them). The one cold-cache case is a pane first seen via a state push between full snapshots — its first delta carries the push's bare (empty) label and project until the next full `agent_roster` snapshot refills the cache (any telemetry push or watcher reconnect triggers a refetch). A watcher that (re)connects always sends a fresh full snapshot before it streams any delta, so a restarted watcher never sends stale cached labels. Clients therefore do not need to special-case upserts to preserve cached title/project values. Enrichment behavior is pinned by `state_deltas_enrich_from_the_cache_and_first_seen_panes_send_bare`.
 
@@ -980,11 +980,11 @@ The replies to `refresh` and the lag resync replay the stored images the same wa
 | `focus` | `focused: bool` | Window focus change (in/out) |
 | `paste` | `content: string` | Paste content (auto-wrapped in bracketed paste when active) |
 | `selection` | `start_col: uint32`, `start_row: uint32`, `end_col: uint32`, `end_row: uint32`, `mode: string` | Selection request (chars/line/block/word/clear) |
-| `clipboard` | `operation: string`, `content?: string`, `target?: string` | Clipboard get/set request |
+| `clipboard` | `operation: string`, `content?: string`, `target?: string` | Clipboard get/set request. A `set` whose text or target is over 1 MiB (`MAX_CLIPBOARD_SET_BYTES`) is dropped with an `error` of code `payload_too_large` |
 | `snapshot_request` | `scope: string`, `max_commands?: uint32` | Request a semantic snapshot (scope: "visible", "recent", "full") |
 | `upload_begin` | `filename: string`, `total_bytes: uint64` | Begin a chunked upload into the session's pane (mux-backed sessions); replies `upload_started`/`upload_finished`. See [MUX.md — Client uploads](MUX.md#client-uploads) |
 | `upload_chunk` | `data: bytes` | One chunk (≤ `MAX_UPLOAD_CHUNK_BYTES`, 64 KiB); a rejected chunk aborts the upload daemon-side |
-| `upload_commit` | `drop_col?: uint32`, `drop_row?: uint32` | Seal the staged file and bracket-paste its PATH into the pane; replies `upload_finished` with the path. For a file dropped on the pane, the two fields name its 1-based cell: a pane with drop-target reporting on (DECSET 2032) gets `CSI ? 2032 ; col ; row n` and the path in one write, so do not also send the report as input. Ignored with one field missing or 0, when the pane did not ask for reports, and when `connected` did not say `drop_cell_supported: true` |
+| `upload_commit` | `drop_col?: uint32`, `drop_row?: uint32` | Seal the staged file and bracket-paste its PATH into the pane; replies `upload_finished` with the path. A commit before the last chunk aborts the upload. For a file dropped on the pane, the two fields name its 1-based cell: a pane with drop-target reporting on (DECSET 2032) gets `CSI ? 2032 ; col ; row n` and the path in one write, so do not also send the report as input. Ignored with one field missing or 0, when the pane did not ask for reports, and when `connected` did not say `drop_cell_supported: true` |
 | `upload_abort` | (none) | Abandon the staged upload (spool file deleted); replies `upload_finished` with `error: "aborted"` |
 | `mux_tree_request` | (none) | Request the current par-mux tree snapshot; answered from the server's cache (no daemon round trip) with `mux_tree_snapshot` |
 | `cell_border_support` | `features: string` | Declare the cell-border features this connection can draw, as the protocol's comma-separated feature list (`"pen,rect,half,center,palette,priority,style,round,outside,radius"`); empty withdraws the declaration. A fresh declaration of a session that holds borders is answered with a `cell_borders` snapshot. See [Cell Borders](#cell-borders) |
@@ -1456,6 +1456,8 @@ import {
   ServerMessageSchema,
   ClientResizeSchema,
   InputSchema,
+  RequestRefreshSchema,
+  type ClientMessage,
   type ServerMessage,
 } from "@/lib/proto/terminal_pb";
 
@@ -1536,6 +1538,15 @@ ws.onmessage = (event) => {
 
     case 'resize':
       terminal.resize(msg.message.value.cols, msg.message.value.rows);
+      // The screen may hold lines this client cannot reflow as the terminal did.
+      ws.send(encodeClientMessage(create(ClientMessageSchema, {
+        message: { case: "refresh", value: create(RequestRefreshSchema, {}) },
+      })));
+      break;
+
+    case 'refresh':
+      terminal.reset();
+      terminal.write(new TextDecoder().decode(msg.message.value.screenContent));
       break;
   }
 };
@@ -1634,7 +1645,7 @@ Response:
 }
 ```
 
-`cwd` is `null` until the shell reports a working directory.
+`cwd` is `null` until the shell reports a working directory. Only mux-backed sessions, and embedders that call `set_accept_osc7(true)`, track it: `par-term-streamer`'s shell sessions ignore the report, so their `cwd` stays `null`.
 
 ### Input Drops
 
@@ -1642,7 +1653,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 
 | Cause | Behavior |
 |-------|----------|
-| Input or Paste payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`) | That message is dropped, and the client that sent it gets an `error` with code `payload_too_large` naming the kind and the cap in bytes, at most one per second. The connection stays open |
+| Input, Paste or clipboard `set` payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`, `MAX_CLIPBOARD_SET_BYTES`) | That message is dropped, and the client that sent it gets an `error` with code `payload_too_large` naming the kind and the cap in bytes, at most one per second. The connection stays open |
 | Client over its `--input-rate-limit` budget | That message is dropped |
 | Session input queue over its byte budget (`MAX_QUEUED_INPUT_BYTES`, in `src/streaming/session.rs`; each queued message also costs 64 bytes), because the child is not reading stdin | That message is dropped, and the client that sent it gets an `error` with code `input_dropped`, at most one per second. The connection stays open |
 | Session has no PTY writer | That message is dropped; the connection stays open (see below) |

@@ -16,12 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl+2 to Ctrl+8 and Ctrl+/ send xterm's control bytes in the legacy key
   encoding instead of the plain character. par-mux `send-keys` accepts `C-2` to
   `C-8` and `C-/`. (`b8e80291`)
+- Rust, streaming: `ClientMessage::Input { data }` holds `Vec<u8>` instead of
+  `String`. The wire bytes, the serde JSON, the Python dict and
+  `ClientMessage::input(String)` are unchanged. (`5d6f768d`)
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337 commands
   `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload`: inline
   images, file transfers and upload requests. Turning it on ends an open
   transfer as failed. (`656cbed5`)
+- par-mux: a config.toml that par-mux creates has mode 0600, and rewriting one
+  drops write access for group and others. (`a95a2388`)
 
 ### Fixed
 - par-mux: `attach`, its reconnect, the session picker and
@@ -37,6 +42,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `observe` and `control` streams and streamer viewers hold for the pane, not
   only the daemon's. A passthrough attach keeps the history of your own
   terminal. (`db362439`)
+- par-mux: `--restart` and `--stop` given a symlink to the control socket act on
+  the socket it names, so a restart no longer stops the daemon and then fails to
+  start one. (`978e8d4c`, `6ad2fd2f`)
+- par-mux: `--restart` waits up to 30 s (was 10 s) for a daemon to obey the stop
+  it was sent, and its error says when that stop is still pending. (`506f6aea`)
+- par-mux: a plain start that sets no state directory waits for a `--restart` in
+  progress in another directory instead of taking the socket with no sessions.
+  (`a2cd727a`)
+- par-mux: a start or restart refuses a state directory whose path holds a
+  control character. `--stop` still works there. (`7a6edc13`)
+- par-mux: the settings dialog, the theme editor and `par-mux machine` write
+  config.toml through a symlink and keep its mode, and the dialog can write when
+  `client` is an inline table. (`a95a2388`, `31f46f69`)
+- par-mux: `--gen-config --force` keeps the file's other `[client]` settings,
+  machines and themes. Comments, unknown keys, invalid values and a file that
+  does not parse are still not kept. (`cb8fb12c`)
+- A damaged state file or layout with a cursor far outside the screen no longer
+  keeps the daemon busy without end, and one that repeats a workspace id is
+  refused instead of hiding sessions. (`9b3f358d`, `eea000a4`)
+- par-mux: `save-layout` refuses a name that ends in `.state`, which shared its
+  saved screens with the name without it. (`7c34dc1d`)
+- Streaming: client input that is not UTF-8, such as mouse reports past column
+  95 in the default encoding, reaches the program unchanged. (`5d6f768d`)
+- Streaming uploads: a commit before the last chunk and a chunk over the limit
+  abort the upload and free the daemon's slot, a failed commit names the file it
+  left, and an upload the daemon has dropped no longer blocks others in the
+  session. (`823b6d84`, `a422f629`, `4a58462e`, `96575bfe`)
+- Streaming: an invalid `pane-` or `workspace-` session id is refused instead of
+  opening the first pane, and a clipboard `set` over 1 MiB is refused with
+  `payload_too_large`. (`113ee527`, `959bce49`)
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds

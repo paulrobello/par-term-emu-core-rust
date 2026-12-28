@@ -1733,8 +1733,9 @@ sections; the numbers live here.
 | `WS_MAX_FRAME_SIZE` | 16 MiB | `src/streaming/server/mod.rs:47` | Bytes accepted in one inbound WebSocket frame from a streaming client. |
 | `MAX_INPUT_PAYLOAD_BYTES` | 64 KiB | `src/streaming/server/mod.rs:53` | Bytes accepted in one Input message payload from a streaming client. |
 | `MAX_PASTE_PAYLOAD_BYTES` | 256 KiB | `src/streaming/server/mod.rs:57` | Bytes accepted in one Paste message payload from a streaming client. |
-| `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:105` | Columns a streaming client may request for its terminal. |
-| `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:108` | Rows a streaming client may request for its terminal. |
+| `MAX_CLIPBOARD_SET_BYTES` | 1 MiB | `src/streaming/server/mod.rs:61` | Bytes accepted in one clipboard "set" request from a streaming client. |
+| `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:109` | Columns a streaming client may request for its terminal. |
+| `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:112` | Rows a streaming client may request for its terminal. |
 | `MAX_SEND_STALL_SECS` | 60 | `src/streaming/server/stall.rs:15` | Seconds a send to a viewer may make no progress before it is dropped. |
 | `MAX_SOCKET_WRITE` | 65,536 | `src/streaming/server/stall.rs:25` | Bytes handed to a viewer's socket in one write. |
 | `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:63` | Bytes of a request head read ahead of the WebSocket handshake. |

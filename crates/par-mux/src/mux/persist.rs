@@ -29,9 +29,10 @@ pub use format::{
     PersistWorkspace, PersistWorktreeLink, FORMAT_VERSION,
 };
 pub use layouts::{
-    kill_layout_in, kill_layout_in_dir, layout_file_in, layout_file_in_dir, layouts_dir,
-    layouts_dir_in, list_layouts_in, list_layouts_in_dir, load_layout_in, load_layout_in_dir,
-    save_layout_in, save_layout_state_in, save_layout_state_in_dir, valid_layout_name,
+    check_layout_save_name, kill_layout_in, kill_layout_in_dir, layout_file_in, layout_file_in_dir,
+    layouts_dir, layouts_dir_in, list_layouts_in, list_layouts_in_dir, load_layout_in,
+    load_layout_in_dir, save_layout_in, save_layout_state_in, save_layout_state_in_dir,
+    valid_layout_name,
 };
 pub use restore::{
     load_or_quarantine, peek_state, preserve_lastgood, quarantine_and_recover, Loaded, StatePeek,

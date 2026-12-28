@@ -888,8 +888,8 @@ fn dial_failure_reason(raw: &str) -> String {
         "session is closing, retry".to_string()
     } else if raw.contains("no such pane") {
         "mux pane does not exist".to_string()
-    } else if raw.contains("is out of range") {
-        "session id is out of range".to_string()
+    } else if raw.contains("pane number is out of range") {
+        "session id is not valid or out of range".to_string()
     } else if raw.contains("Connection refused")
         || raw.contains("No such file or directory")
         || raw.contains("cannot connect")

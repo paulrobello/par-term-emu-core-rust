@@ -494,6 +494,10 @@ pub(super) fn check_unique_ids(state: &PersistState) -> Result<(), PersistError>
             }
         }
     }
+    let mut workspaces = HashSet::new();
+    if let Some(w) = state.workspaces.iter().find(|w| !workspaces.insert(w.id)) {
+        return corrupt(format!("workspace {} appears twice", w.id));
+    }
     let mut members = HashSet::new();
     for id in state.workspaces.iter().flat_map(|w| &w.sessions) {
         if sessions.contains(id) && !members.insert(*id) {

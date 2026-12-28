@@ -1949,9 +1949,11 @@ fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
         matches!(m, ServerMessage::UploadFinished { .. })
     })) {
         ServerMessage::UploadFinished {
+            upload_id: finished_id,
             error: Some(reason),
             ..
         } => {
+            assert_eq!(finished_id, upload_id, "the settlement names the upload");
             assert!(
                 reason.contains("cap"),
                 "the refusal must name the per-chunk cap: {reason}"
@@ -1960,20 +1962,8 @@ fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
         other => panic!("expected the over-cap refusal, got {other:?}"),
     }
 
-    // The owner keeps control: its abort settles the still-open upload
-    // (an over-cap chunk never killed it), then the SAME connection
-    // begins a fresh upload and aborts it so nothing strands behind the
-    // test.
-    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
-    match rt.block_on(next_wire_message(&mut phone, |m| {
-        matches!(m, ServerMessage::UploadFinished { .. })
-    })) {
-        ServerMessage::UploadFinished {
-            error: Some(reason),
-            ..
-        } => assert_eq!(reason, "aborted"),
-        other => panic!("expected the first upload's abort settlement, got {other:?}"),
-    }
+    // The rejected chunk aborted the upload (ST-010), so the SAME connection
+    // begins a fresh one at once.
     phone_send(
         &rt,
         &mut phone,
@@ -2768,8 +2758,8 @@ fn a_pane_number_outside_u32_is_refused_not_first_pane() {
 }
 
 /// The pane-number parse contract (see `pane_number_from_session_id` in
-/// `lifecycle.rs`): a signed or overflowing remainder is refused, a number
-/// that fits resolves, and a non-numeric remainder is not a pane request.
+/// `lifecycle.rs`): after `pane-`, a number that fits resolves and anything
+/// else is refused; an id without the prefix is not a pane request.
 #[test]
 fn pane_number_parse_contract() {
     use super::lifecycle::pane_number_from_session_id;
@@ -2780,7 +2770,9 @@ fn pane_number_parse_contract() {
     );
     assert_eq!(pane_number_from_session_id("pane-4294967296"), Err(()));
     assert_eq!(pane_number_from_session_id("pane--1"), Err(()));
-    assert_eq!(pane_number_from_session_id("pane-"), Ok(None));
+    assert_eq!(pane_number_from_session_id("pane-"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane-1a"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane-+1"), Err(()));
     assert_eq!(pane_number_from_session_id("not-a-pane"), Ok(None));
 }
 
@@ -4416,4 +4408,109 @@ fn clear_history_reaches_the_mirror_and_its_viewers() {
         }
         Some("no output carrying ED 3".into())
     });
+}
+
+/// A commit before the last chunk ends the upload and frees the daemon's
+/// slot: more early commits than it has slots, then a begin it accepts.
+#[test]
+fn an_early_commit_aborts_the_upload_and_frees_the_daemon_slot() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, _control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut phone = attach_phone(&rt, &server, &session);
+    let begin = |phone: &mut _, name: String| {
+        phone_send(
+            &rt,
+            phone,
+            PhoneMessage::UploadBegin {
+                filename: name,
+                total_bytes: 10,
+            },
+        );
+        match rt.block_on(next_wire_message(phone, |m| {
+            matches!(
+                m,
+                ServerMessage::UploadStarted { .. } | ServerMessage::UploadFinished { .. }
+            )
+        })) {
+            ServerMessage::UploadStarted { .. } => {}
+            other => panic!("begin refused: {other:?}"),
+        }
+    };
+    for i in 0..=crate::mux::uploads::MAX_CONCURRENT_UPLOADS + 1 {
+        begin(&mut phone, format!("early-{i}.txt"));
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadChunk {
+                data: b"xxxx".to_vec(),
+            },
+        );
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadCommit {
+                drop_col: None,
+                drop_row: None,
+            },
+        );
+        match rt.block_on(next_wire_message(&mut phone, |m| {
+            matches!(m, ServerMessage::UploadFinished { .. })
+        })) {
+            ServerMessage::UploadFinished {
+                error: Some(reason),
+                ..
+            } => assert_eq!(
+                reason,
+                "upload incomplete: chunks still missing; the upload was aborted"
+            ),
+            other => panic!("expected the incomplete refusal, got {other:?}"),
+        }
+    }
+    begin(&mut phone, "after-early.txt".into());
+    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
+    rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    }));
+}
+
+/// A `pane-` or `workspace-` id that names nothing is refused: it must not
+/// open the first pane, where typing would then go.
+#[test]
+fn an_invalid_reserved_id_is_refused_not_first_pane() {
+    let (_dir, socket, _serving, _control, _pane) = daemon();
+    let factory = Arc::new(MuxSessionFactory::new(
+        &socket,
+        MuxPaneSelector::FromSessionId,
+    ));
+    for bad in [
+        "pane-1a",
+        "pane-abc",
+        "pane-",
+        "workspace-foo",
+        "workspace-",
+    ] {
+        assert!(
+            factory.create_session(bad, 80, 24, None).is_err(),
+            "{bad} created a session"
+        );
+        assert!(!factory.is_session_alive(bad), "{bad}: session exists");
+    }
+}
+
+/// The server's claim limits are the daemon's: a claim the daemon has
+/// already dropped must not block, and a live one must not be taken.
+#[test]
+fn upload_claim_limits_match_the_daemon() {
+    use crate::streaming::protocol;
+    assert_eq!(
+        protocol::UPLOAD_CLAIM_IDLE_TIMEOUT,
+        crate::mux::uploads::UPLOAD_IDLE_TIMEOUT
+    );
+    assert_eq!(
+        protocol::UPLOAD_CLAIM_TOTAL_TIMEOUT,
+        crate::mux::uploads::UPLOAD_TOTAL_TIMEOUT
+    );
 }

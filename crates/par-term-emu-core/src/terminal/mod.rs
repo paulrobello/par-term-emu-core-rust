@@ -837,7 +837,8 @@ impl Terminal {
         }
         let keeps = self.grid.max_scrollback() > 0;
         let store = &mut self.graphics.graphics_store;
-        for line in 0..lines {
+        // A screen has no more lines than rows to scroll off.
+        for line in 0..lines.min(old_rows) {
             let entered = keeps.then_some(history + line);
             store.scroll_buffer_up(buffer, old_rows - 1, entered);
         }

@@ -181,6 +181,43 @@ fn write_file_refuses_overwrite_without_force() {
     assert!(std::fs::read_to_string(&path).unwrap().contains("C-z"));
 }
 
+/// r1-restart-06: a forced rewrite keeps what the file set, apart from the
+/// values the caller's effective settings supply.
+#[test]
+fn write_file_with_force_keeps_the_files_settings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[client]\nprefix = \"C-a\"\ntheme = \"dusk\"\nsidebar-width = 33\n\
+         split-right = \"v\"\ngit-status = false\n\n\
+         [[client.popup]]\nkey = \"G\"\ncommand = \"top\"\n\n\
+         [themes.dusk]\nbase = \"nord\"\n\n\
+         [machines.box]\ntarget = \"me@host\"\n",
+    )
+    .expect("write");
+    let before = load_file(&path).expect("loads").expect("present");
+    let eff = EffectiveConfig {
+        prefix: "C-z".into(),
+        ..EffectiveConfig::default()
+    };
+
+    write_file(&path, &eff, true).expect("forced rewrite");
+    let after = load_file(&path).expect("loads").expect("present");
+    assert_eq!(after.client.theme.as_deref(), Some("dusk"));
+    assert_eq!(after.client.sidebar_width, Some(33));
+    assert_eq!(after.client.split_right.as_deref(), Some("v"));
+    assert_eq!(after.client.git_status, Some(false));
+    assert_eq!(after.client.popup, before.client.popup);
+    assert_eq!(after.themes, before.themes);
+    assert_eq!(after.machines, before.machines);
+    assert_eq!(after.client.prefix.as_deref(), Some("C-z"), "eff wins");
+
+    let first = std::fs::read_to_string(&path).unwrap();
+    write_file(&path, &eff, true).expect("second forced rewrite");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+}
+
 /// Hostile files never panic the loader: wrong-typed values, unknown
 /// keys, a 1MB string value, invalid UTF-8 (rejected, not lossily
 /// decoded), duplicate keys, and a directory-shaped path all come back

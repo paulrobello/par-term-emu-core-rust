@@ -183,6 +183,14 @@ pub const MAX_INLINE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// cap: Bytes accepted in one UploadChunk message payload from a streaming client.
 pub const MAX_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
 
+/// How long an upload claim may go without a chunk before another begin
+/// takes it over: the daemon has dropped the upload by then (par-mux's
+/// `UPLOAD_IDLE_TIMEOUT`).
+pub const UPLOAD_CLAIM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The oldest an upload claim may get (par-mux's `UPLOAD_TOTAL_TIMEOUT`).
+pub const UPLOAD_CLAIM_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// One inclusive run of viewport rows a terminal output chunk changed
 /// (card 01a19ca4). Rows are 0-based, inclusive, viewport-relative; the
 /// `damage` list on [`ServerMessage::Output`](super::ServerMessage::Output) is ascending and
