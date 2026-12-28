@@ -172,6 +172,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a wrapped pane command, and exits at once when detached children hold pane
   terminals. A failed write of the config, skill and installer lines exits 2.
   (`e3524d4a`, `c8b3b7d8`, `857e9dbf`, `628ec741`, `2cff4bb3`, `6d3b4333`)
+  A restart in progress now records its state directory in
+  `<socket>.restarting`, so an overlapping one never serves an empty tree.
+  (`2d2594f2`)
+- par-mux: a client that sends `kill-server` always receives its reply. It
+  could see "server closed the connection" instead. (`692a57d7`)
 - par-mux: a kill at the thread limit keeps the tree whole, stopping the daemon
   waits for kills in progress, `load-layout` kills the replaced panes' process
   groups, concurrent layout saves no longer tear the file, and a window that
