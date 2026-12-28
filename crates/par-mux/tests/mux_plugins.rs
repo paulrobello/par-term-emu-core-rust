@@ -87,3 +87,102 @@ fn a_plugin_install_from_another_environment_lands_with_the_daemon() {
     let listed = succeeds(par_mux(&fixture, "a").args(["plugin", "list"]));
     assert!(listed.starts_with("bell "), "{listed}");
 }
+
+/// `plugin <args>` against the fixture's own state directory.
+fn plugin(fixture: &MuxFixture, args: &[&str]) -> Output {
+    output(
+        par_mux(fixture, "a")
+            .arg("--state-dir")
+            .arg(fixture.state_dir())
+            .arg("plugin")
+            .args(args),
+    )
+}
+
+fn plugins_dir(fixture: &MuxFixture) -> PathBuf {
+    fixture.state_dir().join("par-mux/plugins")
+}
+
+/// What `plugin list` and the installed manifest say about `bell`.
+fn installed(fixture: &MuxFixture) -> (String, String, String) {
+    let dir = plugins_dir(fixture);
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    (
+        String::from_utf8_lossy(&plugin(fixture, &["list"]).stdout).into_owned(),
+        read(dir.join("bell/par-mux-plugin.toml")),
+        read(dir.join("installed.json")),
+    )
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("plugins dir")
+        .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".lock")
+        .collect();
+    names.sort();
+    names
+}
+
+/// r2-daemon-01: an update that only previews, or cannot finish, leaves the
+/// installed plugin as it was.
+#[test]
+fn an_update_that_does_not_finish_keeps_the_plugin() {
+    let fixture = MuxFixture::new("upd");
+    let src = source(&fixture, "bell", "1");
+    let out = plugin(&fixture, &["install", "--trust", src.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let before = installed(&fixture);
+    assert!(before.0.starts_with("bell "), "{before:?}");
+    let unchanged = |what: &str, out: &Output, succeeds: bool| {
+        assert_eq!(out.status.success(), succeeds, "{what}: {out:?}");
+        assert_eq!(installed(&fixture), before, "{what}: {out:?}");
+        assert_eq!(
+            entries(&plugins_dir(&fixture)),
+            ["bell", "installed.json"],
+            "{what}"
+        );
+    };
+
+    write_manifest(&src, "bell", "2");
+    let out = plugin(&fixture, &["update", "bell"]);
+    unchanged("preview", &out, true);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("bell v2"),
+        "{out:?}"
+    );
+
+    write_manifest(&src, "other", "2");
+    let out = plugin(&fixture, &["update", "bell", "--trust"]);
+    unchanged("another name", &out, false);
+
+    std::fs::write(src.join("par-mux-plugin.toml"), "not a manifest").expect("write");
+    let out = plugin(&fixture, &["update", "bell", "--trust"]);
+    unchanged("invalid manifest", &out, false);
+
+    write_manifest(&src, "bell", "2");
+    std::os::unix::fs::symlink("/dev/null", src.join("bad")).expect("symlink");
+    let out = plugin(&fixture, &["update", "bell", "--trust"]);
+    unchanged("failed copy", &out, false);
+    std::fs::remove_file(src.join("bad")).expect("remove");
+
+    let moved = fixture.dir().join("moved");
+    std::fs::rename(&src, &moved).expect("rename");
+    let out = plugin(&fixture, &["update", "bell", "--trust"]);
+    unchanged("missing source", &out, false);
+    std::fs::rename(&moved, &src).expect("rename");
+
+    std::fs::write(src.join("extra"), "new").expect("write");
+    let out = plugin(&fixture, &["update", "bell", "--trust"]);
+    assert!(out.status.success(), "{out:?}");
+    let after = installed(&fixture);
+    assert!(after.0.starts_with("bell  v2"), "{after:?}");
+    assert!(after.1.contains("version = \"2\""), "{after:?}");
+    let pin = par_mux::mux::plugins::manifest_digest(&after.1);
+    assert!(after.2.contains(&pin), "{after:?}");
+    assert!(plugins_dir(&fixture).join("bell/extra").is_file());
+    assert_eq!(
+        entries(&plugins_dir(&fixture)),
+        ["bell", "installed.json"]
+    );
+}

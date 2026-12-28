@@ -175,12 +175,134 @@ fn preview(source: &str, manifest: &par_mux::mux::plugins::PluginManifest) -> St
     out
 }
 
-fn install(dir: &std::path::Path, source: &str, trust: bool) -> Result<String, String> {
-    let (_keep, plugin_dir) = fetch_source(source)?;
-    let text = std::fs::read_to_string(plugin_dir.join(MANIFEST_NAME))
-        .map_err(|err| format!("{}: {err}", plugin_dir.join(MANIFEST_NAME).display()))?;
+/// A fetched source that passed the manifest gate, not yet trusted.
+struct Fetched {
+    _keep: tempfile::TempDir,
+    dir: std::path::PathBuf,
+    /// The manifest text: what the preview shows and the pin covers.
+    text: String,
+    manifest: par_mux::mux::plugins::PluginManifest,
+}
+
+fn fetch(source: &str) -> Result<Fetched, String> {
+    let (keep, dir) = fetch_source(source)?;
+    let text = std::fs::read_to_string(dir.join(MANIFEST_NAME))
+        .map_err(|err| format!("{}: {err}", dir.join(MANIFEST_NAME).display()))?;
     let manifest = parse_manifest(&text)?;
-    let mut out = preview(source, &manifest);
+    Ok(Fetched {
+        _keep: keep,
+        dir,
+        text,
+        manifest,
+    })
+}
+
+/// A scratch directory beside the installed plugins. No plugin name starts
+/// with a dot, so it never stands for one.
+fn scratch(dir: &std::path::Path, what: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    let path = dir.join(format!(".{what}-{}-{name}", std::process::id()));
+    match std::fs::remove_dir_all(&path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {err}", path.display()))
+        }
+        _ => Ok(path),
+    }
+}
+
+fn rename(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::rename(from, to).map_err(|err| format!("{} -> {}: {err}", from.display(), to.display()))
+}
+
+/// Record `fetched` as trusted from `source`, replacing any record of its name.
+fn record(
+    dir: &std::path::Path,
+    mut records: Vec<InstallationRecord>,
+    fetched: &Fetched,
+    source: &str,
+) -> Result<(), String> {
+    records.retain(|record| record.name != fetched.manifest.name);
+    records.push(InstallationRecord {
+        name: fetched.manifest.name.clone(),
+        version: fetched.manifest.version.clone(),
+        source: source.to_string(),
+        installed_unix_ms: now_unix_ms(),
+        manifest_sha256: Some(par_mux::mux::plugins::manifest_digest(&fetched.text)),
+    });
+    write_installations(dir, &records)
+}
+
+/// Put the copy at `staged` in place as `plugins/<name>` and record it. Any
+/// failure leaves the directory and the record as they were.
+fn swap_in(
+    dir: &std::path::Path,
+    staged: &std::path::Path,
+    fetched: &Fetched,
+    source: &str,
+) -> Result<(), String> {
+    let name = &fetched.manifest.name;
+    let records = read_installations(dir)?;
+    let target = dir.join(name);
+    let old = scratch(dir, "old", name)?;
+    let replaced = target.symlink_metadata().is_ok();
+    if replaced {
+        rename(&target, &old)?;
+    }
+    let done = rename(staged, &target).and_then(|()| {
+        record(dir, records, fetched, source).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&target);
+        })
+    });
+    if replaced {
+        match &done {
+            Ok(()) => {
+                let _ = std::fs::remove_dir_all(&old);
+            }
+            Err(err) => {
+                rename(&old, &target).map_err(|back| {
+                    format!("{err}; the old plugin is left in {}: {back}", old.display())
+                })?;
+            }
+        }
+    }
+    done
+}
+
+/// Copy a trusted source into place. `replace` is the update; an install
+/// never overwrites a directory.
+fn place(
+    dir: &std::path::Path,
+    fetched: &Fetched,
+    source: &str,
+    replace: bool,
+) -> Result<std::path::PathBuf, String> {
+    let name = &fetched.manifest.name;
+    let target = dir.join(name);
+    let staged = scratch(dir, "staging", name)?;
+    copy_tree(&fetched.dir, &staged)?;
+    let done = if !replace && target.exists() {
+        Err(format!(
+            "plugin {name} is already installed (update or remove it first)"
+        ))
+    } else {
+        swap_in(dir, &staged, fetched, source)
+    };
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&staged);
+    }
+    done.map(|()| target)
+}
+
+fn placed(mut out: String, verb: &str, target: &std::path::Path) -> String {
+    out.push_str(&format!(
+        "{verb} {} (send reload-config to a running daemon, or restart it)\n",
+        target.display()
+    ));
+    out
+}
+
+fn install(dir: &std::path::Path, source: &str, trust: bool) -> Result<String, String> {
+    let fetched = fetch(source)?;
+    let mut out = preview(source, &fetched.manifest);
     if !trust {
         out.push_str(&format!(
             "preview only — re-run with --trust to install into {}\n",
@@ -188,29 +310,8 @@ fn install(dir: &std::path::Path, source: &str, trust: bool) -> Result<String, S
         ));
         return Ok(out);
     }
-    let target = dir.join(&manifest.name);
-    if target.exists() {
-        return Err(format!(
-            "plugin {} is already installed (update or remove it first)",
-            manifest.name
-        ));
-    }
-    copy_tree(&plugin_dir, &target)?;
-    let mut records = read_installations(dir)?;
-    records.retain(|record| record.name != manifest.name);
-    records.push(InstallationRecord {
-        name: manifest.name.clone(),
-        version: manifest.version.clone(),
-        source: source.to_string(),
-        installed_unix_ms: now_unix_ms(),
-        manifest_sha256: Some(par_mux::mux::plugins::manifest_digest(&text)),
-    });
-    write_installations(dir, &records)?;
-    out.push_str(&format!(
-        "installed into {} (send reload-config to a running daemon, or restart it)\n",
-        target.display()
-    ));
-    Ok(out)
+    let target = place(dir, &fetched, source, false)?;
+    Ok(placed(out, "installed into", &target))
 }
 
 fn list(dir: &std::path::Path) -> Result<String, String> {
@@ -265,15 +366,27 @@ fn remove(dir: &std::path::Path, name: &str) -> Result<String, String> {
 
 fn update(dir: &std::path::Path, name: &str, trust: bool) -> Result<String, String> {
     par_mux::mux::plugins::validate_plugin_name(name)?;
-    let records = read_installations(dir)?;
-    let record = records
-        .iter()
+    let source = read_installations(dir)?
+        .into_iter()
         .find(|record| record.name == name)
-        .ok_or_else(|| format!("no installed plugin {name:?}"))?;
-    let source = record.source.clone();
-    drop(records);
-    remove(dir, name)?;
-    install(dir, &source, trust)
+        .ok_or_else(|| format!("no installed plugin {name:?}"))?
+        .source;
+    let fetched = fetch(&source)?;
+    if fetched.manifest.name != name {
+        return Err(format!(
+            "{source} now holds the plugin {:?}, not {name:?}; {name} is left as it was",
+            fetched.manifest.name
+        ));
+    }
+    let mut out = preview(&source, &fetched.manifest);
+    if !trust {
+        out.push_str(&format!(
+            "preview only — re-run with --trust to update {name}\n"
+        ));
+        return Ok(out);
+    }
+    let target = place(dir, &fetched, &source, true)?;
+    Ok(placed(out, "updated", &target))
 }
 
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
