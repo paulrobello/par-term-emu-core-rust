@@ -120,9 +120,9 @@ fn id_ref(session: &PersistAgentSession) -> Option<String> {
 /// words: each word is one argv element (the factory spawns structured
 /// argv; [`render_argv`] does the shell quoting downstream), `{name}`
 /// expands to the persisted cwd's basename — the pane id when no cwd was
-/// persisted, mirroring `agent-start`'s fallback — and a word the argv
-/// already carries verbatim is skipped, so a resume shape that owns the
-/// same flag cannot have it doubled.
+/// persisted, mirroring `agent-start`'s fallback. A flag and the plain
+/// words after it are one unit: the unit is skipped when the argv already
+/// carries those words together, and appended whole otherwise.
 pub(crate) fn argv_with_agent_append(
     mut argv: Vec<String>,
     agent: &str,
@@ -135,11 +135,22 @@ pub(crate) fn argv_with_agent_append(
         .and_then(std::path::Path::file_name)
         .map(|base| base.to_string_lossy().into_owned())
         .unwrap_or_else(|| pane_id.to_string());
-    for word in append.entry(agent).split_whitespace() {
-        let word = word.replace("{name}", &name);
-        if !argv.iter().any(|existing| existing == &word) {
-            argv.push(word);
+    let words: Vec<String> = append
+        .entry(agent)
+        .split_whitespace()
+        .map(|word| word.replace("{name}", &name))
+        .collect();
+    let mut start = 0;
+    while start < words.len() {
+        let end = words[start + 1..]
+            .iter()
+            .position(|word| word.starts_with('-'))
+            .map_or(words.len(), |offset| start + 1 + offset);
+        let unit = &words[start..end];
+        if !argv.windows(unit.len()).any(|present| present == unit) {
+            argv.extend_from_slice(unit);
         }
+        start = end;
     }
     argv
 }
@@ -1092,6 +1103,42 @@ mod tests {
                 &codex
             ),
             argv(&["codex", "--profile", "resume", "resume", "S"])
+        );
+    }
+
+    #[test]
+    fn append_keeps_a_flag_with_its_value() {
+        let table = crate::mux::config::AgentAppend {
+            claude: "--model sonnet --add-dir /b".into(),
+            ..Default::default()
+        };
+        let appended = |parts: &[&str]| {
+            Some(argv_with_agent_append(
+                launch(parts),
+                "claude",
+                &table,
+                None,
+                1,
+            ))
+        };
+        assert_eq!(
+            appended(&["claude", "--model", "opus", "--add-dir", "/a"]),
+            argv(&[
+                "claude",
+                "--model",
+                "opus",
+                "--add-dir",
+                "/a",
+                "--model",
+                "sonnet",
+                "--add-dir",
+                "/b"
+            ])
+        );
+        assert_eq!(
+            appended(&["claude", "--model", "sonnet"]),
+            argv(&["claude", "--model", "sonnet", "--add-dir", "/b"]),
+            "an identical pair is not doubled"
         );
     }
 
