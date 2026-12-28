@@ -72,6 +72,7 @@ mod tests {
     }
     #[tokio::test]
     async fn test_rate_limiter_exhausted_rejects() {
+        tokio::time::pause();
         let mut limiter = InputRateLimiter::new(1000);
         assert!(limiter.try_consume(2000));
         assert!(!limiter.try_consume(1), "should reject after exhaustion");
@@ -129,6 +130,7 @@ mod tests {
     }
     #[tokio::test]
     async fn test_rate_limiter_sequential_small_requests() {
+        tokio::time::pause();
         let mut limiter = InputRateLimiter::new(1000);
         // 2000 burst capacity; 10 requests of 200 bytes = 2000 total, all should pass
         for _ in 0..10 {
