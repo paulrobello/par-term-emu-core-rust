@@ -3778,6 +3778,10 @@ fn layout_verbs_serve_the_dispatch_layouts_dir() {
         "the layout landed in the dispatch dir: {dir:?}"
     );
 
+    let reply = run("save-layout unit.state");
+    assert!(reply.contains("ending in .state"), "{reply}");
+    assert!(!dir.join("unit.state.json").exists());
+
     let reply = run("list-layouts");
     assert!(
         reply.contains("unit"),

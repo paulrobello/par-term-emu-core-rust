@@ -231,6 +231,11 @@ impl WindowSession {
                     self.draw_status_row();
                     return;
                 }
+                if let Err(err) = crate::mux::persist::check_layout_save_name(&name) {
+                    self.chrome.flash(err.to_string());
+                    self.draw_status_row();
+                    return;
+                }
                 let Some(existing) = self.query_layouts(conn) else {
                     return;
                 };
