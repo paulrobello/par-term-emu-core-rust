@@ -740,13 +740,7 @@ impl Terminal {
 
         // Update pixel dimensions proportionally (10x20 per cell if not explicitly set)
         // This ensures CSI 14 t queries return valid pixel dimensions after resize
-        if self.pixels.width == 0 || self.pixels.height == 0 {
-            self.pixels = PixelSizeState::derived(cols, rows);
-        } else {
-            // Maintain aspect ratio if pixel dimensions were explicitly set
-            self.pixels.width = (self.pixels.width * cols) / old_cols;
-            self.pixels.height = (self.pixels.height * rows) / old_rows;
-        }
+        self.pixels.resize(cols, rows);
 
         // Update session variables for badges
         self.badge_state
