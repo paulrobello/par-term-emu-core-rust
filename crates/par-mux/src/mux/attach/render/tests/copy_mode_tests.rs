@@ -460,3 +460,61 @@ fn scrollback_copies_wide_and_combined_text_intact() {
     session.route_plain(b"e", &mut conn);
     assert_eq!(session.copy_state().cursor_col, 3, "e ends the CJK word");
 }
+
+/// ED 3 under an open copy mode: the saved lines go, and what pointed at the
+/// screen keeps its text.
+#[test]
+fn a_cleared_history_leaves_copy_mode_on_the_screen() {
+    let (rx, mut conn, mut session) = two_pane_session("cm-ed3", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.modals.copy_mode_auto_exit = false;
+    session.route_plain(b"k", &mut conn);
+    session.route_plain(b"V", &mut conn);
+    let before = session.copy_state();
+    let row = before.cursor_absolute_line - before.scrollback_len;
+    let want = before.live_rows[row].text().trim_end().to_string();
+
+    session.feed_pane("%1", b"\x1b[3J", None);
+
+    let state = session.copy_state();
+    assert_eq!(state.scrollback_len, 0);
+    assert_eq!(state.cursor_absolute_line, row);
+    session.route_plain(b"y", &mut conn);
+    assert_eq!(yanked(&session), [format!("{want}\n")]);
+    drop(rx);
+}
+
+/// A selection begun in the saved lines has nothing left to hold.
+#[test]
+fn a_cleared_history_drops_a_selection_of_saved_lines() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-ed3-old", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"g", &mut conn);
+    session.route_plain(b"g", &mut conn);
+    session.route_plain(b"V", &mut conn);
+
+    session.feed_pane("%1", b"\x1b[3J", None);
+
+    let state = session.copy_state();
+    assert_eq!(state.cursor_absolute_line, 0);
+    assert!(state.selection_anchor.is_none());
+    assert_eq!(session.renderer.scroll_offset_of(1), 0);
+}
+
+/// New lines in the same read as the ED 3 hide it from a length comparison.
+#[test]
+fn a_cleared_history_is_seen_behind_new_output() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-ed3-new", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    let before = session.copy_state();
+    let row = before.cursor_absolute_line - before.scrollback_len;
+
+    session.feed_pane("%1", b"\x1b[3Ja\r\nb\r\n", None);
+
+    let state = session.copy_state();
+    assert_eq!(state.scrollback_len, 2);
+    assert_eq!(state.cursor_absolute_line, row + 2);
+}

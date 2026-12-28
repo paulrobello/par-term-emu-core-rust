@@ -7258,8 +7258,9 @@ class Terminal:
     def poll_screen_cleared_events(self) -> list[bool]:
         """Drain pending screen cleared events
 
-        Returns a list of booleans indicating whether each clear event also
-        cleared the scrollback buffer (True for ESC[3J, False for ESC[2J).
+        Returns a list of booleans indicating whether each clear event
+        cleared the scrollback buffer (True for ESC[3J, which keeps the
+        screen, and for ESC c; False for ESC[2J).
 
         This is useful for frontends to invalidate scrollback zone/mark metadata
         so the scrollbar is consistent with the visible terminal state.
@@ -7271,7 +7272,7 @@ class Terminal:
             >>> cleared = term.poll_screen_cleared_events()
             >>> for include_scrollback in cleared:
             ...     if include_scrollback:
-            ...         print("Screen and scrollback cleared (ESC[3J)")
+            ...         print("Scrollback cleared (ESC[3J or ESC c)")
             ...     else:
             ...         print("Screen cleared (ESC[2J)")
         """

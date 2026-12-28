@@ -405,19 +405,26 @@ impl Grid {
         self.zones.clear();
     }
 
-    /// Clear the scrollback buffer
+    /// Drop the saved lines. The screen stays, and absolute rows count from
+    /// its first row again: zones of the dropped lines leave the grid, and one
+    /// that reaches the screen starts there.
     pub fn clear_scrollback(&mut self) {
+        let top = self.screen_top_row();
+        self.evict_zones(top);
+        for zone in &mut self.zones {
+            zone.abs_row_start -= top;
+            zone.abs_row_end -= top;
+        }
+        self.forget_zone_order();
         self.scrollback_rows.clear();
         self.scrollback_rows.shrink_to_fit();
         self.scrollback_lines = 0;
         self.scrollback_wrapped.clear();
-        // Reset floor for zones
         self.total_lines_scrolled = 0;
         self.unkept_lines = 0;
-        // Re-evict zones (effectively clears all zones that started in scrollback)
-        self.evict_zones(0);
         // ENH-038: a cleared scrollback cannot be reconciled with the scroll
         // log's history — older generations get the full-redraw sentinel.
         self.invalidate_scroll_log();
+        self.mark_rows_content(0, self.rows.saturating_sub(1));
     }
 }

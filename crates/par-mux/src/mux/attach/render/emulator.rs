@@ -2,7 +2,7 @@
 //! the client-side scroll view.
 
 use par_term_emu_core::mouse::MouseMode;
-use par_term_emu_core::terminal::Terminal;
+use par_term_emu_core::terminal::{Terminal, TerminalEvent};
 
 /// One pane's local emulator: the core [`Terminal`] fed the pane's wire
 /// bytes, at the pane's layout geometry.
@@ -26,6 +26,8 @@ pub struct PaneEmulator {
     /// History rows the resizes pushed under the scroll hold, for the next
     /// replay to report with its own.
     resize_pushed: usize,
+    /// A feed cleared the history, for copy mode and the selection.
+    history_dropped: bool,
     /// The keyboard state the next replay's reply names, over the one this
     /// mirror tracked.
     replay_keyboard: Option<(u16, u8)>,
@@ -47,6 +49,7 @@ impl PaneEmulator {
             hold_scroll: false,
             resized: false,
             resize_pushed: 0,
+            history_dropped: false,
             replay_keyboard: None,
             retain_temp_files: false,
         }
@@ -125,7 +128,7 @@ impl PaneEmulator {
     /// the lines pushed into scrollback while held (0 otherwise) — the
     /// copy-mode state's rebase delta.
     pub fn feed(&mut self, bytes: &[u8]) -> usize {
-        let sb_before = if self.hold_scroll {
+        let mut sb_before = if self.hold_scroll {
             Some(self.term.active_grid().scrollback_len())
         } else {
             None
@@ -136,6 +139,21 @@ impl PaneEmulator {
         // undrained queues would grow with the pane's output (SEC-207).
         let _ = self.term.drain_responses();
         let _ = self.term.drain_bell_events();
+        // ED 3 or RIS: every line of history there is now came after it.
+        // ED 3 on the alternate screen leaves the primary's alone.
+        // Draining every event also keeps the unread queue empty.
+        let cleared = self.term.poll_events().iter().any(|event| {
+            matches!(
+                event,
+                TerminalEvent::ScreenCleared {
+                    include_scrollback: true
+                }
+            )
+        }) && !self.term.is_alt_screen_active();
+        if cleared {
+            sb_before = sb_before.map(|_| 0);
+            self.history_dropped = true;
+        }
         let pushed = if self.hold_scroll {
             let max = self.term.active_grid().scrollback_len();
             let pushed = max.saturating_sub(sb_before.unwrap_or(max));
@@ -146,6 +164,11 @@ impl PaneEmulator {
             0
         };
         pushed
+    }
+
+    /// Whether a feed cleared the history.
+    pub(crate) fn take_history_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.history_dropped)
     }
 
     /// Rebuild the pane's screen from a `refresh-client` replay. The replay
@@ -177,6 +200,8 @@ impl PaneEmulator {
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         self.feed(bytes);
+        // A replay rebuilds the history, so it drops none of it.
+        self.history_dropped = false;
         // A replay carries no keyboard reporting: the reply's flags name it.
         // Without them, leaving the alternate screen drops it, as in the
         // pane's own terminal. The flags go back as a push, so that the

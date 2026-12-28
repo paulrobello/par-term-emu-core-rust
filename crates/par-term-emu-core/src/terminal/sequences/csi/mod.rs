@@ -136,6 +136,14 @@ impl Terminal {
                     params,
                     intermediates,
                 );
+                // Bookmarks on the saved lines leave with them.
+                if action == 'J'
+                    && !self.alt_screen_active
+                    && params.iter().next().and_then(|p| p.first()) == Some(&3)
+                {
+                    self.triggers
+                        .drop_saved_bookmarks(&mut self.bookmarks_state);
+                }
             }
             'S' | 'T' => {
                 let ctx = crate::terminal::damage::row_operation_ctx(self);
@@ -408,6 +416,8 @@ fn handle_csi_erase_dispatch(
         command_history,
     } = ctx;
     let (bg, border_id) = (attrs.bg, attrs.border_id);
+    // Read first: ED 3 restarts the row numbers.
+    let top = grid.screen_top_row();
     if intermediates == b"?" && matches!(action, 'J' | 'K') {
         erase::handle_csi_selective_erase(
             grid,
@@ -446,8 +456,7 @@ fn handle_csi_erase_dispatch(
                 history.forget_output_rows_from(grid.screen_top_row(), true)
             }
             2 => history.forget_output_rows_from(grid.screen_top_row(), false),
-            // ED 3 also restarts the row numbers.
-            3 => history.forget_output_rows(),
+            3 => history.drop_output_rows_above(top),
             _ => {}
         }
     }

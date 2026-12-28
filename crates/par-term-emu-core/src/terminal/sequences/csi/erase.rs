@@ -58,16 +58,20 @@ pub(crate) fn handle_csi_erase(
                     );
                 }
                 3 => {
-                    grid.clear_with_pen(bg, border_id);
+                    // The saved lines and their images only, as in xterm and
+                    // tmux. The alternate screen has none, and the primary's
+                    // are not its to erase.
                     grid.clear_scrollback();
-                    erase_screen_graphics(graphics_store);
+                    if graphics_store.active_buffer() == PlacementBuffer::Primary {
+                        graphics_store.clear_scrollback_graphics();
+                    }
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
                         include_scrollback: true,
                     });
                     debug::log(
                         debug::DebugLevel::Debug,
                         "CLEAR",
-                        "Cleared screen, scrollback, and graphics (ED 3)",
+                        "Cleared scrollback and its graphics (ED 3)",
                     );
                 }
                 _ => {}
@@ -159,8 +163,7 @@ pub(crate) fn handle_csi_selective_erase(
                 "Selective-cleared screen and graphics (DECSED 2)",
             );
         }
-        // DECSED 3 has no selective form: like ED 3 it clears the screen
-        // and the saved lines, protection notwithstanding.
+        // DECSED 3 is ED 3: the saved lines go, protected cells or not.
         ('J', 3) => handle_csi_erase(
             grid,
             graphics_store,

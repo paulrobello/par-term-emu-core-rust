@@ -299,6 +299,13 @@ impl TriggerState {
         departing
     }
 
+    /// Drop the primary screen's bookmarks above it, on lines no longer saved.
+    pub(crate) fn drop_saved_bookmarks(&self, bookmarks: &mut BookmarksState) {
+        bookmarks
+            .bookmarks
+            .retain(|b| b.row >= 0 || self.alt_bookmarks.contains(&b.id));
+    }
+
     /// Record that bookmark `id` was made on the alternate screen.
     pub(crate) fn note_alt_bookmark(&mut self, id: usize, bookmarks: &BookmarksState) {
         self.alt_bookmarks.insert(id);

@@ -5,18 +5,16 @@ use crate::terminal::{Terminal, TerminalEvent};
 
 #[test]
 fn erase_display_clears_wrapped_line_metadata() {
-    for erase in [b"\x1b[2J", b"\x1b[3J"] {
-        let mut term = Terminal::new(10, 8);
-        term.process(b"0123456789wrapped");
-        assert!(term.active_grid().is_line_wrapped(0));
+    let mut term = Terminal::new(10, 8);
+    term.process(b"0123456789wrapped");
+    assert!(term.active_grid().is_line_wrapped(0));
 
-        term.process(erase);
-        term.process(b"\x1b[6;1HMARKER");
+    term.process(b"\x1b[2J");
+    term.process(b"\x1b[6;1HMARKER");
 
-        assert_eq!(term.cursor.row, 5);
-        assert!(!term.active_grid().is_line_wrapped(0));
-        assert_eq!(term.content().lines().nth(5), Some("MARKER"));
-    }
+    assert_eq!(term.cursor.row, 5);
+    assert!(!term.active_grid().is_line_wrapped(0));
+    assert_eq!(term.content().lines().nth(5), Some("MARKER"));
 }
 
 // ========== Cursor Movement Tests ==========
@@ -1361,7 +1359,7 @@ fn decsed_3_still_clears_scrollback() {
     assert_eq!(term.active_grid().scrollback_len(), 0);
     assert_eq!(
         (0..3).map(|row| sel_row(&term, row)).collect::<Vec<_>>(),
-        ["", "", ""]
+        ["five", "six", ""]
     );
 }
 

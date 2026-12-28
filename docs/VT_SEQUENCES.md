@@ -62,7 +62,7 @@ VT100 screen clearing and erasing sequences.
 - `n=0` - Clear from cursor to end
 - `n=1` - Clear from beginning to cursor
 - `n=2` - Clear entire screen
-- `n=3` - Clear entire screen and scrollback
+- `n=3` - Clear the scrollback and the images in it, as xterm and tmux do. The screen, the images on it and the cursor stay. An image cut by the top of the screen keeps the part showing. Zones, command output rows and bookmarks on the screen move with the restarted row numbers, and those in the scrollback are dropped. On the alternate screen it changes nothing on either screen. `CSI ? 3 J` (DECSED 3) is the same
 
 ### Erase in Line (EL)
 
