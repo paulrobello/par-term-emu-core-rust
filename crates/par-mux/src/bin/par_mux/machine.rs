@@ -202,7 +202,7 @@ fn default_label(target: &str) -> String {
 /// the binary name and the `--machine` pair, so every flag crosses
 /// verbatim; `attach` forces `--mode passthrough` (the render TUI needs a
 /// local terminal driver; the passthrough client under `ssh -tt` is the
-/// thin client).
+/// thin client) and, naming no target, gets the machine's saved session.
 /// One-shot commands run under `BatchMode=yes`: a scripted relay fails fast
 /// instead of hanging on a prompt.
 pub(super) fn run_machine_relay(label: &str, cli: &Cli) -> ExitCode {
@@ -293,6 +293,11 @@ fn machine_relay(label: &str, cli: &Cli) -> Result<std::process::Child, String> 
     if let Some(Sub::Attach(attach)) = &cli.sub {
         interactive = true;
         let mut extra = Vec::new();
+        if attach.target.is_none() {
+            if let Some(session) = &profile.session {
+                extra.extend(["-t".to_string(), session.clone()]);
+            }
+        }
         // The thin client rides passthrough; an explicit --mode wins.
         if attach.mode.is_none() {
             extra.extend(["--mode".to_string(), "passthrough".to_string()]);

@@ -3993,3 +3993,55 @@ fn a_relay_refuses_local_verbs_and_only_those() {
         );
     }
 }
+
+/// r2-daemon-14 (and 13's relay): a relayed attach lands on the saved
+/// session unless it names a target.
+#[cfg(unix)]
+#[test]
+fn a_relayed_attach_uses_the_saved_session() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"[machines.lab]\ntarget = \"h\"\nsession = \"work\"\n\n\
+          [machines.bare]\ntarget = \"h\"\n\n[machines.bad]\n",
+    );
+    for (args, remote) in [
+        (
+            &["attach"][..],
+            "par-mux attach -t work --mode passthrough\n",
+        ),
+        (
+            &["attach", "-t", "x"],
+            "par-mux attach -t x --mode passthrough\n",
+        ),
+        (
+            &["attach", "-tx"],
+            "par-mux attach -tx --mode passthrough\n",
+        ),
+        (
+            &["attach", "--mode=render"],
+            "par-mux attach --mode=render -t work\n",
+        ),
+        (&["ls"], "par-mux ls\n"),
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+    let run = relay(&dir, &config, &["--machine=bare", "attach"]);
+    assert!(
+        run.stdout.ends_with(" par-mux attach --mode passthrough\n"),
+        "{}{}",
+        run.stdout,
+        run.stderr
+    );
+    let run = relay(&dir, &config, &["--machine", "bad", "ls"]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+}
