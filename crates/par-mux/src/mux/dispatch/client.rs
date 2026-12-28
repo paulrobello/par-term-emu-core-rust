@@ -191,11 +191,8 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
     }
 }
 
-/// [`replay_reply_flags`] plus the keyboard state the body does not carry:
-/// the pane's Kitty keyboard flags (`kbd=<flags>`) and modifyOtherKeys level
-/// (`mok=<level>`). A client that rebuilds its mirror from the replay has no
-/// other source for them. Both are written when zero, so that a missing token
-/// means a daemon that does not say. A finished process asked for nothing.
+/// [`replay_reply_flags`], with no keyboard state for a finished process: it
+/// asked for nothing.
 fn pane_replay_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
@@ -206,27 +203,44 @@ fn pane_replay_flags(
     } else {
         (terminal.keyboard_flags(), terminal.modify_other_keys_mode())
     };
-    let flags = replay_reply_flags(terminal, generation);
-    format!("{flags} kbd={keyboard} mok={modify_other_keys}")
+    closing_line_flags(terminal, generation, keyboard, modify_other_keys)
 }
 
 /// The closing line's flag space of a pane replay reply: the export-time
-/// apply stamp `gen=<N>`, the client's replay fence (card 01a205ba), and
-/// `reflow=1` when the pane's terminal resizes the xterm.js way (ENH-045).
-/// A client that mirrors the pane's bytes reads the second token to resize
-/// its own terminal the same way (card 01a22d75): a refit replays no pane
-/// that is already on screen, so a mirror left on the default reflow sits
-/// one row off this grid after every change to the pane's row count. Read
-/// under the same guard as the body.
+/// apply stamp `gen=<N>`, the client's replay fence (card 01a205ba);
+/// `reflow=1` when the pane's terminal resizes the xterm.js way (ENH-045);
+/// and the keyboard state the body does not carry, the pane's Kitty keyboard
+/// flags (`kbd=<flags>`) and modifyOtherKeys level (`mok=<level>`). A client
+/// that mirrors the pane's bytes reads `reflow=1` to resize its own terminal
+/// the same way (card 01a22d75): a refit replays no pane that is already on
+/// screen, so a mirror left on the default reflow sits one row off this grid
+/// after every change to the pane's row count. A client that rebuilds its
+/// mirror from the replay has no other source for the keyboard state; both
+/// tokens are written when zero, so that a missing token means a daemon that
+/// does not say. Read under the same guard as the body.
 pub(crate) fn replay_reply_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
+) -> String {
+    closing_line_flags(
+        terminal,
+        generation,
+        terminal.keyboard_flags(),
+        terminal.modify_other_keys_mode(),
+    )
+}
+
+fn closing_line_flags(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    generation: u64,
+    keyboard: u16,
+    modify_other_keys: u8,
 ) -> String {
     let mut flags = format!("1 gen={generation}");
     if terminal.xterm_resize() {
         flags.push_str(" reflow=1");
     }
-    flags
+    format!("{flags} kbd={keyboard} mok={modify_other_keys}")
 }
 
 /// The streaming `Connected.graphics` replay caps the seed section
@@ -241,10 +255,11 @@ const SEED_GRAPHICS_MAX_BYTES: usize = 8 * 1024 * 1024;
 const GRAPHICS_SEED_BEGIN: &str = "%graphics-begin";
 const GRAPHICS_SEED_END: &str = "%graphics-end";
 
-/// The pane's graphics placements as the seed's `%gfx` section: newest
+/// The seed's `%graphics` section: `%badge <base64>` and `%pointer <base64>`
+/// when the pane has them set, then its graphics placements, newest
 /// first, bounded like the streaming connect replay (frame count,
-/// aggregate bytes, per-frame payload), `None` when the walk yields
-/// nothing so a pane without graphics seeds byte-identical to before.
+/// aggregate bytes, per-frame payload), `None` when there is none of these
+/// so such a pane seeds byte-identical to before.
 /// One line per placement: `%gfx <id> <col> <row> <width> <height>
 /// <base64-rgba>` — the shape `apply_inline_image` ingests, so a mirror
 /// reconstructs every placement without re-decoding an image format. A
@@ -268,10 +283,17 @@ pub(crate) fn replay_reply_body(
 fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
     use base64::Engine as _;
     let store = terminal.all_graphics();
-    if store.is_empty() {
-        return None;
-    }
     let mut lines: Vec<String> = Vec::new();
+    // Values a program chooses, so encoded: a line break would end the line.
+    for (name, value) in [
+        ("%badge", terminal.badge_format()),
+        ("%pointer", terminal.pointer_shape()),
+    ] {
+        if let Some(value) = value {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(value);
+            lines.push(format!("{name} {encoded}"));
+        }
+    }
     let mut images = 0usize;
     let mut aggregate = 0usize;
     for graphic in store.iter().rev() {

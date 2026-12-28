@@ -459,6 +459,33 @@ fn refresh_client_seed_with_graphics_carries_a_placement_manifest() {
     );
 }
 
+/// The raced re-export builds its closing line with `replay_reply_flags`
+/// alone, so that names the keyboard state too, and the `-G` section carries
+/// the badge and pointer shape of a pane, images or not.
+#[test]
+fn replay_reply_names_keyboard_badge_and_pointer() {
+    use crate::mux::dispatch::{replay_reply_body, replay_reply_flags};
+    use base64::Engine as _;
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    assert!(
+        !replay_reply_body(&terminal, true).contains("%graphics-begin"),
+        "a pane with none of them stays as it was"
+    );
+    terminal.process(b"\x1b[>5u\x1b[>4;2m\x1b]22;wait\x1b\\");
+    terminal.set_badge_format(Some("hello".to_string()));
+    let flags = replay_reply_flags(&terminal, 3);
+    assert!(flags.ends_with(" kbd=5 mok=2"), "{flags}");
+    let encode = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let section = format!(
+        "%graphics-begin\n%badge {}\n%pointer {}\n%graphics-end",
+        encode("hello"),
+        encode("wait")
+    );
+    let body = replay_reply_body(&terminal, true);
+    assert!(body.ends_with(&section), "{body:?}");
+    assert!(!replay_reply_body(&terminal, false).contains("%badge"));
+}
+
 /// The replay reply's closing flags advertise the pane's resize reflow
 /// (ENH-045 lockstep, card 01a22d75): a pane whose terminal reflows the
 /// xterm.js way carries `reflow=1`, so the attach TUI's mirror can resize
