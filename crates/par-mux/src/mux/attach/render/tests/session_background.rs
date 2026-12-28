@@ -322,3 +322,41 @@ fn a_reconnect_reports_the_setting() {
         Some("set-client-colors -f ffffff -b 102030")
     );
 }
+
+/// Reconnect to a daemon that takes no connection: what it returns, and why
+/// the view would end.
+#[cfg(target_os = "linux")]
+fn reconnect_to_a_busy_daemon(tag: &'static str, interrupt: bool) -> (bool, Option<EndReason>) {
+    use crate::mux::ipc::full_backlog::{answered, listener};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("s.sock");
+    let _full = listener(&path);
+    answered(move || {
+        let mut rig = Rig::new(tag);
+        rig.session.modals.socket = Some(path);
+        rig.session.end_reason = Some(EndReason::ServerLost);
+        let mut sink = RecordingSink::default();
+        let back = rig
+            .session
+            .reconnect(&mut rig.conn, &mut sink, &mut || interrupt);
+        (back, rig.session.end_reason)
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reconnect_to_a_busy_daemon_ends_the_view_as_busy() {
+    assert_eq!(
+        reconnect_to_a_busy_daemon("bg-busy", false),
+        (false, Some(EndReason::DaemonBusy))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_interrupted_reconnect_ends_the_view_as_a_detach() {
+    assert_eq!(
+        reconnect_to_a_busy_daemon("bg-busy-interrupt", true),
+        (false, None)
+    );
+}

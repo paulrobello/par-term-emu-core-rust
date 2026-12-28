@@ -616,6 +616,9 @@ fn a_wait_keeps_what_was_typed_in_order() {
     let (tx, mut stdin) = typed();
     tx.send(Ok(b"ls".to_vec())).expect("typed");
     assert!(!stdin.ends_while_waiting(C_B, false));
+    tx.send(Err(std::io::ErrorKind::WouldBlock.into()))
+        .expect("idle");
+    assert!(!stdin.ends_while_waiting(C_B, false));
     tx.send(Ok(b" -l\r".to_vec())).expect("typed");
     assert!(!stdin.ends_while_waiting(C_B, false));
     let held = stdin.read_available().expect("held").expect("bytes");

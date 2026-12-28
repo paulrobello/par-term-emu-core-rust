@@ -1185,6 +1185,8 @@ impl Stdin {
         while let Some(read) = self.read_available() {
             match read {
                 Ok(bytes) if !bytes.is_empty() => typed.extend_from_slice(&bytes),
+                // No data now, not the end of input (as in the pumps).
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
                 _ => {
                     ended = true;
                     break;
