@@ -34,10 +34,7 @@ pub(super) fn route_layout_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
 /// `save-layout <name>`: capture under the tree lock, write with it
 /// released (the file write must not stall every other client).
 fn cmd_save_layout(ctx: &Ctx<'_>, name: &str) -> Outcome {
-    if !persist::valid_layout_name(name) {
-        let err = persist::PersistError::InvalidLayoutName {
-            name: name.to_string(),
-        };
+    if let Err(err) = persist::check_layout_save_name(name) {
         return Outcome::err(ctx, &err.to_string());
     }
     let capture = ctx.tree.lock().collect_persist_capture();

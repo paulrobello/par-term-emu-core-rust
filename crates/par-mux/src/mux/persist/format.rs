@@ -179,6 +179,14 @@ impl std::fmt::Display for PersistError {
                 "state capture abandoned: pane {pane}'s bounded scrollback could not be \
                  reserved ({source}); the previous saved state is kept"
             ),
+            // A name valid everywhere else: only a save refuses it.
+            PersistError::InvalidLayoutName { name } if super::valid_layout_name(name) => {
+                write!(
+                    f,
+                    "cannot save layout {name:?}: a name ending in .state shares its saved \
+                     screens with the name without it"
+                )
+            }
             PersistError::InvalidLayoutName { name } => {
                 write!(
                     f,

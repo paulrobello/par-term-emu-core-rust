@@ -208,6 +208,41 @@ fn layout_kill_removes_its_sidecar_directories() {
     assert_eq!(left, ["other.panes"], "only the other layout's data stays");
 }
 
+/// r1-restart-09: `x` and `x.state` share one screen store, so the second
+/// name is not saved. A pair already on disk stays listed and loadable.
+#[test]
+fn a_layout_name_ending_in_state_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = populated_tree();
+    let err = save_layout_in(dir.path(), &tree, "work.state").unwrap_err();
+    assert!(err.to_string().contains(".state"), "{err}");
+    assert!(list_layouts_in(dir.path()).is_empty());
+    assert!(valid_layout_name("work.state"), "it still loads and kills");
+}
+
+/// r1-restart-09: killing one of an existing `x` / `x.state` pair leaves the
+/// other its saved screens and environment; killing the second removes them.
+#[test]
+fn killing_one_of_a_shared_store_pair_keeps_the_stores() {
+    for (killed, kept) in [("work", "work.state"), ("work.state", "work")] {
+        let dir = tempfile::tempdir().unwrap();
+        let layouts = layouts_dir_in(dir.path());
+        for sidecar in ["work.panes", "work.env"] {
+            fs::create_dir_all(layouts.join(sidecar)).unwrap();
+        }
+        for name in [killed, kept] {
+            fs::write(layouts.join(format!("{name}.json")), "{}").unwrap();
+        }
+        kill_layout_in(dir.path(), killed).unwrap();
+        assert_eq!(list_layouts_in(dir.path()), [kept]);
+        assert!(layouts.join("work.panes").is_dir(), "kill {killed}");
+        assert!(layouts.join("work.env").is_dir(), "kill {killed}");
+        kill_layout_in(dir.path(), kept).unwrap();
+        assert!(!layouts.join("work.panes").exists());
+        assert!(!layouts.join("work.env").exists());
+    }
+}
+
 #[test]
 fn layout_save_load_round_trip() {
     let dir = tempfile::tempdir().unwrap();
