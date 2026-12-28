@@ -352,6 +352,11 @@ struct Drain {
 
 impl Drain {
     fn run(&mut self) {
+        // What the daemon pushed during the handshake comes first.
+        let mut backlog: VecDeque<String> = self.reader.pushed.take().unwrap_or_default().into();
+        if !backlog.is_empty() {
+            self.await_broadcaster();
+        }
         loop {
             if self.link.closed.load(Ordering::Relaxed) {
                 break;
@@ -368,10 +373,14 @@ impl Drain {
             {
                 break;
             }
-            let mut queue = match self.pull_batch() {
-                Pull::Batch(queue) => queue,
-                Pull::Idle => VecDeque::new(),
-                Pull::Stop => break,
+            let mut queue = if backlog.is_empty() {
+                match self.pull_batch() {
+                    Pull::Batch(queue) => queue,
+                    Pull::Idle => VecDeque::new(),
+                    Pull::Stop => break,
+                }
+            } else {
+                std::mem::take(&mut backlog)
             };
             // No reply came: what was held goes out at the old size. Inside a
             // reply block the released lines would read as its body.
@@ -393,6 +402,18 @@ impl Drain {
         let pane_prefix = format!("%{} ", self.link.pane());
         while let Some(line) = held.pop_front() {
             self.handle_line(&pane_prefix, line, &mut held);
+        }
+    }
+
+    /// Wait for `setup_session`: before it the server has no session to
+    /// close or to announce a change to.
+    fn await_broadcaster(&self) {
+        let deadline = Instant::now() + MUX_REPLY_TIMEOUT;
+        while matches!(*self.link.sink.lock(), Sink::Buffering(_))
+            && !self.link.closed.load(Ordering::Relaxed)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

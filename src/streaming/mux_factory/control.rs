@@ -3,6 +3,7 @@
 
 use crate::mux::LocalStream;
 use interprocess::TryClone as _;
+use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -114,6 +115,10 @@ pub(super) struct MuxLines {
     pub(super) rx: Receiver<io::Result<String>>,
     stopped: Arc<AtomicBool>,
     wake: LocalStream,
+    /// While `Some`, the notifications [`command`] reads past on its way to
+    /// a reply are kept here for the drain. Pane output is not: the seed
+    /// shows it.
+    pub(super) pushed: RefCell<Option<Vec<String>>>,
 }
 
 impl Drop for MuxLines {
@@ -150,12 +155,17 @@ impl MuxLines {
                     }
                 }
             })?;
-        Ok(Self { rx, stopped, wake })
+        Ok(Self {
+            rx,
+            stopped,
+            wake,
+            pushed: RefCell::new(None),
+        })
     }
 }
 
-/// Send one command and read its reply block, skipping pushed lines read
-/// along the way. `%error` becomes an `Err`, and so does a reply block that
+/// Send one command and read its reply block, setting pushed lines read
+/// along the way aside (see [`MuxLines::pushed`]). `%error` becomes an `Err`, and so does a reply block that
 /// has not closed within `timeout` of the send: pushed `%output` interleaved
 /// with the reply cannot extend that deadline.
 pub(super) fn command(
@@ -206,7 +216,15 @@ pub(super) fn command_with_generation(
             }
         };
         let Some((number, lines)) = body.as_mut() else {
-            body = block_number(&next, "%begin").map(|number| (number, Vec::new()));
+            match block_number(&next, "%begin") {
+                Some(number) => body = Some((number, Vec::new())),
+                None if next.starts_with("%output ") || next.starts_with("%pane-damage ") => {}
+                None => {
+                    if let Some(pushed) = reader.pushed.borrow_mut().as_mut() {
+                        pushed.push(next);
+                    }
+                }
+            }
             continue;
         };
         if block_number(&next, "%end") == Some(*number) {

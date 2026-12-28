@@ -4514,3 +4514,134 @@ fn upload_claim_limits_match_the_daemon() {
         crate::mux::uploads::UPLOAD_TOTAL_TIMEOUT
     );
 }
+
+// --- Against a scripted daemon --------------------------------------
+
+/// A daemon that answers each command line with what `answer` returns for
+/// it, on as many connections as the factory opens.
+fn scripted(
+    answer: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> (tempfile::TempDir, PathBuf) {
+    use interprocess::local_socket::traits::Listener as _;
+    use interprocess::TryClone as _;
+    use std::io::BufRead as _;
+    let dir = tempfile::Builder::new()
+        .prefix("par-mux-scr-")
+        .tempdir()
+        .expect("temp dir");
+    let socket = dir.path().join("s");
+    let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        while let Ok(stream) = listener.accept() {
+            let answer = Arc::clone(&answer);
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().expect("clone");
+                for line in std::io::BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    if out.write_all(answer(&line).as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (dir, socket)
+}
+
+fn reply(body: &str) -> String {
+    crate::mux::emit_block(7, body, true)
+}
+
+/// The replies of a daemon with pane `%1` in window `@0`.
+fn answer_for(line: &str) -> String {
+    match line.split(' ').next() {
+        Some("pane-info") => {
+            let pane = line.split(' ').nth(2).unwrap_or("%1");
+            reply(&format!("{pane} @0 80x24 viewers="))
+        }
+        Some("switch-client") => reply("$0"),
+        Some("list-panes") => reply("%1 0 *"),
+        Some("refresh-client") => crate::mux::emit_block_flags(7, "seeded", true, "1 gen=1"),
+        _ => reply(""),
+    }
+}
+
+fn scripted_factory(socket: &std::path::Path) -> (Arc<MuxSessionFactory>, Arc<StreamingServer>) {
+    let factory = Arc::new(
+        MuxSessionFactory::new(socket, MuxPaneSelector::FromSessionId).with_reply_timeout(CEILING),
+    );
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig::default(),
+        Arc::clone(&factory) as Arc<dyn SessionFactory>,
+    ));
+    factory.set_streaming_server(Arc::clone(&server));
+    (factory, server)
+}
+
+/// [`answer_for`], pushing `notification` ahead of the `pane-title` reply:
+/// after the pane is picked, before the seed.
+fn pushes_during_the_handshake(notification: &'static str) -> (tempfile::TempDir, PathBuf) {
+    scripted(move |line| {
+        if line.starts_with("pane-title") {
+            format!("{notification}\n{}", answer_for(line))
+        } else {
+            answer_for(line)
+        }
+    })
+}
+
+#[test]
+fn a_pane_exit_during_the_handshake_reaches_the_session() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = pushes_during_the_handshake("%pane-exited %1 3");
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    wait("the exit", || {
+        let link = factory.sessions.read().get("pane-1").cloned()?;
+        let process = link.target.lock().process.clone();
+        (!matches!(&process, Some(ServerMessage::PaneProcessState { state, .. }) if state == "exited"))
+            .then(|| format!("{process:?}"))
+    });
+}
+
+#[test]
+fn a_pane_that_left_its_layout_during_the_handshake_ends_the_session() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) =
+        pushes_during_the_handshake("%layout-change @0 f00d,80x24,0,0,2 f00d,80x24,0,0,2 *");
+    let (_factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    wait("the end of the session", || {
+        server.get_session("pane-1").map(|_| "open".to_string())
+    });
+}
+
+#[test]
+fn a_workspace_switch_during_the_handshake_is_followed() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-title") && !switched.swap(true, Ordering::SeqCst) {
+            format!("%workspaces-changed\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && switched.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    wait("the retarget", || {
+        let link = factory
+            .sessions
+            .read()
+            .get(ACTIVE_WORKSPACE_SESSION_ID)
+            .cloned()?;
+        (link.pane() != 2).then(|| format!("pane %{}", link.pane()))
+    });
+}
