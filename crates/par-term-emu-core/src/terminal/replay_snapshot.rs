@@ -534,6 +534,7 @@ impl Terminal {
         self.margins.scroll_region_top = snap.scroll_region_top;
         self.margins.scroll_region_bottom = snap.scroll_region_bottom;
         self.clamp_restored_margins();
+        self.clamp_restored_cursors();
         self.tab_stops = snap.tab_stops;
         self.pending_wrap = snap.pending_wrap;
         self.charset_state.g0_charset = snap.charsets.g0;
@@ -568,6 +569,26 @@ impl Terminal {
         }
     }
 
+    /// Bound a restored snapshot's cursors: a resize counts the lines to
+    /// scroll from the cursor's distance below the screen. The live cursors
+    /// stay inside the grid. A saved one may legitimately lie below a
+    /// shrunken screen, so it only gets the ceiling a screen size can have.
+    fn clamp_restored_cursors(&mut self) {
+        let last_row = self.grid.rows().saturating_sub(1);
+        let last_col = self.grid.cols().saturating_sub(1);
+        for cursor in [&mut self.cursor, &mut self.alt_cursor] {
+            cursor.row = cursor.row.min(last_row);
+            cursor.col = cursor.col.min(last_col);
+        }
+        let ceiling = usize::from(u16::MAX);
+        for slot in &mut self.saved_state {
+            if let Some(saved) = slot.saved_cursor.as_mut() {
+                saved.row = saved.row.min(ceiling);
+                saved.col = saved.col.min(ceiling);
+            }
+        }
+    }
+
     /// Restore a snapshot under a process that did not produce it (a pane
     /// respawned after a daemon restart): the screen content and scrollback
     /// come back, but the state the old process set up for itself does not.
@@ -583,8 +604,9 @@ impl Terminal {
         snap.keyboard_stack.clear();
         // A wrap pending on the main screen's last column is the saved line's:
         // without it the new process would print over its last character.
-        let wrap =
-            !snap.alt_screen_active && snap.pending_wrap && snap.cursor.col + 1 == snap.grid.cols;
+        let wrap = !snap.alt_screen_active
+            && snap.pending_wrap
+            && snap.cursor.col.saturating_add(1) == snap.grid.cols;
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
         self.clear_alternate_screen();
@@ -714,6 +736,67 @@ mod tests {
         assert_eq!(snap.cursor, Cursor::default());
         assert_eq!(snap.fg, Color::Named(NamedColor::White));
         assert_eq!(snap.bg, Color::Named(NamedColor::Black));
+    }
+
+    /// r1-restart-03: a saved file is not trusted. A cursor row far outside
+    /// the screen made the next resize loop once per row of the distance.
+    #[test]
+    fn restored_cursors_outside_the_screen_resize_at_once() {
+        for xterm in [false, true] {
+            for (cols, rows) in [(80, 24), (80, 10), (40, 30)] {
+                let (done, finished) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let wild = Cursor {
+                        col: usize::MAX,
+                        row: usize::MAX,
+                        ..Cursor::default()
+                    };
+                    let mut snap = make_replay_snapshot(80, 24);
+                    snap.cursor = wild;
+                    snap.alt_cursor = wild;
+                    snap.saved_cursor = Some(wild);
+                    snap.alternate_saved = Some(SavedScreenState {
+                        cursor: wild,
+                        fg: snap.fg,
+                        bg: snap.bg,
+                        underline_color: None,
+                        flags: CellFlags::default(),
+                        border_id: 0,
+                        dec: SavedDecState::default(),
+                    });
+                    let mut term = crate::terminal::Terminal::new(80, 24);
+                    term.set_xterm_resize(xterm);
+                    term.restore_from_snapshot(snap);
+                    assert!(term.cursor.col < 80 && term.cursor.row < 24);
+                    assert!(term.alt_cursor.col < 80 && term.alt_cursor.row < 24);
+                    term.resize(cols, rows);
+                    // The boot restore reads the cursor before it is bounded.
+                    let mut snap = make_replay_snapshot(80, 24);
+                    snap.cursor = wild;
+                    snap.pending_wrap = true;
+                    term.restore_for_new_process(snap);
+                    done.send(()).unwrap();
+                });
+                finished
+                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .unwrap_or_else(|e| panic!("xterm={xterm} {cols}x{rows}: {e}"));
+            }
+        }
+    }
+
+    /// A saved cursor may lie below a shrunk screen: it restores as it was.
+    #[test]
+    fn restore_keeps_saved_cursors_below_the_screen() {
+        let low = Cursor {
+            col: 100,
+            row: 50,
+            ..Cursor::default()
+        };
+        let mut snap = make_replay_snapshot(80, 24);
+        snap.saved_cursor = Some(low);
+        let mut term = crate::terminal::Terminal::new(80, 24);
+        term.restore_from_snapshot(snap);
+        assert_eq!(term.capture_snapshot().saved_cursor, Some(low));
     }
 
     #[test]
