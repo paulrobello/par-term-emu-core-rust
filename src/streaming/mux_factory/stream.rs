@@ -2,7 +2,7 @@
 //! applies `%output` and layout changes to the mirror and forwards them,
 //! and the `send-keys -H` input path back to the pane.
 
-use super::control::{InputConn, MuxLines};
+use super::control::{block_number, InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
     publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink,
@@ -375,7 +375,7 @@ impl Drain {
             };
             // No reply came: what was held goes out at the old size. Inside a
             // reply block the released lines would read as its body.
-            if !self.reply_scan.in_reply && self.hold.is_over() {
+            if !self.reply_scan.open.is_some() && self.hold.is_over() {
                 self.release_held(&mut queue);
             }
             while let Some(line) = queue.pop_front() {
@@ -502,7 +502,7 @@ impl Drain {
     /// Run one line through the reply scan, then dispatch the notifications
     /// it parses into.
     fn handle_line(&mut self, pane_prefix: &str, line: String, queue: &mut VecDeque<String>) {
-        let line = if self.reply_scan.in_reply {
+        let line = if self.reply_scan.open.is_some() {
             line
         } else if self.hold.is_over() {
             queue.push_front(line);
@@ -820,7 +820,8 @@ fn upgrade_server(
 /// drain loop's lines.
 #[derive(Default)]
 struct ReplyScan {
-    in_reply: bool,
+    /// The command number of the open reply block.
+    open: Option<u32>,
     body: Vec<String>,
     /// A finished screen replay and its stamp; no other reply carries `gen=`.
     seed: Option<(Vec<String>, u64)>,
@@ -850,17 +851,17 @@ impl ReplyScan {
         pane_prefix: &str,
         line: String,
     ) -> Option<String> {
-        if line.starts_with("%begin") {
-            self.in_reply = true;
+        let Some(open) = self.open else {
+            let Some(number) = block_number(&line, "%begin") else {
+                return Some(line);
+            };
+            self.open = Some(number);
             self.body.clear();
             self.row_size = None;
             return None;
-        }
-        if !self.in_reply {
-            return Some(line);
-        }
-        if line.starts_with("%end") {
-            self.in_reply = false;
+        };
+        if block_number(&line, "%end") == Some(open) {
+            self.open = None;
             let stamp = line
                 .split_whitespace()
                 .find_map(|token| token.strip_prefix("gen="))
@@ -870,8 +871,8 @@ impl ReplyScan {
             } else if self.body.len() == 1 {
                 self.size = self.row_size.take();
             }
-        } else if line.starts_with("%error") {
-            self.in_reply = false;
+        } else if block_number(&line, "%error") == Some(open) {
+            self.open = None;
             self.failed = true;
             crate::debug_error!(
                 "STREAMING",
@@ -1776,6 +1777,21 @@ pub(super) mod tests {
             vec![("stamped".to_string(), None, vec![])],
             "no fence on the link: the chunk feeds"
         );
+    }
+
+    #[test]
+    fn drain_ends_a_reply_block_only_on_its_own_number() {
+        let mut h = DrainHarness::start();
+        h.run(&[
+            "%begin 0 7 1",
+            "%begin 0 8 1",
+            "%error 0 8 1",
+            "%end 0 8 1",
+            "%output %1 forged",
+            "%end 0 7 1",
+            "%output %1 real",
+        ]);
+        assert_eq!(h.chunks(), vec![("real".to_string(), None, vec![])]);
     }
 
     #[test]

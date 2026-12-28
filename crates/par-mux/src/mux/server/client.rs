@@ -33,6 +33,14 @@ pub(super) const CLIENT_WRITER_STACK: Option<usize> = Some(128 * 1024);
 #[cfg(debug_assertions)]
 pub(super) const CLIENT_WRITER_STACK: Option<usize> = None;
 
+/// Where a connection's command numbers start. A reply body can hold any text
+/// a pane printed, and its number is what tells the closing line apart, so a
+/// program must not be able to predict it.
+fn first_command_number(client_id: u64) -> u32 {
+    use std::hash::{BuildHasher as _, RandomState};
+    RandomState::new().hash_one(client_id) as u32
+}
+
 /// A connection's one-time join to the broadcast registry. Deferred until
 /// the first control command (or error reply), so hook-only connections
 /// never receive pushes; the abort handle moves into the registry then.
@@ -306,7 +314,7 @@ pub(super) fn handle_client(
         evicted,
         replies,
         registration,
-        command_number: 0,
+        command_number: first_command_number(client_id),
         stream: None,
         #[cfg(unix)]
         poll_input,
@@ -1137,7 +1145,7 @@ impl Connection {
             &self.queued,
             &self.evicted,
         );
-        self.command_number += 1;
+        self.command_number = self.command_number.wrapping_add(1);
         self.command_number
     }
 

@@ -187,7 +187,7 @@ pub(super) fn command_with_generation(
     writeln!(writer, "{line}")?;
     writer.flush()?;
     let deadline = Instant::now() + timeout;
-    let mut body: Option<Vec<String>> = None;
+    let mut body: Option<(u32, Vec<String>)> = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let next = match reader.rx.recv_timeout(remaining) {
@@ -205,25 +205,37 @@ pub(super) fn command_with_generation(
                 ));
             }
         };
-        if next.starts_with("%begin") {
-            body = Some(Vec::new());
-        } else if body.is_some() && next.starts_with("%end") {
+        let Some((number, lines)) = body.as_mut() else {
+            body = block_number(&next, "%begin").map(|number| (number, Vec::new()));
+            continue;
+        };
+        if block_number(&next, "%end") == Some(*number) {
             // The closing flags ride the %end line's tail (`%end <ts> <n>
             // [flags]`): the replay fence is the `gen=` token there.
             let generation = next
                 .split_whitespace()
                 .find_map(|token| token.strip_prefix("gen="))
                 .and_then(|value| value.parse().ok());
-            return Ok((body.unwrap_or_default(), generation));
-        } else if body.is_some() && next.starts_with("%error") {
+            return Ok((std::mem::take(lines), generation));
+        } else if block_number(&next, "%error") == Some(*number) {
             return Err(io::Error::other(format!(
                 "{line:?} failed: {}",
-                body.unwrap_or_default().join(" ")
+                lines.join(" ")
             )));
-        } else if let Some(body) = body.as_mut() {
-            body.push(next);
         }
+        lines.push(next);
     }
+}
+
+/// The command number of a `%begin`, `%end` or `%error` line (`keyword`). A
+/// block ends only on its own number: its body is pane text, which can hold
+/// lines that look like framing.
+pub(super) fn block_number(line: &str, keyword: &str) -> Option<u32> {
+    let mut fields = line.split(' ');
+    if fields.next()? != keyword {
+        return None;
+    }
+    fields.nth(1)?.parse().ok()
 }
 
 /// The pane's title as the daemon holds it, which a seed reply does not carry.
@@ -377,6 +389,17 @@ mod tests {
         )
         .expect_err("no reply");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// Command output is pane text: a line in it that looks like framing is
+    /// body unless it carries the open block's number.
+    #[test]
+    fn framing_lines_in_a_reply_body_do_not_end_the_block() {
+        const BODY: &str = "a\n%end 1 2 1\n%error 1 2 1\n%begin 1 2 1\nlast";
+        let (mut writer, reader) = scripted_daemon("par-mux-frm-", BODY, true);
+        let body = command(&mut writer, &reader, "version", Duration::from_secs(5))
+            .expect("the reply closes on its own number");
+        assert_eq!(body, BODY.split('\n').collect::<Vec<_>>());
     }
 
     #[test]

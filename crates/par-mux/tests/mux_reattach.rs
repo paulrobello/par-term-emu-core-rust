@@ -315,6 +315,34 @@ fn forged_framing_lines_in_a_reply_body_do_not_desync_the_client() {
     );
 }
 
+/// A reply's command number is what tells its closing line from pane text, so
+/// a program must not be able to predict it.
+#[test]
+fn each_connection_numbers_its_commands_from_its_own_start() {
+    use std::io::{BufRead as _, Write as _};
+    let fixture = MuxFixture::new("numbers");
+    let path = fixture.socket();
+    let server = MuxServer::bind(path).expect("bind");
+    let _handle = std::thread::spawn(move || server.run());
+
+    let numbers = || {
+        let mut stream = par_mux::mux::connect_local_stream(path).expect("connect");
+        stream.write_all(b"version\nversion\n").expect("write");
+        std::io::BufReader::new(stream)
+            .lines()
+            .map(|line| line.expect("read"))
+            .filter_map(|line| {
+                let rest = line.strip_prefix("%begin ")?;
+                rest.split(' ').nth(1)?.parse::<u32>().ok()
+            })
+            .take(2)
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = (numbers(), numbers());
+    assert_eq!(first[1], first[0].wrapping_add(1), "numbers count up");
+    assert_ne!(first[0], second[0], "both connections started alike");
+}
+
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn connect_or_spawn_starts_a_daemon_when_none_is_running() {
