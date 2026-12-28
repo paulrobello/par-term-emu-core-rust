@@ -259,6 +259,27 @@ fn handed_restart_mark() -> Option<std::fs::File> {
     Some(unsafe { std::fs::File::from_raw_fd(RESTART_MARK_FD) })
 }
 
+/// The socket a symlink at `path` names, following a chain of them. Only the
+/// last component: the registry, the launchd gate and `PAR_MUX_SOCKET` compare
+/// paths as spelled, and `/tmp` is itself a link on macOS.
+#[cfg(unix)]
+fn linked_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let mut at = path.to_path_buf();
+    let mut followed = false;
+    // The kernel's own bound on a chain of links.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&at) else {
+            let socket = std::fs::metadata(&at).ok()?.file_type().is_socket();
+            return (followed && socket).then_some(at);
+        };
+        // An absolute target replaces the whole path.
+        at = at.parent().unwrap_or(std::path::Path::new("")).join(target);
+        followed = true;
+    }
+    None
+}
+
 /// The control socket beside a `<stem>.pane-%N.sock` hook-only endpoint.
 fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_str()?;
@@ -730,6 +751,13 @@ pub(super) fn run_daemon(
     // agrees on the bare name.
     #[cfg(windows)]
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
+    // A stop leaves a link to the socket dangling, where nothing can be bound,
+    // and its name is not the daemon's state file or registry entry.
+    #[cfg(unix)]
+    let path = match linked_socket(&path) {
+        Some(socket) if cli.stop || cli.restart => socket,
+        _ => path,
+    };
     // Before anything asks the endpoint a question: it answers hook reports
     // only and stays up, so a stop would wait for it in vain.
     if cli.stop || cli.restart {

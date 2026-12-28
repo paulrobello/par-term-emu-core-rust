@@ -19,10 +19,15 @@ const BIN: &str = env!("CARGO_BIN_EXE_par-mux");
 
 /// A `par-mux` command on the fixture's socket with a hermetic config.
 fn par_mux(fixture: &MuxFixture) -> Command {
+    par_mux_at(fixture, fixture.socket())
+}
+
+/// [`par_mux`] on another path to a socket.
+fn par_mux_at(fixture: &MuxFixture, socket: &std::path::Path) -> Command {
     let mut command = Command::new(BIN);
     command
         .arg("--socket")
-        .arg(fixture.socket())
+        .arg(socket)
         .env("PAR_MUX_CONFIG", "/dev/null")
         .env("PAR_MUX_NO_APP_WRAPPER", "1")
         .env("PAR_MUX_NO_LAUNCHD", "1")
@@ -809,4 +814,37 @@ fn installer_and_config_reports_report_a_failed_write() {
         assert!(stderr.contains("write error"), "{args:?}: {stderr}");
     }
     assert!(home.join("made.toml").is_file());
+}
+
+/// r1-restart-10: a restart through a link to the socket restarts the daemon on
+/// the socket the link names, and the link keeps working.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_through_a_link_to_the_socket_serves_the_same_tree() {
+    for relative in [false, true] {
+        let fixture = MuxFixture::new("link");
+        let mut daemon = started(&fixture, &[]);
+        ok(&mut connect(&fixture), "new-session -d -s keep");
+        let target = match relative {
+            true => PathBuf::from(fixture.socket().file_name().expect("a file name")),
+            false => fixture.socket().to_path_buf(),
+        };
+        let link = fixture.dir().join("link.sock");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let _stop = StopOnDrop(&fixture);
+        let out = output(
+            par_mux_at(&fixture, &link)
+                .arg("--state-dir")
+                .arg(fixture.state_dir())
+                .args(["--restart", "--no-attach", "--keep-alive"]),
+        );
+        assert!(out.status.success(), "relative {relative}: {out:?}");
+        wait_until_true("the old process is gone", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        assert!(has_session(&fixture, "keep"), "{out:?}");
+        assert_eq!(std::fs::read_link(&link).expect("still a link"), target);
+        let through = MuxClient::connect(&link).and_then(|mut c| c.send_checked("list-sessions"));
+        assert!(through.is_ok_and(|r| r.body.iter().any(|l| l.contains("keep"))));
+    }
 }
