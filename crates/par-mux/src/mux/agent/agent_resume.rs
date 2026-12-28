@@ -268,8 +268,126 @@ pub fn compose_restore_argv(
     Some(composed)
 }
 
-/// Strip the resume-shaped arguments from an agent's launch arguments,
-/// leaving every other flag in place. Token-level, per agent: the shapes
+/// How many plain words after a flag belong to it.
+#[derive(Clone, Copy)]
+enum Takes {
+    Nothing,
+    One,
+    Many,
+}
+
+/// What the launch-argument filter knows about `flag`; `None` when it
+/// knows nothing, and the words after the flag are then kept.
+fn flag_takes(agent: &str, flag: &str) -> Option<Takes> {
+    let (nothing, one, many): (&[&str], &[&str], &[&str]) = match agent {
+        "claude" => (
+            &[
+                "--allow-dangerously-skip-permissions",
+                "--bare",
+                "--chrome",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--fork-session",
+                "--ide",
+                "--include-partial-messages",
+                "--mcp-debug",
+                "--no-chrome",
+                "--no-session-persistence",
+                "--print",
+                "-p",
+                "--replay-user-messages",
+                "--strict-mcp-config",
+                "--verbose",
+            ],
+            &[
+                "--agent",
+                "--agents",
+                "--append-system-prompt",
+                "--append-system-prompt-file",
+                "--debug-file",
+                "--effort",
+                "--fallback-model",
+                "--input-format",
+                "--json-schema",
+                "--max-budget-usd",
+                "--max-turns",
+                "--model",
+                "--name",
+                "-n",
+                "--output-format",
+                "--permission-mode",
+                "--permission-prompt-tool",
+                "--plugin-dir",
+                "--session-id",
+                "--setting-sources",
+                "--settings",
+                "--system-prompt",
+                "--system-prompt-file",
+            ],
+            &[
+                "--add-dir",
+                "--allowedTools",
+                "--allowed-tools",
+                "--betas",
+                "--disallowedTools",
+                "--disallowed-tools",
+                "--file",
+                "--mcp-config",
+                "--tools",
+            ],
+        ),
+        "codex" => (
+            &[
+                "--all",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--full-auto",
+                "--last",
+                "--no-alt-screen",
+                "--oss",
+                "--search",
+                "--yolo",
+            ],
+            &[
+                "--add-dir",
+                "--ask-for-approval",
+                "-a",
+                "--cd",
+                "-C",
+                "--config",
+                "-c",
+                "--disable",
+                "--enable",
+                "--local-provider",
+                "--model",
+                "-m",
+                "--profile",
+                "-p",
+                "--remote",
+                "--sandbox",
+                "-s",
+            ],
+            &["--image", "-i"],
+        ),
+        _ => return None,
+    };
+    if nothing.contains(&flag) {
+        Some(Takes::Nothing)
+    } else if one.contains(&flag) {
+        Some(Takes::One)
+    } else if many.contains(&flag) {
+        Some(Takes::Many)
+    } else {
+        None
+    }
+}
+
+/// Agents whose CLI takes a launch prompt as a plain word. A restart must
+/// not submit that prompt again, so for these a plain word survives only
+/// where it can be a flag's value.
+const AGENTS_THAT_TAKE_A_LAUNCH_PROMPT: [&str; 4] = ["claude", "codex", "pi", "omp"];
+
+/// Strip the resume-shaped arguments and the launch prompt from an agent's
+/// launch arguments, leaving every other flag in place. Token-level, per agent: the shapes
 /// mirror [`resume_argv`]'s table (a separate value argument, a subcommand,
 /// or an `=`-joined flag), and a value-taking shape consumes the following
 /// token only when it does not itself start with `-`.
@@ -295,6 +413,13 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
     // Subcommand agents: `codex resume <id>`, `muse resume <id|--last>` —
     // the shape leads the arguments rather than flagging them.
     let subcommand = matches!(agent, "codex" | "muse");
+    // What a plain word is when no flag claims it.
+    let unclaimed = if AGENTS_THAT_TAKE_A_LAUNCH_PROMPT.contains(&agent) {
+        Takes::Nothing
+    } else {
+        Takes::Many
+    };
+    let mut plain = unclaimed;
     let mut kept = Vec::with_capacity(args.len());
     let mut iter = args.iter().peekable();
     if subcommand && iter.peek().map(|token| token.as_str()) == Some("resume") {
@@ -303,19 +428,36 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
         iter.next_if(|token| !token.starts_with('-') || token.as_str() == "--last");
     }
     while let Some(token) = iter.next() {
+        if token == "--" && matches!(unclaimed, Takes::Nothing) {
+            break; // only the prompt can follow
+        }
+        if !token.starts_with('-') {
+            match plain {
+                Takes::Nothing => continue,
+                Takes::One => plain = Takes::Nothing,
+                Takes::Many => {}
+            }
+            kept.push(token.clone());
+            continue;
+        }
         let (name, value) = match token.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value)),
             _ => (token.as_str(), None),
         };
-        let shape = shapes.iter().find(|(flag, _)| *flag == name);
-        match shape {
-            Some((_, takes_value)) if value.is_some() => {} // `--flag=value`: whole token
-            Some((_, true)) => {
+        if let Some((_, takes_value)) = shapes.iter().find(|(flag, _)| *flag == name) {
+            if *takes_value && value.is_none() {
                 iter.next_if(|next| !next.starts_with('-')); // consume the value token
             }
-            Some((_, false)) => {} // valueless flag: strip alone
-            None => kept.push(token.clone()),
+            plain = unclaimed;
+            continue;
         }
+        kept.push(token.clone());
+        plain = match flag_takes(agent, name) {
+            _ if value.is_some() => unclaimed,
+            Some(Takes::One) => Takes::One,
+            Some(Takes::Nothing) => unclaimed,
+            Some(Takes::Many) | None => Takes::Many,
+        };
     }
     kept
 }
@@ -856,6 +998,46 @@ mod tests {
         assert_eq!(
             parse_shell_words("claude \\\n--foo"),
             argv(&["claude", "--foo"])
+        );
+    }
+
+    #[test]
+    fn compose_drops_a_launch_prompt_and_keeps_flag_values() {
+        let s = session("claude", Some("S"), None);
+        let composed = |parts: &[&str]| compose_restore_argv(&launch(parts), &s);
+        for (launched, kept) in [
+            (
+                &["--model", "opus", "delete the old logs"][..],
+                &["--model", "opus"][..],
+            ),
+            (&["delete the old logs"], &[]),
+            (&["delete the old logs", "--verbose"], &["--verbose"]),
+            (
+                &["--dangerously-skip-permissions", "fix it"],
+                &["--dangerously-skip-permissions"],
+            ),
+            (&["--model=opus", "fix it"], &["--model=opus"]),
+            (&["--verbose", "--", "--model", "x"], &["--verbose"]),
+            (&["-c", "fix it"], &[]),
+            (&["--resume", "old", "fix it"], &[]),
+            (&["--add-dir", "a", "b"], &["--add-dir", "a", "b"]),
+            (
+                &["--allowedTools", "Read", "Edit", "--model", "opus"],
+                &["--allowedTools", "Read", "Edit", "--model", "opus"],
+            ),
+            (&["--new-flag", "value"], &["--new-flag", "value"]),
+        ] {
+            let mut launched_argv = vec!["claude"];
+            launched_argv.extend(launched);
+            let mut expected = vec!["claude"];
+            expected.extend(kept);
+            expected.extend(["--resume", "S"]);
+            assert_eq!(composed(&launched_argv), argv(&expected), "{launched:?}");
+        }
+        let codex = session("codex", Some("S"), None);
+        assert_eq!(
+            compose_restore_argv(&launch(&["codex", "-m", "o3", "fix it"]), &codex),
+            argv(&["codex", "-m", "o3", "resume", "S"])
         );
     }
 
