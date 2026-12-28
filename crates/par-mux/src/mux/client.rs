@@ -137,8 +137,8 @@ impl MuxClient {
     /// watcher's whole fetch cycle (connect + `list-agents` reply) is
     /// bounded and a hung daemon delays the redial instead of wedging the
     /// thread forever.
-    // `pub` (doc-hidden) only for the root crate's streaming roster watcher,
-    // its sole caller since par-mux became its own crate (ARC-007 O2).
+    // `pub` (doc-hidden) only for callers outside this crate: the root crate's
+    // streaming roster watcher and the `par-mux` binary's stop/restart path.
     #[doc(hidden)]
     pub fn connect_bounded(path: &Path, deadline: Instant) -> io::Result<Self> {
         let stream = super::ipc::connect_local_stream_bounded(path, deadline)?;

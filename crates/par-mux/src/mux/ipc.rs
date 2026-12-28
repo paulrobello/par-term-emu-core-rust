@@ -710,6 +710,16 @@ fn connect_unix_bounded(
         return Err(io::Error::last_os_error());
     }
 
+    // A child spawned while this is connected must not hold the connection
+    // open. macOS has no SOCK_CLOEXEC, so the flag is set after the fact.
+    // SAFETY: fcntl on the socket this function created.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        let err = io::Error::last_os_error();
+        // SAFETY: closing an fd this function created; nothing else holds it.
+        unsafe { libc::close(fd) };
+        return Err(err);
+    }
+
     // Zeroed covers every platform's extra fields (macOS/BSD `sun_len`;
     // a zero there is what connect(2) accepts). The path buffer is `i8` on
     // some platforms, so write it through a `u8` view.
@@ -796,11 +806,9 @@ fn connect_unix_bounded(
 /// every later connect (the roster watcher's redial among them). The bounded
 /// form retries the transient `EAGAIN` until `deadline`, then fails with
 /// `TimedOut`. Windows named-pipe connects run through
-/// `connect_windows_bounded`: interprocess's connect spin loop waits in
-/// `WaitNamedPipeW(NMPWAIT_WAIT_FOREVER)` once every pipe instance is busy,
-/// so the wait is performed first — bounded by the time remaining to
-/// `deadline` — and the plain connect runs only once an instance is
-/// available, failing with `TimedOut` when the deadline passes first.
+/// `connect_windows_bounded`, which fails with `TimedOut` when every pipe
+/// instance stays busy until `deadline`. `TimedOut` therefore means a server
+/// is there, never that it is gone.
 ///
 /// The server-identity check matches [`connect_local_stream`].
 pub fn connect_local_stream_bounded(
@@ -987,9 +995,7 @@ fn pipe_server_alive_bounded(path: &Path) -> io::Result<bool> {
     pipe_server_alive_wait(path, PIPE_PROBE_TIMEOUT_MS)
 }
 
-/// [`pipe_server_alive_bounded`] with an explicit `WaitNamedPipeW` timeout,
-/// so a caller can bound the wait by its own remaining time instead of the
-/// probe's fixed ceiling.
+/// [`pipe_server_alive_bounded`] with an explicit `WaitNamedPipeW` timeout.
 #[cfg(windows)]
 fn pipe_server_alive_wait(path: &Path, timeout_ms: u32) -> io::Result<bool> {
     const ERROR_FILE_NOT_FOUND: i32 = 2;
@@ -1011,59 +1017,48 @@ fn pipe_server_alive_wait(path: &Path, timeout_ms: u32) -> io::Result<bool> {
     }
 }
 
-/// The Win32 error a plain pipe connect reports when another client took
-/// the last free instance between this function's wait and its connect.
-#[cfg(windows)]
-const ERROR_PIPE_BUSY: i32 = 231;
-
 /// Connect to the named pipe at `path`, giving up at `deadline`.
 ///
-/// interprocess's connect spin loop waits in
+/// A plain connect (interprocess's local-socket one included) waits in
 /// `WaitNamedPipeW(NMPWAIT_WAIT_FOREVER)` once every pipe instance is busy —
-/// a wedge no deadline can reach from outside — so the wait is done here
-/// first, bounded by the time remaining to `deadline`, and the plain connect
-/// runs only once the wait reports an available instance. The deadline then
-/// surfaces as `TimedOut`, matching the Unix arm's error shape.
-///
-/// The one retryable failure is `ERROR_PIPE_BUSY`: another client can take
-/// the freed instance between the wait and the connect, and the next round's
-/// wait is what re-arms the attempt. A pipe whose object is gone (`false`
-/// from the wait) cannot re-arm, so it fails immediately with `NotFound`,
-/// the same prompt outcome a plain connect to an absent server produces.
+/// a wedge no deadline can reach from outside, and waiting for an instance
+/// first does not prevent it: the wait can time out, or another client can
+/// take the freed instance. So the pipe-level connect with a timeout is used,
+/// which bounds the wait itself. The deadline surfaces as `TimedOut`,
+/// matching the Unix arm's error shape; no pipe at the name is `NotFound`.
 #[cfg(windows)]
 fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Result<LocalStream> {
-    use interprocess::local_socket::{prelude::*, GenericNamespaced};
+    use interprocess::os::windows::named_pipe::local_socket::Stream as NpStream;
+    use interprocess::os::windows::named_pipe::{pipe_mode::Bytes, DuplexPipeStream};
 
     let path = &strip_pipe_prefix(path);
-    loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("par-mux: timed out connecting to {}", path.display()),
-            ));
-        }
-        // `WaitNamedPipeW` reads 0 as "use the server's default wait", not
-        // "do not wait", so a sub-millisecond remainder still asks for 1 ms.
-        let remaining_ms = u32::try_from((deadline - now).as_millis())
-            .unwrap_or(u32::MAX)
-            .max(1);
-        if !pipe_server_alive_wait(path, remaining_ms)? {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("par-mux: no server at {}", path.display()),
-            ));
-        }
-        let name = path
-            .to_string_lossy()
-            .to_string()
-            .to_ns_name::<GenericNamespaced>()?;
-        match LocalStream::connect(name) {
-            Ok(stream) => return Ok(stream),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {}
-            Err(err) => return Err(err),
-        }
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("par-mux: timed out connecting to {}", path.display()),
+        )
+    };
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(timed_out());
     }
+    // The same object a `GenericNamespaced` connect opens (see `pipe_full_name`).
+    let name = format!(r"\\.\pipe\{}", path.to_string_lossy());
+    let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(
+        name.as_str(),
+        interprocess::ConnectWaitMode::Timeout(remaining),
+    )
+    .map_err(|err| match err.kind() {
+        io::ErrorKind::TimedOut => timed_out(),
+        io::ErrorKind::NotFound => io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("par-mux: no server at {}", path.display()),
+        ),
+        _ => err,
+    })?;
+    Ok(LocalStream::wrap(interprocess::local_socket::Stream::from(
+        NpStream::from(pipe),
+    )))
 }
 
 /// Refuse a socket path the daemon could never bind: one longer than
@@ -1582,6 +1577,28 @@ mod tests {
                 < std::time::Duration::from_millis(u64::from(PIPE_PROBE_TIMEOUT_MS) + 2_000),
             "a vanished pipe must be classified immediately, not by waiting out the bound"
         );
+    }
+
+    /// The one pipe instance is taken and nothing accepts: the next connect
+    /// finds every instance busy, which only Windows named pipes can show.
+    #[cfg(windows)]
+    #[test]
+    fn bounded_connect_to_a_busy_server_times_out_at_its_deadline() {
+        let socket = temp_socket("bounded-busy");
+        let _listener = bind_local_listener(socket.path()).expect("bind succeeds");
+        let within = |ms| std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let _held = connect_local_stream_bounded(socket.path(), within(2_000))
+            .expect("the free instance connects");
+        let (answer, answered) = std::sync::mpsc::channel();
+        let path = socket.path().to_path_buf();
+        std::thread::spawn(move || {
+            let second = connect_local_stream_bounded(&path, within(300));
+            let _ = answer.send(second.map(drop).map_err(|err| err.kind()));
+        });
+        let second = answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the connect ignored its deadline");
+        assert_eq!(second, Err(std::io::ErrorKind::TimedOut));
     }
 
     #[test]

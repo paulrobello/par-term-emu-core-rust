@@ -357,7 +357,7 @@ fn prelude_refusal(path: &std::path::Path, budget: std::time::Duration) -> Optio
     use std::io::{BufRead, BufReader, Write as _};
     use std::sync::mpsc;
 
-    let stream = par_mux::mux::connect_local_stream(path).ok()?;
+    let stream = par_mux::mux::ipc::connect_local_stream_bounded(path, deadline).ok()?;
     let Ok(mut writer) = stream.try_clone() else {
         return None;
     };
@@ -435,8 +435,12 @@ pub(super) fn resolve_cli_socket(cli: &Cli) -> std::path::PathBuf {
 /// does and uses the platform default. `Err` when a daemon is there but did
 /// not say.
 pub(super) fn daemon_state_dir(socket: &std::path::Path) -> std::io::Result<Option<String>> {
-    let Ok(mut client) = par_mux::mux::client::MuxClient::connect(socket) else {
-        return Ok(None);
+    let deadline = std::time::Instant::now() + par_mux::mux::client::REPLY_TIMEOUT;
+    let mut client = match par_mux::mux::client::MuxClient::connect_bounded(socket, deadline) {
+        Ok(client) => client,
+        // A daemon too busy to take the connection is there and did not say.
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => return Err(err),
+        Err(_) => return Ok(None),
     };
     let reply = client.send_checked("show-options");
     // `--restart` forks next, which needs this process single-threaded.

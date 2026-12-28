@@ -102,10 +102,24 @@ fn socket_id(path: &std::path::Path) -> SocketId {
     }
 }
 
+/// Whether something still serves `path`, answered by `deadline`. A peer too
+/// busy to take the connection (`TimedOut`) is still there. Past the deadline
+/// one short attempt is still made, so a daemon already gone reads as gone.
+fn still_served(path: &std::path::Path, deadline: std::time::Instant) -> bool {
+    let now = std::time::Instant::now();
+    let by = deadline
+        .min(now + std::time::Duration::from_millis(250))
+        .max(now + std::time::Duration::from_millis(50));
+    match par_mux::mux::ipc::connect_local_stream_bounded(path, by) {
+        Ok(_) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::TimedOut,
+    }
+}
+
 /// Wait until the daemon whose socket was `id` no longer serves `path`.
 fn await_gone(path: &std::path::Path, id: SocketId, deadline: std::time::Instant) -> bool {
     loop {
-        if par_mux::mux::connect_local_stream(path).is_err() || socket_id(path) != id {
+        if !still_served(path, deadline) || socket_id(path) != id {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -255,7 +269,8 @@ fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf>
 /// for the fork that follows.
 #[cfg(unix)]
 fn ask(path: &std::path::Path, command: &str) -> std::io::Result<par_mux::mux::Reply> {
-    let mut client = par_mux::mux::MuxClient::connect(path)?;
+    let deadline = std::time::Instant::now() + par_mux::mux::client::REPLY_TIMEOUT;
+    let mut client = par_mux::mux::MuxClient::connect_bounded(path, deadline)?;
     let reply = client.send_checked(command);
     client.close_and_join();
     reply
@@ -327,8 +342,12 @@ fn stop_daemon_within(
     // The identity must be the one of the daemon that answered.
     let (stream, id) = loop {
         let id = socket_id(path);
-        let Ok(stream) = par_mux::mux::connect_local_stream(path) else {
-            return Ok(Stop::NotRunning);
+        let stream = match par_mux::mux::ipc::connect_local_stream_bounded(path, deadline) {
+            Ok(stream) => stream,
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                return Err(did_not_exit(path, deadline_in));
+            }
+            Err(_) => return Ok(Stop::NotRunning),
         };
         if socket_id(path) == id || std::time::Instant::now() >= deadline {
             break (stream, id);
@@ -1063,9 +1082,7 @@ impl DaemonLaunch {
             // since. The stop below must not end a daemon nobody asked.
             if !self.state_dir_pinned {
                 let deadline = std::time::Instant::now() + STOP_DEADLINE;
-                while !self.adopt_running_state_dir()?
-                    && par_mux::mux::connect_local_stream(&self.path).is_ok()
-                {
+                while !self.adopt_running_state_dir()? && still_served(&self.path, deadline) {
                     if std::time::Instant::now() >= deadline {
                         return Err(std::io::Error::other(format!(
                             "not restarting: the daemon on {} did not say which state \
@@ -2889,6 +2906,62 @@ mod stop_daemon_tests {
             started.elapsed()
         );
         held.join().unwrap();
+    }
+
+    /// A daemon that has stopped accepting, its backlog full: the stop and
+    /// the exit poll end at their deadlines, and neither reads it as gone.
+    /// Linux only, where such a connect blocks; macOS refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_daemon_that_stopped_accepting_does_not_outlast_the_stop_deadline() {
+        use super::mid_stop_connection_error;
+        use par_mux::mux::ipc::connect_local_stream_bounded;
+        use std::os::fd::AsRawFd as _;
+        use std::time::{Duration, Instant};
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("full.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: listen(2) again on the live listener only shrinks its backlog.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let mut held = Vec::new();
+        loop {
+            match connect_local_stream_bounded(&path, Instant::now() + Duration::from_millis(100)) {
+                Ok(stream) => held.push(stream),
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+                    break;
+                }
+            }
+            assert!(held.len() < 8, "the backlog never filled");
+        }
+        // Off this thread, so a connect that ignores its deadline fails the
+        // test instead of hanging it.
+        let (answer, answered) = std::sync::mpsc::channel();
+        let probe = path.clone();
+        std::thread::spawn(move || {
+            let wait = Duration::from_millis(500);
+            let stop = stop_daemon_within(&probe, wait, &|| None)
+                .map_err(|err| (err.kind(), err.to_string()));
+            let lost = mid_stop_connection_error(
+                &probe,
+                socket_id(&probe),
+                Instant::now() + wait,
+                std::io::ErrorKind::BrokenPipe.into(),
+            )
+            .map_err(|err| err.to_string());
+            let _ = answer.send((stop, lost));
+        });
+        let (stop, lost) = answered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the stop ignored its deadline");
+        let (kind, message) = stop.expect_err("a busy daemon is not \"not running\"");
+        assert_eq!(kind, std::io::ErrorKind::TimedOut);
+        assert!(message.contains("did not exit within"), "{message}");
+        let message = lost.expect_err("a busy daemon is not gone");
+        assert!(
+            message.contains("closed the connection mid-stop"),
+            "{message}"
+        );
     }
 
     /// PM-018: a failed final save is carried to the stopper through the
