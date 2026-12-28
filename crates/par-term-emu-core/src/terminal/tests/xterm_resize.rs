@@ -531,3 +531,33 @@ fn an_unlimited_history_keeps_its_lines_through_resizes() {
         );
     }
 }
+
+#[test]
+fn a_printed_space_before_a_wrapping_wide_character_survives() {
+    let text = "hello \u{65e5}\u{672c} end";
+    let mut term = terminal(20, 6, 100);
+    term.process(text.as_bytes());
+    for cols in [6, 20] {
+        term.resize(cols, 6);
+        assert_eq!(term.export_text().trim_end(), text, "at {cols} columns");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// Width changes that lose no rows give the printed text back.
+    #[test]
+    fn printed_spaces_and_wide_characters_round_trip(
+        text in "[a \u{65e5}]{0,40}z",
+        widths in proptest::collection::vec(2usize..24, 1..6),
+    ) {
+        let mut term = terminal(20, 60, 100);
+        term.process(text.as_bytes());
+        for cols in widths.into_iter().chain([20]) {
+            term.resize(cols, 60);
+            let got = term.export_text();
+            prop_assert_eq!(got.trim_end(), text.as_str(), "at {} columns", cols);
+        }
+    }
+}
