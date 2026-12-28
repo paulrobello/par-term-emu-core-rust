@@ -3795,3 +3795,50 @@ fn removing_an_unknown_machine_fails() {
     assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
     assert!(run.stderr.contains("nosuch"), "{}", run.stderr);
 }
+
+/// `par-mux machine …` against the config file at `config`.
+fn machine(config: &Path, args: &[&str]) -> Run {
+    let mut argv = vec!["machine"];
+    argv.extend_from_slice(args);
+    par_mux_with(
+        &argv,
+        &[("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path"))],
+    )
+}
+
+fn config_in(dir: &tempfile::TempDir, text: &[u8]) -> std::path::PathBuf {
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, text).expect("config");
+    config
+}
+
+/// r2-daemon-02: only a missing file reads as an empty config.
+#[test]
+fn an_unreadable_config_is_not_replaced() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let latin1: &[u8] = b"# caf\xe9\n[client]\nprefix = \"C-a\"\n";
+    let config = config_in(&dir, latin1);
+    let run = machine(&config, &["add", "host"]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("config.toml"), "{}", run.stderr);
+    assert_eq!(std::fs::read(&config).unwrap(), latin1);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&config, "[client]\n").unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads a mode 000 file, so there is nothing to refuse.
+        if std::fs::read(&config).is_err() {
+            let run = machine(&config, &["add", "host"]);
+            assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), "[client]\n");
+        }
+    }
+
+    let missing = dir.path().join("new").join("config.toml");
+    let run = machine(&missing, &["add", "host"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(missing.exists());
+}

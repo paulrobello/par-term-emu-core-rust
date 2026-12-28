@@ -27,15 +27,13 @@ pub(super) fn run_machine_command(args: MachineArgs) -> ExitCode {
     }
 }
 
-/// The config text, empty when it cannot be read. A FIFO or other special
-/// file is refused: a plain read would block on it.
+/// The config text, empty when there is no file. Any other read failure is an
+/// error: the caller must not take it for a config with nothing in it.
 fn config_text(path: &std::path::Path) -> Result<String, String> {
     match par_mux::mux::config::read_config_text(path) {
         Ok(text) => Ok(text),
-        Err(err) if err.kind() == std::io::ErrorKind::Other => {
-            Err(format!("{}: {err}", path.display()))
-        }
-        Err(_) => Ok(String::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
     }
 }
 
