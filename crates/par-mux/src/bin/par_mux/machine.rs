@@ -82,6 +82,9 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             let profile = machines
                 .remove(&label)
                 .ok_or_else(|| unknown(&label, &machines))?;
+            if to != label && machines.contains_key(&to) {
+                return Err(format!("machine {to:?} already exists; remove it first"));
+            }
             let mut updated = remove_machine(&text, &label)?;
             updated = set_machine(&updated, &to, &profile)?;
             write_config(&path, &updated)?;

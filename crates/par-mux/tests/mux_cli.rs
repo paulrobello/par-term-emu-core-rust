@@ -3842,3 +3842,16 @@ fn an_unreadable_config_is_not_replaced() {
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(missing.exists());
 }
+
+/// r2-daemon-11: a rename never overwrites another machine.
+#[test]
+fn renaming_a_machine_onto_another_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let text = "[machines.a]\ntarget = \"h1\"\n\n[machines.b]\ntarget = \"h2\"\n";
+    let config = config_in(&dir, text.as_bytes());
+    for to in ["b"] {
+        let run = machine(&config, &["rename", "a", "--to", to]);
+        assert_eq!(run.code, Some(2), "{to}: {}", run.stdout);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    }
+}
