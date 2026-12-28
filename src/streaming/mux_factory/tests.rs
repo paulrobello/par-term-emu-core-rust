@@ -4366,7 +4366,7 @@ mod busy_pipe {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("s.sock");
         let _busy = busy(&path);
-        let factory = MuxSessionFactory::new(path, MuxPaneSelector::SessionName)
+        let factory = MuxSessionFactory::new(path, MuxPaneSelector::FromSessionId)
             .with_reply_timeout(Duration::from_millis(300));
         let kind = ends_with(move || factory.pane_create("s", None).map(drop));
         assert_eq!(kind, Some(std::io::ErrorKind::TimedOut));
