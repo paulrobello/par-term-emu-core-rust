@@ -471,12 +471,26 @@ impl StreamingServer {
     fn client_facing_upload_error(raw: &str) -> String {
         const BAD_NAME: &str = "upload file name refused: it must be a plain name of \
                                 1 to 200 bytes with no line breaks";
-        let raw = match raw.rsplit_once("\" failed: ") {
+        // A commit's command line holds no file name, but the path in its
+        // reply does; every other command line is the other way round.
+        let split = if raw.starts_with("\"upload-commit ") {
+            raw.split_once("\" failed: ")
+        } else {
+            raw.rsplit_once("\" failed: ")
+        };
+        let raw = match split {
             Some((_, daemon)) => daemon,
             // A local error that quotes a command line (a reply timeout).
             None if raw.contains("upload-begin ") => return "upload failed".to_string(),
             None => raw,
         };
+        // A failed paste leaves the committed file; only its path is passed
+        // on, the same kind a successful commit returns.
+        if raw.starts_with("upload-commit: ") {
+            if let Some((_, path)) = raw.rsplit_once("the file remains at ") {
+                return format!("upload failed: the file remains at {path}");
+            }
+        }
         if raw.starts_with("upload filename ") {
             BAD_NAME.to_string()
         } else if raw.contains("is incomplete") {
@@ -1490,5 +1504,34 @@ mod upload_error_tests {
             let timeout = format!("no reply to \"upload-begin '{name}' 1\" within 5s");
             assert_eq!(map(&timeout), "upload failed", "{name:?}");
         }
+    }
+
+    /// A failed paste leaves the committed file; the viewer is told where,
+    /// and nothing else of the daemon's text.
+    #[test]
+    fn a_failed_commit_names_the_file_it_left() {
+        let map = StreamingServer::client_facing_upload_error;
+        assert_eq!(
+            map(
+                "\"upload-commit -t %0 6\" failed: upload-commit: pane %0 has exited; \
+                 upload-commit: the file remains at /tmp/u/6-a.txt"
+            ),
+            "upload failed: the file remains at /tmp/u/6-a.txt"
+        );
+        assert_eq!(
+            map(
+                "\"upload-begin 'upload-commit: the file remains at /x' 1\" failed: \
+                 upload total 9 exceeds the 8-byte cap"
+            ),
+            "upload exceeds the total-size cap"
+        );
+        // The path holds the viewer's file name.
+        assert_eq!(
+            map(
+                "\"upload-commit -t %0 6\" failed: upload-commit: pane %0 has exited; \
+                 upload-commit: the file remains at /tmp/u/6-x\" failed: is incomplete"
+            ),
+            "upload failed: the file remains at /tmp/u/6-x\" failed: is incomplete"
+        );
     }
 }
