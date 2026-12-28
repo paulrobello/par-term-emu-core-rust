@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux: `attach`, its reconnect, the session picker and
+  `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
+  has stopped accepting connections. They report that the daemon is there, and
+  no second daemon is started. (`ecdc9ad7`, `2f4662b6`)
+
 ## [0.105.0] - 2026-12-27
 
 ### Breaking
