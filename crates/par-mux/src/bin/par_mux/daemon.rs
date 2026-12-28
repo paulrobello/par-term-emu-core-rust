@@ -245,6 +245,53 @@ fn marked_restart(socket: &std::path::Path) -> Option<String> {
     Some(dir).filter(|dir| std::path::Path::new(dir).is_absolute())
 }
 
+/// Wait out a restart of `socket` that is going to another state directory
+/// than `state_path`'s. `true`: a daemon serves. `false`: there is no such
+/// restart, or it left nothing serving.
+fn await_marked_restart(
+    socket: &std::path::Path,
+    state_path: &std::path::Path,
+    wait: std::time::Duration,
+) -> std::io::Result<bool> {
+    // Resolved, so two spellings of one directory (/tmp, /private/tmp) match.
+    let resolved = |path: &std::path::Path| {
+        let dir = path.parent().and_then(|dir| dir.canonicalize().ok());
+        dir.zip(path.file_name())
+            .map_or_else(|| path.to_path_buf(), |(dir, name)| dir.join(name))
+    };
+    let elsewhere = || {
+        marked_restart(socket).is_some_and(|dir| {
+            let marked = par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), socket);
+            resolved(&marked) != resolved(state_path)
+        })
+    };
+    if !elsewhere() {
+        return Ok(false);
+    }
+    note!(
+        "par-mux: a restart of {} is in progress; waiting for its daemon",
+        socket.display()
+    );
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        // The record first: the restart drops it once its daemon has bound.
+        let marked = elsewhere();
+        if is_served(socket) {
+            return Ok(true);
+        }
+        if !marked {
+            return Ok(false);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::other(format!(
+                "not starting: a restart of {} is still in progress",
+                socket.display()
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Own the record handed over on [`RESTART_MARK_FD`], if there is one. It must
 /// not reach the panes, or it would stay believed. Call before anything else
 /// is opened.
@@ -846,6 +893,26 @@ pub(super) fn run_daemon(
     // additionally macOS-gated and never fires inside a pane — an
     // inside-pane start keeps its deliberate serve-refusal and
     // --restart-exemption semantics byte for byte.
+    // A restart into another directory holds no claim this start would meet, so
+    // it would take the socket in the gap. A start in the same directory goes
+    // on: that is the launchd job the restart itself kickstarts.
+    if !launch.cli.stop
+        && !launch.cli.restart
+        && !launch.state_dir_pinned
+        && par_mux::mux::nested_daemon_refusal().is_none()
+        && await_marked_restart(&launch.path, &launch.state_path, RESTART_CLAIM_DEADLINE)?
+    {
+        #[cfg(unix)]
+        if !launch.cli.foreground {
+            return attach_to_ready_daemon(&launch.cli, &launch.path);
+        }
+        note!(
+            "par-mux: a daemon is already serving on {}; nothing to start",
+            launch.path.display()
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+
     #[cfg(unix)]
     let mut inherited_lock = None;
     #[cfg(not(unix))]
@@ -3292,6 +3359,22 @@ mod stop_daemon_tests {
 #[cfg(test)]
 mod restart_marker_tests {
     use super::{mark_restart, marked_restart, restart_marker};
+
+    #[cfg(unix)]
+    #[test]
+    fn another_spelling_of_the_same_directory_is_not_waited_for() {
+        let base = tempfile::tempdir().unwrap();
+        let socket = base.path().join("s.sock");
+        let real = base.path().join("real");
+        std::fs::create_dir_all(real.join("par-mux")).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let _mark = mark_restart(&socket, link.to_str().unwrap()).unwrap();
+        let state = par_mux::mux::persist::state_file_in(&real, &socket);
+        let waited =
+            super::await_marked_restart(&socket, &state, std::time::Duration::from_millis(1));
+        assert!(!waited.unwrap());
+    }
 
     /// A record nobody holds is a restart that ended: it never moves a later
     /// restart away from the default directory.

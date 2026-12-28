@@ -876,3 +876,88 @@ fn a_restart_outwaits_a_daemon_that_is_slow_to_stop() {
     assert!(out.status.success(), "{out:?}");
     wait_listening(fixture.socket());
 }
+
+/// The state base an unpinned daemon of this fixture uses.
+fn default_state_base(fixture: &MuxFixture) -> PathBuf {
+    match cfg!(target_os = "macos") {
+        true => fixture.dir().join("Library/Application Support"),
+        false => fixture.dir().join("xdg"),
+    }
+}
+
+/// A plain `--foreground` start without a state directory, its stderr in `err`.
+fn unpinned(fixture: &MuxFixture) -> DaemonGuard {
+    let mut command = par_mux(fixture);
+    command
+        .args(["--foreground", "--keep-alive"])
+        .env("XDG_STATE_HOME", fixture.dir().join("xdg"))
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(fixture.dir().join("err")).expect("err file"));
+    spawn(command)
+}
+
+/// The record a restart of the fixture's socket holds while it runs.
+fn restart_record(fixture: &MuxFixture, state_base: &std::path::Path) -> std::fs::File {
+    let mut marker = fixture.socket().as_os_str().to_os_string();
+    marker.push(".restarting");
+    std::fs::write(&marker, state_base.to_str().expect("utf-8")).expect("write");
+    let record = std::fs::File::open(&marker).expect("open");
+    record.lock().expect("lock");
+    record
+}
+
+fn listening(fixture: &MuxFixture) -> bool {
+    std::os::unix::net::UnixStream::connect(fixture.socket()).is_ok()
+}
+
+fn wait_for_the_note(fixture: &MuxFixture) {
+    wait_until_true("the plain start waits or serves", || {
+        listening(fixture)
+            || std::fs::read_to_string(fixture.dir().join("err"))
+                .is_ok_and(|text| text.contains("in progress"))
+    });
+    assert!(!listening(fixture), "the plain start took the socket");
+}
+
+/// r1-restart-02: a plain start in the gap of a restart leaves the socket to
+/// the restart's daemon.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_waits_for_a_restart_in_another_directory() {
+    let fixture = MuxFixture::new("gap");
+    let record = restart_record(&fixture, &fixture.state_dir());
+    let mut plain = unpinned(&fixture);
+    wait_for_the_note(&fixture);
+    let _successor = started(&fixture, &[]);
+    ok(&mut connect(&fixture), "new-session -d -s keep");
+    drop(record);
+    wait_until_true("the plain start ends", || {
+        plain.try_wait().expect("try_wait").is_some()
+    });
+    assert!(plain.try_wait().expect("try_wait").unwrap().success());
+    assert!(has_session(&fixture, "keep"));
+}
+
+/// r1-restart-02: and serves once that restart gave up.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_goes_on_when_the_restart_leaves_nothing_serving() {
+    let fixture = MuxFixture::new("gave");
+    let record = restart_record(&fixture, &fixture.state_dir());
+    let _plain = unpinned(&fixture);
+    wait_for_the_note(&fixture);
+    drop(record);
+    wait_listening(fixture.socket());
+}
+
+/// r1-restart-02: a launchd job a restart kickstarts is such a start, in the
+/// restart's own directory, and must not wait for it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_plain_start_does_not_wait_for_a_restart_in_its_own_directory() {
+    let fixture = MuxFixture::new("own");
+    let _record = restart_record(&fixture, &default_state_base(&fixture));
+    let _plain = unpinned(&fixture);
+    wait_listening(fixture.socket());
+}
