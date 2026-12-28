@@ -2758,8 +2758,8 @@ fn a_pane_number_outside_u32_is_refused_not_first_pane() {
 }
 
 /// The pane-number parse contract (see `pane_number_from_session_id` in
-/// `lifecycle.rs`): a signed or overflowing remainder is refused, a number
-/// that fits resolves, and a non-numeric remainder is not a pane request.
+/// `lifecycle.rs`): after `pane-`, a number that fits resolves and anything
+/// else is refused; an id without the prefix is not a pane request.
 #[test]
 fn pane_number_parse_contract() {
     use super::lifecycle::pane_number_from_session_id;
@@ -2770,7 +2770,9 @@ fn pane_number_parse_contract() {
     );
     assert_eq!(pane_number_from_session_id("pane-4294967296"), Err(()));
     assert_eq!(pane_number_from_session_id("pane--1"), Err(()));
-    assert_eq!(pane_number_from_session_id("pane-"), Ok(None));
+    assert_eq!(pane_number_from_session_id("pane-"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane-1a"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane-+1"), Err(()));
     assert_eq!(pane_number_from_session_id("not-a-pane"), Ok(None));
 }
 
@@ -4436,5 +4438,29 @@ fn an_early_commit_aborts_the_upload_and_frees_the_daemon_slot() {
     rt.block_on(next_wire_message(&mut phone, |m| {
         matches!(m, ServerMessage::UploadFinished { .. })
     }));
+}
+
+/// A `pane-` or `workspace-` id that names nothing is refused: it must not
+/// open the first pane, where typing would then go.
+#[test]
+fn an_invalid_reserved_id_is_refused_not_first_pane() {
+    let (_dir, socket, _serving, _control, _pane) = daemon();
+    let factory = Arc::new(MuxSessionFactory::new(
+        &socket,
+        MuxPaneSelector::FromSessionId,
+    ));
+    for bad in [
+        "pane-1a",
+        "pane-abc",
+        "pane-",
+        "workspace-foo",
+        "workspace-",
+    ] {
+        assert!(
+            factory.create_session(bad, 80, 24, None).is_err(),
+            "{bad} created a session"
+        );
+        assert!(!factory.is_session_alive(bad), "{bad}: session exists");
+    }
 }
 
