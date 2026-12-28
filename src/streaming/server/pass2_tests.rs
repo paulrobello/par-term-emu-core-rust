@@ -1880,31 +1880,46 @@ async fn unread_input_does_not_cost_the_client_the_shutdown_code() {
     }
 }
 
+/// Over the client cap, both listeners answer 503 instead of upgrading. The
+/// request goes alone: input behind it may meet a server that has already
+/// closed, which fails the send and can lose the reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unread_input_does_not_cost_a_refused_client_the_close_code() {
-    for (enable_http, path) in [(false, "/ws"), (true, "/ws")] {
+async fn a_client_over_the_cap_is_refused_before_the_upgrade() {
+    for enable_http in [false, true] {
         let running = start(|c| {
             c.enable_http = enable_http;
             c.max_clients = 1;
         });
         let _first = stalled_viewer(&running, "").await;
         settles_at(&running.server, 1, Duration::from_secs(5)).await;
-        let mut request = upgrade(path, running.port, "").into_bytes();
-        request = followed_by_input(&request);
-        let mut stream = TcpStream::connect(("127.0.0.1", running.port))
-            .await
-            .expect("connect");
-        stream.write_all(&request).await.expect("send");
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.expect("head"));
-        }
-        if !head.starts_with(b"HTTP/1.1 101") {
-            continue; // the websocket-only listener refuses before upgrading
-        }
-        let code = close_code_then_end(&mut stream).await;
-        assert_eq!(code, 1013, "http={enable_http} {path}");
+        let (head, _stream) = open(&running, upgrade("/ws", running.port, "")).await;
+        assert_eq!(status(&head), "503", "http={enable_http}: {head}");
     }
+}
+
+/// A full session refuses after the upgrade, with input unread. HTTP listener
+/// only: the websocket-only one fails a handshake with bytes behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_a_refused_client_the_close_code() {
+    let running = start(|c| {
+        c.enable_http = true;
+        c.max_clients_per_session = 1;
+    });
+    let mut first = stalled_viewer(&running, "").await;
+    // The server sends nothing before the viewer holds its session seat.
+    first.read_u8().await.expect("first frame");
+    let request = followed_by_input(upgrade("/ws", running.port, "").as_bytes());
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .expect("connect");
+    stream.write_all(&request).await.expect("send");
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("head"));
+    }
+    let head = String::from_utf8_lossy(&head);
+    assert_eq!(status(&head), "101", "{head}");
+    assert_eq!(close_code_then_end(&mut stream).await, 1013);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
