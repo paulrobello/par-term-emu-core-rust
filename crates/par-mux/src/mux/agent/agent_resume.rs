@@ -6,16 +6,16 @@
 //! rebuilt at restore time from this table, which ships with the binary and
 //! is therefore always as current as the running code.
 //!
-//! Two sources, in order (design criterion 6 — hook-first from the start):
-//! the agent's own reported invocation
-//! ([`PersistAgentSession::resume_argv`], stored verbatim as a JSON argv
-//! string by the hook endpoint, contract settled by card
-//! 01a0c766bc567c30bc429c4e380554d3) wins; the table is the fallback for
-//! agents that cannot report one. Only pi/omp report today, so the table
-//! covers claude/codex/grok in practice — but the order is encoded now so a
-//! newly-reporting agent drops out of the table path with no restructuring.
+//! Order at restore time: when the pane's launch is the agent itself and can
+//! be read, [`compose_restore_argv`] keeps the launch arguments and appends
+//! the resume shape (the table's, or the hook-reported argv's tail for an
+//! agent outside the table). Otherwise [`resume_invocation`] answers: the
+//! agent's own reported invocation
+//! ([`PersistAgentSession::resume_argv`], a JSON argv string stored by the
+//! hook endpoint, contract settled by card
+//! 01a0c766bc567c30bc429c4e380554d3) verbatim, else the table.
 //!
-//! The five entries are cross-checked against herdr's `plan()`
+//! The table entries are cross-checked against herdr's `plan()`
 //! (`~/Repos/herdr/src/agent_resume.rs:136`), a reference implementation to
 //! check against rather than derive from:
 //!

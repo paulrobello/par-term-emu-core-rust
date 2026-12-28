@@ -610,8 +610,10 @@ fn spawn_restored_pane(
     // `start-command` policy) re-runs the ORIGINAL start command — every
     // flag — exporting the hook-reported session id as
     // PAR_MUX_RESUME_SESSION_ID, so a supervised wrapper passes --resume
-    // itself. Otherwise the historical resume chain: the hook-reported
-    // invocation first, the per-agent table second, handed to the factory
+    // itself. Otherwise the resume chain: the agent's launch arguments plus
+    // the resume shape when the launch is the agent itself and can be read,
+    // else the hook-reported invocation, else the per-agent table, handed to
+    // the factory
     // as STRUCTURED argv so Windows can spawn without a cmd.exe string
     // re-parse (the factory's string path POSIX-quotes, which cmd treats
     // as literal characters), with the `[daemon.agent-append]` words
