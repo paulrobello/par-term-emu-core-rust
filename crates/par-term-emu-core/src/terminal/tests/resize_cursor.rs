@@ -3,6 +3,7 @@
 //! stays on its own text.
 
 use crate::grid::Grid;
+use crate::terminal::search::DetectedItem;
 use crate::terminal::Terminal;
 
 fn screen(grid: &Grid) -> Vec<String> {
@@ -301,4 +302,30 @@ fn a_cursor_right_of_the_text_on_a_coloured_row_gets_no_pending_wrap() {
     assert!(!term.pending_wrap);
     term.process(b"Q");
     assert_eq!(screen(term.grid())[0], "abcdefgh  Q");
+}
+
+#[test]
+fn text_on_a_row_a_reflow_added_reads_back_unchanged() {
+    let text = format!("{}日本", "x".repeat(99));
+    let url = format!("https://e.example/{}日本/end", "x".repeat(81));
+    for printed in [&text, &url] {
+        let mut term = Terminal::with_scrollback(80, 24, 100);
+        term.resize(100, 30);
+        term.process("\r\n".repeat(24).as_bytes());
+        term.process(printed.as_bytes());
+        assert_eq!(term.content().trim(), printed);
+        if printed == &url {
+            let found: Vec<_> = term
+                .detect_urls()
+                .into_iter()
+                .map(|item| match item {
+                    DetectedItem::Url(url, ..) => url,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(found, [url.clone()]);
+        }
+        term.resize(200, 30);
+        assert_eq!(term.content().trim(), printed, "widened");
+    }
 }

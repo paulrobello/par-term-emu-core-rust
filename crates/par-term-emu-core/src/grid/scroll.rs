@@ -630,7 +630,7 @@ impl Grid {
         self.cols = new_cols;
         self.rows = new_rows;
         self.screen = super::rows_from_cells(&all_cells, new_cols, new_rows);
-        all_used.resize(new_rows, new_cols);
+        all_used.resize(new_rows, 0);
         self.row_used = all_used;
         self.wrapped = new_wrapped;
         (moved, (moved_rows, moved_ends))

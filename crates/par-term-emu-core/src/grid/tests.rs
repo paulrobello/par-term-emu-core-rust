@@ -2428,3 +2428,10 @@ mod scrollback_alloc_failure_tests {
         assert!(grid.scrollback_line(0).unwrap().is_empty());
     }
 }
+
+#[test]
+fn rows_a_reflow_adds_have_no_written_part() {
+    let mut grid = Grid::new(80, 24, 100);
+    grid.resize(100, 30);
+    assert_eq!(grid.row_used, vec![0; 30]);
+}
