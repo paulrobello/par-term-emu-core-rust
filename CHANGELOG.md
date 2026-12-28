@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
   has stopped accepting connections. They report that the daemon is there, and
   no second daemon is started. (`ecdc9ad7`, `2f4662b6`)
+- par-mux and the streamer: the attach popup, `observe`, `control`,
+  `--list-servers`, daemon start and the streamer's mirror connections no longer
+  wait without limit on such a daemon. `observe` and `control` exit 2, and
+  `--list-servers` shows it as `(not responding)` and keeps its registry entry.
+  (`27ffa97a`, `1e4e0559`)
 
 ## [0.105.0] - 2026-12-27
 
