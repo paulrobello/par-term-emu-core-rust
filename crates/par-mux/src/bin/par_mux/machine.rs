@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use par_mux::mux::config::{config_file_path, MachineProfile};
 use par_mux::mux::machine_config::{
-    machines_from, remove_machine, rename_machine, set_machine, ssh_relay_command,
+    machines_from, remove_machine, rename_machine, set_machine, ssh_relay_command, Machines,
 };
 
 use super::{MachineArgs, MachineCommand};
@@ -39,6 +39,29 @@ fn config_text(path: &std::path::Path) -> Result<String, String> {
     }
 }
 
+/// The machines in `text`, with a warning for each damaged entry other than
+/// `named`, whose reason the verb reports itself.
+fn load_machines(text: &str, named: Option<&str>) -> Result<Machines, String> {
+    let machines = machines_from(text)?;
+    for (label, why) in &machines.bad {
+        if Some(label.as_str()) != named {
+            eprintln!("par-mux: warning: {why}");
+        }
+    }
+    Ok(machines)
+}
+
+/// The usable profile saved under `label`.
+fn lookup<'a>(machines: &'a Machines, label: &str) -> Result<&'a MachineProfile, String> {
+    if let Some(why) = machines.bad.get(label) {
+        return Err(why.clone());
+    }
+    machines
+        .good
+        .get(label)
+        .ok_or_else(|| unknown(label, &machines.good))
+}
+
 fn run_machine(command: MachineCommand) -> Result<String, String> {
     let path = config_path_or_err()?;
     let text = config_text(&path)?;
@@ -55,37 +78,32 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
                 session,
                 enabled: true,
             };
-            let updated = set_machine(&text, &label, &profile)?;
-            write_config(&path, &updated)?;
+            load_machines(&text, Some(&label))?;
+            write_config(&path, &set_machine(&text, &label, &profile)?)?;
             Ok(format!("machine {label} saved: {target}\n"))
         }
         MachineCommand::List => {
-            let machines = machines_from(&text)?;
-            if machines.is_empty() {
+            let machines = load_machines(&text, None)?;
+            if machines.good.is_empty() {
                 return Ok("no saved machines; add one with par-mux machine add <target>\n".into());
             }
             let mut out = String::new();
-            for (label, profile) in &machines {
+            for (label, profile) in &machines.good {
                 out.push_str(&list_row(label, profile));
             }
             Ok(out)
         }
         MachineCommand::Remove { label } => {
-            let machines = machines_from(&text)?;
-            if !machines.contains_key(&label) {
-                return Err(unknown(&label, &machines));
+            let machines = load_machines(&text, Some(&label))?;
+            if !machines.bad.contains_key(&label) {
+                lookup(&machines, &label)?;
             }
-            let updated = remove_machine(&text, &label)?;
-            write_config(&path, &updated)?;
+            write_config(&path, &remove_machine(&text, &label)?)?;
             Ok(format!("machine {label} removed\n"))
         }
         MachineCommand::Rename { label, to } => {
-            let machines = machines_from(&text)?;
-            if !machines.contains_key(&label) {
-                return Err(unknown(&label, &machines));
-            }
-            let updated = rename_machine(&text, &label, &to)?;
-            write_config(&path, &updated)?;
+            lookup(&load_machines(&text, Some(&label))?, &label)?;
+            write_config(&path, &rename_machine(&text, &label, &to)?)?;
             Ok(format!("machine {label} renamed to {to}\n"))
         }
         MachineCommand::Enable { label } => set_enabled(&text, &path, &label, true),
@@ -130,14 +148,10 @@ fn set_enabled(
     label: &str,
     enabled: bool,
 ) -> Result<String, String> {
-    let machines = machines_from(text)?;
-    if !machines.contains_key(label) {
-        return Err(unknown(label, &machines));
-    }
-    let mut profile = machines.get(label).cloned().unwrap();
+    let machines = load_machines(text, Some(label))?;
+    let mut profile = lookup(&machines, label)?.clone();
     profile.enabled = enabled;
-    let updated = set_machine(text, label, &profile)?;
-    write_config(path, &updated)?;
+    write_config(path, &set_machine(text, label, &profile)?)?;
     Ok(format!(
         "machine {label} {}\n",
         if enabled { "enabled" } else { "disabled" }
@@ -243,10 +257,8 @@ fn machine_relay(label: &str) -> Result<std::process::Child, String> {
 
     let path = config_path_or_err()?;
     let text = config_text(&path)?;
-    let machines = machines_from(&text)?;
-    let profile = machines
-        .get(label)
-        .ok_or_else(|| unknown(label, &machines))?;
+    let machines = load_machines(&text, Some(label))?;
+    let profile = lookup(&machines, label)?;
 
     let mut relayed = Vec::new();
     let mut skip_next = false;

@@ -3847,13 +3847,17 @@ fn an_unreadable_config_is_not_replaced() {
 #[test]
 fn renaming_a_machine_onto_another_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let text = "[machines.a]\ntarget = \"h1\"\n\n[machines.b]\ntarget = \"h2\"\n";
+    let text = "[machines.a]\ntarget = \"h1\"\n\n[machines.b]\ntarget = \"h2\"\n\n\
+                [machines.broken]\nsession = \"s\"\n";
     let config = config_in(&dir, text.as_bytes());
-    for to in ["b"] {
+    for to in ["b", "broken"] {
         let run = machine(&config, &["rename", "a", "--to", to]);
         assert_eq!(run.code, Some(2), "{to}: {}", run.stdout);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
     }
+    let run = machine(&config, &["rename", "a", "--to", "a"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
 }
 
 /// r2-daemon-12: an edit keeps the entry's comments and unknown keys.
@@ -3893,6 +3897,38 @@ fn editing_a_machine_keeps_its_comments_and_unknown_keys() {
     let run = machine(&config, &["list"]);
     assert_eq!(
         run.stdout, "crate  h2  -  disabled\nden  h9  -  enabled\n",
+        "{text}"
+    );
+}
+
+/// r2-daemon-13: a bad entry costs only itself, and can be removed.
+#[test]
+fn a_bad_machine_entry_does_not_block_the_others() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"[machines.ok]\ntarget = \"h\"\n\n[machines.bad]\nsession = \"s\"\n",
+    );
+    let run = machine(&config, &["list"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "ok  h  -  enabled\n");
+    assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+    let run = machine(&config, &["disable", "ok"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    for args in [
+        &["enable", "bad"][..],
+        &["disable", "bad"],
+        &["rename", "bad", "--to", "x"],
+    ] {
+        let run = machine(&config, args);
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+    }
+    let run = machine(&config, &["remove", "bad"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        !text.contains("bad") && text.contains("[machines.ok]"),
         "{text}"
     );
 }

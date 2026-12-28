@@ -12,44 +12,56 @@ use std::collections::BTreeMap;
 
 use crate::mux::config::MachineProfile;
 
-/// The machines `text` declares, label → profile. `Err` names a parse
-/// failure in the `[machines]` table itself.
-pub fn machines_from(text: &str) -> Result<BTreeMap<String, MachineProfile>, String> {
-    let doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|err| format!("config.toml does not parse: {err}"))?;
+/// The `[machines]` entries `text` declares.
+#[derive(Debug, Default)]
+pub struct Machines {
+    /// The usable entries, label → profile.
+    pub good: BTreeMap<String, MachineProfile>,
+    /// The damaged entries, label → why it is unusable.
+    pub bad: BTreeMap<String, String>,
+}
+
+/// The machines `text` declares. A damaged entry costs only itself; `Err` is
+/// a file that does not parse or a `machines` that is not a table.
+pub fn machines_from(text: &str) -> Result<Machines, String> {
+    let doc = parse(text)?;
+    let mut machines = Machines::default();
     let Some(table) = doc.get("machines") else {
-        return Ok(BTreeMap::new());
+        return Ok(machines);
     };
     let table = table
         .as_table_like()
         .ok_or_else(|| "config.toml's `machines` is not a table".to_string())?;
-    let mut machines = BTreeMap::new();
     for (label, value) in table.iter() {
-        let item = value
-            .as_table_like()
-            .ok_or_else(|| format!("machine `{label}` is not a table"))?;
-        let field = |name: &str| -> Option<String> {
-            item.get(name)
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        };
-        let target = field("target").ok_or_else(|| format!("machine `{label}` has no target"))?;
-        let session = field("session");
-        let enabled = item
-            .get("enabled")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(true);
-        machines.insert(
-            label.to_string(),
-            MachineProfile {
-                target,
-                session,
-                enabled,
-            },
-        );
+        match profile_from(label, value) {
+            Ok(profile) => {
+                machines.good.insert(label.to_string(), profile);
+            }
+            Err(why) => {
+                machines.bad.insert(label.to_string(), why);
+            }
+        }
     }
     Ok(machines)
+}
+
+fn profile_from(label: &str, value: &toml_edit::Item) -> Result<MachineProfile, String> {
+    let item = value
+        .as_table_like()
+        .ok_or_else(|| format!("machine `{label}` is not a table"))?;
+    let field = |name: &str| -> Option<String> {
+        item.get(name)
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    };
+    Ok(MachineProfile {
+        target: field("target").ok_or_else(|| format!("machine `{label}` has no target"))?,
+        session: field("session"),
+        enabled: item
+            .get("enabled")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true),
+    })
 }
 
 fn parse(text: &str) -> Result<toml_edit::DocumentMut, String> {
@@ -309,7 +321,7 @@ mod tests {
         assert!(updated.contains("session = \"main\""));
         assert!(!updated.contains("enabled"));
 
-        let machines = machines_from(&updated).unwrap();
+        let machines = machines_from(&updated).unwrap().good;
         assert_eq!(
             machines.get("lab"),
             Some(&MachineProfile {
@@ -332,7 +344,7 @@ mod tests {
             },
         )
         .unwrap();
-        let machines = machines_from(&text).unwrap();
+        let machines = machines_from(&text).unwrap().good;
         assert_eq!(machines.get("off").map(|m| m.enabled), Some(false));
     }
 
@@ -350,7 +362,7 @@ mod tests {
         .unwrap();
         let removed = remove_machine(&text, "gone").unwrap();
         assert!(!removed.contains("machines"));
-        assert!(machines_from(&removed).unwrap().is_empty());
+        assert!(machines_from(&removed).unwrap().good.is_empty());
         // Removing an absent machine is a no-op, not an error.
         assert_eq!(remove_machine(&removed, "gone").unwrap(), removed);
     }
