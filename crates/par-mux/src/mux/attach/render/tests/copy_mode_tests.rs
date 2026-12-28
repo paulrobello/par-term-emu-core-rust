@@ -518,3 +518,25 @@ fn a_cleared_history_is_seen_behind_new_output() {
     assert_eq!(state.scrollback_len, 2);
     assert_eq!(state.cursor_absolute_line, row + 2);
 }
+
+/// A wheel-scrolled view holds its place in the history. With the history
+/// gone it follows live output again.
+#[test]
+fn a_cleared_history_releases_a_scrolled_view() {
+    let (_rx, _conn, mut session) = two_pane_session("cm-ed3-wheel", FakeScript::default());
+    copy_lines(&mut session, 60);
+    session.renderer.scroll_viewport(1, 5);
+    session
+        .renderer
+        .emulators
+        .get_mut(&1)
+        .expect("pane")
+        .set_scroll_hold(true);
+
+    session.feed_pane("%1", b"\x1b[3J", None);
+    for i in 0..5 {
+        session.feed_pane("%1", format!("new {i}\r\n").as_bytes(), None);
+    }
+
+    assert_eq!(session.renderer.scroll_offset_of(1), 0);
+}

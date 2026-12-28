@@ -153,17 +153,22 @@ impl WindowSession {
         }
     }
 
-    /// The pane's history was cleared under an open copy mode: what pointed
-    /// into it goes, what pointed at the screen counts from line 0.
+    /// The pane's history was cleared: copy mode drops what pointed into it
+    /// and counts the rest from line 0, and a scrolled view returns to live.
     pub(super) fn drop_copy_history(&mut self, pane: u32) {
         // A press not yet dragged holds a line of that history too.
         if matches!(&self.text_drag, Some(TextDrag::Pending { pane: p, .. }) if *p == pane) {
             self.text_drag = None;
         }
-        if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
+        let copying =
+            matches!(self.modals.current, Modal::Copy(_)) && self.renderer.focused() == Some(pane);
+        if copying {
             self.modals.with_copy_state(|s| s.drop_history());
             self.modals.scroll_matches.clear();
             self.modals.scroll_match_ix = 0;
+        } else {
+            // A wheel-scrolled view has nothing left to hold.
+            self.renderer.exit_scroll_mode(pane);
         }
     }
 
