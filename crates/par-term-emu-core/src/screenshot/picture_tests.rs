@@ -745,6 +745,15 @@ fn overlapping_pixel_images_blend_in_z_order() {
     }
 }
 
+/// Whether the first CJK fallback font of this host has a glyph for `c`: a
+/// font having loaded is not enough.
+fn a_cjk_font_maps(c: char) -> bool {
+    let mut fonts = super::font_cache::FontCache::new(None, 14.0).unwrap();
+    fonts.cjk_font_data().is_some_and(|data| {
+        swash::FontRef::from_index(&data, 0).is_some_and(|font| font.charmap().map(c) > 0)
+    })
+}
+
 #[test]
 fn a_wide_character_is_painted_on_both_its_cells() {
     // A plain row, a row with a flag, and the layered draw order.
@@ -787,11 +796,15 @@ fn a_wide_character_is_painted_on_both_its_cells() {
                 "{what} overline"
             );
             // The background of the second cell does not erase the glyph.
-            let shot = take("48;2;255;0;0");
-            assert!(
-                pixels_of(&shot, 1).iter().any(|&p| p != RED),
-                "{what}: right half of the glyph"
-            );
+            // Without a CJK font the ideograph is the main font's box, which
+            // lies inside the first cell. The embedded font draws the emoji.
+            if text != "\u{4E2D}" || a_cjk_font_maps('\u{4E2D}') {
+                let shot = take("48;2;255;0;0");
+                assert!(
+                    pixels_of(&shot, 1).iter().any(|&p| p != RED),
+                    "{what}: right half of the glyph"
+                );
+            }
         }
     }
 }

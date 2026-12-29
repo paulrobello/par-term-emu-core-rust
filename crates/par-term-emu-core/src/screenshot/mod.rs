@@ -471,8 +471,8 @@ mod tests {
 mod bounds_tests {
     use super::*;
 
-    /// A row with a flag is shaped as a whole, so a font ligature could give
-    /// a visible cell a glyph that depends on its concealed neighbour.
+    /// Only runs of emoji are shaped on a row with a flag, so a visible cell
+    /// never depends on its concealed neighbour.
     #[test]
     fn a_shaped_row_draws_nothing_of_a_concealed_cell() {
         let render = |input: &str| {

@@ -124,7 +124,7 @@ graph TD
 
 ### Font Fallback Chain
 
-The main font renders all regular text. Emoji and CJK characters are always routed to their dedicated fallback fonts first; the main font's own emoji/CJK glyphs are used only when every fallback fails.
+The main font renders all regular text. Emoji and CJK characters are always routed to their dedicated fallback fonts first; the main font's own emoji/CJK glyphs are used when the CJK fonts (for CJK) and the selected emoji font lack them, before the rest of the emoji list is searched.
 
 **Characters with no picture** (white space except U+1680, which has a visible mark; control, format and other default-ignorable characters; the blank Braille pattern U+2800; and private use characters, including the Kitty placeholder U+10EEEE) take the main font's glyph, or stay blank when the main font has none. They never load a fallback font.
 
@@ -362,7 +362,7 @@ The library uses this priority order for rendering characters:
 2. Selected emoji font (the first loadable system emoji font, or the embedded Noto Emoji when no system emoji font is found)
 3. Main font glyph, the rest of the emoji list, the embedded Noto Emoji, then the missing-glyph box
 
-**Note**: The main font (custom `font_path` or embedded JetBrains Mono) renders all regular text, but emoji and CJK characters are always routed to the fallback fonts first; the main font's own emoji/CJK glyphs are used only when every fallback fails. The library caches which system CJK font has each character (character to font index mapping) for performance optimization, avoiding repeated searches through all fonts for the same character.
+**Note**: The main font (custom `font_path` or embedded JetBrains Mono) renders all regular text, but emoji and CJK characters are always routed to the fallback fonts first; the main font's own emoji/CJK glyphs are used when the CJK fonts (for CJK) and the selected emoji font lack them, before the rest of the emoji list is searched. The library caches which system CJK font has each character (character to font index mapping) for performance optimization, avoiding repeated searches through all fonts for the same character.
 
 ## Related Documentation
 
