@@ -202,6 +202,38 @@ impl GraphicsStore {
         }
     }
 
+    /// How many single-line scrolls of the region until the next placement
+    /// of the screen in use leaves it, by the rules of `scroll_up`. Scrolls up
+    /// to there add up, so they can be applied as one.
+    pub(crate) fn lines_to_next_departure(&mut self, top: usize, bottom: usize) -> Option<usize> {
+        let screen = self.active_buffer;
+        let roots = self.take_root_rows();
+        let within = |row: usize| row >= top && row <= bottom;
+        let next = self
+            .placements
+            .iter()
+            .enumerate()
+            .filter_map(|(at, g)| {
+                let follows = roots.get(at).copied().flatten();
+                let row = g.position.1;
+                let height = g.height_in_rows(1, 2);
+                let moves = g.placement.buffer == screen
+                    && follows.map_or(row + height > top && within(row), within);
+                if !moves {
+                    return None;
+                }
+                // Rows go up to the top margin before the image is cut.
+                let below_top = if follows.is_some() { row } else { row - top };
+                Some(match height.saturating_sub(g.scroll_offset_rows) {
+                    0 => 1,
+                    shown => below_top.saturating_add(shown),
+                })
+            })
+            .min();
+        self.root_rows = roots;
+        next
+    }
+
     /// The row of the ancestor each placement hangs from, `None` for one
     /// that follows no placement of its screen; empty when none follows one.
     /// A scroll moves a child by what happens to that row, not to its own,

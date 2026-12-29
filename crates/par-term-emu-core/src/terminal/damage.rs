@@ -1,7 +1,10 @@
 //! Damage tracking (ARC-003): dirty rows, damage generations, trigger-tracked
 //! scroll/insert/delete helpers, and dirty-range iteration.
 
-use super::graphics::{adjust_graphics_for_scroll_down, adjust_graphics_for_scroll_up};
+use super::graphics::{
+    adjust_graphics_for_scroll_down, adjust_graphics_for_scroll_up,
+    adjust_graphics_for_scrolled_lines,
+};
 use super::trigger::TriggerScanCtx;
 use super::{Terminal, TriggerEngine};
 use crate::color::Color;
@@ -98,15 +101,28 @@ impl ScrollCtx<'_> {
         if self.rows.scroll_columns(n, top, bottom, true) {
             return;
         }
-        self.rows.scan_departing_trigger_rows(false, n, top, bottom);
-        let history = self.rows.grid.total_lines_scrolled();
-        self.rows
-            .grid
-            .scroll_region_up_with_pen(n, top, bottom, self.rows.bg, self.rows.border_id);
-        let saved = self.rows.grid.total_lines_scrolled() - history;
-        self.rows.scan.shift_marks(false, n, top, bottom, saved);
+        self.rows.scroll_text_up(n, top, bottom);
         adjust_graphics_for_scroll_up(self.rows.grid, self.rows.graphics, n, top, bottom);
-        self.rows.scan.triggers.shift_pending(false, n, top, bottom);
+    }
+
+    /// `n` line feeds at the bottom margin, of whole rows: the text scrolls a
+    /// line at a time, the graphics once by the full count.
+    pub(super) fn feed_lines_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        let mut saved = 0;
+        for _ in 0..n {
+            if self.rows.grid.is_line_wrapped(bottom) {
+                self.rows.grid.set_line_wrapped(bottom, false);
+            }
+            saved += self.rows.scroll_text_up(1, top, bottom);
+        }
+        adjust_graphics_for_scrolled_lines(
+            self.rows.grid,
+            self.rows.graphics,
+            n,
+            saved,
+            top,
+            bottom,
+        );
     }
 
     /// [`ScrollCtx::scroll_region_up_tracked`] for a line feed or SU. The
@@ -141,6 +157,19 @@ impl ScrollCtx<'_> {
 }
 
 impl TrackedRows<'_> {
+    /// Scroll the region's text, marks and pending trigger rows up, leaving
+    /// the graphics to the caller. Returns the lines saved to the scrollback.
+    fn scroll_text_up(&mut self, n: usize, top: usize, bottom: usize) -> usize {
+        self.scan_departing_trigger_rows(false, n, top, bottom);
+        let history = self.grid.total_lines_scrolled();
+        self.grid
+            .scroll_region_up_with_pen(n, top, bottom, self.bg, self.border_id);
+        let saved = self.grid.total_lines_scrolled() - history;
+        self.scan.shift_marks(false, n, top, bottom, saved);
+        self.scan.triggers.shift_pending(false, n, top, bottom);
+        saved
+    }
+
     /// Do the row operation on the margin columns alone. `false` when whole
     /// rows move and the caller must do it.
     fn scroll_columns(&mut self, n: usize, top: usize, bottom: usize, up: bool) -> bool {

@@ -17,15 +17,51 @@ pub(super) fn adjust_graphics_for_scroll_up(
     top: usize,
     bottom: usize,
 ) {
+    let pushed = n.min(bottom.saturating_sub(top) + 1);
+    adjust_graphics(grid, graphics, n, pushed, top, bottom, false);
+}
+
+/// [`adjust_graphics_for_scroll_up`] after `n` single-line scrolls of which
+/// `pushed` entered the scrollback, which may exceed the region's height. The
+/// images end as if adjusted after each line.
+pub(super) fn adjust_graphics_for_scrolled_lines(
+    grid: &mut Grid,
+    graphics: &mut GraphicsStore,
+    n: usize,
+    pushed: usize,
+    top: usize,
+    bottom: usize,
+) {
+    adjust_graphics(grid, graphics, n, pushed, top, bottom, true);
+}
+
+fn adjust_graphics(
+    grid: &mut Grid,
+    graphics: &mut GraphicsStore,
+    n: usize,
+    pushed: usize,
+    top: usize,
+    bottom: usize,
+    by_departures: bool,
+) {
     // The grid has already scrolled. The store wants the scrollback length
     // from before, counted as if nothing had been evicted: at capacity the
     // scrollback did not grow, and each eviction moved the lines up one.
     let evictions = grid.take_scrollback_evictions();
     let scrollback_len = grid.scrollback_len();
-    let pushed = n.min(bottom.saturating_sub(top) + 1);
     let old_scrollback_len = (scrollback_len + evictions).saturating_sub(pushed);
     let history = (grid.max_scrollback() > 0).then_some(old_scrollback_len);
-    graphics.scroll_up(n, top, bottom, history);
+    let mut done = 0;
+    while done < n {
+        // A departing image takes the cut and the place in the history it
+        // has at its own line, so a run of lines stops there.
+        let next = by_departures
+            .then(|| graphics.lines_to_next_departure(top, bottom))
+            .flatten();
+        let step = next.map_or(n - done, |next| next.min(n - done));
+        graphics.scroll_up(step, top, bottom, history.map(|len| len + done));
+        done += step;
+    }
 
     // Then every scrollback graphic moves up with its line, and the evicted
     // lines' graphics leave the store.
@@ -136,8 +172,29 @@ impl Terminal {
     /// newline path, so the image scrolls with its line and the scroll region
     /// and scrollback rules of text apply.
     pub(crate) fn advance_past_image(&mut self, line_feeds: usize) {
-        for _ in 0..line_feeds.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS) {
+        let mut left = line_feeds.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS);
+        while left > 0 {
+            // A feed from the bottom margin that moves whole rows: the rest
+            // do the same, so they scroll together and the images, whose
+            // cost grows with their number, move once.
+            let (top, bottom) = (
+                self.margins.scroll_region_top,
+                self.margins.scroll_region_bottom,
+            );
+            let scrolls = self.cursor.row == bottom
+                && !self.margins.excludes_col(self.cursor.col)
+                && self
+                    .margins
+                    .partial_columns(self.active_grid().cols())
+                    .is_none();
             self.write_char('\n');
+            left -= 1;
+            if scrolls && left > 0 {
+                super::damage::row_operation_ctx(self)
+                    .scroll
+                    .feed_lines_tracked(left, top, bottom);
+                break;
+            }
         }
         self.write_char('\r');
     }
