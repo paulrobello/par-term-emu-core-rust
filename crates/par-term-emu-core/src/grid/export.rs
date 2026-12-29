@@ -419,6 +419,16 @@ fn push_link_transition(
     state.link = want;
 }
 
+/// Open link `id` on a receiver that has none open, under the checks of
+/// [`push_link_transition`].
+pub(crate) fn push_open_link(
+    result: &mut String,
+    id: Option<NonZeroU32>,
+    links: &HashMap<u32, String>,
+) {
+    push_link_transition(result, &mut SgrState::reset(), id, links);
+}
+
 /// Close the OSC 8 link the export left open, if any.
 fn end_link(result: &mut String, state: &mut SgrState) {
     if state.link.take().is_some() {

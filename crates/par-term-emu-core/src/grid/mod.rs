@@ -11,7 +11,7 @@ use crate::zone::Zone;
 mod edit;
 pub(crate) mod erase;
 mod export;
-pub(crate) use export::pen_sequence;
+pub(crate) use export::{pen_sequence, push_open_link};
 mod rect;
 mod reflow;
 mod scroll;

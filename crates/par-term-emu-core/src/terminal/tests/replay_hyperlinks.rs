@@ -91,3 +91,24 @@ fn a_link_whose_uri_cannot_be_emitted_seeds_as_plain_text() {
     assert!(!seed.contains("\x1b]8;"), "{seed:?}");
     assert!(seed.contains("label"));
 }
+
+#[test]
+fn a_link_still_open_covers_the_output_after_the_join() {
+    for enter in ["", "\x1b[?1049h"] {
+        let mut source = Terminal::new(40, 5);
+        source.process(format!("{enter}\x1b]8;;{LINK}\x1b\\lin").as_bytes());
+        let mut joiner = Terminal::new(40, 5);
+        joiner.process(source.export_screen_restore_sequence().as_bytes());
+        for term in [&mut source, &mut joiner] {
+            term.process(b"kk\x1b]8;;\x1b\\.");
+        }
+        for col in 0..6 {
+            assert_eq!(
+                screen_link(&joiner, col, 0),
+                screen_link(&source, col, 0),
+                "{enter:?} column {col}"
+            );
+        }
+        assert_eq!(screen_link(&joiner, 4, 0).as_deref(), Some(LINK));
+    }
+}

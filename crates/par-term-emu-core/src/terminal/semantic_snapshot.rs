@@ -7,8 +7,8 @@
 
 use crate::cell_borders::{encode_pen_transition, BorderSet};
 use crate::cursor::Cursor;
-use crate::grid::pen_sequence;
 use crate::grid::Grid;
+use crate::grid::{pen_sequence, push_open_link};
 use crate::terminal::state::SavedCursorState;
 use crate::terminal::Charset;
 use serde::{Deserialize, Serialize};
@@ -402,7 +402,7 @@ impl Terminal {
     ///
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
-    /// differently), protected cells, an open hyperlink, a half-received
+    /// differently), protected cells, a half-received
     /// escape sequence, a saved pending wrap at a right margin inside the
     /// screen, and the character `CSI b` (REP) would repeat, so a repeat
     /// sent before the replay target prints again does not repeat the source
@@ -429,7 +429,8 @@ impl Terminal {
     /// target with [`set_cell_borders`](Self::set_cell_borders) enabled
     /// rebuilds them; one without the protocol ignores the commands and shows
     /// the text alone. Each saved cursor is planted with its border pen, and
-    /// the sequence ends with the current pen, border pen included.
+    /// the sequence ends with the current pen, border pen included, and then
+    /// the hyperlink still open, so later output stays inside it.
     pub fn export_screen_restore_sequence(&self) -> String {
         self.export_screen_restore_sequence_with_history(None)
     }
@@ -714,6 +715,12 @@ impl Terminal {
             &self.attrs.flags,
         ));
         self.push_border_pen(&mut out, self.attrs.border_id);
+        // Last, so nothing the sequence writes falls inside the link.
+        push_open_link(
+            &mut out,
+            self.hyperlink_state.current_hyperlink_id,
+            &self.hyperlink_state.hyperlinks,
+        );
         out
     }
 
