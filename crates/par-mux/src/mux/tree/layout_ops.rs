@@ -944,7 +944,8 @@ impl MuxTree {
     /// Point every tracked client view displaying a window of `session_id`
     /// at `window_id` — the shared-selection follow for a tab switch: all
     /// render clients attached to the session display its (new) active
-    /// window. Returns the windows whose extent changed under the moved
+    /// window. A streaming mirror shows the one pane it named, so its view
+    /// stays ([`Self::move_mirror_view`]). Returns the windows whose extent changed under the moved
     /// contributions.
     pub fn follow_session_window(
         &mut self,
@@ -957,10 +958,12 @@ impl MuxTree {
         let ids: Vec<u64> = self
             .client_views
             .iter()
-            .filter(|(_, view)| {
-                self.window(view.window)
-                    .is_some_and(|w| self.session_of_window(w.id) == Some(session_id))
-                    && view.window != window
+            .filter(|(id, view)| {
+                !self.streaming_mirrors.contains_key(id) && {
+                    self.window(view.window)
+                        .is_some_and(|w| self.session_of_window(w.id) == Some(session_id))
+                        && view.window != window
+                }
             })
             .map(|(id, view)| {
                 candidates.push(view.window);
@@ -984,7 +987,7 @@ impl MuxTree {
 
     /// Point every tracked client view displaying a window of
     /// `workspace_id`'s sessions at `window` — the shared-selection follow
-    /// for a workspace switch. Returns the windows whose extent changed, the
+    /// for a workspace switch, streaming mirrors excepted. Returns the windows whose extent changed, the
     /// ones the viewers left included.
     pub fn follow_workspace_views(
         &mut self,
@@ -999,8 +1002,9 @@ impl MuxTree {
         let ids: Vec<u64> = self
             .client_views
             .iter()
-            .filter(|(_, view)| {
-                view.window != window
+            .filter(|(id, view)| {
+                !self.streaming_mirrors.contains_key(id)
+                    && view.window != window
                     && self
                         .session_of_window(view.window)
                         .is_some_and(|s| session_ids.contains(&s))
@@ -1014,6 +1018,24 @@ impl MuxTree {
             self.set_client_view_keep_size(id, window);
         }
         self.refit_reported_windows(&candidates)
+    }
+
+    /// Move a streaming mirror's size report to the window of `pane`, the
+    /// pane it names, keeping its size. Returns the windows whose extent
+    /// changed. A connection with no report, or one already on that window,
+    /// changes nothing: the mirror names its pane once a second.
+    pub(crate) fn move_mirror_view(&mut self, client_id: u64, pane: PaneId) -> Vec<WindowId> {
+        let (Some(window), Some(left)) = (
+            self.window_of_pane(pane),
+            self.client_views.get(&client_id).map(|view| view.window),
+        ) else {
+            return Vec::new();
+        };
+        if left == window {
+            return Vec::new();
+        }
+        self.set_client_view_keep_size(client_id, window);
+        self.refit_reported_windows(&[window, left])
     }
 
     /// Move one client's view pointer without re-deriving extents from its

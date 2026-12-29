@@ -540,6 +540,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     // own reflow mode on.
     // `cell=WxH` is the pane terminal's cell pixel size, which decides how
     // many rows an image takes there.
+    let mut resized = Vec::new();
     let (
         pane,
         window,
@@ -565,6 +566,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             if let Some(id) = ctx.client_id {
                 guard.streaming_mirrors.insert(id, pane);
                 ctx.output_epoch.show_only(id, pane);
+                resized = guard.move_mirror_view(id, pane);
             }
         }
         let (Some(target), Some(window)) = (guard.pane(pane), guard.window_of_pane(pane)) else {
@@ -657,7 +659,8 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         presence.push("reflow=1".to_string());
     }
     presence.push(format!("cell={}x{}", cell.0, cell.1));
-    Outcome::ok(ctx, &format!("{row} {status} {}", presence.join(" ")))
+    let reply = Outcome::ok(ctx, &format!("{row} {status} {}", presence.join(" ")));
+    resized.into_iter().fold(reply, Outcome::with_layout)
 }
 
 /// ENH-042: queue the held panes' `%pane-exited` lines on the issuing
