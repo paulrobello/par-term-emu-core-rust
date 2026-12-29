@@ -37,6 +37,7 @@ fn apply_and_draw(session: &mut WindowSession, body: Vec<String>) {
         generation: None,
         reflow: false,
         keyboard: None,
+        colors: None,
     };
     session
         .status
