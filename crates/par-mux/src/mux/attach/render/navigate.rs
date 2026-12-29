@@ -285,7 +285,8 @@ impl WindowSession {
     /// `break-pane -s <pane> -n <name>`: move `pane` into a new tab named
     /// `name` (quoted, so spaces survive) and land the view on it. The
     /// source window's frame follows through the `%layout-change` /
-    /// `%window-close` broadcasts; a refused break changes nothing.
+    /// `%window-close` broadcasts; a refused break changes nothing and
+    /// flashes the daemon's error.
     pub(super) fn break_pane_named(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
@@ -296,7 +297,7 @@ impl WindowSession {
             conn,
             &format!("break-pane -s %{pane} -n {}", wire_quote(name)),
             |s, c, reply| {
-                if !reply.ok {
+                if s.flash_refusal(&reply) {
                     return;
                 }
                 if let Some(window) = reply.body.first().map(|w| w.trim().to_string()) {

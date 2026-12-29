@@ -28,7 +28,7 @@
 //! click highlights is exactly what painted there.
 
 use super::text_input::{cluster_width, display_width, truncate_to_width};
-use ratatui::buffer::{Buffer, Cell as RtCell};
+use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -652,6 +652,11 @@ impl TabStrip {
                 let buffer_cell = &mut self.buffer[(x, 0)];
                 buffer_cell.set_symbol(cluster);
                 buffer_cell.set_style(style);
+                // The diff would otherwise emit the second column of a
+                // U+FE0F emoji and blank its right half.
+                for half in x + 1..x + width {
+                    self.buffer[(half, 0)].set_diff_option(CellDiffOption::Skip);
+                }
                 x += width;
             }
         }
@@ -1553,6 +1558,37 @@ mod tests {
                 cell.text.ends_with('\u{2026}') && cell.text.chars().count() > 2,
                 "the text fills the cell, not a 1-char stub: {:?}",
                 cell.text
+            );
+        }
+    }
+
+    /// An emoji with a variation selector keeps its right half: the diff
+    /// holds no cell for its second column, and a narrow name after it
+    /// repaints that column.
+    #[test]
+    fn a_variation_selector_emoji_keeps_its_second_column() {
+        let mut strip = TabStrip::new(40);
+        let named = |name: &str| vec![("@0".to_string(), name.to_string())];
+        strip.paint(&named("plain"), Some("@0"), None);
+        strip.diff();
+        strip.paint(&named("\u{2601}\u{fe0f}"), Some("@0"), None);
+        let diff = strip.diff();
+        let emoji = diff
+            .iter()
+            .find(|(_, _, cell)| cell.symbol() == "\u{2601}\u{fe0f}")
+            .map(|(x, _, _)| *x)
+            .expect("the emoji is painted");
+        assert!(
+            diff.iter().all(|(x, _, _)| *x != emoji + 1),
+            "a cell is written over the emoji: {diff:?}"
+        );
+        strip.paint(&named("ab"), Some("@0"), None);
+        let diff = strip.diff();
+        for (column, symbol) in [(emoji, "a"), (emoji + 1, "b")] {
+            assert!(
+                diff.iter()
+                    .any(|(x, _, cell)| *x == column && cell.symbol() == symbol),
+                "column {column}: {diff:?}"
             );
         }
     }

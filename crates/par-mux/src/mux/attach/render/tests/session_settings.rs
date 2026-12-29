@@ -799,3 +799,45 @@ fn every_toggle_row_shows_the_applied_file() {
     );
     assert_eq!(after.len(), before.len());
 }
+
+/// `git poll secs` takes 0 (off) or 3..=600: the loader raises 1 and 2
+/// to 3, so the dialog refuses them instead of writing them.
+#[test]
+fn settings_git_poll_row_refuses_values_the_loader_would_change() {
+    let (_rx, mut conn, mut session) = command_menu_session("cmdmenu-gitpoll");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\n").unwrap();
+    session.settings_path = Some(path.clone());
+    for (typed, written) in [
+        ("0", true),
+        ("3", true),
+        ("600", true),
+        ("1", false),
+        ("2", false),
+        ("601", false),
+    ] {
+        std::fs::write(&path, "[client]\n").unwrap();
+        session.modals.current = Modal::None;
+        session.enter_settings();
+        session.route_stdin_bytes(&mut conn, b"jj\r");
+        assert!(session.is_prompt(), "{typed}: the git poll row prompts");
+        session.chrome.flash(String::new());
+        session.route_stdin_bytes(&mut conn, format!("\x03{typed}\r").as_bytes());
+        settle(&mut session, &mut conn);
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            file.contains(&format!("git-poll-secs = {typed}")),
+            written,
+            "{typed}: {file}"
+        );
+        assert_eq!(session.is_prompt(), !written, "{typed}");
+        if !written {
+            assert_eq!(
+                session.chrome.flash_text(),
+                Some("git poll secs: expected 0 or 3..=600"),
+                "{typed}"
+            );
+        }
+    }
+}

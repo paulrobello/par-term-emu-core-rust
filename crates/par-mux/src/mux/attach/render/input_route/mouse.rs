@@ -171,11 +171,18 @@ impl WindowSession {
             }
         }
         let hit = self.mouse_hit(&mouse);
+        if mouse.is_press() {
+            self.pointer.pressed = None;
+        }
         if hit != Hit::Consumed && self.apply_hit(conn, &mouse, hit) {
             // A client-consumed wheel or press (the pane group) ends
             // routing here: the pointer update would run against the
             // state the handler already changed.
             return;
+        }
+        // Every release ends the remembered press, whatever it hit.
+        if mouse.release {
+            self.pointer.pressed = None;
         }
         // After the dispatch, not before: a release that ends a drag
         // must already see `drag` cleared, or the pointer would keep
@@ -447,10 +454,22 @@ impl WindowSession {
                 return true;
             }
         }
-        if self.pane_accepts_mouse(rect.pane, mouse) {
+        let (x, cy) = self
+            .geometry
+            .host_to_content_clamped(mouse.col.saturating_sub(1), mouse.row.saturating_sub(1));
+        if self.pane_accepts_mouse(rect.pane, mouse) && self.in_pane_content(rect, x, cy) {
             self.forward_mouse(conn, rect, mouse);
+            self.pointer.pressed = Some(rect.pane);
         }
         false
+    }
+
+    /// Whether content cell `(x, cy)` lies inside `rect`'s content view,
+    /// not on its border ring, gap or scrollbar gutter.
+    fn in_pane_content(&self, rect: &PaneRect, x: u16, cy: u16) -> bool {
+        let (inset_x, inset_y, view_w, view_h) = self.renderer.content_view(rect);
+        let (left, top) = (rect.x + inset_x, rect.y + inset_y);
+        (left..left + view_w).contains(&x) && (top..top + view_h).contains(&cy)
     }
 
     /// A drop-target report (DECSET 2032): focus the mux pane under the
@@ -959,6 +978,13 @@ impl WindowSession {
                 return Hit::Consumed; // ditto a selection drag mid-sweep
             }
             return match self.renderer.pane_at(x, cy) {
+                // Off the content, a mouse-owning pane gets nothing.
+                Some(rect)
+                    if !self.in_pane_content(rect, x, cy)
+                        && self.pane_accepts_mouse(rect.pane, mouse) =>
+                {
+                    Hit::Consumed
+                }
                 Some(rect) => Hit::Wheel {
                     rect: *rect,
                     x,
@@ -987,8 +1013,20 @@ impl WindowSession {
             }
             // Drag/release only matter to a pane whose mode accepts
             // them; focus follows press only.
-            return match self.renderer.pane_at(x, cy) {
-                Some(rect) if self.pane_accepts_mouse(rect.pane, mouse) => Hit::PaneForward(*rect),
+            // Off the content only a held button still has a target:
+            // the pane its press was forwarded to.
+            let held = mouse.release || mouse.motion_button().is_some();
+            let target = self
+                .renderer
+                .pane_at(x, cy)
+                .filter(|rect| self.in_pane_content(rect, x, cy))
+                .copied()
+                .or_else(|| {
+                    let pane = self.pointer.pressed.filter(|_| held)?;
+                    self.renderer.pane_rect(pane)
+                });
+            return match target {
+                Some(rect) if self.pane_accepts_mouse(rect.pane, mouse) => Hit::PaneForward(rect),
                 _ => Hit::Consumed,
             };
         }

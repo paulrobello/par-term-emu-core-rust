@@ -1390,14 +1390,25 @@ impl WindowSession {
                     None
                 }
             }
-            SettingKind::Number { min, max } => match text.parse::<u32>() {
-                Ok(n) if (min..=max).contains(&n) => Some(SettingValue::Int(n as i64)),
-                _ => {
-                    self.chrome
-                        .flash(format!("{}: expected {min}..={max}", edit.label));
-                    None
+            SettingKind::Number { min, max } => {
+                // The loader raises a git poll of 1 or 2 seconds to 3.
+                let git_poll = edit.key == "git-poll-secs";
+                match text.parse::<u32>() {
+                    Ok(n) if (min..=max).contains(&n) && !(git_poll && matches!(n, 1 | 2)) => {
+                        Some(SettingValue::Int(n as i64))
+                    }
+                    _ => {
+                        let expected = if git_poll {
+                            format!("0 or 3..={max}")
+                        } else {
+                            format!("{min}..={max}")
+                        };
+                        self.chrome
+                            .flash(format!("{}: expected {expected}", edit.label));
+                        None
+                    }
                 }
-            },
+            }
             SettingKind::Chord => {
                 // The prefix is a bare byte (no Alt); every other chord row
                 // accepts the full chord grammar.
