@@ -117,7 +117,13 @@ impl UploadWorker {
                     }
                 }
                 UploadOp::Chunk { data, reply } => {
-                    let _ = reply.send(self.chunk(&data));
+                    let result = self.chunk(&data);
+                    let stored = result.is_ok();
+                    // The handler drops its claim on a chunk it saw fail. The
+                    // id stays: it still reads it for that report.
+                    if reply.send(result).is_err() && stored {
+                        let _ = self.abort();
+                    }
                 }
                 UploadOp::Commit { drop_cell, reply } => {
                     let _ = reply.send(self.commit(drop_cell));
@@ -529,5 +535,53 @@ mod tests {
         pipe.abort().expect_err("nothing open");
         answer.send(()).expect("daemon waiting");
         assert_eq!(seen.recv_timeout(WAIT).expect("abort"), "upload-abort 7");
+    }
+
+    /// A chunk that succeeds after its caller gave up is reported as failed,
+    /// so the upload is closed and the session can begin another.
+    #[test]
+    fn a_chunk_reply_nobody_takes_closes_the_upload() {
+        const DEADLINE: Duration = Duration::from_secs(5);
+        let dir = tempfile::Builder::new()
+            .prefix("par-up-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let (lines, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(1..)) {
+                    if line.starts_with("upload-") {
+                        let _ = lines.send(line.trim_end().to_string());
+                    }
+                    let _ = reader.get_mut().write_all(b"%begin 0 1 1\n7\n%end 0 1 1\n");
+                    line.clear();
+                }
+            }
+        });
+        let link = super::super::stream::tests::buffering_link();
+        let pipe = MuxUploadPipe::new(link, socket, DEADLINE);
+        pipe.begin("a", 1).expect("begin");
+        let (reply, gave_up) = std::sync::mpsc::sync_channel(0);
+        drop(gave_up);
+        pipe.ops
+            .lock()
+            .as_ref()
+            .expect("worker")
+            .sender
+            .send(UploadOp::Chunk {
+                data: vec![0],
+                reply,
+            })
+            .expect("queue");
+        let next = || seen.recv_timeout(DEADLINE).expect("a verb");
+        assert!(next().starts_with("upload-begin"));
+        assert!(next().starts_with("upload-chunk 7 "));
+        // Queued behind the chunk, so it tells whether the upload stayed open.
+        pipe.begin("b", 1).expect("a later begin");
+        assert_eq!(next(), "upload-abort 7");
     }
 }
