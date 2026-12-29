@@ -205,3 +205,47 @@ fn a_selection_on_a_right_half_highlights_what_it_copies() {
         assert_eq!(got, want, "{anchor}..{head}");
     }
 }
+
+/// The `send-keys` lines the fake daemon got, after the replies arrived.
+#[cfg(unix)]
+fn keys_sent(
+    rx: &std::sync::mpsc::Receiver<(String, String)>,
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+) -> Vec<String> {
+    session.report_focus(conn);
+    // A request with a reply: every line before it has been read.
+    conn.send_checked("list-sessions").expect("reply");
+    drained(rx)
+        .into_iter()
+        .filter(|line| line.starts_with("send-keys"))
+        .collect()
+}
+
+/// r4-attach-11: the host's focus and the shown pane reach a program that
+/// set mode 1004, and a focus report is not input.
+#[cfg(unix)]
+#[test]
+fn focus_reports_follow_the_host_and_the_focused_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("focus", FakeScript::default());
+    session.renderer.focus(1);
+    session.feed_pane("%1", b"\x1b[?1004h", None);
+    let out = ["send-keys -t %1 -H 1b 5b 4f"];
+    let into = ["send-keys -t %1 -H 1b 5b 49"];
+    let none: [&str; 0] = [];
+    assert_eq!(keys_sent(&rx, &mut session, &mut conn), none, "attach");
+
+    session.route_stdin_bytes(&mut conn, b"\x1b[O");
+    assert_eq!(keys_sent(&rx, &mut session, &mut conn), out);
+    session.route_stdin_bytes(&mut conn, b"\x1b[I");
+    assert_eq!(keys_sent(&rx, &mut session, &mut conn), into);
+
+    session.renderer.focus(2);
+    assert_eq!(keys_sent(&rx, &mut session, &mut conn), out, "no mode in %2");
+    session.renderer.focus(1);
+    assert_eq!(keys_sent(&rx, &mut session, &mut conn), into);
+
+    session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B]);
+    session.route_stdin_bytes(&mut conn, b"\x1b[I");
+    assert!(session.chords.input_route.prefix_pending);
+}
