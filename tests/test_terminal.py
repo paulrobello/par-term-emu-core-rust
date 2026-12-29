@@ -3,8 +3,10 @@
 Tests for par_term_emu
 """
 
+import threading
+
 import pytest
-from par_term_emu_core_rust import Terminal
+from par_term_emu_core_rust import ScreenshotConfig, Terminal
 
 
 def test_terminal_creation():
@@ -2708,3 +2710,52 @@ def test_set_event_subscription_none_clears_and_unknown_kinds_raise():
     assert any(e["type"] == "bell" for e in term.poll_subscribed_events())
     with pytest.raises(ValueError):
         term.set_event_subscription(["Bell"])
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "screenshot",
+        "screenshot_to_file",
+        "screenshot_config",
+        "screenshot_to_file_config",
+    ],
+)
+def test_screenshot_leaves_the_terminal_usable_from_other_threads(method, tmp_path):
+    """A screenshot renders from a copy, so it holds no borrow of the terminal."""
+    term = Terminal(200, 50)
+    config = ScreenshotConfig()
+    path = str(tmp_path / "shot.png")
+    args = {
+        "screenshot": (),
+        "screenshot_to_file": (path,),
+        "screenshot_config": (config,),
+        "screenshot_to_file_config": (path, config),
+    }[method]
+    done = threading.Event()
+    errors: list[Exception] = []
+
+    def shoot() -> None:
+        try:
+            for _ in range(8):
+                getattr(term, method)(*args)
+        except Exception as error:  # noqa: BLE001 (asserted by the main thread)
+            errors.append(error)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=shoot)
+    worker.start()
+    calls = 0
+    try:
+        while not done.is_set():
+            term.process(f"line {calls}\r\n".encode())
+            term.resize(200, 50)
+            term.set_title("t")
+            calls += 1
+            done.wait(0.002)
+    finally:
+        worker.join()
+
+    assert not errors, errors
+    assert calls
