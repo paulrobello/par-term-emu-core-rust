@@ -61,8 +61,15 @@ if begin; status --is-interactive; and \
   function par_term_emu_preexec --on-event fish_preexec
     test $__par_term_emu_native_marks = 1; and return
     set -g __par_term_emu_ran 1
+    set -e __par_term_emu_exit
     set -l text (par_term_emu_strip_controls $argv[1])
     printf "\033]133;C;%s\007" "$text"
+  end
+
+  # The command has ended. read draws the mode prompt while its command still
+  # runs, so only this event tells a prompt that the command is over.
+  function par_term_emu_postexec --on-event fish_postexec
+    set -g __par_term_emu_exit $status
   end
 
   # Set a user-defined variable
@@ -115,16 +122,20 @@ if begin; status --is-interactive; and \
   functions -c fish_prompt par_term_emu_fish_prompt
 
   # Common prompt logic that runs before displaying the prompt
-  # $argv[1]: the exit status. The callers run the user's prompt first, so that
-  # it sees $pipestatus, which this function would replace.
+  # The callers run the user's prompt first, so that it sees $pipestatus, which
+  # this function would replace.
   function par_term_emu_common_prompt
-    set -l last_status $argv[1]
+    # A command that has not ended is asking for input: this is no new prompt
+    if set -q __par_term_emu_ran; and not set -q __par_term_emu_exit
+      return
+    end
 
     # Report the exit status once per command: a repaint runs this again, and
     # a new shell has run no command to finish
     if set -q __par_term_emu_ran
       set -e __par_term_emu_ran
-      par_term_emu_status $last_status
+      par_term_emu_status $__par_term_emu_exit
+      set -e __par_term_emu_exit
     end
 
     # Send current directory and user vars
@@ -163,9 +174,8 @@ if begin; status --is-interactive; and \
     functions -c fish_mode_prompt par_term_emu_fish_mode_prompt
 
     function fish_mode_prompt --description 'Write out the mode prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_mode_prompt instead.'
-      set -l last_status $status
       set -l out (par_term_emu_fish_mode_prompt $argv)
-      par_term_emu_common_prompt $last_status
+      par_term_emu_common_prompt
       par_term_emu_print_lines $out
     end
 
@@ -180,9 +190,8 @@ if begin; status --is-interactive; and \
   else
     # fish_mode_prompt is empty or unset
     function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
-      set -l last_status $status
       set -l out (par_term_emu_fish_prompt $argv)
-      par_term_emu_common_prompt $last_status
+      par_term_emu_common_prompt
 
       # Print the prompt without its trailing newline, as data: prompt text can
       # hold directory names, so no printf format may interpret it

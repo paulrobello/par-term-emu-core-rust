@@ -127,6 +127,53 @@ class Shell:
         os.waitpid(self.pid, 0)
 
 
+class _Fish:
+    """fish on a PTY, answering its terminal queries and reading until quiet."""
+
+    def __init__(self, home: Path) -> None:
+        import pty
+
+        assert FISH
+        env = {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / "data"),
+            "TERM": "xterm-256color",
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+        }
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(home)
+            os.execve(FISH, ["fish", "-i"], env)
+
+    def settle(self, quiet: float = 0.7) -> bytes:
+        out = b""
+        deadline = time.monotonic() + 15
+        last = time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - last < quiet:
+            if select.select([self.fd], [], [], 0.05)[0]:
+                data = os.read(self.fd, 65536)
+                if not data:
+                    break
+                if b"\x1b[6n" in data:
+                    os.write(self.fd, b"\x1b[1;1R")
+                if b"\x1b[c" in data or b"\x1b[0c" in data:
+                    os.write(self.fd, b"\x1b[?62;c")
+                out += data
+                last = time.monotonic()
+        return out
+
+    def send(self, data: bytes) -> bytes:
+        os.write(self.fd, data)
+        return self.settle()
+
+    def close(self) -> None:
+        os.kill(self.pid, 9)
+        os.close(self.fd)
+        os.waitpid(self.pid, 0)
+
+
 def _bash_rc(before: str = "", after: str = "") -> str:
     return f'PS1="$ "\n{before}\nsource "{SCRIPTS["bash"]}"\n{after}\n'
 
@@ -494,7 +541,7 @@ def test_readme_names_real_files_and_functions() -> None:
 @pytest.mark.skipif(FISH is None, reason="needs fish")
 def test_fish_marks_each_step_once(tmp_path: Path) -> None:
     assert FISH
-    calls = "par_term_emu_status 0; par_term_emu_prompt_mark; emit fish_preexec x"
+    calls = "par_term_emu_status 0; par_term_emu_prompt_mark; emit fish_preexec x; false; emit fish_postexec x"
     env = {"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
 
     def run(command: str) -> bytes:
@@ -528,7 +575,7 @@ def test_fish_repaint_reports_the_exit_status_once(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
     command = (
         f"function fish_mode_prompt; end; source '{SCRIPTS['fish']}'; fish_prompt; "
-        "emit fish_preexec x; false; fish_prompt; fish_prompt"
+        "emit fish_preexec x; false; emit fish_postexec x; fish_prompt; fish_prompt"
     )
 
     def run(command: str) -> bytes:
@@ -560,3 +607,49 @@ def test_bash_beside_an_existing_bash_preexec_calls_nothing_missing(
 
     assert b"not found" not in start + ran + empty, start + ran + empty
     assert b"\x1b]133;D;0\x07" in ran, ran
+
+
+# r3-embed-03: read draws the mode prompt while its command still runs.
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "",
+        "function fish_mode_prompt; echo -n M; end",
+        "set -g fish_key_bindings fish_vi_key_bindings",
+    ],
+    ids=["default", "mode-prompt", "vi"],
+)
+@pytest.mark.parametrize(
+    "command,answers,status",
+    [
+        ("read x; false", [b"v\n"], b"1"),
+        ("while read x; end; false", [b"v\n", b"\x04"], b"1"),
+        # The statuses fish itself has after Ctrl-C in each.
+        ("read x", [b"\x03"], b"1"),
+        ("read x; sleep 30", [b"v\n", b"\x03"], b"130"),
+    ],
+    ids=["read", "while-read", "interrupt-read", "interrupt-after"],
+)
+def test_fish_read_does_not_finish_the_command(
+    setup: str, command: str, answers: list[bytes], status: bytes, tmp_path: Path
+) -> None:
+    assert FISH
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(f"{setup}\nsource '{SCRIPTS['fish']}'\n")
+    sh = _Fish(tmp_path)
+    try:
+        sh.settle()
+        sh.send(b"true\r")
+        asked = sh.send(command.encode() + b"\r")
+        assert b"133;C;" in asked and b"133;D" not in asked, asked
+        seen = b"".join(sh.send(a) for a in answers)
+    finally:
+        sh.close()
+
+    assert re.findall(rb"133;D;(\d+)", seen) == [status], seen
+    after = seen.split(b"133;D", 1)[1]
+    assert b"\x1b]133;A\x07" in after and PROMPT_END in after, seen
