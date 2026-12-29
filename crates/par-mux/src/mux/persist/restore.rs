@@ -682,28 +682,22 @@ fn spawn_restored_pane(
                 });
                 composed
                     .or_else(|| resume_invocation(agent_session))
-                    .map(|argv| {
-                        let argv = crate::mux::agent_resume::argv_with_agent_append(
+                    .map(|mut argv| {
+                        // The continuation turn: a configured, agent-supported
+                        // prompt follows the resume shape, ahead of the append
+                        // words, where a flag that takes many values would read
+                        // it as one of them.
+                        argv.extend(crate::mux::agent_resume::resume_prompt(
+                            agent_session,
+                            agent_resume_prompt,
+                        ));
+                        crate::mux::agent_resume::argv_with_agent_append(
                             argv,
                             &agent_session.agent,
                             agent_append,
                             pane.cwd.as_deref(),
                             pane.id,
-                        );
-                        // The continuation turn: a configured, agent-supported
-                        // prompt rides as the trailing positional so the resumed
-                        // session starts working instead of idling at its prompt.
-                        match crate::mux::agent_resume::resume_prompt(
-                            agent_session,
-                            agent_resume_prompt,
-                        ) {
-                            Some(prompt) => {
-                                let mut argv = argv;
-                                argv.push(prompt);
-                                argv
-                            }
-                            None => argv,
-                        }
+                        )
                     })
             })
             .and_then(|argv| argv)

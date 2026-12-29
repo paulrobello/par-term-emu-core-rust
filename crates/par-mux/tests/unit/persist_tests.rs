@@ -6439,3 +6439,29 @@ fn launch_words_do_not_outlive_a_dead_or_absent_claim() {
         None
     );
 }
+
+/// r3-daemon-05: the resume prompt stands before the append words, since a
+/// flag there that takes many values would read it as one of them.
+#[test]
+fn the_resume_prompt_precedes_the_append_words() {
+    let (tree, pane_id) = tree_with_metadata(&[("agent", "claude"), ("agent_session_id", "s-9")]);
+    let state = capture_with_alive_agent(&tree, pane_id);
+    let factory = RecordingFactory::default();
+    let table = crate::mux::config::AgentAppend {
+        claude: "--add-dir /tmp".into(),
+        ..Default::default()
+    };
+    MuxTree::from_persist_state_with_policy(
+        &state,
+        Box::new(factory.clone()),
+        false,
+        &table,
+        "CARRY-ON",
+    )
+    .unwrap();
+    let command = factory.command_for(pane_id).expect("the resume argv");
+    assert!(
+        command.contains("'--resume' 's-9' 'CARRY-ON' '--add-dir' '/tmp'"),
+        "{command}"
+    );
+}
