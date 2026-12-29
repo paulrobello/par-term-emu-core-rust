@@ -114,6 +114,10 @@ impl SnapshotManager {
     ///
     /// The bytes are appended to the most recent entry's `input_bytes`.
     /// No-op if the manager is disabled or has no entries.
+    ///
+    /// Resizes are not recorded: only bytes are kept. Call
+    /// [`take_snapshot`](Self::take_snapshot) right after each resize, or the
+    /// frames replayed from the current entry keep the old size.
     pub fn record_input(&mut self, bytes: &[u8]) {
         if !self.enabled || self.entries.is_empty() {
             return;
@@ -630,5 +634,23 @@ pub(crate) mod tests {
             mgr.find_entry_for_timestamp(u64::MAX),
             Some(mgr.entry_count() - 1)
         );
+    }
+
+    #[test]
+    fn a_snapshot_after_each_resize_keeps_the_replay_equal_to_live() {
+        let mut live = Terminal::new(20, 5);
+        let mut mgr = SnapshotManager::with_defaults();
+        mgr.take_snapshot(&live);
+        live.process(b"abc\r\n");
+        mgr.record_input(b"abc\r\n");
+        live.resize(40, 10);
+        mgr.take_snapshot(&live);
+        let later = b"\x1b[4;12Hhere 01234567890";
+        live.process(later);
+        mgr.record_input(later);
+
+        let frame = mgr.reconstruct_at(1, later.len()).unwrap();
+        assert_eq!(frame.size(), (40, 10));
+        assert_eq!(frame.content(), live.content());
     }
 }

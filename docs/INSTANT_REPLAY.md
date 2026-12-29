@@ -150,6 +150,12 @@ manager.record_input(bytes);
 
 Input bytes are appended to the most recent snapshot entry's `input_bytes` buffer. When a new snapshot is captured, a fresh input buffer is started.
 
+Resizes are not recorded, so call `take_snapshot()` right after each resize:
+```rust
+terminal.resize(cols, rows);
+manager.take_snapshot(&terminal);
+```
+
 ### Eviction Policy
 
 When total memory usage exceeds `max_memory_bytes`:
@@ -422,6 +428,7 @@ mgr.record_input(bytes);
 
 - **No Python bindings for ReplaySession**: Full timeline navigation API is Rust-only (planned for future release)
 - **No session save/load**: The snapshot types (`TerminalSnapshot`, `GridSnapshot`) serialize via the `serde` feature (par-mux uses this for on-disk pane persistence), but `SnapshotManager` and `ReplaySession` expose no save/load API yet — a session cannot be written to or restored from disk as a whole
+- **Resizes are not recorded**: an entry holds only input bytes, so a resize between two snapshots does not happen on replay, and the frames that follow it keep the old size and wrap differently from the live terminal. Call `take_snapshot()` right after each resize
 - **No compression**: Input bytes are stored raw; future versions may add compression for long input streams
 - **Scrollback wider than the screen is cut**: the snapshot format has one width per grid. History lines stored while the terminal was wider (a narrowing without reflow) keep only their first `cols` columns in a snapshot, so a replayed frame shows less of them than the live terminal. A wide character on the cut is dropped whole
 - **Clone overhead**: `ReplaySession::new()` clones the entire `SnapshotManager` state (necessary for frozen timelines)
