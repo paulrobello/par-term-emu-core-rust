@@ -711,6 +711,15 @@ impl InputParser {
 fn decode_key(final_byte: u8, params: &[u8]) -> Option<TermKeyEvent> {
     let mut fields = params.split(|b| *b == b';');
     let mut first = sub_fields(fields.next());
+    // `CSI 27 ; modifiers ; code ~`: xterm's modifyOtherKeys spelling of
+    // the CSI u key.
+    let mut other = params.split(|b| *b == b';');
+    if final_byte == b'~' && sub_fields(other.next()).next() == Some(Some(27)) {
+        if let (Some(modifier), Some(code), None) = (other.next(), other.next(), other.next()) {
+            let number = |field| sub_fields(Some(field)).next().flatten();
+            return csi_key(b'u', number(code)?, number(modifier).unwrap_or(1));
+        }
+    }
     let mut second = sub_fields(fields.next());
     let code = first.next().flatten().unwrap_or(1);
     let shifted = first.next().flatten();

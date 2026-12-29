@@ -249,3 +249,85 @@ fn focus_reports_follow_the_host_and_the_focused_pane() {
     session.route_stdin_bytes(&mut conn, b"\x1b[I");
     assert!(session.chords.input_route.prefix_pending);
 }
+
+/// A popup stream that says nothing.
+#[cfg(unix)]
+fn silent_popup(
+    _socket: Option<&std::path::Path>,
+    _pane: &str,
+) -> std::io::Result<super::super::popup::PopupLink> {
+    struct Silent;
+    impl super::super::popup::PopupControl for Silent {
+        fn resize(&mut self, _cols: u16, _rows: u16) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    Ok(super::super::popup::PopupLink {
+        events: std::sync::mpsc::channel().1,
+        control: Box::new(Silent),
+    })
+}
+
+/// r4-attach-09: the prefix and its chords work in CSI u and CSI 27
+/// (modifyOtherKeys) form, with and without a popup.
+#[cfg(unix)]
+#[test]
+fn the_prefix_arrives_as_a_key_sequence() {
+    const PREFIX: [&[u8]; 2] = [b"\x1b[98;5u", b"\x1b[27;5;98~"];
+    const PERCENT: [&[u8]; 2] = [b"\x1b[37;2u", b"\x1b[27;2;37~"];
+    for form in 0..2 {
+        let (rx, mut conn, mut session) = two_pane_session("csi27", FakeScript::default());
+        session.renderer.focus(1);
+        assert!(!session.route_stdin_bytes(&mut conn, PREFIX[form]));
+        assert!(session.chords.input_route.prefix_pending, "form {form}");
+        assert!(session.route_stdin_bytes(&mut conn, b"d"), "detach {form}");
+
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        session.route_stdin_bytes(&mut conn, PERCENT[form]);
+        wait_recorded(&rx, "split-window");
+
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        assert_eq!(wait_recorded(&rx, "send-keys"), "send-keys -t %1 -H 02");
+
+        let replies = std::collections::HashMap::from([
+            ("new-window *".to_string(), "@7".to_string()),
+            ("list-panes -t @7".to_string(), "%9 0 *".to_string()),
+        ]);
+        let (rx, mut conn, mut session) = two_pane_session(
+            "csi27pop",
+            FakeScript {
+                replies,
+                ..FakeScript::default()
+            },
+        );
+        session.modals.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
+            key: "t".to_string(),
+            command: "top".to_string(),
+            width: None,
+            height: None,
+            description: None,
+        }])
+        .expect("valid");
+        session.modals.popup_opener = silent_popup;
+        chord(&mut session, &mut conn, b't');
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        settle(&mut session, &mut conn);
+        assert_eq!(wait_recorded(&rx, "send-keys"), "send-keys -t %9 -H 02");
+        session.route_stdin_bytes(&mut conn, PREFIX[form]);
+        assert!(session.route_stdin_bytes(&mut conn, b"d"), "popup {form}");
+    }
+}
+
+/// r4-attach-09: CSI 27 reads as the CSI u key, and other keys keep their
+/// encoding for the pane.
+#[test]
+fn a_modify_other_keys_report_is_the_csi_u_key() {
+    let mut parser = crate::mux::attach::input::InputParser::default();
+    let enter = parser.feed(b"\x1b[13;2u");
+    assert_eq!(enter.len(), 1);
+    assert_eq!(parser.feed(b"\x1b[27;2;13~"), enter);
+    assert_eq!(parser.feed(b"\x1b[27;5;105~"), parser.feed(b"\x1b[105;5u"));
+}

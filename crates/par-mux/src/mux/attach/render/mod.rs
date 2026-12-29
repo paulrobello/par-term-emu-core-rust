@@ -1853,6 +1853,20 @@ impl WindowSession {
                 self.host_focused = focused;
                 continue;
             }
+            // The prefix chord's keys may arrive as key sequences (CSI u,
+            // CSI 27): they are chords all the same.
+            let token = match token {
+                Token::Key(ev) => match legacy_byte(&ev) {
+                    Some(byte)
+                        if byte == self.chords.input_route.prefix
+                            || self.chords.input_route.prefix_pending =>
+                    {
+                        Token::Bytes(vec![byte])
+                    }
+                    _ => Token::Key(ev),
+                },
+                other => other,
+            };
             // A paste already under way keeps its pane, whatever owns the
             // input now.
             if let Token::Paste { body, first, last } = &token {
@@ -1899,6 +1913,23 @@ impl WindowSession {
             }
         }
         false
+    }
+}
+
+/// The byte a character key sends without any keyboard protocol: Ctrl+letter
+/// its control byte, unmodified or shifted ASCII itself. `None` for every
+/// other key, Alt chords among them.
+fn legacy_byte(ev: &par_term_emu_core::keyboard::TermKeyEvent) -> Option<u8> {
+    use par_term_emu_core::keyboard::{modifiers, TermKey};
+    if ev.key() != TermKey::Char {
+        return None;
+    }
+    let byte = u8::try_from(ev.codepoint).ok().filter(u8::is_ascii)?;
+    match ev.modifiers {
+        0 => Some(byte),
+        modifiers::SHIFT => Some(byte.to_ascii_uppercase()),
+        modifiers::CTRL if byte.is_ascii_alphabetic() => Some(byte & 0x1f),
+        _ => None,
     }
 }
 
