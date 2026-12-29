@@ -145,19 +145,8 @@ impl UploadWorker {
                 "upload filename must not contain line breaks",
             ));
         }
-        let mut fresh = self.connect()?;
-        let reply = command(
-            &mut fresh.writer,
-            &fresh.reader,
-            &format!("upload-begin {} {total_bytes}", quote_upload_word(filename)),
-            self.reply_timeout,
-        )?;
-        let upload_id = reply
-            .first()
-            .and_then(|line| line.trim().parse::<u64>().ok())
-            .ok_or_else(|| {
-                io::Error::other(format!("upload-begin reply was not an id: {reply:?}"))
-            })?;
+        let line = format!("upload-begin {} {total_bytes}", quote_upload_word(filename));
+        let (upload_id, fresh) = begin_on(self.connect()?, line, self.reply_timeout)?;
         *self.upload_id.lock() = Some(upload_id);
         self.conn = Some(fresh);
         Ok(upload_id)
@@ -264,6 +253,49 @@ impl UploadWorker {
         }
         Ok(())
     }
+}
+
+/// How long an `upload-begin` waits for its id after its caller gave up. The
+/// daemon drops an upload nobody feeds after 30 s anyway.
+const BEGIN_REPLY_LIMIT: Duration = Duration::from_secs(60);
+
+/// Run `upload-begin` on its own thread and wait `wait` for its id. The daemon
+/// runs a line already written however late, and only the reply names the
+/// upload, so the thread outlives the wait and aborts what nobody takes.
+fn begin_on(mut conn: PipeConn, line: String, wait: Duration) -> io::Result<(u64, PipeConn)> {
+    // A rendezvous: the send fails exactly when nobody takes the upload.
+    let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new()
+        .name("mux-upload-begin".to_string())
+        .spawn(move || {
+            let id = command(&mut conn.writer, &conn.reader, &line, BEGIN_REPLY_LIMIT).and_then(
+                |reply| {
+                    reply
+                        .first()
+                        .and_then(|line| line.trim().parse::<u64>().ok())
+                        .ok_or_else(|| {
+                            io::Error::other(format!("upload-begin reply was not an id: {reply:?}"))
+                        })
+                },
+            );
+            if let Err(std::sync::mpsc::SendError(Ok((id, mut conn)))) =
+                sender.send(id.map(|id| (id, conn)))
+            {
+                let _ = command(
+                    &mut conn.writer,
+                    &conn.reader,
+                    &format!("upload-abort {id}"),
+                    wait,
+                );
+            }
+        })
+        .map_err(|err| io::Error::other(format!("cannot spawn upload begin: {err}")))?;
+    receiver.recv_timeout(wait).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "no upload-begin reply within the deadline",
+        )
+    })?
 }
 
 impl MuxUploadPipe {
@@ -457,5 +489,45 @@ mod tests {
             seen.recv_timeout(DEADLINE).expect("abort"),
             "upload-abort 7"
         );
+    }
+
+    /// A begin the daemon answers after the caller gave up is aborted on the
+    /// same connection: nobody else learns its id.
+    #[test]
+    fn a_begin_the_daemon_answers_late_is_aborted() {
+        const DEADLINE: Duration = Duration::from_millis(500);
+        const WAIT: Duration = Duration::from_secs(5);
+        let dir = tempfile::Builder::new()
+            .prefix("par-up-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (lines, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) else {
+                return;
+            };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while matches!(reader.read_line(&mut line), Ok(1..)) {
+                if line.starts_with("upload-begin") {
+                    let _ = answered.recv_timeout(WAIT);
+                } else if line.starts_with("upload-") {
+                    let _ = lines.send(line.trim_end().to_string());
+                }
+                let _ = reader.get_mut().write_all(b"%begin 0 1 1\n7\n%end 0 1 1\n");
+                line.clear();
+            }
+        });
+        let link = super::super::stream::tests::buffering_link();
+        let pipe = MuxUploadPipe::new(link, socket, DEADLINE);
+        let late = pipe.begin("a", 1).expect_err("answered too late");
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
+        // Returns once the worker has given the begin up too.
+        pipe.abort().expect_err("nothing open");
+        answer.send(()).expect("daemon waiting");
+        assert_eq!(seen.recv_timeout(WAIT).expect("abort"), "upload-abort 7");
     }
 }
