@@ -295,6 +295,10 @@ If shell integration causes slowdown:
 
 1. **Optimize user vars**: Avoid expensive commands in `par_term_emu_print_user_vars`
 2. **Cache values**: Only update user vars when needed (e.g., on directory change)
+3. **Host name**: Off macOS it is looked up once, when the shell starts, so a
+   slow lookup delays the start only and a renamed host shows in a new shell.
+   Set `par_term_emu_hostname` before the script is sourced to skip the lookup.
+   macOS asks at each prompt, because its name can change and the call is fast.
 
 ## Uninstallation
 

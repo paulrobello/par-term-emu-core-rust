@@ -653,3 +653,63 @@ def test_fish_read_does_not_finish_the_command(
     assert re.findall(rb"133;D;(\d+)", seen) == [status], seen
     after = seen.split(b"133;D", 1)[1]
     assert b"\x1b]133;A\x07" in after and PROMPT_END in after, seen
+
+
+# r3-embed-09: a slow name lookup must not delay each prompt. macOS keeps asking:
+# its name can change and the call is fast.
+@pytest.mark.parametrize(
+    "shell", BASHES + ([ZSH] if ZSH else []) + ([FISH] if FISH else [])
+)
+@pytest.mark.parametrize(
+    "system,preset", [("Linux", ""), ("Darwin", ""), ("Linux", "mine")]
+)
+def test_hostname_is_looked_up_once_off_macos(
+    shell: str, system: str, preset: str, tmp_path: Path
+) -> None:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    calls = tmp_path / "calls"
+    for name, body in (
+        ("hostname", f"echo x >>'{calls}'; echo box"),
+        ("uname", f"echo {system}"),
+    ):
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+
+    def count() -> int:
+        return len(calls.read_text().split()) if calls.exists() else 0
+
+    if shell.endswith("fish"):
+        rc = tmp_path / ".config" / "fish" / "config.fish"
+        rc.parent.mkdir(parents=True)
+        user = f"set -g par_term_emu_hostname {preset}\n" if preset else ""
+        rc.write_text(
+            f"set -gx PATH '{tools}' $PATH\n{user}source '{SCRIPTS['fish']}'\n"
+        )
+        fish = _Fish(tmp_path)
+        try:
+            seen = fish.settle()
+            loaded = count()
+            seen += b"".join(fish.send(b"true\r") for _ in range(3))
+        finally:
+            fish.close()
+    else:
+        before = f'export PATH="{tools}:$PATH"\n'
+        before += f"par_term_emu_hostname={preset}" if preset else ""
+        rc_text = (_zsh_rc if shell.endswith("zsh") else _bash_rc)(before)
+        sh = Shell(shell, tmp_path, rc_text)
+        try:
+            seen = sh.read_until(PROMPT_END)
+            loaded = count()
+            seen += b"".join(sh.run("true") for _ in range(3))
+        finally:
+            sh.close()
+
+    names = set(re.findall(rb"\x1b\]7;file://([^/]*)/", seen))
+    assert names == {(preset or "box").encode()}, seen
+    if preset:
+        assert count() == 0, seen
+    elif system == "Darwin":
+        assert count() >= loaded + 3, seen
+    else:
+        assert count() == loaded == 1, seen

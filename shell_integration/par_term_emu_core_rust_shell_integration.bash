@@ -432,16 +432,29 @@ __par_term_emu_strip_controls() {
   done
 }
 
+# The host name for OSC 7, into __par_term_emu_host
+__par_term_emu_lookup_hostname() {
+  __par_term_emu_host=$(hostname -f 2>/dev/null || hostname 2>/dev/null) || :
+  __par_term_emu_host="${__par_term_emu_host##*$'\n'}"
+  __par_term_emu_host="${__par_term_emu_host:-${HOSTNAME-}}"
+}
+
+# A name lookup can be slow, so ask once. macOS asks at each prompt: its name
+# can change and the call is fast.
+if [[ -z "${par_term_emu_hostname-}" && "$(uname 2>/dev/null)" != Darwin ]]; then
+  __par_term_emu_lookup_hostname
+  par_term_emu_hostname="$__par_term_emu_host"
+fi
+
 function par_term_emu_print_state_data() {
-  local _hostname=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
-  _hostname="${_hostname##*$'\n'}"
-  _hostname="${_hostname:-${HOSTNAME-}}"
+  local __par_term_emu_host="${par_term_emu_hostname-}"
+  [[ -n "$__par_term_emu_host" ]] || __par_term_emu_lookup_hostname
 
   # Send current directory (OSC 7)
   local __par_term_emu_clean
   __par_term_emu_urlencode "$PWD" 2>/dev/null
   # One printf per sequence: xtrace writes between commands
-  printf '\033]7;file://%s%s\007' "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
+  printf '\033]7;file://%s%s\007' "${__par_term_emu_host//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
 
   # Send custom user vars if defined
   par_term_emu_print_user_vars

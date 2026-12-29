@@ -86,8 +86,8 @@ if begin; status --is-interactive; and \
     printf "\033]1337;SetUserVar=%s=%s\007" "$key" (printf "%s" $argv[2] | base64 | tr -d "\n")
   end
 
-  # Send current directory and custom user vars
-  function par_term_emu_write_remotehost_currentdir_uservars
+  # The host name for OSC 7
+  function par_term_emu_lookup_hostname
     # Without the program, fish's own hostname function prints a trace
     set -l hostname_value
     if command -s hostname >/dev/null
@@ -95,6 +95,25 @@ if begin; status --is-interactive; and \
     end
     if test -z "$hostname_value"
       set hostname_value $hostname
+    end
+    echo $hostname_value[-1]
+  end
+
+  # A name lookup can be slow, so ask once. macOS asks at each prompt: its name
+  # can change and the call is fast.
+  if test -z "$par_term_emu_hostname"
+    set -l os
+    command -s uname >/dev/null; and set os (command uname 2>/dev/null)
+    if test "$os" != Darwin
+      set -g par_term_emu_hostname (par_term_emu_lookup_hostname)
+    end
+  end
+
+  # Send current directory and custom user vars
+  function par_term_emu_write_remotehost_currentdir_uservars
+    set -l hostname_value $par_term_emu_hostname
+    if test -z "$hostname_value"
+      set hostname_value (par_term_emu_lookup_hostname)
     end
 
     # OSC 7 - Set current directory (file:// URL format), percent-encoded so a
