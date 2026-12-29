@@ -669,6 +669,68 @@ fn a_workspace_active_mirror_follows_a_desktop_workspace_switch() {
     );
 }
 
+/// A mirror switched to a pane that is printing has every line of it from the
+/// replay on: none is lost between the replay and the output that follows.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_a_printing_pane_loses_no_output() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, _pane0) = daemon();
+    let server = streaming(&socket);
+    control
+        .send("new-workspace -n second")
+        .expect("new-workspace");
+    let second = control
+        .send("list-panes -F '#{pane_id} #{session_name}'")
+        .expect("list-panes")
+        .into_iter()
+        .find(|l| l.trim().ends_with("second"))
+        .and_then(|l| l.split_whitespace().next().map(str::to_string))
+        .expect("the second workspace's pane");
+    control
+        .send("select-workspace -t main")
+        .expect("back to main");
+    await_shell(&mut control, &second);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    let gate = dir.path().join("go");
+    send_first_line(&mut control, &second, "echo READY-TWO", "READY-TWO");
+    send_line(
+        &mut control,
+        &second,
+        &format!(
+            "i=0; while [ ! -e {} ]; do echo N$i; i=$((i+1)); sleep 0.01; done; echo LA\"\"ST",
+            gate.display()
+        ),
+        false,
+    );
+    wait_pane(&mut control, &second, "N0");
+    control.send("select-workspace -t second").expect("switch");
+    let numbers = || -> Vec<u64> {
+        let term = session.terminal.read();
+        let grid = term.grid();
+        let text = grid.export_text_buffer();
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix('N')?.parse().ok())
+            .collect()
+    };
+    let mut switched = None;
+    // Well past the next status poll, which would also move the filter.
+    wait("two hundred lines past the switch", || {
+        let Some(last) = numbers().last().copied() else {
+            return Some("no numbered line".to_string());
+        };
+        let first = *switched.get_or_insert(last);
+        (last < first + 200).then(|| last.to_string())
+    });
+    std::fs::write(&gate, "").expect("release");
+    wait_mirror(&session, "LAST");
+    let got = numbers();
+    let gaps: Vec<_> = got.windows(2).filter(|w| w[1] != w[0] + 1).collect();
+    assert!(gaps.is_empty(), "lines lost or repeated: {gaps:?}");
+}
+
 /// A mirror switched to a pane stopped inside an escape sequence or a
 /// character shows what the pane shows once the rest arrives.
 #[cfg(unix)]

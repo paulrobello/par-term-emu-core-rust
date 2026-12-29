@@ -1197,9 +1197,21 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
         && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
-/// Replace the mirror's screen with the pane's after a resize, when they
-/// differ. Only the screen: the badge, colors, directory, process state and
-/// viewer status did not change.
+/// What a replay names beside the screen, as the mirror has it.
+fn named_state(term: &Terminal) -> (u16, u8, Option<String>, Option<String>) {
+    (
+        term.keyboard_flags(),
+        term.modify_other_keys_mode(),
+        term.badge_format().map(str::to_string),
+        term.pointer_shape().map(str::to_string),
+    )
+}
+
+/// Replace the mirror's screen with the pane's, when they differ: after a
+/// resize, and as the second replay after a retarget or respawn. The keyboard
+/// state, badge and pointer shape a reply names are applied either way, since
+/// a program can change them without drawing. One it does not name is kept:
+/// an older daemon sends no `%badge` or `%pointer` line.
 pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closing: &str) {
     if link.closed.load(Ordering::Relaxed) {
         return;
@@ -1210,6 +1222,14 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         graphics,
         generation,
     } = Seed::parse(reply, closing);
+    // An off keyboard mode is named by the closing line only, and a reset
+    // viewer may keep it.
+    let mut sets = state;
+    for (name, off) in [("kbd", "\x1b[=0u"), ("mok", "\x1b[>4;0m")] {
+        if closing_flag(closing, name) == Some(0) {
+            sets += off;
+        }
+    }
     let mut batches = Vec::new();
     // Taken before the terminal is locked.
     let pane = link.pane();
@@ -1219,11 +1239,12 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (images, chunk) = {
+    let (images, chunk, told) = {
         let mut term = link.terminal.write();
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
         *link.output_fence.lock() = generation;
+        let before = named_state(&term);
         if !link.reflowed_images.swap(false, Ordering::Relaxed)
             && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
@@ -1232,13 +1253,26 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         {
             let mine = term.export_screen_restore_sequence();
             if same_screen(&mine, &screen) || same_screen(&mine, &redrawn(&term, &screen)) {
-                if !term.is_alt_screen_active() && link.seeded_on_alt.swap(false, Ordering::Relaxed)
-                {
-                    let frames = missing_images(link, &mut term, &graphics, pane, &pane_label);
-                    drop(term);
-                    for frame in frames {
-                        send_chunk(link, OutputChunk::event(ServerMessage::from(frame)));
-                    }
+                let shown = !term.is_alt_screen_active()
+                    && link.seeded_on_alt.swap(false, Ordering::Relaxed);
+                let frames = if shown {
+                    missing_images(link, &mut term, &graphics, pane, &pane_label)
+                } else {
+                    Vec::new()
+                };
+                let batch = term.process_deferred(sets.as_bytes());
+                term.drain_responses();
+                term.poll_events();
+                let mut told = named_changes(&before, &term);
+                // Counted under the lock, for a joiner's cut.
+                if named_state(&term) != before {
+                    told.insert(0, chunk_for(link, sets.as_bytes(), None));
+                }
+                drop(term);
+                batch.deliver();
+                let frames = frames.into_iter().map(ServerMessage::from);
+                for chunk in frames.map(OutputChunk::event).chain(told) {
+                    send_chunk(link, chunk);
                 }
                 return;
             }
@@ -1246,7 +1280,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let kept = unreplayed_state(&term);
         term.reset();
         let cols = term.size().0;
-        let kept = kept() + &state;
+        let kept = kept() + &sets;
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
@@ -1271,15 +1305,34 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let images = session.map_or_else(Vec::new, |session| {
             session.graphics_replay(&term, usize::MAX)
         });
-        (images, chunk_for(link, push.as_bytes(), None))
+        let told = named_changes(&before, &term);
+        (images, chunk_for(link, push.as_bytes(), None), told)
     };
     for batch in batches {
         batch.deliver();
     }
-    send_chunk(link, chunk);
+    for chunk in std::iter::once(chunk).chain(told) {
+        send_chunk(link, chunk);
+    }
     for image in images.into_iter().rev() {
         send_chunk(link, OutputChunk::event(ServerMessage::from(image)));
     }
+}
+
+/// The messages for a badge or pointer shape that changed since `before`.
+fn named_changes(
+    before: &(u16, u8, Option<String>, Option<String>),
+    term: &Terminal,
+) -> Vec<OutputChunk> {
+    let (_, _, badge, pointer) = named_state(term);
+    let mut told = Vec::new();
+    if badge != before.2 {
+        told.push(ServerMessage::badge_changed(term.evaluate_badge()));
+    }
+    if pointer != before.3 {
+        told.push(ServerMessage::pointer_shape_changed(pointer));
+    }
+    told.into_iter().map(OutputChunk::event).collect()
 }
 
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave
@@ -1934,6 +1987,86 @@ mod retarget_tests {
             assert_eq!(term.default_fg(), Color::Rgb(4, 5, 6), "{who}");
             assert_eq!(term.default_bg(), Color::Rgb(7, 8, 9), "{who}");
             assert_eq!(term.cursor_color(), Color::Rgb(10, 11, 12), "{who}");
+        }
+    }
+
+    /// The replay of `link`'s own screen, so only `flags` differs.
+    fn same_screen_reply(link: &MirrorLink, extra: &[String]) -> Vec<String> {
+        let screen = link.terminal.read().export_screen_restore_sequence();
+        let mut reply: Vec<String> = screen.split('\n').map(str::to_string).collect();
+        reply.extend_from_slice(extra);
+        reply
+    }
+
+    /// What a viewer that had `before` shows after the chunks of `link`, and
+    /// the messages sent beside them.
+    fn viewer_after(link: &MirrorLink, before: &[u8]) -> (Terminal, Vec<ServerMessage>) {
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(before);
+        let mut events = Vec::new();
+        if let Sink::Buffering(chunks) = &*link.sink.lock() {
+            for chunk in chunks {
+                viewer.process(chunk.data.as_bytes());
+                events.extend(chunk.event.as_deref().cloned());
+            }
+        }
+        (viewer, events)
+    }
+
+    /// State that changed without any drawing, between the first seed and the
+    /// replay on the mirror's own connection.
+    #[test]
+    fn a_second_replay_of_the_same_screen_applies_the_state_it_names() {
+        use base64::Engine as _;
+        let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        for (before, flags, want) in [
+            (&b"\x1b[=1u\x1b[>4;2m"[..], "kbd=0 mok=0", (0, 0)),
+            (&b""[..], "kbd=1 mok=2", (1, 2)),
+        ] {
+            let link = buffering_link();
+            link.terminal.write().process(before);
+            let section = [
+                GRAPHICS_SEED_BEGIN.to_string(),
+                format!("%badge {}", encode("new badge")),
+                format!("%pointer {}", encode("pointer")),
+                GRAPHICS_SEED_END.to_string(),
+            ];
+            let reply = same_screen_reply(&link, &section);
+            apply_resize_seed(&link, &reply, &format!("%end 0 1 1 gen=2 {flags}"));
+            let (viewer, events) = viewer_after(&link, before);
+            for (term, who) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
+                let got = (term.keyboard_flags(), term.modify_other_keys_mode());
+                assert_eq!(got, want, "{who} {flags}");
+                assert_eq!(term.badge_format(), Some("new badge"), "{who} {flags}");
+                assert_eq!(term.pointer_shape(), Some("pointer"), "{who} {flags}");
+            }
+            assert!(events
+                .iter()
+                .any(|msg| matches!(msg, ServerMessage::BadgeChanged { badge: Some(_) })));
+            assert!(events
+                .iter()
+                .any(|msg| matches!(msg, ServerMessage::PointerShapeChanged { .. })));
+        }
+    }
+
+    /// A replay that draws another screen clears what its closing line says is
+    /// off, and keeps what it does not name.
+    #[test]
+    fn a_replay_that_resets_takes_the_closing_lines_keyboard_state() {
+        let state: &[u8] =
+            b"\x1b]22;pointer\x07\x1b[=1u\x1b[>4;2m\x1b]1337;SetBadgeFormat=aGk=\x07";
+        for (flags, want) in [(" kbd=0 mok=0", (0, 0)), ("", (1, 2))] {
+            let link = buffering_link();
+            link.terminal.write().process(state);
+            let closing = format!("%end 0 1 1 gen=2{flags}");
+            apply_resize_seed(&link, &["\x1b[Hseed".to_string()], &closing);
+            let (viewer, _) = viewer_after(&link, state);
+            for (term, who) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
+                let got = (term.keyboard_flags(), term.modify_other_keys_mode());
+                assert_eq!(got, want, "{who} {flags:?}");
+                assert_eq!(term.pointer_shape(), Some("pointer"), "{who}");
+                assert_eq!(term.badge_format(), Some("hi"), "{who}");
+            }
         }
     }
 
