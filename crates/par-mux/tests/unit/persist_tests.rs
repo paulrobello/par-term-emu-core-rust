@@ -6211,3 +6211,66 @@ fn a_state_with_colliding_ids_or_orphan_sessions_is_refused() {
         );
     }
 }
+
+/// r3-daemon-10: a last-good copy whose tree a rebuild refuses is skipped,
+/// as is such a history snapshot, and the older good snapshot answers.
+#[test]
+fn a_damaged_tree_in_lastgood_falls_through_to_an_older_snapshot() {
+    let (dir, target) = temp_target("bad-tree-tiers");
+    let good = populated_tree().to_persist_state();
+    let mut bad = good.clone();
+    bad.sessions[0].windows[0].panes.pop();
+    let bad = serde_json::to_vec(&bad).unwrap();
+    let snapshots = dir.path().join("snapshots");
+    fs::create_dir_all(&snapshots).unwrap();
+    fs::write(
+        snapshots.join("state-1000000000000.state.json"),
+        serde_json::to_vec(&good).unwrap(),
+    )
+    .unwrap();
+    fs::write(snapshots.join("state-2000000000000.state.json"), &bad).unwrap();
+    fs::write(&target, &bad).unwrap();
+    fs::write(lastgood_path(&target), &bad).unwrap();
+
+    assert_eq!(peek_state(&target), StatePeek::Populated);
+    assert!(lastgood_path(&target).exists(), "a peek moves nothing");
+    let Loaded::State(state) = quarantine_and_recover(&target, "bad tree") else {
+        panic!("a usable tier exists");
+    };
+    MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default()))
+        .expect("the chosen tier rebuilds");
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".quarantine-") && !name.ends_with(".d"))
+        .collect();
+    assert!(
+        names.iter().any(|name| name.ends_with(".lastgood")),
+        "the damaged last-good is kept: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| !name.ends_with(".lastgood")),
+        "the damaged state file is kept: {names:?}"
+    );
+}
+
+/// The pane-less path skips and keeps a damaged last-good the same way.
+#[test]
+fn a_pane_less_state_keeps_a_damaged_lastgood_aside() {
+    let (_dir, target) = temp_target("bad-tree-paneless");
+    let mut bad = populated_tree().to_persist_state();
+    let mut empty = bad.clone();
+    empty.sessions.clear();
+    bad.sessions[0].windows[0].panes.pop();
+    fs::write(&target, serde_json::to_vec(&empty).unwrap()).unwrap();
+    fs::write(lastgood_path(&target), serde_json::to_vec(&bad).unwrap()).unwrap();
+
+    let Loaded::State(state) = load_or_quarantine(&target) else {
+        panic!("the pane-less state loads as itself");
+    };
+    assert!(!state_has_panes(&state));
+    assert!(
+        !lastgood_path(&target).exists(),
+        "set aside, not left to be replaced"
+    );
+}

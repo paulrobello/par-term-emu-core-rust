@@ -71,49 +71,7 @@ impl MuxTree {
                 supported: FORMAT_VERSION,
             });
         }
-        // PM-008: a window layout naming a pane absent from `panes[]` (or
-        // the reverse) used to restore fine and then panic every post-
-        // command save (`layout leaf ids are always live panes`), silently
-        // disabling persistence for the daemon's lifetime. Validate the
-        // invariants before anything spawns; a violation quarantines the
-        // file like a parse failure.
-        for window in state
-            .sessions
-            .iter()
-            .flat_map(|session| session.windows.iter())
-        {
-            let leaves = window.layout.pane_ids();
-            let panes: std::collections::HashSet<u32> =
-                window.panes.iter().map(|pane| pane.id).collect();
-            let mut leaf_seen = std::collections::HashSet::new();
-            for id in &leaves {
-                if !panes.contains(&id.0) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!(
-                            "window {} layout names pane {} absent from panes[]",
-                            window.id, id.0
-                        ),
-                    });
-                }
-                if !leaf_seen.insert(id.0) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!("window {} layout duplicates pane {}", window.id, id.0),
-                    });
-                }
-            }
-            for id in &panes {
-                if !leaves.iter().any(|leaf| leaf.0 == *id) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!(
-                            "window {} pane {} is not in the layout tree",
-                            window.id, id
-                        ),
-                    });
-                }
-            }
-        }
-
-        check_unique_ids(state)?;
+        check_tree(state)?;
 
         let mut panes: HashMap<PaneId, crate::mux::pane::MuxPane> = HashMap::new();
         let mut failures = 0;
@@ -459,6 +417,49 @@ const MAX_SAVED_COUNTER: u32 = 1 << 31;
 /// The highest object id a restore accepts: far enough above
 /// [`MAX_SAVED_COUNTER`] that ids handed out after it stay loadable.
 const MAX_OBJECT_ID: u32 = MAX_SAVED_COUNTER + (1 << 30);
+
+/// What a rebuild refuses in a tree, checked before anything spawns and
+/// before a recovery tier is chosen.
+///
+/// PM-008: a window layout naming a pane absent from `panes[]` (or the
+/// reverse) used to restore fine and then panic every post-command save
+/// (`layout leaf ids are always live panes`), silently disabling persistence
+/// for the daemon's lifetime.
+fn check_tree(state: &PersistState) -> Result<(), PersistError> {
+    for window in state
+        .sessions
+        .iter()
+        .flat_map(|session| session.windows.iter())
+    {
+        let leaves = window.layout.pane_ids();
+        let panes: std::collections::HashSet<u32> =
+            window.panes.iter().map(|pane| pane.id).collect();
+        let mut leaf_seen = std::collections::HashSet::new();
+        for id in &leaves {
+            if !panes.contains(&id.0) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!(
+                        "window {} layout names pane {} absent from panes[]",
+                        window.id, id.0
+                    ),
+                });
+            }
+            if !leaf_seen.insert(id.0) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!("window {} layout duplicates pane {}", window.id, id.0),
+                });
+            }
+        }
+        for id in &panes {
+            if !leaves.iter().any(|leaf| leaf.0 == *id) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!("window {} pane {} is not in the layout tree", window.id, id),
+                });
+            }
+        }
+    }
+    check_unique_ids(state)
+}
 
 /// Pane, window and session ids are unique across the file, and every
 /// session is in exactly one workspace. The restore keys its maps by these
@@ -1099,7 +1100,10 @@ fn load_newest_snapshot(target: &Path) -> Option<PersistState> {
         let Ok(state) = parse_state_json::<PersistState>(&bytes) else {
             continue;
         };
-        if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state) {
+        if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version)
+            && state_has_panes(&state)
+            && check_tree(&state).is_ok()
+        {
             log::info!(
                 "par-mux: restoring the newest history snapshot {}",
                 path.display()
@@ -1167,7 +1171,7 @@ pub fn load_or_quarantine(target: &Path) -> Loaded {
     let reason = match parse_state_json::<PersistState>(&bytes) {
         Ok(state) if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) => {
             if !state_has_panes(&state) {
-                if let Some(good) = load_lastgood(target) {
+                if let Some(good) = take_lastgood(target) {
                     log::info!(
                         "par-mux: state {} held no panes; restoring the last-good snapshot",
                         target.display()
@@ -1216,7 +1220,7 @@ fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
             // by earlier saves of this same daemon, so restoring from one
             // loses at most the interval since its last snapshot — far
             // less than a fresh start.
-            if let Some(good) = load_lastgood(target) {
+            if let Some(good) = take_lastgood(target) {
                 log::info!("par-mux: restoring the last-good snapshot after the quarantine");
                 return Loaded::State(Box::new(with_env_sidecars(good, target)));
             }
@@ -1293,8 +1297,26 @@ pub fn preserve_lastgood(target: &Path) {
 
 /// The pane-bearing snapshot beside `target`, if a usable one exists. A
 /// derived cache, not evidence: corrupt or missing degrades to `None`
-/// silently rather than quarantining.
+/// silently rather than quarantining. Read-only.
 fn load_lastgood(target: &Path) -> Option<PersistState> {
+    read_lastgood(target).filter(|state| check_tree(state).is_ok())
+}
+
+/// [`load_lastgood`] for a start: a copy with a tree no rebuild accepts is
+/// set aside, so later saves do not overwrite it.
+fn take_lastgood(target: &Path) -> Option<PersistState> {
+    let state = read_lastgood(target)?;
+    match check_tree(&state) {
+        Ok(()) => Some(state),
+        Err(err) => {
+            log::warn!("par-mux: skipping the last-good state ({err})");
+            preserve_lastgood(target);
+            None
+        }
+    }
+}
+
+fn read_lastgood(target: &Path) -> Option<PersistState> {
     let bytes = read_state_bytes(&lastgood_path(target)).ok()?;
     let state = parse_state_json::<PersistState>(&bytes).ok()?;
     (RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state))
