@@ -14,6 +14,8 @@ import pytest
 from test_advr3_shell import (
     BASHES,
     FISH,
+    FISH_NATIVE_MARKS,
+    FISH_NATIVE_PROMPT_END,
     PROMPT_END,
     SCRIPTS,
     SI,
@@ -466,7 +468,7 @@ def test_fish_empty_prompt(tmp_path: Path) -> None:
         f"source '{SCRIPTS['fish']}'; fish_prompt",
     )
 
-    assert PROMPT_END in out, out
+    assert (PROMPT_END in out) != FISH_NATIVE_PROMPT_END, out
 
 
 def _readme_block(language: str) -> str:
@@ -498,8 +500,10 @@ def test_fish_readme_prompt_example(mode: str, tmp_path: Path) -> None:
         f"source '{SCRIPTS['fish']}'; fish_mode_prompt; fish_prompt",
     )
 
-    assert out.count(b"\x1b]133;B\x07") == 1, out
-    assert out.count(b"\x1b]133;A\x07") == 1, out
+    ends = 0 if FISH_NATIVE_PROMPT_END else 1
+    assert out.count(PROMPT_END) == ends, out
+    starts = 0 if FISH_NATIVE_MARKS else 1
+    assert out.count(PROMPT_START) == starts, out
 
 
 # Combinations of the above

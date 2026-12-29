@@ -45,6 +45,22 @@ def _major_minor(bash: str) -> tuple[int, int]:
 PS0_BASHES = [b for b in BASHES if _major_minor(b) >= (4, 4)]
 
 
+def _fish_version() -> tuple[int, int]:
+    if FISH is None:
+        return (0, 0)
+    out = subprocess.check_output(
+        [FISH, "--no-config", "-c", "echo $version"], timeout=15
+    )
+    found = re.match(rb"(\d+)\.(\d+)", out)
+    assert found, out
+    return int(found.group(1)), int(found.group(2))
+
+
+# fish sends A itself from 4.0 on, and B from 4.3 on
+FISH_NATIVE_MARKS = _fish_version() >= (4, 0)
+FISH_NATIVE_PROMPT_END = _fish_version() >= (4, 3)
+
+
 def _write_bash_rc(path: Path, home: Path, text: str) -> None:
     """Write an rc for a test bash, undoing what the host's system rc did.
 
@@ -496,7 +512,7 @@ def test_fish_marks_each_step_once(tmp_path: Path) -> None:
     out = run(f"{setup}; {calls}; fish_prompt")
     major = int(re.search(rb"(\d+)\.", version).group(1))  # type: ignore[union-attr]
 
-    assert PROMPT_END in out, out
+    assert (PROMPT_END in out) != FISH_NATIVE_PROMPT_END, out
     if major >= 4:
         for mark in (b"133;A", b"133;C", b"133;D"):
             assert mark not in out, out

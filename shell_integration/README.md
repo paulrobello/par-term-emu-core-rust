@@ -241,7 +241,9 @@ drwxr-xr-x 10 user user 4096 Nov 13 09:00 ..
 - **Bash**: 3.2+ (tested on 4.0+, 5.0+)
 - **Zsh**: 5.0+ (uses native precmd/preexec)
 - **Fish**: 2.3+ (uses event system). Fish 4 and newer sends the `A`, `C` and `D`
-  marks itself, so the script adds only `B`, the directory and the user variables.
+  marks itself, and fish 4.3 and newer sends `B` too. On 4.0 to 4.2 the script
+  adds `B`, the directory and the user variables; from 4.3 on, only the directory
+  and the user variables.
 
 ### Terminal Compatibility
 
