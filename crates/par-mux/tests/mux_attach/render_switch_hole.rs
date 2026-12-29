@@ -96,6 +96,14 @@ fn probe_pane_size(client: &mut par_mux::mux::MuxClient, pane: &str) -> Option<(
     Some((cols.parse().ok()?, rows.parse().ok()?))
 }
 
+/// [`expect_output`], returning what arrived behind `needle`: one read can
+/// carry the clear and the first rows of its frame.
+fn expect_after(host: &AttachHost, needle: &[u8], deadline: Duration, what: &str) -> Vec<u8> {
+    let mut bytes = expect_output(host, needle, deadline, what);
+    let at = find_subslice(&bytes, needle).expect("the needle is in the raw bytes");
+    bytes.split_off(at + needle.len())
+}
+
 /// Split `bytes` at every full-screen erase (`ESC[2J`) and return the
 /// settled screen each segment leaves behind — the shape a holed repaint
 /// shows (a full clear followed by a partial pane paint).
@@ -181,13 +189,12 @@ fn cross_workspace_strip_switch_resizes_the_target_pane_once_and_paints_hole_fre
 
     // The switch's full repaint (the resize_to clear, the sighting's
     // frame B), then quiet.
-    expect_output(
+    let mut all = expect_after(
         &host,
         b"\x1b[2J",
         Duration::from_secs(10),
         "the switch's full repaint",
     );
-    let mut all = Vec::new();
     all.extend_from_slice(&wait_for_output(
         &host,
         b"\x00-never",
@@ -366,13 +373,12 @@ fn gone_view_ladder_landing_arms_the_strip_before_its_reseed_report() {
     common::send(&mut client, "kill-session -t $2").expect("kill alpha");
 
     // The ladder landing's full repaint, then quiet.
-    expect_output(
+    let mut all = expect_after(
         &host,
         b"\x1b[2J",
         Duration::from_secs(10),
         "the ladder landing's full repaint",
     );
-    let mut all = Vec::new();
     all.extend_from_slice(&wait_for_output(
         &host,
         b"\x00-never",
