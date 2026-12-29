@@ -484,6 +484,17 @@ impl KittyParser {
             )));
         }
 
+        // `r=` with `z=` sets that frame's gap, `c=` shows a frame. z= is
+        // signed per the spec: 0 is ignored, negative makes the frame
+        // gapless (a 0 ms gap), positive sets the gap in ms.
+        if let (Some(number), Some(gap)) = (self.frame_number, self.frame_gap_ms) {
+            if gap != 0 {
+                store.set_kitty_frame_gap(image_id, number, gap);
+            }
+        }
+        if self.num_plays.is_some_and(|plays| plays > 0) || self.animation_control.is_some() {
+            store.ensure_kitty_animation(image_id, 40);
+        }
         // Handle num_plays (v= parameter) for setting loop count
         // Per Kitty spec: v=0 ignored, v=1 infinite, v=N means play N times total
         // We store loop_count as (N-1) so animation stops after (N-1) additional loops
@@ -505,14 +516,6 @@ impl KittyParser {
             }
         }
 
-        // `r=` with `z=` sets that frame's gap, `c=` shows a frame. z= is
-        // signed per the spec: 0 is ignored, negative makes the frame
-        // gapless (a 0 ms gap), positive sets the gap in ms.
-        if let (Some(number), Some(gap)) = (self.frame_number, self.frame_gap_ms) {
-            if gap != 0 {
-                store.set_kitty_frame_gap(image_id, number, gap);
-            }
-        }
         if let Some(number) = self.current_frame.filter(|number| *number > 0) {
             store.set_kitty_current_frame(image_id, number);
         }

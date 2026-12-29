@@ -3403,3 +3403,55 @@ fn a_frame_over_the_limits_is_refused() {
     let err = kitty_command(&mut store, &frame).unwrap_err();
     assert_eq!(err.kitty_code(), "ENOSPC");
 }
+
+/// Frame changes a playing animation makes within a fixed number of ticks.
+fn frame_changes(store: &mut GraphicsStore, id: u32) -> usize {
+    let mut changes = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline
+        && store.get_animation(id).unwrap().state == crate::graphics::AnimationState::Playing
+    {
+        changes += store.update_animations().len();
+        std::hint::spin_loop();
+    }
+    changes
+}
+
+#[test]
+fn a_loop_count_and_state_sent_before_the_second_frame_are_kept() {
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    let image = format!("a=t,f=32,s=1,v=1,i=1;{b64}");
+    let frame = format!("a=f,f=32,s=1,v=1,i=1,z=1;{b64}");
+
+    // kitten icat --loop 2: count and root gap, then the frames.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,r=1,z=1,v=2").unwrap();
+    kitty_command(&mut store, &frame).unwrap();
+    kitty_command(&mut store, "a=a,i=1,s=3").unwrap();
+    assert_eq!(frame_changes(&mut store, 1), 3, "v= before a=f");
+
+    // s=3 alone starts playback when the frame arrives.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,s=3").unwrap();
+    kitty_command(&mut store, &frame).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while store.update_animations().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "s= before a=f");
+        std::hint::spin_loop();
+    }
+
+    // A still image being played uses up no loops.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,r=1,z=1,v=2,s=3").unwrap();
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(100) {
+        assert!(store.update_animations().is_empty());
+        std::hint::spin_loop();
+    }
+    assert_eq!(store.get_animation(1).unwrap().loops_completed, 0);
+    kitty_command(&mut store, &frame).unwrap();
+    assert_eq!(frame_changes(&mut store, 1), 3, "v= and s= before a=f");
+}
