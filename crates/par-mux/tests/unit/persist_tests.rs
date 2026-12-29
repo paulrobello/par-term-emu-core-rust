@@ -1050,6 +1050,42 @@ fn a_duplicate_claim_never_reaches_a_second_start_command_wrapper() {
     assert_eq!(factory.resume_session_id_for(loser), None, "and gets no id");
 }
 
+/// The pane's own `--restore start-command` choice outlives any number of
+/// restarts; a pane that lost its command drops it.
+#[test]
+fn the_start_command_flag_survives_repeated_restores() {
+    let mut tree = tree();
+    let session = tree.new_session("w", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    tree.pane_mut(pane_id)
+        .unwrap()
+        .set_restore_start_command(true);
+    let mut state = tree.collect_persist_capture().capture_with_table(None);
+    state.sessions[0].windows[0].panes[0].spawn_command = Some("claude-wrapper".into());
+    for restart in 1..=3 {
+        let factory = RecordingFactory::default();
+        let restored =
+            MuxTree::from_persist_state(&state, Box::new(factory.clone())).expect("restores");
+        assert_eq!(
+            factory.command_for(pane_id).as_deref(),
+            Some("claude-wrapper"),
+            "the wrapper runs on restart {restart}"
+        );
+        state = restored.collect_persist_capture().capture_with_table(None);
+        assert!(
+            state.sessions[0].windows[0].panes[0].restore_start_command,
+            "restart {restart} keeps the flag"
+        );
+    }
+
+    state.sessions[0].windows[0].panes[0].spawn_command = None;
+    let restored = MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default()))
+        .expect("restores");
+    let saved = restored.collect_persist_capture().capture_with_table(None);
+    assert!(!saved.sessions[0].windows[0].panes[0].restore_start_command);
+}
+
 /// A restore stays inside the daemon's scrollback budget: the saved
 /// snapshot's depth (10 000 lines) is NOT adopted by a pane the budget
 /// granted less, and the pane's budget share comes back when it drops.

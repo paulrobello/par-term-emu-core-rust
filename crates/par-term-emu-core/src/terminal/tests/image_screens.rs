@@ -179,3 +179,19 @@ fn a_tall_image_enters_the_scrollback_beside_its_first_line() {
         assert_eq!(text, "MARK", "{step:?}");
     }
 }
+
+/// The graphics limit counts each screen on its own.
+#[test]
+fn a_full_screen_program_evicts_no_image_of_the_main_screen() {
+    let mut term = Terminal::with_scrollback(20, 6, 50);
+    for id in 1..=10 {
+        term.process(&image(id));
+    }
+    term.process(b"\x1b[?1049h");
+    for id in 11..=1010 {
+        term.process(&image(id));
+    }
+    term.process(b"\x1b[?1049l");
+    let ids: Vec<u32> = shown(&term).iter().map(|image| image.0).collect();
+    assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+}

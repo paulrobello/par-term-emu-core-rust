@@ -48,7 +48,7 @@ export const ESCAPE_SEQUENCES = {
   f12: '\x1b[24~',
 };
 
-// Control key combinations (Ctrl + letter = ASCII code 1-26)
+// Control key combinations (Ctrl + letter = ASCII code 1-26); digits and / as xterm
 export const getCtrlCode = (char: string): string => {
   const upper = char.toUpperCase();
   if (upper >= 'A' && upper <= 'Z') {
@@ -57,12 +57,20 @@ export const getCtrlCode = (char: string): string => {
   // Special cases
   switch (char) {
     case ' ':
-    case '@': return '\x00';
-    case '[': return '\x1b';
-    case '\\': return '\x1c';
-    case ']': return '\x1d';
-    case '^': return '\x1e';
-    case '_': return '\x1f';
+    case '@':
+    case '2': return '\x00';
+    case '[':
+    case '3': return '\x1b';
+    case '\\':
+    case '4': return '\x1c';
+    case ']':
+    case '5': return '\x1d';
+    case '^':
+    case '6': return '\x1e';
+    case '_':
+    case '/':
+    case '7': return '\x1f';
+    case '8': return '\x7f';
     default: return char;
   }
 };

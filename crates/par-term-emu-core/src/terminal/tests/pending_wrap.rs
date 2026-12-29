@@ -113,3 +113,21 @@ fn a_reflow_into_a_free_last_column_ends_the_wrap() {
         assert_eq!(cell.c(), 'X', "{text:?} at {cols}: {:?}", term.content());
     }
 }
+
+/// The column a flag's first half leaves for the next row is padding, not a
+/// printed space.
+#[test]
+fn a_flag_that_wraps_leaves_no_space_in_the_text() {
+    for pen in ["", "\x1b[31m", "\x1b[41m", "\x1b[51m", "\x1b[4h"] {
+        for before in [8, 9, 10] {
+            let case = format!("{pen:?} {before}");
+            let text = format!("{}🇫🇷/end", "x".repeat(before));
+            let mut term = crate::terminal::Terminal::with_scrollback(10, 5, 100);
+            term.process(pen.as_bytes());
+            term.process(text.as_bytes());
+            assert_eq!(term.content().trim_end(), text, "{case}");
+            term.resize(30, 5);
+            assert_eq!(term.content().trim_end(), text, "{case} widened");
+        }
+    }
+}

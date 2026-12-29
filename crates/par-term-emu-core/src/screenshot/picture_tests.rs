@@ -328,3 +328,140 @@ fn an_image_under_a_flag_row_stays_visible() {
         assert_eq!(shot.bottom(5, 0), RED, "{mode:?}");
     }
 }
+
+/// The x offsets within the cell at `(col, row)` lit on its pixel row `dy`.
+fn lit(shot: &Shot, col: u32, row: u32, dy: u32) -> Vec<u32> {
+    (0..shot.cw)
+        .filter(|&dx| shot.at(col, row, dx, dy).iter().any(|&c| c > 100))
+        .collect()
+}
+
+#[test]
+fn box_corners_and_junctions_meet_the_lines_beside_them() {
+    let term = term_with(
+        "\u{250C}\u{2500}\u{252C}\u{2500}\u{2510}\r\n\
+         \u{2502} \u{2502} \u{2502}\r\n\
+         \u{251C}\u{2500}\u{253C}\u{2500}\u{2524}\r\n\
+         \u{2514}\u{2500}\u{2534}\u{2500}\u{2518}",
+    );
+    for font_size in [8.0, 10.0, 14.0, 16.0, 20.0, 28.0] {
+        let config = ScreenshotConfig {
+            font_size,
+            minimum_contrast: 0.0,
+            ..ScreenshotConfig::default()
+        };
+        let shot = Shot::take(&term, config);
+        for col in [0, 2, 4] {
+            let line = lit(&shot, col, 1, shot.ch / 2);
+            assert!(!line.is_empty(), "size {font_size} column {col}");
+            // Near the edge of each neighbour that its vertical stroke reaches.
+            for (row, dy) in [(0, shot.ch - 2), (2, 1), (2, shot.ch - 2), (3, 1)] {
+                let junction = lit(&shot, col, row, dy);
+                assert!(
+                    junction.iter().any(|x| line.contains(x)),
+                    "size {font_size} column {col} row {row} dy {dy}: \
+                     line {line:?}, junction {junction:?}"
+                );
+            }
+        }
+        for row in [0, 2, 3] {
+            let ink = |x: u32| {
+                (0..shot.ch).any(|dy| {
+                    let p = shot.at(x / shot.cw, row, x % shot.cw, dy);
+                    p.iter().any(|&c| c > 100)
+                })
+            };
+            let line = lit(&shot, 0, 1, shot.ch / 2)[0];
+            let gaps: Vec<u32> = (line..4 * shot.cw + line).filter(|&x| !ink(x)).collect();
+            assert!(gaps.is_empty(), "size {font_size} row {row}: gaps {gaps:?}");
+        }
+    }
+}
+
+/// Which of the first `cols` cells of the first row hold ink.
+fn inked_cells(input: &str, cols: u32) -> Vec<bool> {
+    let mut term = Terminal::new(20, 1);
+    term.process(input.as_bytes());
+    let shot = Shot::take(&term, ScreenshotConfig::default());
+    (0..cols)
+        .map(|col| (0..shot.ch).any(|dy| !lit(&shot, col, 0, dy).is_empty()))
+        .collect()
+}
+
+#[test]
+fn a_flag_leaves_the_rest_of_its_row_at_its_columns() {
+    for before in [
+        "xy",
+        "\u{D55C}",
+        "\u{1F44D}\u{1F3FD}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{2764}\u{FE0F}",
+        "\x1b[8m\u{D55C}\x1b[28m",
+    ] {
+        let line = format!("{before}abc");
+        let flagged = format!("{line}\x1b[1;17H\u{1F1E9}\u{1F1EA}");
+        // The emoji's own cells are drawn by another font when shaped.
+        let after = |input: &str| {
+            let cells = inked_cells(input, 14);
+            let mut term = Terminal::new(20, 1);
+            term.process(line.as_bytes());
+            let abc = term.cursor().col - 3;
+            (abc, cells[abc..].to_vec())
+        };
+        assert_eq!(after(&flagged), after(&line), "{before:?}");
+    }
+}
+
+#[test]
+fn overlapping_half_block_images_blend_in_z_order() {
+    // (colour, alpha, z), added in this order; the last two tie on z.
+    let layers: [([u8; 3], u8, i32); 5] = [
+        (GREEN, 128, 2),
+        (RED, 255, 0),
+        (BLUE, 128, 1),
+        (GREEN, 0, 3),
+        (RED, 64, 2),
+    ];
+    for under_text in [false, true] {
+        let shift = if under_text { -10 } else { 0 };
+        let mut term = white_screen();
+        for ([r, g, b], a, z) in layers {
+            add_image(&mut term, (0, 0), (2, 2), z + shift, move |_, _| {
+                [r, g, b, a]
+            });
+        }
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::HalfBlocks));
+        let mut stacked = layers;
+        stacked.sort_by_key(|&(_, _, z)| z);
+        let mut want = WHITE;
+        for (colour, a, _) in stacked {
+            let a = f32::from(a) / 255.0;
+            want = std::array::from_fn(|i| {
+                (f32::from(colour[i]) * a + f32::from(want[i]) * (1.0 - a)) as u8
+            });
+        }
+        for got in [shot.top(0, 0), shot.bottom(1, 1)] {
+            assert!(
+                (0..3).all(|i| got[i].abs_diff(want[i]) <= 2),
+                "under text {under_text}: {got:?}, one blend per image gives {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "load-sensitive: a wall-clock bound"]
+fn a_thousand_placements_in_half_blocks_render_quickly() {
+    // One 2x2 half-transparent red image, placed 1,000 times over the screen.
+    let mut term = Terminal::new(200, 60);
+    term.process(b"\x1b_Ga=t,i=1,s=2,v=2,q=2;/wAAgP8AAID/AACA/wAAgA==\x1b\\\x1b[H");
+    for p in 1..=1000 {
+        let place = format!("\x1b_Ga=p,i=1,p={p},C=1,q=2,c=200,r=60\x1b\\");
+        term.process(place.as_bytes());
+    }
+    assert_eq!(term.graphics_store().graphics_count(), 1000);
+    let start = std::time::Instant::now();
+    Shot::take(&term, mode_config(SixelRenderMode::HalfBlocks));
+    let took = start.elapsed();
+    assert!(took.as_secs_f32() < 2.0, "took {took:?}");
+}

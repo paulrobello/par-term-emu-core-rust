@@ -241,7 +241,9 @@ drwxr-xr-x 10 user user 4096 Nov 13 09:00 ..
 - **Bash**: 3.2+ (tested on 4.0+, 5.0+)
 - **Zsh**: 5.0+ (uses native precmd/preexec)
 - **Fish**: 2.3+ (uses event system). Fish 4 and newer sends the `A`, `C` and `D`
-  marks itself, so the script adds only `B`, the directory and the user variables.
+  marks itself, and fish 4.3 and newer sends `B` too. On 4.0 to 4.2 the script
+  adds `B`, the directory and the user variables; from 4.3 on, only the directory
+  and the user variables.
 
 ### Terminal Compatibility
 
@@ -279,9 +281,13 @@ If your prompt appears corrupted:
 
 If you already use bash-preexec or have custom DEBUG traps:
 
-1. Source shell integration **after** other prompt customizations. In zsh, a
-   `precmd` hook added later that sets `PS1` leaves the first prompt unmarked.
+1. Source shell integration **after** other prompt customizations. In zsh, and
+   in bash beside bash-preexec, a `precmd` hook added later that sets `PS1`
+   leaves the first prompt unmarked.
 2. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
+3. In bash, your `DEBUG` trap does not run for the script's own commands, the
+   last `PROMPT_COMMAND` entry included, so a trap that waits for that entry to
+   find the prompt does not see it. liquidprompt is handled.
 
 ### Performance issues
 

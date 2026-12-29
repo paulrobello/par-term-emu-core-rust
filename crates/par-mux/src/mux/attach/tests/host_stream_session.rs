@@ -712,3 +712,100 @@ mod busy_pipe {
         assert_eq!(err.to_string(), not_taken(&path, "10000ms"));
     }
 }
+
+/// A passthrough Session on an 80x24 terminal showing a pane that another
+/// viewer keeps at `size`, and the host after the redraw.
+fn smaller_pane(tag: &str, size: &str) -> (Session, Terminal) {
+    let info = format!("%0 @0 {size}");
+    let (_rx, mut session) = scripted_passthrough(tag, &[("pane-info -t %0", &info)]);
+    let _ = HOST_BYTES.take();
+    let mut host = host();
+    session.redraw_at_grid((80, PANE_ROWS + 1), false);
+    host.process(&HOST_BYTES.take());
+    (session, host)
+}
+
+#[test]
+fn a_pane_shorter_than_the_host_scrolls_at_its_own_last_row() {
+    for (tag, reset) in [
+        ("sp-plain", ""),
+        ("sp-region", "\x1b[r"),
+        ("sp-ris", "\x1bc"),
+        ("sp-soft", "\x1b[!p"),
+    ] {
+        let (mut session, mut host) = smaller_pane(tag, "80x10");
+        let mut pane = Terminal::new(80, 10);
+        for data in [
+            format!("{reset}{}\x1b[99;1Hlast\x1b[1;1HTITLE\x1b[10;1H", lines(30)),
+            lines(3),
+        ] {
+            send(&mut session, data.as_bytes());
+            pane.process(data.as_bytes());
+            host.process(&HOST_BYTES.take());
+            host.process(&session.status_draw_bytes(PANE_ROWS + 1, 80));
+            let rows = pane_rows_of(&host);
+            let want: Vec<String> = (0..10)
+                .map(|row| {
+                    let cells = pane.active_grid().row(row).expect("a row");
+                    let text: String = cells.iter().map(|cell| cell.get_grapheme()).collect();
+                    text.trim_end().to_string()
+                })
+                .collect();
+            assert_eq!(rows[..10], want[..], "{tag}");
+            assert!(rows[10..].iter().all(String::is_empty), "{tag}: {rows:?}");
+            assert_eq!(
+                (host.cursor().row, host.cursor().col),
+                (pane.cursor().row, pane.cursor().col),
+                "{tag}: cursor"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_status_row_names_the_size_of_a_narrower_pane_only() {
+    let (session, _host) = smaller_pane("sp-narrow", "60x10");
+    let line = session.status_line();
+    assert!(line.contains("pane 60x10"), "{line}");
+    let (session, _host) = smaller_pane("sp-short", "80x10");
+    let line = session.status_line();
+    assert!(!line.contains("80x10"), "{line}");
+}
+
+#[test]
+fn a_pane_of_the_hosts_size_is_drawn_as_without_a_size_reply() {
+    let draw = |tag: &str, replies: &[(&str, &str)]| {
+        let (_rx, mut session) = scripted_passthrough(tag, replies);
+        let _ = HOST_BYTES.take();
+        session.redraw_at_grid((80, PANE_ROWS + 1), false);
+        send(&mut session, b"\x1bc\x1b[r\x1b[99;1Hx");
+        let mut written = HOST_BYTES.take();
+        written.extend(session.status_draw_bytes(PANE_ROWS + 1, 80));
+        written
+    };
+    assert_eq!(
+        draw("sp-same", &[("pane-info -t %0", "%0 @0 80x23")]),
+        draw("sp-unsaid", &[])
+    );
+}
+
+#[test]
+fn a_layout_change_moves_the_region_with_the_pane() {
+    let (mut session, mut host) = smaller_pane("sp-follow", "80x10");
+    assert_eq!(session.emulator.terminal().size(), (80, 10));
+    // The other viewer left: the pane is the host's size again.
+    let (_rx, grown) = scripted_passthrough("sp-grown", &[("pane-info -t %0", "%0 @0 80x23")]);
+    session.conn = grown.conn;
+    let change = TmuxNotification::LayoutChange {
+        window_id: "@0".to_string(),
+        window_layout: String::new(),
+        window_visible_layout: String::new(),
+        window_raw_flags: String::new(),
+    };
+    assert!(session.handle_event(&change, &mut StatusDirty(false)));
+    session.follow_pane_size();
+    send(&mut session, b"\x1b[99;1Hbottom");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(session.emulator.terminal().size(), (80, 23));
+    assert_eq!(pane_rows_of(&host)[22], "bottom");
+}

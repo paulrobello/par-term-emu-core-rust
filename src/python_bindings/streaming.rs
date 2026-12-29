@@ -1061,9 +1061,17 @@ impl PyStreamingServer {
     ///     None on success
     /// Raises:
     ///     OSError: If the address cannot be parsed or bound
-    ///     RuntimeError: If the server has been stopped or the TLS
-    ///         certificate and key cannot be used
+    ///     RuntimeError: If the server has been stopped, the TLS
+    ///         certificate and key cannot be used, or this process was forked
+    ///         from the one that created the server
     fn start(&self) -> PyResult<()> {
+        // Before the lock, which a thread of the parent may have held at the
+        // fork: the runtime's threads exist only in the creating process.
+        if std::process::id() != self.owner_pid {
+            return Err(PyRuntimeError::new_err(
+                "Server must be created in the process that starts it, not before a fork",
+            ));
+        }
         // Held throughout: nothing here releases the GIL.
         let mut state = self.state.lock();
         let (Some(server), Some(runtime)) = (

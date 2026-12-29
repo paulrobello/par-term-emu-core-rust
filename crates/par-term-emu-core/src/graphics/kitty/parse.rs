@@ -142,7 +142,6 @@ impl KittyParser {
         // Parse key=value pairs
         for pair in params_str.split(',') {
             if let Some((key, value)) = pair.split_once('=') {
-                self.params.insert(key.to_string(), value.to_string());
                 self.apply_param(key, value);
             }
         }
@@ -151,9 +150,9 @@ impl KittyParser {
         // parsed: emitters disagree on key order (Herdr sends `d=` before
         // `i=`/`p=`, e.g. `a=d,d=I,i=<id>`), so resolving while scanning
         // would see `image_id`/`placement_id` still unset and silently
-        // no-op the delete. `params` accumulates across chunks, so a `d=`
+        // no-op the delete. `delete_spec` lasts across chunks, so a `d=`
         // seen in an earlier chunk re-resolves once later params arrive.
-        if let Some(spec) = self.params.get("d").cloned() {
+        if let Some(spec) = self.delete_spec.clone() {
             self.parse_delete_target(&spec);
         }
 
@@ -258,9 +257,9 @@ impl KittyParser {
                 self.more_chunks = value == "1";
             }
             "d" => {
-                // Delete specification — recorded in `params` by the caller
-                // and resolved after the full key=value list is parsed, so
+                // Resolved after the full key=value list is parsed, so
                 // `d=` may precede its identifying params (see parse_chunk).
+                self.delete_spec = Some(value.to_string());
             }
             "U" => {
                 // Virtual placement
@@ -320,7 +319,7 @@ impl KittyParser {
             // chunk of it starts from zero rather than the overflow, and
             // its bytes return to the budget the others still share.
             // The keys stay, so the error reply can name the image.
-            self.data_chunks.clear();
+            self.data = Vec::new();
             self.data_bytes = 0;
             self.more_chunks = false;
             return Err(GraphicsError::KittyError(format!(
@@ -329,7 +328,11 @@ impl KittyParser {
             )));
         }
         self.data_bytes += decoded.len();
-        self.data_chunks.push(decoded);
+        if self.data.is_empty() {
+            self.data = decoded;
+        } else {
+            self.data.extend_from_slice(&decoded);
+        }
         Ok(())
     }
 
@@ -383,7 +386,7 @@ impl KittyParser {
     /// fallback fed compressed bytes to the pixel decoder on a limit
     /// error — garbage at best, an attack surface at worst.
     pub fn get_data(&self) -> Result<Vec<u8>, GraphicsError> {
-        let raw = self.data_chunks.concat();
+        let raw = self.data.clone();
         if self.compression == KittyCompression::Zlib {
             Self::decompress_zlib(&raw, self.decompression_limit())
         } else {

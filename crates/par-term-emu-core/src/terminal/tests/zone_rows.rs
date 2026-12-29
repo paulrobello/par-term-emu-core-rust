@@ -446,3 +446,72 @@ fn zones_and_outputs_without_a_history_follow_resizes() {
         assert_eq!(zone_texts(&restored), zone_texts(&t), "xterm {xterm}");
     }
 }
+
+/// r2-embed-04: redraws of a waiting prompt keep its two zones.
+#[test]
+fn redraws_of_a_waiting_prompt_add_no_zones() {
+    use crate::zone::ZoneType;
+    let mut t = Terminal::new(80, 24);
+    for i in 0..3 {
+        cycle(&mut t, i);
+    }
+    let count = |t: &Terminal, kind| t.get_zones().iter().filter(|z| z.zone_type == kind).count();
+    t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    let outputs = zone_texts(&t);
+    let ids: Vec<usize> = t.get_zones().iter().map(|z| z.id).collect();
+    t.poll_events();
+    for _ in 0..5_500 {
+        t.process(b"\r\x1b]133;A\x07$ \x1b]133;B\x07");
+    }
+    assert_eq!(t.get_zones().iter().map(|z| z.id).collect::<Vec<_>>(), ids);
+    assert_eq!(count(&t, ZoneType::Output), 3);
+    assert!(!t.poll_events().iter().any(|e| matches!(
+        e,
+        TerminalEvent::ZoneOpened { .. } | TerminalEvent::ZoneClosed { .. }
+    )));
+
+    let mut t2 = Terminal::new(80, 24);
+    t2.restore_from_snapshot(t.capture_snapshot());
+    t2.process(b"\r\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(t2.get_zones().iter().map(|z| z.id).collect::<Vec<_>>(), ids);
+    assert_eq!(zone_texts(&t2), outputs);
+
+    cycle_at_prompt(&mut t2, 3);
+    assert_eq!(count(&t2, ZoneType::Output), 4);
+    assert_own_outputs(&t2, "after redraws");
+}
+
+/// Run a command at the prompt that is already up.
+fn cycle_at_prompt(t: &mut Terminal, i: usize) {
+    t.process(format!("cmd{i}").as_bytes());
+    t.start_command_execution(format!("cmd{i}"));
+    t.process(format!("\r\n\x1b]133;C;cmd{i}\x07out{i}\r\n").as_bytes());
+    t.process(b"\x1b]133;D;0\x07");
+    t.end_command_execution(Some(0));
+}
+
+/// r2-embed-04: a redraw that grows the prompt moves the command's start.
+#[test]
+fn a_redraw_moves_the_end_of_a_prompt() {
+    let rows = |t: &Terminal| -> Vec<(usize, usize)> {
+        let zones = t.get_zones().iter();
+        zones.map(|z| (z.abs_row_start, z.abs_row_end)).collect()
+    };
+    let mut t = Terminal::new(80, 24);
+    t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    t.process(b"\r\x1b]133;A\x07info\r\n$ \x1b]133;B\x07");
+    assert_eq!(rows(&t), [(0, 0), (1, 1)]);
+    t.process(b"\x1b[A\r\x1b[J\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(rows(&t), [(0, 0), (0, 0)]);
+}
+
+/// r2-embed-04: a sub-shell's prompt and the prompt after `D` open zones.
+#[test]
+fn prompts_after_c_and_d_open_zones_on_the_same_row() {
+    let mut t = Terminal::new(80, 24);
+    t.process(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;A\x07");
+    assert_eq!(t.get_zones().len(), 4);
+    let mut t = Terminal::new(80, 24);
+    t.process(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+    assert_eq!(t.get_zones().len(), 4);
+}

@@ -3,6 +3,7 @@
 //! other byte — comments, layout, unrelated keys — preserved. A file that
 //! does not parse is never overwritten.
 
+use crate::mux::popup::{PopupEntry, PopupSize, SizeSpec};
 use crate::mux::theme::{normalize, Rgb, COLOR_KEYS};
 use std::path::Path;
 use toml_edit::{DocumentMut, Item, Key, Table, TableLike, Value};
@@ -16,16 +17,6 @@ pub(crate) enum SettingValue {
     List(Vec<String>),
     /// An array of arrays (the `agent-rows` token lines).
     Rows(Vec<Vec<String>>),
-    /// An array of tables (`[[client.popup]]`): each entry's fields as
-    /// `(name, value)` string or integer pairs. Empty writes `key = []`.
-    Tables(Vec<Vec<(String, TableField)>>),
-}
-
-/// One field of a [`SettingValue::Tables`] entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TableField {
-    Str(String),
-    Int(i64),
 }
 
 /// `text` with `[client] <key> = value` set: the key's existing entry is
@@ -43,35 +34,7 @@ pub(crate) fn set_client_key(
     if !doc.contains_key("client") {
         doc["client"] = toml_edit::table();
     }
-    let inline = doc["client"].is_inline_table();
     let client = table_like(&mut doc["client"], "client")?;
-    if let SettingValue::Tables(entries) = value {
-        if entries.is_empty() {
-            // An empty array, not a removed key: a reload keeps the live
-            // value for an ABSENT key, so only `key = []` clears it.
-            client.remove(key);
-            client.insert(key, toml_edit::value(toml_edit::Array::new()));
-        } else {
-            let mut tables = toml_edit::ArrayOfTables::new();
-            for fields in entries {
-                let mut table = toml_edit::Table::new();
-                for (name, field) in fields {
-                    table[name.as_str()] = match field {
-                        TableField::Str(s) => toml_edit::value(s.as_str()),
-                        TableField::Int(n) => toml_edit::value(*n),
-                    };
-                }
-                tables.push(table);
-            }
-            let mut item = toml_edit::Item::ArrayOfTables(tables);
-            // An inline table cannot serialise an array of tables.
-            if inline {
-                item.make_value();
-            }
-            put(client, key, item);
-        }
-        return Ok(doc.to_string());
-    }
     let new = match value {
         SettingValue::Bool(b) => toml_edit::value(*b),
         SettingValue::Str(s) => toml_edit::value(s.as_str()),
@@ -94,7 +57,6 @@ pub(crate) fn set_client_key(
             }
             toml_edit::value(outer)
         }
-        SettingValue::Tables(_) => unreachable!("written above"),
     };
     match client.get_mut(key).and_then(|item| item.as_value_mut()) {
         // Keep the entry's own decor (an inline comment after it).
@@ -125,17 +87,225 @@ pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> 
     rewrite(path, |text| set_client_key(text, key, value))
 }
 
-/// Replace the file at `path` with `edit` of its text (empty when absent),
-/// atomically, keeping its mode and writing through a symlink. An `Err`
-/// writes nothing.
-fn rewrite(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
-    let text = read_or_empty(path)?;
-    let updated = edit(&text)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+/// One change to the file's `[[client.popup]]` list. An existing entry is
+/// named by its key, never by a position another writer may have moved.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PopupEdit<'a> {
+    Add(&'a PopupEntry),
+    Replace(&'a str, &'a PopupEntry),
+    Remove(&'a str),
+}
+
+/// Why a [`PopupEdit`] wrote nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PopupError {
+    /// The entry to change is no longer in the file.
+    Gone,
+    /// The list the edit would leave does not validate.
+    Refused(String),
+    /// The file could not be read, parsed or written.
+    Write(String),
+}
+
+/// Apply `edit` to the popup list found in the file at `path`; every other
+/// entry, comment and key stays as written.
+pub(crate) fn edit_popups(path: &Path, edit: PopupEdit<'_>) -> Result<(), PopupError> {
+    let mut refused = None;
+    rewrite(path, |text| {
+        edit_popup_text(text, edit).map_err(|err| {
+            refused = Some(err);
+            String::new()
+        })
+    })
+    .map_err(|err| refused.unwrap_or(PopupError::Write(err)))
+}
+
+/// The popup entries as `text` spells them, in file order.
+fn popups_in(text: &str) -> Result<Vec<PopupEntry>, String> {
+    #[derive(Default, serde::Deserialize)]
+    struct Client {
+        #[serde(default)]
+        popup: Vec<PopupEntry>,
     }
-    crate::mux::integrations::save_config_atomic(path, &updated)
-        .map_err(|err| format!("{}: {err}", path.display()))
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        client: Client,
+    }
+    toml::from_str::<File>(text)
+        .map(|file| file.client.popup)
+        .map_err(|err| format!("config.toml's popup list does not read: {err}"))
+}
+
+fn edit_popup_text(text: &str, edit: PopupEdit<'_>) -> Result<String, PopupError> {
+    let mut doc = parse_doc(text).map_err(PopupError::Write)?;
+    let mut entries = popups_in(text).map_err(PopupError::Write)?;
+    let find = |entries: &[PopupEntry], key: &str| {
+        entries
+            .iter()
+            .position(|entry| entry.key == key)
+            .ok_or(PopupError::Gone)
+    };
+    // The entry's place, and what it held before.
+    let (at, old) = match edit {
+        PopupEdit::Add(new) => {
+            entries.push(new.clone());
+            (entries.len() - 1, None)
+        }
+        PopupEdit::Replace(key, new) => {
+            let at = find(&entries, key)?;
+            let old = std::mem::replace(&mut entries[at], new.clone());
+            (at, Some(old))
+        }
+        PopupEdit::Remove(key) => (find(&entries, key)?, None),
+    };
+    // A removal is not validated: it is how a bad entry gets out.
+    if !matches!(edit, PopupEdit::Remove(_)) {
+        crate::mux::popup::validate(&entries).map_err(PopupError::Refused)?;
+    }
+    if !doc.contains_key("client") {
+        doc["client"] = toml_edit::table();
+    }
+    let inline = doc["client"].is_inline_table();
+    let client = table_like(&mut doc["client"], "client").map_err(PopupError::Write)?;
+    let empty = client
+        .get("popup")
+        .is_none_or(|item| item.as_array().is_some_and(toml_edit::Array::is_empty));
+    match edit {
+        // An inline table cannot hold `[[client.popup]]`.
+        PopupEdit::Add(new) if empty && !inline => {
+            let mut table = Table::new();
+            set_popup_fields(&mut table, &PopupEntry::default(), new);
+            // A comment above `popup = []` moves to the table.
+            let above = client
+                .key("popup")
+                .and_then(|key| key.leaf_decor().prefix()?.as_str().map(str::to_string))
+                .filter(|prefix| prefix.contains('#'));
+            if let Some(above) = above {
+                table.decor_mut().set_prefix(format!("\n{above}"));
+            }
+            let mut tables = toml_edit::ArrayOfTables::new();
+            tables.push(table);
+            client.remove("popup");
+            client.insert("popup", Item::ArrayOfTables(tables));
+        }
+        _ => match client.get_mut("popup") {
+            Some(Item::ArrayOfTables(tables)) => match (edit, old) {
+                (PopupEdit::Add(new), _) => {
+                    let mut table = Table::new();
+                    set_popup_fields(&mut table, &PopupEntry::default(), new);
+                    tables.push(table);
+                }
+                (PopupEdit::Replace(_, new), Some(old)) => {
+                    if let Some(table) = tables.get_mut(at) {
+                        set_popup_fields(table, &old, new);
+                    }
+                }
+                _ => {
+                    tables.remove(at);
+                    if tables.is_empty() {
+                        // An empty array, not a removed key: a reload keeps
+                        // the live value for an ABSENT key.
+                        client.remove("popup");
+                        client.insert("popup", toml_edit::value(toml_edit::Array::new()));
+                    }
+                }
+            },
+            Some(Item::Value(Value::Array(array))) => match (edit, old) {
+                (PopupEdit::Add(new), _) => array.push(inline_popup(new)),
+                (PopupEdit::Replace(_, new), Some(old)) => {
+                    if let Some(table) = array.get_mut(at).and_then(Value::as_inline_table_mut) {
+                        if set_popup_fields(table, &old, new) {
+                            table.fmt();
+                        }
+                    }
+                }
+                _ => {
+                    let removed = array.remove(at);
+                    // The new first entry sits where the old one did.
+                    let first = array.get_mut(0).filter(|_| at == 0);
+                    if let (Some(first), Some(prefix)) = (first, removed.decor().prefix()) {
+                        first.decor_mut().set_prefix(prefix.clone());
+                    }
+                }
+            },
+            None => {
+                if let PopupEdit::Add(new) = edit {
+                    let mut array = toml_edit::Array::new();
+                    array.push(inline_popup(new));
+                    client.insert("popup", toml_edit::value(array));
+                }
+            }
+            Some(_) => {
+                return Err(PopupError::Write(
+                    "config.toml's `popup` is not a list".to_string(),
+                ))
+            }
+        },
+    }
+    Ok(doc.to_string())
+}
+
+fn inline_popup(entry: &PopupEntry) -> Value {
+    let mut table = toml_edit::InlineTable::new();
+    set_popup_fields(&mut table, &PopupEntry::default(), entry);
+    table.fmt();
+    Value::InlineTable(table)
+}
+
+/// Set the fields in which `new` differs from `old`, each keeping its
+/// decor. The dialog's spelling carries no description, so that one is
+/// never touched. Returns whether a field came or went.
+fn set_popup_fields(table: &mut dyn TableLike, old: &PopupEntry, new: &PopupEntry) -> bool {
+    let size = |spec: &Option<SizeSpec>| {
+        spec.as_ref()
+            .and_then(SizeSpec::size)
+            .map(|size| match size {
+                PopupSize::Cells(cells) => Value::from(i64::from(cells)),
+                PopupSize::Percent(_) => Value::from(size.spell()),
+            })
+    };
+    let fields = [
+        (
+            "key",
+            old.key != new.key,
+            Some(Value::from(new.key.as_str())),
+        ),
+        (
+            "command",
+            old.command != new.command,
+            Some(Value::from(new.command.as_str())),
+        ),
+        ("width", old.width != new.width, size(&new.width)),
+        ("height", old.height != new.height, size(&new.height)),
+    ];
+    let mut reshaped = false;
+    for (name, differs, value) in fields {
+        if !differs {
+            continue;
+        }
+        let Some(mut value) = value else {
+            reshaped |= table.remove(name).is_some();
+            continue;
+        };
+        match table.get_mut(name).and_then(Item::as_value_mut) {
+            Some(existing) => {
+                *value.decor_mut() = existing.decor().clone();
+                *existing = value;
+            }
+            None => {
+                table.insert(name, Item::Value(value));
+                reshaped = true;
+            }
+        }
+    }
+    reshaped
+}
+
+/// Every write here goes through this: `edit` of the file's text, under
+/// the config lock. An `Err` writes nothing.
+fn rewrite(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    crate::mux::config::edit_config_file(path, edit)
 }
 
 fn read_or_empty(path: &Path) -> Result<String, String> {
@@ -154,6 +324,9 @@ pub(crate) struct ThemeSave<'a> {
     pub base: &'a str,
     /// In [`COLOR_KEYS`] order; `None` leaves the colour to the base.
     pub colors: &'a [Option<Rgb>; 11],
+    /// `colors` as the editor opened them: a slot it left alone keeps
+    /// what the file says now.
+    pub opened: &'a [Option<Rgb>; 11],
     /// The `[client]` key to point at the theme.
     pub use_in: Option<&'a str>,
 }
@@ -260,6 +433,8 @@ pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String
             rename_key(&mut doc["themes"], from, save.name);
         }
         let themes = table_like(&mut doc["themes"], "themes")?;
+        // A table the file does not have yet takes every colour set.
+        let fresh = save.original.is_none() || !themes.contains_key(save.name);
         if !themes.contains_key(save.name) {
             let mut table = Table::new();
             table.insert("base", toml_edit::value(save.base));
@@ -270,7 +445,10 @@ pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String
             .ok_or_else(|| "the theme could not be added".to_string())?;
         let mut removed = false;
         let theme_table = table_like(theme, "themes entry")?;
-        for (key, color) in COLOR_KEYS.iter().zip(save.colors) {
+        for ((key, color), opened) in COLOR_KEYS.iter().zip(save.colors).zip(save.opened) {
+            if !fresh && color == opened {
+                continue;
+            }
             let written = theme_table
                 .get(key)
                 .and_then(Item::as_str)
@@ -452,6 +630,7 @@ mod tests {
                 name: "mine",
                 base: "nord",
                 colors: &colors,
+                opened: &[None; 11],
                 use_in: Some("theme"),
             },
         )
@@ -525,11 +704,47 @@ mod tests {
                 name: "mine",
                 base: "nord",
                 colors: &[None; 11],
+                opened: &[None; 11],
                 use_in: Some("theme"),
             },
         )
         .unwrap();
         kept("[themes.mine]");
+    }
+
+    /// r2-new-code-03: the dialog's and the theme editor's writes wait for
+    /// the config lock, and write nothing when it stays held.
+    #[test]
+    fn a_held_config_lock_refuses_every_dialog_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let start = "[client]\nresize-step = 2\n";
+        std::fs::write(&path, start).unwrap();
+        let popup = PopupEntry {
+            key: "t".to_string(),
+            command: "top".to_string(),
+            ..PopupEntry::default()
+        };
+        let step = SettingValue::Int(3);
+        // The other writer: the lock is held while its closure runs.
+        let held = crate::mux::config::edit_config_file(&path, |_| {
+            let err = write_client_key(&path, "resize-step", &step).unwrap_err();
+            assert!(err.contains("another par-mux"), "{err}");
+            match edit_popups(&path, PopupEdit::Add(&popup)) {
+                Err(PopupError::Write(err)) => assert!(err.contains("another par-mux"), "{err}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), start);
+            Err("released".to_string())
+        });
+        assert_eq!(held.unwrap_err(), "released");
+        write_client_key(&path, "resize-step", &step).unwrap();
+        edit_popups(&path, PopupEdit::Add(&popup)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("resize-step = 3") && text.contains("[[client.popup]]"),
+            "{text}"
+        );
     }
 
     /// r1-restart-07: an inline `client` table loads, so it is writable.
@@ -538,11 +753,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "client = { sidebar-width = 20 }\n").unwrap();
-        let popup = |key: &str| {
-            SettingValue::Tables(vec![vec![
-                ("key".to_string(), TableField::Str(key.to_string())),
-                ("command".to_string(), TableField::Str("top".to_string())),
-            ]])
+        let popup = |key: &str| PopupEntry {
+            key: key.to_string(),
+            command: "top".to_string(),
+            ..PopupEntry::default()
         };
         let load = || {
             let (file, ignored) = crate::mux::config::load_file_reporting(&path)
@@ -556,8 +770,9 @@ mod tests {
         let states = SettingValue::List(vec!["blocked".to_string()]);
         write_client_key(&path, "notify-states", &states).unwrap();
         // Twice: the second write replaces the entry the first one made.
-        for key in ["G", "H"] {
-            write_client_key(&path, "popup", &popup(key)).unwrap();
+        edit_popups(&path, PopupEdit::Add(&popup("G"))).unwrap();
+        for (old, key) in [("G", "G"), ("G", "H")] {
+            edit_popups(&path, PopupEdit::Replace(old, &popup(key))).unwrap();
             let client = load();
             assert_eq!(client.sidebar_width, Some(20));
             assert_eq!(client.sidebar_on_launch, Some(false));
@@ -566,7 +781,7 @@ mod tests {
             assert_eq!(popups.len(), 1);
             assert_eq!(popups[0].key, key);
         }
-        write_client_key(&path, "popup", &SettingValue::Tables(Vec::new())).unwrap();
+        edit_popups(&path, PopupEdit::Remove("H")).unwrap();
         assert_eq!(load().popup, Some(Vec::new()));
     }
 }

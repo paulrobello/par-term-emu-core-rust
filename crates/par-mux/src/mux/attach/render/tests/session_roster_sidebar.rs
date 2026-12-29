@@ -705,3 +705,72 @@ fn agent_insert_marks_status_dirty_and_rows_trail_ungrouped() {
     );
     assert!(received_within_300ms(&rx).is_empty(), "no round trip");
 }
+
+/// Commit `text` on the dialog's `side panel > width` row.
+fn commit_width(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    text: &str,
+) {
+    session.enter_settings();
+    session.route_stdin_bytes(conn, b"j\r");
+    type_and_commit(session, conn, text);
+    session.leave_settings();
+}
+
+/// r2-attach-03: a width the dialog or another client writes reaches the
+/// live panel and parks the grid refit, as a drag release does.
+#[test]
+fn a_written_side_panel_width_resizes_the_live_panel() {
+    let (_rx, mut conn, mut session) = command_menu_session("widthlive");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\nsidebar-width = 20\n").unwrap();
+    session.settings_path = Some(path.clone());
+    session.reload_config(&mut conn);
+    session.pending.grid_refit = false;
+
+    commit_width(&mut session, &mut conn, "30");
+    assert_eq!(session.renderer.sidebar_width(), 30, "the dialog's width");
+    assert!(session.pending.grid_refit, "the panes re-size");
+
+    std::fs::write(&path, "[client]\nsidebar-width = 34\n").unwrap();
+    session.pending.grid_refit = false;
+    session.on_config_changed();
+    assert_eq!(session.renderer.sidebar_width(), 34, "another client's");
+    assert!(session.pending.grid_refit);
+}
+
+/// r2-attach-08: after a drag, typing the width the file already holds
+/// applies it; another row's write leaves a dragged width alone.
+#[test]
+fn a_typed_width_overrides_a_drag_even_when_the_file_holds_it() {
+    let (_rx, mut conn, mut session) = command_menu_session("widthdrag");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let prefs = dir.path().join("client-state.json");
+    std::fs::write(&path, "[client]\nsidebar-width = 26\n").unwrap();
+    session.settings_path = Some(path.clone());
+    session.sidebar.set_prefs_path(prefs.clone());
+    session.reload_config(&mut conn);
+    let drag = |session: &mut WindowSession| {
+        session.start_sidebar_width_drag(25);
+        session.sidebar_drag_event(34, 3, true);
+        assert_eq!(session.renderer.sidebar_width(), 35, "dragged");
+    };
+    drag(&mut session);
+    // `show on attach`, the first row.
+    session.enter_settings();
+    session.route_stdin_bytes(&mut conn, b"\r");
+    settle(&mut session, &mut conn);
+    session.leave_settings();
+    assert_eq!(session.renderer.sidebar_width(), 35, "kept");
+
+    session.pending.grid_refit = false;
+    commit_width(&mut session, &mut conn, "26");
+    assert_eq!(session.renderer.sidebar_width(), 26);
+    assert_eq!(session.render_opts.sidebar_width, 26);
+    assert!(session.pending.grid_refit);
+    let stored = std::fs::read_to_string(&prefs).unwrap();
+    assert!(stored.contains("26"), "{stored}");
+}

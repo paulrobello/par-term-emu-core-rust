@@ -304,7 +304,7 @@ pathological memory usage from malicious or malformed input.
   - `max_width_px` = 1024
   - `max_height_px` = 1024
   - `max_repeat` (for `!Pn` sequences) = 10_000
-  - `max_graphics` (in-memory Sixel graphics) = 256
+  - `max_graphics` (in-memory graphics of every protocol) = 1_000
 - **Hard ceilings (enforced in Rust):**
   - `max_width_px` ≤ 4096
   - `max_height_px` ≤ 4096

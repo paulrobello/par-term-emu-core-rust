@@ -835,6 +835,12 @@ impl FontCache {
         descender // Note: this is negative
     }
 
+    /// Whether any system emoji or CJK font has been read.
+    #[cfg(test)]
+    pub(super) fn has_fallback_fonts(&self) -> bool {
+        self.emoji_font.is_some() || !self.cjk_fonts.is_empty()
+    }
+
     /// Get the regular font data for use with text shaper
     pub fn regular_font_data(&self) -> Arc<Vec<u8>> {
         self.regular.font_data().clone()

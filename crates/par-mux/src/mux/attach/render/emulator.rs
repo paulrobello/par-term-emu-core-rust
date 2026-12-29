@@ -1,8 +1,21 @@
 //! One pane's local emulator: the core terminal fed the pane's wire bytes, plus
 //! the client-side scroll view.
 
+use super::row_text::RowText;
+use par_term_emu_core::cell::Cell;
 use par_term_emu_core::mouse::MouseMode;
 use par_term_emu_core::terminal::{Terminal, TerminalEvent};
+
+/// The screen copy mode froze at entry: what lines from `base` on read and
+/// paint, whatever the pane prints meanwhile.
+struct Frozen {
+    /// The absolute line of the first frozen row: the history's length at
+    /// entry, moved down as the history evicts.
+    base: usize,
+    /// Taken on the alternate screen, which has no history.
+    alt: bool,
+    rows: Vec<(Vec<Cell>, RowText)>,
+}
 
 /// One pane's local emulator: the core [`Terminal`] fed the pane's wire
 /// bytes, at the pane's layout geometry.
@@ -23,9 +36,8 @@ pub struct PaneEmulator {
     /// reach a client in either order, so only the daemon's screen says
     /// where the lines went.
     resized: bool,
-    /// History rows the resizes pushed under the scroll hold, for the next
-    /// replay to report with its own.
-    resize_pushed: usize,
+    /// Set while copy mode is open on this pane.
+    frozen: Option<Frozen>,
     /// A feed cleared the history, for copy mode and the selection.
     history_dropped: bool,
     /// The keyboard state the next replay's reply names, over the one this
@@ -48,7 +60,7 @@ impl PaneEmulator {
             scroll: 0,
             hold_scroll: false,
             resized: false,
-            resize_pushed: 0,
+            frozen: None,
             history_dropped: false,
             replay_keyboard: None,
             retain_temp_files: false,
@@ -92,9 +104,116 @@ impl PaneEmulator {
         &mut self.term
     }
 
-    /// The client-side scroll offset (0 = live bottom).
+    /// The client-side scroll offset (0 = live bottom). The alternate screen
+    /// is painted live: the stored offset counts the main screen's history
+    /// and is kept for the return to it.
     pub fn scroll_offset(&self) -> usize {
-        self.scroll
+        match &self.frozen {
+            Some(frozen) if frozen.alt => 0,
+            Some(_) => self.scroll,
+            None if self.term.is_alt_screen_active() => 0,
+            None => self.scroll,
+        }
+    }
+
+    /// The history lines the view counts from: the absolute line of the view's
+    /// top row is this less [`Self::scroll_offset`].
+    pub(super) fn history_len(&self) -> usize {
+        match &self.frozen {
+            Some(frozen) if frozen.alt => 0,
+            Some(_) => self.term.grid().scrollback_len(),
+            None => self.term.active_grid().scrollback_len(),
+        }
+    }
+
+    /// Freeze the screen for copy mode and hold the view against output.
+    pub(super) fn freeze(&mut self) {
+        let grid = self.term.active_grid();
+        self.frozen = Some(Frozen {
+            base: grid.scrollback_len(),
+            alt: self.term.is_alt_screen_active(),
+            rows: (0..grid.rows())
+                .map(|row| {
+                    let cells = grid.row(row).map(<[Cell]>::to_vec).unwrap_or_default();
+                    (cells, RowText::screen(grid, row))
+                })
+                .collect(),
+        });
+        self.hold_scroll = true;
+    }
+
+    /// Show the live screen again.
+    pub(super) fn thaw(&mut self) {
+        self.frozen = None;
+    }
+
+    /// The first frozen line, while a screen is frozen.
+    pub(super) fn frozen_base(&self) -> Option<usize> {
+        self.frozen.as_ref().map(|f| f.base)
+    }
+
+    /// The frozen rows' text, for copy mode's motions, search and yank.
+    pub(super) fn frozen_text(&self) -> Vec<RowText> {
+        self.frozen
+            .as_ref()
+            .map(|f| f.rows.iter().map(|(_, text)| text.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The history before the frozen screen was cleared: the frozen rows now
+    /// start the buffer, and the view goes to them.
+    pub(super) fn drop_frozen_history(&mut self) {
+        if let Some(frozen) = &mut self.frozen {
+            frozen.base = 0;
+            self.scroll = self.history_len();
+        }
+    }
+
+    /// The cells to paint on absolute line `line`, and whether their link and
+    /// border ids still name this terminal's: a frozen cell the pane has
+    /// since replaced may hold an id that means something else now.
+    pub(super) fn view_line(&self, line: usize) -> Option<(&[Cell], bool)> {
+        let grid = match &self.frozen {
+            Some(frozen) if !frozen.alt => self.term.grid(),
+            _ => self.term.active_grid(),
+        };
+        let len = grid.scrollback_len();
+        let current = if line < len {
+            grid.scrollback_line(line)
+        } else {
+            grid.row(line - len)
+        };
+        match &self.frozen {
+            Some(frozen) if line >= frozen.base => {
+                let cells = frozen
+                    .rows
+                    .get(line - frozen.base)
+                    .map_or(&[][..], |(cells, _)| cells.as_slice());
+                Some((cells, current == Some(cells)))
+            }
+            _ => current.map(|cells| (cells, true)),
+        }
+    }
+
+    /// The text of absolute line `line` as [`Self::view_line`] paints it.
+    pub(super) fn line_text(&self, line: usize) -> RowText {
+        let grid = match &self.frozen {
+            Some(frozen) if line >= frozen.base => {
+                return frozen
+                    .rows
+                    .get(line - frozen.base)
+                    .map(|(_, text)| text.clone())
+                    .unwrap_or_default();
+            }
+            Some(_) => self.term.grid(),
+            None => self.term.active_grid(),
+        };
+        let len = grid.scrollback_len();
+        if line < len {
+            RowText::scrollback(grid, line).unwrap_or_default()
+        } else {
+            RowText::screen(grid, line - len)
+        }
     }
 
     /// Whether the pane owns mouse tracking (its emulator has a mouse mode
@@ -122,17 +241,15 @@ impl PaneEmulator {
     /// pane's client scroll to live: the pane wrote, so the view snaps
     /// to the bottom. While scroll hold is set ([`Self::set_scroll_hold`],
     /// the prefix-[ viewport or a wheel-scrolled view), the offset
-    /// survives instead and tracks the lines the pane pushes into
-    /// scrollback, so the view stays put relative to its CONTENT (tmux's
-    /// copy-mode behavior), clamped to the scrollback extent. Returns
-    /// the lines pushed into scrollback while held (0 otherwise) — the
-    /// copy-mode state's rebase delta.
+    /// survives instead and grows by the lines the pane pushes into the
+    /// main screen's history, so the view stays put relative to its CONTENT
+    /// (tmux's copy-mode behavior), clamped to the scrollback extent.
+    /// Returns the lines the full history evicted: what absolute line
+    /// numbers move down by.
     pub fn feed(&mut self, bytes: &[u8]) -> usize {
-        let mut sb_before = if self.hold_scroll {
-            Some(self.term.active_grid().scrollback_len())
-        } else {
-            None
-        };
+        // The main grid, also while the alternate screen is up.
+        let mut len_before = self.term.grid().scrollback_len();
+        let mut total_before = self.term.grid().total_lines_scrolled();
         self.term.process(bytes);
         // The daemon's PTY session already answers the pane's queries and
         // owns its bells; a mirror must never answer on its behalf, and
@@ -140,7 +257,6 @@ impl PaneEmulator {
         let _ = self.term.drain_responses();
         let _ = self.term.drain_bell_events();
         // ED 3 or RIS: every line of history there is now came after it.
-        // ED 3 on the alternate screen leaves the primary's alone.
         // Draining every event also keeps the unread queue empty.
         let cleared = self.term.poll_events().iter().any(|event| {
             matches!(
@@ -149,21 +265,33 @@ impl PaneEmulator {
                     include_scrollback: true
                 }
             )
-        }) && !self.term.is_alt_screen_active();
+        });
         if cleared {
-            sb_before = sb_before.map(|_| 0);
+            (len_before, total_before) = (0, 0);
             self.history_dropped = true;
         }
-        let pushed = if self.hold_scroll {
-            let max = self.term.active_grid().scrollback_len();
-            let pushed = max.saturating_sub(sb_before.unwrap_or(max));
-            self.scroll = (self.scroll + pushed).min(max);
-            pushed
+        let len = self.term.grid().scrollback_len();
+        // The length stops growing once the history is full; the scroll
+        // counter does not.
+        let pushed = self
+            .term
+            .grid()
+            .total_lines_scrolled()
+            .saturating_sub(total_before);
+        let evicted = (len_before + pushed).saturating_sub(len);
+        if self.hold_scroll {
+            self.scroll = (self.scroll + pushed).min(len);
         } else {
             self.scroll = 0;
-            0
-        };
-        pushed
+        }
+        match &mut self.frozen {
+            Some(frozen) if frozen.alt => 0,
+            Some(frozen) => {
+                frozen.base = frozen.base.saturating_sub(evicted);
+                evicted
+            }
+            None => evicted,
+        }
     }
 
     /// Whether a feed cleared the history.
@@ -177,8 +305,7 @@ impl PaneEmulator {
     /// would double. The geometry, the client's own setup, the title,
     /// clipboard and keyboard reporting (which a replay does not carry) and
     /// the scroll hold stay.
-    /// Returns the lines the history grew by while held, the copy-mode
-    /// state's rebase delta.
+    /// Returns the lines the history grew by while held.
     pub(crate) fn replay(&mut self, bytes: &[u8]) -> usize {
         let (cols, rows) = self.term.size();
         let mut term = Terminal::new(cols, rows);
@@ -190,7 +317,7 @@ impl PaneEmulator {
         term.set_clipboard(self.term.get_clipboard());
         term.set_retain_kitty_temp_files(self.retain_temp_files);
 
-        let history = self.term.active_grid().scrollback_len();
+        let history = self.term.grid().scrollback_len();
         let was_alt = self.term.is_alt_screen_active();
         let (scroll, hold) = (self.scroll, self.hold_scroll);
         let keys = (
@@ -199,7 +326,9 @@ impl PaneEmulator {
         );
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
+        let frozen = self.frozen.take();
         self.feed(bytes);
+        self.frozen = frozen;
         // A replay rebuilds the history, so it drops none of it.
         self.history_dropped = false;
         // A replay carries no keyboard reporting: the reply's flags name it.
@@ -219,20 +348,13 @@ impl PaneEmulator {
         if std::mem::take(&mut self.resized) {
             std::mem::swap(old.graphics_store_mut(), self.term.graphics_store_mut());
         }
-        let resize_pushed = std::mem::take(&mut self.resize_pushed);
         if !hold {
             return 0;
         }
-        // The alternate screen keeps no history, so a flip says nothing
-        // about how far the content moved.
-        let now = self.term.active_grid().scrollback_len();
-        let (grew, shrank) = if was_alt == self.term.is_alt_screen_active() {
-            (now.saturating_sub(history), history.saturating_sub(now))
-        } else {
-            (0, 0)
-        };
+        let now = self.term.grid().scrollback_len();
+        let (grew, shrank) = (now.saturating_sub(history), history.saturating_sub(now));
         self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
-        grew + resize_pushed
+        grew
     }
 
     /// The keyboard state the replay about to be fed came with.
@@ -244,10 +366,18 @@ impl PaneEmulator {
     /// up into history). Clamped to the scrollback extent; returns the
     /// resulting offset. Pane output ([`Self::feed`]) resets to live.
     pub fn scroll_by(&mut self, delta: isize) -> usize {
-        let max = self.term.active_grid().scrollback_len();
+        // The alternate screen scrolls nothing, and keeps the offset.
+        if self.frozen.is_none() && self.term.is_alt_screen_active() {
+            return 0;
+        }
+        let max = self.history_len();
+        // A frozen screen is the bottom of what copy mode shows.
+        let min = self
+            .frozen_base()
+            .map_or(0, |base| max.saturating_sub(base));
         let current = self.scroll as isize;
-        self.scroll = (current + delta).clamp(0, max as isize) as usize;
-        self.scroll
+        self.scroll = (current + delta).clamp(min as isize, max as isize) as usize;
+        self.scroll_offset()
     }
 
     /// Set the scroll-mode hold. Entering the prefix-[ viewport holds;
@@ -264,13 +394,12 @@ impl PaneEmulator {
 
     /// Re-fit to a new geometry (`refresh-client -C` re-division).
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let history = self.term.active_grid().scrollback_len();
+        let history = self.term.grid().scrollback_len();
         self.term.resize(cols as usize, rows as usize);
         if self.hold_scroll {
-            let now = self.term.active_grid().scrollback_len();
+            let now = self.term.grid().scrollback_len();
             let pushed = now.saturating_sub(history);
             self.scroll = (self.scroll + pushed).min(now);
-            self.resize_pushed += pushed;
         }
         self.resized = true;
     }

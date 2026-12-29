@@ -29,6 +29,7 @@ mod management;
 mod parse;
 mod reload;
 mod resolve;
+mod write;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ pub use reload::{reload_client_chords, reload_report};
 pub use resolve::{
     resolve, EffectiveConfig, Overrides, DEFAULT_AGENT_RESUME_PROMPT, MAX_SCROLLBACK_LINES,
 };
+pub use write::{edit_config_file, save_config_atomic};
 
 use serde::{Deserialize, Serialize};
 

@@ -6,16 +6,16 @@
 //! rebuilt at restore time from this table, which ships with the binary and
 //! is therefore always as current as the running code.
 //!
-//! Two sources, in order (design criterion 6 — hook-first from the start):
-//! the agent's own reported invocation
-//! ([`PersistAgentSession::resume_argv`], stored verbatim as a JSON argv
-//! string by the hook endpoint, contract settled by card
-//! 01a0c766bc567c30bc429c4e380554d3) wins; the table is the fallback for
-//! agents that cannot report one. Only pi/omp report today, so the table
-//! covers claude/codex/grok in practice — but the order is encoded now so a
-//! newly-reporting agent drops out of the table path with no restructuring.
+//! Order at restore time: when the pane's launch is the agent itself and can
+//! be read, [`compose_restore_argv`] keeps the launch arguments and appends
+//! the resume shape (the table's, or the hook-reported argv's tail for an
+//! agent outside the table). Otherwise [`resume_invocation`] answers: the
+//! agent's own reported invocation
+//! ([`PersistAgentSession::resume_argv`], a JSON argv string stored by the
+//! hook endpoint, contract settled by card
+//! 01a0c766bc567c30bc429c4e380554d3) verbatim, else the table.
 //!
-//! The five entries are cross-checked against herdr's `plan()`
+//! The table entries are cross-checked against herdr's `plan()`
 //! (`~/Repos/herdr/src/agent_resume.rs:136`), a reference implementation to
 //! check against rather than derive from:
 //!
@@ -120,9 +120,9 @@ fn id_ref(session: &PersistAgentSession) -> Option<String> {
 /// words: each word is one argv element (the factory spawns structured
 /// argv; [`render_argv`] does the shell quoting downstream), `{name}`
 /// expands to the persisted cwd's basename — the pane id when no cwd was
-/// persisted, mirroring `agent-start`'s fallback — and a word the argv
-/// already carries verbatim is skipped, so a resume shape that owns the
-/// same flag cannot have it doubled.
+/// persisted, mirroring `agent-start`'s fallback. A flag and the plain
+/// words after it are one unit: the unit is skipped when the argv already
+/// carries those words together, and appended whole otherwise.
 pub(crate) fn argv_with_agent_append(
     mut argv: Vec<String>,
     agent: &str,
@@ -135,11 +135,22 @@ pub(crate) fn argv_with_agent_append(
         .and_then(std::path::Path::file_name)
         .map(|base| base.to_string_lossy().into_owned())
         .unwrap_or_else(|| pane_id.to_string());
-    for word in append.entry(agent).split_whitespace() {
-        let word = word.replace("{name}", &name);
-        if !argv.iter().any(|existing| existing == &word) {
-            argv.push(word);
+    let words: Vec<String> = append
+        .entry(agent)
+        .split_whitespace()
+        .map(|word| word.replace("{name}", &name))
+        .collect();
+    let mut start = 0;
+    while start < words.len() {
+        let end = words[start + 1..]
+            .iter()
+            .position(|word| word.starts_with('-'))
+            .map_or(words.len(), |offset| start + 1 + offset);
+        let unit = &words[start..end];
+        if !argv.windows(unit.len()).any(|present| present == unit) {
+            argv.extend_from_slice(unit);
         }
+        start = end;
     }
     argv
 }
@@ -268,8 +279,153 @@ pub fn compose_restore_argv(
     Some(composed)
 }
 
-/// Strip the resume-shaped arguments from an agent's launch arguments,
-/// leaving every other flag in place. Token-level, per agent: the shapes
+/// How many plain words after a flag belong to it.
+#[derive(Clone, Copy)]
+enum Takes {
+    Nothing,
+    One,
+    Many,
+}
+
+/// What the launch-argument filter knows about `flag`; `None` when it
+/// knows nothing, and the words after the flag are then kept.
+fn flag_takes(agent: &str, flag: &str) -> Option<Takes> {
+    let (nothing, one, many): (&[&str], &[&str], &[&str]) = match agent {
+        "claude" => (
+            &[
+                "--allow-account-switch",
+                "--ax-screen-reader",
+                "--debug",
+                "--exclude-dynamic-system-prompt-sections",
+                "--forward-subagent-text",
+                "--include-hook-events",
+                "--init",
+                "--maintenance",
+                "--restricted",
+                "--safe-mode",
+                "--allow-dangerously-skip-permissions",
+                "--bare",
+                "--chrome",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--fork-session",
+                "--ide",
+                "--include-partial-messages",
+                "--mcp-debug",
+                "--no-chrome",
+                "--no-session-persistence",
+                "--print",
+                "-p",
+                "--replay-user-messages",
+                "--strict-mcp-config",
+                "--verbose",
+            ],
+            &[
+                "--advisor",
+                "--append-subagent-system-prompt",
+                "--append-subagent-system-prompt-file",
+                "--autocompact",
+                "--permission-prompts",
+                "--remote-control-session-name-prefix",
+                "--system-prompt-snapshot",
+                "--teammate-mode",
+                "--agent",
+                "--agents",
+                "--append-system-prompt",
+                "--append-system-prompt-file",
+                "--debug-file",
+                "--effort",
+                "--fallback-model",
+                "--input-format",
+                "--json-schema",
+                "--max-budget-usd",
+                "--max-turns",
+                "--model",
+                "--name",
+                "-n",
+                "--output-format",
+                "--permission-mode",
+                "--permission-prompt-tool",
+                "--plugin-dir",
+                "--session-id",
+                "--setting-sources",
+                "--settings",
+                "--system-prompt",
+                "--system-prompt-file",
+            ],
+            &[
+                "--add-dir",
+                "--allowedTools",
+                "--allowed-tools",
+                "--betas",
+                "--channels",
+                "--dangerously-load-development-channels",
+                "--disallowedTools",
+                "--disallowed-tools",
+                "--file",
+                "--mcp-config",
+                "--tools",
+            ],
+        ),
+        "codex" => (
+            &[
+                "--all",
+                "--approve-for-me",
+                "--dangerously-bypass-hook-trust",
+                "--no-daemon",
+                "--not-so-yolo",
+                "--strict-config",
+                "--worktree",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--full-auto",
+                "--last",
+                "--no-alt-screen",
+                "--oss",
+                "--search",
+                "--yolo",
+            ],
+            &[
+                "--add-dir",
+                "--ask-for-approval",
+                "-a",
+                "--cd",
+                "-C",
+                "--config",
+                "-c",
+                "--disable",
+                "--enable",
+                "--local-provider",
+                "--model",
+                "-m",
+                "--profile",
+                "-p",
+                "--remote",
+                "--remote-auth-token-env",
+                "--sandbox",
+                "-s",
+            ],
+            &["--image", "-i"],
+        ),
+        _ => return None,
+    };
+    if nothing.contains(&flag) {
+        Some(Takes::Nothing)
+    } else if one.contains(&flag) {
+        Some(Takes::One)
+    } else if many.contains(&flag) {
+        Some(Takes::Many)
+    } else {
+        None
+    }
+}
+
+/// Agents whose CLI takes a launch prompt as a plain word. A restart must
+/// not submit that prompt again, so for these a plain word survives only
+/// where it can be a flag's value.
+const AGENTS_THAT_TAKE_A_LAUNCH_PROMPT: [&str; 4] = ["claude", "codex", "pi", "omp"];
+
+/// Strip the resume-shaped arguments and the launch prompt from an agent's
+/// launch arguments, leaving every other flag in place. Token-level, per agent: the shapes
 /// mirror [`resume_argv`]'s table (a separate value argument, a subcommand,
 /// or an `=`-joined flag), and a value-taking shape consumes the following
 /// token only when it does not itself start with `-`.
@@ -295,36 +451,90 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
     // Subcommand agents: `codex resume <id>`, `muse resume <id|--last>` —
     // the shape leads the arguments rather than flagging them.
     let subcommand = matches!(agent, "codex" | "muse");
+    // What a plain word is when no flag claims it.
+    let unclaimed = if AGENTS_THAT_TAKE_A_LAUNCH_PROMPT.contains(&agent) {
+        Takes::Nothing
+    } else {
+        Takes::Many
+    };
+    let mut plain = unclaimed;
     let mut kept = Vec::with_capacity(args.len());
+    // The subcommand may stand after global flags, and flags may stand
+    // between it and its ref.
+    let mut resume_seen = false;
+    let mut ref_pending = false;
+    // An unknown flag has had the one word that may be its value.
+    let mut unknown_fed = false;
     let mut iter = args.iter().peekable();
-    if subcommand && iter.peek().map(|token| token.as_str()) == Some("resume") {
-        iter.next();
-        // The ref, or `--last` for muse: consumed with the subcommand.
-        iter.next_if(|token| !token.starts_with('-') || token.as_str() == "--last");
-    }
     while let Some(token) = iter.next() {
+        if token == "--" && matches!(unclaimed, Takes::Nothing) {
+            break; // only the prompt can follow
+        }
+        if subcommand && !resume_seen && token == "resume" {
+            resume_seen = true;
+            ref_pending = true;
+            // The ref, or `--last` for muse: consumed with the subcommand.
+            if iter
+                .next_if(|next| !next.starts_with('-') || next.as_str() == "--last")
+                .is_some()
+            {
+                ref_pending = false;
+            }
+            plain = unclaimed;
+            continue;
+        }
+        if resume_seen && token == "--last" {
+            ref_pending = false;
+            continue;
+        }
+        if !token.starts_with('-') {
+            let may_be_value = match plain {
+                Takes::Nothing => false,
+                Takes::One => true,
+                Takes::Many => !unknown_fed,
+            };
+            unknown_fed = true;
+            if ref_pending && !may_be_value {
+                ref_pending = false;
+                continue;
+            }
+            match plain {
+                Takes::Nothing => continue,
+                Takes::One => plain = Takes::Nothing,
+                Takes::Many => {}
+            }
+            kept.push(token.clone());
+            continue;
+        }
         let (name, value) = match token.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value)),
             _ => (token.as_str(), None),
         };
-        let shape = shapes.iter().find(|(flag, _)| *flag == name);
-        match shape {
-            Some((_, takes_value)) if value.is_some() => {} // `--flag=value`: whole token
-            Some((_, true)) => {
+        if let Some((_, takes_value)) = shapes.iter().find(|(flag, _)| *flag == name) {
+            if *takes_value && value.is_none() {
                 iter.next_if(|next| !next.starts_with('-')); // consume the value token
             }
-            Some((_, false)) => {} // valueless flag: strip alone
-            None => kept.push(token.clone()),
+            plain = unclaimed;
+            continue;
         }
+        kept.push(token.clone());
+        unknown_fed = flag_takes(agent, name).is_some();
+        plain = match flag_takes(agent, name) {
+            _ if value.is_some() => unclaimed,
+            Some(Takes::One) => Takes::One,
+            Some(Takes::Nothing) => unclaimed,
+            Some(Takes::Many) | None => Takes::Many,
+        };
     }
     kept
 }
 
 /// Split a shell command string into words the way `sh` would: whitespace
 /// between words, single and double quotes grouping, backslash escaping
-/// outside quotes. `None` on an unterminated quote — an untrusted string
-/// that cannot be parsed cleanly must degrade the caller to its fallback,
-/// not mis-split a quoted argument into flag-looking tokens.
+/// outside quotes. `None` on an unterminated quote, and on anything the
+/// shell would act on rather than pass along (operators, redirections,
+/// expansions, comments): those words are not the program's arguments, so
+/// the caller must degrade to its fallback.
 pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -332,7 +542,9 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
     let mut chars = cmd.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            ' ' | '\t' | '\n' => {
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '\n' => return None,
+            '~' | '#' if !in_word => return None,
+            ' ' | '\t' => {
                 if in_word {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
@@ -364,6 +576,7 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
                             }
                             None => return None,
                         },
+                        Some('$' | '`') => return None,
                         Some(inner) => word.push(inner),
                         None => return None,
                     }
@@ -371,8 +584,11 @@ pub(crate) fn parse_shell_words(cmd: &str) -> Option<Vec<String>> {
             }
             '\\' => {
                 let escaped = chars.next()?;
-                in_word = true;
-                word.push(escaped);
+                // A backslash-newline continues the line: both vanish.
+                if escaped != '\n' {
+                    in_word = true;
+                    word.push(escaped);
+                }
             }
             other => {
                 in_word = true;
@@ -814,6 +1030,143 @@ mod tests {
         );
         assert_eq!(parse_shell_words("claude 'unterminated"), None);
         assert_eq!(parse_shell_words("claude trailing \\"), None);
+    }
+
+    #[test]
+    fn parse_shell_words_refuses_shell_syntax() {
+        for cmd in [
+            "claude --model opus; echo done",
+            "claude && echo done",
+            "claude || true",
+            "claude | tee log",
+            "claude & wait",
+            "claude 2>/tmp/err.log",
+            "claude < /tmp/in",
+            "(claude)",
+            "claude --add-dir $HOME/x",
+            "claude --name `hostname`",
+            "claude\necho done",
+            "claude --add-dir ~/x",
+            "claude --model opus # nightly",
+            "claude --name \"$USER\"",
+            "claude --name \"`hostname`\"",
+        ] {
+            assert_eq!(parse_shell_words(cmd), None, "{cmd:?} must not parse");
+        }
+        assert_eq!(
+            parse_shell_words(
+                r#"claude 'a && b' "c; d" e\;f "\$HOME" --model opus[1m] a~b c#d x*?"#
+            ),
+            argv(&[
+                "claude", "a && b", "c; d", "e;f", "$HOME", "--model", "opus[1m]", "a~b", "c#d",
+                "x*?"
+            ])
+        );
+        assert_eq!(
+            parse_shell_words("claude \\\n--foo"),
+            argv(&["claude", "--foo"])
+        );
+    }
+
+    #[test]
+    fn compose_drops_a_launch_prompt_and_keeps_flag_values() {
+        let s = session("claude", Some("S"), None);
+        let composed = |parts: &[&str]| compose_restore_argv(&launch(parts), &s);
+        for (launched, kept) in [
+            (
+                &["--model", "opus", "delete the old logs"][..],
+                &["--model", "opus"][..],
+            ),
+            (&["delete the old logs"], &[]),
+            (&["delete the old logs", "--verbose"], &["--verbose"]),
+            (
+                &["--dangerously-skip-permissions", "fix it"],
+                &["--dangerously-skip-permissions"],
+            ),
+            (&["--model=opus", "fix it"], &["--model=opus"]),
+            (&["--verbose", "--", "--model", "x"], &["--verbose"]),
+            (&["-c", "fix it"], &[]),
+            (&["--resume", "old", "fix it"], &[]),
+            (&["--add-dir", "a", "b"], &["--add-dir", "a", "b"]),
+            (
+                &["--allowedTools", "Read", "Edit", "--model", "opus"],
+                &["--allowedTools", "Read", "Edit", "--model", "opus"],
+            ),
+            (&["--new-flag", "value"], &["--new-flag", "value"]),
+        ] {
+            let mut launched_argv = vec!["claude"];
+            launched_argv.extend(launched);
+            let mut expected = vec!["claude"];
+            expected.extend(kept);
+            expected.extend(["--resume", "S"]);
+            assert_eq!(composed(&launched_argv), argv(&expected), "{launched:?}");
+        }
+        let codex = session("codex", Some("S"), None);
+        assert_eq!(
+            compose_restore_argv(&launch(&["codex", "-m", "o3", "fix it"]), &codex),
+            argv(&["codex", "-m", "o3", "resume", "S"])
+        );
+    }
+
+    #[test]
+    fn compose_removes_an_old_resume_subcommand_wherever_it_stands() {
+        let codex = session("codex", Some("S"), None);
+        for launched in [
+            &["codex", "resume", "OLD", "--yolo"][..],
+            &["codex", "--yolo", "resume", "OLD"],
+            &["codex", "resume", "--yolo", "OLD"],
+            &["codex", "--yolo", "resume", "--last"],
+            &["codex", "resume", "--last", "--yolo"],
+        ] {
+            assert_eq!(
+                compose_restore_argv(&launch(launched), &codex),
+                argv(&["codex", "--yolo", "resume", "S"]),
+                "{launched:?}"
+            );
+        }
+        assert_eq!(
+            compose_restore_argv(
+                &launch(&["codex", "resume", "--profile", "resume", "OLD"]),
+                &codex
+            ),
+            argv(&["codex", "--profile", "resume", "resume", "S"])
+        );
+    }
+
+    #[test]
+    fn append_keeps_a_flag_with_its_value() {
+        let table = crate::mux::config::AgentAppend {
+            claude: "--model sonnet --add-dir /b".into(),
+            ..Default::default()
+        };
+        let appended = |parts: &[&str]| {
+            Some(argv_with_agent_append(
+                launch(parts),
+                "claude",
+                &table,
+                None,
+                1,
+            ))
+        };
+        assert_eq!(
+            appended(&["claude", "--model", "opus", "--add-dir", "/a"]),
+            argv(&[
+                "claude",
+                "--model",
+                "opus",
+                "--add-dir",
+                "/a",
+                "--model",
+                "sonnet",
+                "--add-dir",
+                "/b"
+            ])
+        );
+        assert_eq!(
+            appended(&["claude", "--model", "sonnet"]),
+            argv(&["claude", "--model", "sonnet", "--add-dir", "/b"]),
+            "an identical pair is not doubled"
+        );
     }
 
     #[test]

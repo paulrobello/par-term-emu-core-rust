@@ -54,6 +54,7 @@ impl WindowSession {
                 Some(DragState::Pending { .. }) => {
                     if let Some(rect) = self.renderer.pane_at(x, y).cloned() {
                         let changed = self.renderer.focused() != Some(rect.pane);
+                        self.leave_copy_mode_for(Some(rect.pane));
                         self.renderer.focus(rect.pane);
                         if changed {
                             let _ = conn.send_forget(&format!("select-pane -t %{}", rect.pane));

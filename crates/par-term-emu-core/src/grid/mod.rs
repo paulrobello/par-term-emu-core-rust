@@ -400,6 +400,24 @@ impl Grid {
         }
     }
 
+    /// Blank the cell a character left to wrap to the next row, keeping only
+    /// its background: nothing was printed there. A default blank that ends
+    /// the row's written part leaves it, so it reads as wrap padding.
+    pub(crate) fn vacate(&mut self, col: usize, row: usize) {
+        let Some(bg) = self.get(col, row).map(|cell| cell.bg) else {
+            return;
+        };
+        let blank = Cell {
+            bg,
+            ..Cell::default()
+        };
+        let unwritten = blank == Cell::default() && self.row_used[row] == col + 1;
+        self.set(col, row, blank);
+        if unwritten {
+            self.row_used[row] = col;
+        }
+    }
+
     /// Set a cell at (col, row)
     pub fn set(&mut self, col: usize, row: usize, cell: Cell) {
         if col < self.cols && row < self.rows {
@@ -737,16 +755,29 @@ impl Grid {
         // A snapshot keeps no written part: trailing default cells are unused.
         self.row_used = self.screen.iter().map(|row| used_len(row)).collect();
         self.scrollback_rows = Self::unflatten_scrollback(&snap.scrollback_cells, snap.cols);
-        self.scrollback_lines = snap.scrollback_lines;
+        // The snapshot's line counts come from disk: the stored lines are the
+        // count, whatever `snap.scrollback_lines` says.
+        self.scrollback_lines = self.scrollback_rows.len();
         self.max_scrollback = snap.max_scrollback;
         self.cols = snap.cols;
         self.rows = snap.rows;
         self.wrapped = snap.wrapped.clone();
         self.wrapped.resize(snap.rows, false);
         self.scrollback_wrapped = snap.scrollback_wrapped.iter().copied().collect();
-        self.restore_zones(&snap.zones);
+        self.scrollback_wrapped.resize(self.scrollback_lines, false);
+        // Absolute rows are added to, so they are kept far from overflow.
+        const MAX_ROW: usize = usize::MAX / 2;
+        let mut zones = snap.zones.clone();
+        for zone in &mut zones {
+            zone.abs_row_start = zone.abs_row_start.min(MAX_ROW);
+            zone.abs_row_end = zone.abs_row_end.min(MAX_ROW);
+        }
+        self.restore_zones(&zones);
         self.evicted_zones.clear();
-        self.total_lines_scrolled = snap.total_lines_scrolled;
+        self.total_lines_scrolled = snap
+            .total_lines_scrolled
+            .max(self.scrollback_lines)
+            .min(MAX_ROW);
         self.unkept_lines = 0;
         // `gen` is kept, never lowered: the fresh stamps land above every
         // generation this grid handed out before the restore. The other

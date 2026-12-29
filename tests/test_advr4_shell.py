@@ -14,6 +14,8 @@ import pytest
 from test_advr3_shell import (
     BASHES,
     FISH,
+    FISH_NATIVE_MARKS,
+    FISH_NATIVE_PROMPT_END,
     PROMPT_END,
     SCRIPTS,
     SI,
@@ -466,7 +468,7 @@ def test_fish_empty_prompt(tmp_path: Path) -> None:
         f"source '{SCRIPTS['fish']}'; fish_prompt",
     )
 
-    assert PROMPT_END in out, out
+    assert (PROMPT_END in out) != FISH_NATIVE_PROMPT_END, out
 
 
 def _readme_block(language: str) -> str:
@@ -498,8 +500,10 @@ def test_fish_readme_prompt_example(mode: str, tmp_path: Path) -> None:
         f"source '{SCRIPTS['fish']}'; fish_mode_prompt; fish_prompt",
     )
 
-    assert out.count(b"\x1b]133;B\x07") == 1, out
-    assert out.count(b"\x1b]133;A\x07") == 1, out
+    ends = 0 if FISH_NATIVE_PROMPT_END else 1
+    assert out.count(PROMPT_END) == ends, out
+    starts = 0 if FISH_NATIVE_MARKS else 1
+    assert out.count(PROMPT_START) == starts, out
 
 
 # Combinations of the above
@@ -522,3 +526,117 @@ def test_bash_functrace_debug_and_err_traps(bash: str, tmp_path: Path) -> None:
     for osc in re.findall(rb"\x1b\][^\x07]*\x07", seen):
         assert b"DBG:" not in osc and b"ERR:" not in osc, osc
     _one_of_each_per_prompt(seen)
+
+
+# r2-embed-02
+LIQUIDPROMPT = os.environ.get("LIQUIDPROMPT", "/opt/liquidprompt/liquidprompt")
+BASH4 = [b for b in ALL_BASHES if _major_minor(b) >= (4, 4)]
+
+
+@pytest.mark.parametrize("bash", BASH4)
+def test_bash_liquidprompt_trap_becomes_a_preexec_hook(
+    bash: str, tmp_path: Path
+) -> None:
+    before = (
+        "__lp_preexec() { echo LP-RAN; }\n"
+        "__lp_before_command() { :; }\n"
+        "trap '__lp_before_command \"$_\"' DEBUG"
+    )
+    probe = 'echo "${preexec_functions[*]}"'
+    start, (one, empty, names, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["true", "", probe]
+    )
+
+    assert one.count(b"LP-RAN\r\n") == 1, one
+    assert b"LP-RAN" not in start + empty, start + empty
+    assert names.count(b"__lp_preexec") == 1, names
+
+
+@pytest.mark.skipif(not os.path.exists(LIQUIDPROMPT), reason="needs liquidprompt")
+@pytest.mark.parametrize("bash", BASH4)
+def test_bash_liquidprompt_shows_the_exit_status(bash: str, tmp_path: Path) -> None:
+    before = (
+        "export LP_ENABLE_TITLE=0 LP_ENABLE_LOAD=0 LP_ENABLE_BATT=0\n"
+        f"source '{LIQUIDPROMPT}'\n"
+        '_lp_t_theme_prompt() { PS1="[$lp_error]$ "; }\n'
+        "lp_theme t"
+    )
+    _, (failed, empty, _) = _run(bash, tmp_path, _bash_rc(before), ["false", ""])
+    plain = [re.sub(rb"\x1b(\[[0-9;]*m|\(B)|\x0f", b"", o) for o in (failed, empty)]
+
+    assert b"[1]$ " in plain[0], failed
+    assert b"[0]$ " in plain[1], empty
+
+
+# r2-embed-03
+@pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("prompt", ["", "PROMPT_COMMAND=true", "PROMPT_COMMAND=(true)"])
+def test_bash_first_prompt_is_marked_after_a_theme_hook(
+    bash: str, prompt: str, tmp_path: Path
+) -> None:
+    before = (
+        f'{prompt}\nsource "{BASH_PREEXEC}"\n'
+        "theme() { PS1='x$ '; }\nprecmd_functions+=(theme)"
+    )
+    sh = Shell(bash, tmp_path, _bash_rc(before))
+    try:
+        seen = sh.read_until(b"x$ ")
+        os.write(sh.fd, b"echo \"F=${precmd_functions[*]}\"; echo EN''D\n")
+        seen += sh.read_until(b"END\r\n")
+    finally:
+        sh.close()
+
+    first = seen.split(b"\x1b]133;C")[0]
+    assert first.count(PROMPT_START) == 1 and first.count(PROMPT_END) == 1, seen
+    assert b"\x1b]133;D" not in first, seen
+    functions = re.search(rb"F=([^\r\n]*)\r\n", seen)
+    assert functions and b"__par_term_emu_first_prompt" not in functions[1], seen
+
+
+# r2-embed-10
+BLE_SH = os.environ.get("BLE_SH", "/opt/blesh/ble.sh")
+
+
+def _until_prompt(sh: Shell, line: str) -> bytes:
+    """What the line produced, up to the end mark behind its exit status."""
+    os.write(sh.fd, line.encode() + b"\r")
+    seen = b""
+    while True:
+        seen += sh.read_until(PROMPT_END)
+        status = seen.find(b"\x1b]133;D")
+        if status >= 0 and PROMPT_END in seen[status:]:
+            return seen
+
+
+@pytest.mark.skipif(not os.path.exists(BLE_SH), reason="needs ble.sh")
+@pytest.mark.timeout(90)  # ble.sh builds its cache on the first load
+@pytest.mark.parametrize("bash", BASH4)
+@pytest.mark.parametrize("order", ["ble-first", "ble-last", "noattach"])
+def test_bash_blesh_empty_line_is_not_a_command(
+    bash: str, order: str, tmp_path: Path
+) -> None:
+    ble = f'source "{BLE_SH}"'
+    hook = 'preexec() { echo "$1" >>"$HOME/ran"; }'
+    if order == "ble-first":
+        rc = _bash_rc(f"{ble}\n{hook}")
+    elif order == "ble-last":
+        rc = _bash_rc(hook, ble)
+    else:
+        rc = _bash_rc(f"{ble} --noattach\n{hook}", "ble-attach")
+    lines = ["echo hi", "(exit 3)", "", "false", ""]
+    sh = Shell(bash, tmp_path, rc)
+    try:
+        # ble.sh can still be drawing its first prompts, marks and all.
+        os.write(sh.fd, b"echo EN''D\r")
+        started = sh.read_until(b"END\r\n")
+        if PROMPT_END not in started.rsplit(b"END\r\n", 1)[1]:
+            sh.read_until(PROMPT_END)
+        outs = [_until_prompt(sh, line) for line in lines]
+    finally:
+        sh.close()
+
+    names = [_marks(o, b"C") for o in outs]
+    assert names == [[b"echo hi"], [b"(exit 3)"], [b""], [b"false"], [b""]], outs
+    ran = (tmp_path / "ran").read_text().splitlines()
+    assert ran == ["echo EN''D", "echo hi", "(exit 3)", "false"], ran

@@ -3795,3 +3795,320 @@ fn removing_an_unknown_machine_fails() {
     assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
     assert!(run.stderr.contains("nosuch"), "{}", run.stderr);
 }
+
+/// `par-mux machine …` against the config file at `config`.
+fn machine(config: &Path, args: &[&str]) -> Run {
+    let mut argv = vec!["machine"];
+    argv.extend_from_slice(args);
+    par_mux_with(
+        &argv,
+        &[("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path"))],
+    )
+}
+
+fn config_in(dir: &tempfile::TempDir, text: &[u8]) -> std::path::PathBuf {
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, text).expect("config");
+    config
+}
+
+/// r2-daemon-02: only a missing file reads as an empty config.
+#[test]
+fn an_unreadable_config_is_not_replaced() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let latin1: &[u8] = b"# caf\xe9\n[client]\nprefix = \"C-a\"\n";
+    let config = config_in(&dir, latin1);
+    let run = machine(&config, &["add", "host"]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("config.toml"), "{}", run.stderr);
+    assert_eq!(std::fs::read(&config).unwrap(), latin1);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&config, "[client]\n").unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads a mode 000 file, so there is nothing to refuse.
+        if std::fs::read(&config).is_err() {
+            let run = machine(&config, &["add", "host"]);
+            assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), "[client]\n");
+        }
+    }
+
+    let missing = dir.path().join("new").join("config.toml");
+    let run = machine(&missing, &["add", "host"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(missing.exists());
+}
+
+/// r2-daemon-11: a rename never overwrites another machine.
+#[test]
+fn renaming_a_machine_onto_another_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let text = "[machines.a]\ntarget = \"h1\"\n\n[machines.b]\ntarget = \"h2\"\n\n\
+                [machines.broken]\nsession = \"s\"\n";
+    let config = config_in(&dir, text.as_bytes());
+    for to in ["b", "broken"] {
+        let run = machine(&config, &["rename", "a", "--to", to]);
+        assert_eq!(run.code, Some(2), "{to}: {}", run.stdout);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    }
+    let run = machine(&config, &["rename", "a", "--to", "a"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+}
+
+/// r2-daemon-12: an edit keeps the entry's comments and unknown keys.
+#[test]
+fn editing_a_machine_keeps_its_comments_and_unknown_keys() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"# above\n[machines.lab] # header\n# inner\ntarget = \"h\" # inline\nextra = 1\n\n\
+          [machines]\n# short\nbox = { target = \"h2\", extra = 2 }\n",
+    );
+    for args in [
+        &["disable", "lab"][..],
+        &["enable", "lab"],
+        &["rename", "lab", "--to", "den"],
+        &["add", "h9", "--label", "den"],
+        &["disable", "box"],
+        &["rename", "box", "--to", "crate"],
+    ] {
+        let run = machine(&config, args);
+        assert_eq!(run.code, Some(0), "{args:?}: {}", run.stderr);
+    }
+    let text = std::fs::read_to_string(&config).unwrap();
+    for kept in [
+        "# above",
+        "# header",
+        "# inner",
+        "# inline",
+        "# short",
+        "extra = 1",
+        "extra = 2",
+        "[machines.den]",
+        "target = \"h9\"",
+    ] {
+        assert!(text.contains(kept), "{kept} is gone:\n{text}");
+    }
+    let run = machine(&config, &["list"]);
+    assert_eq!(
+        run.stdout, "crate  h2  -  disabled\nden  h9  -  enabled\n",
+        "{text}"
+    );
+}
+
+/// r2-daemon-13: a bad entry costs only itself, and can be removed.
+#[test]
+fn a_bad_machine_entry_does_not_block_the_others() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"[machines.ok]\ntarget = \"h\"\n\n[machines.bad]\nsession = \"s\"\n",
+    );
+    let run = machine(&config, &["list"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "ok  h  -  enabled\n");
+    assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+    let run = machine(&config, &["disable", "ok"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    for args in [
+        &["enable", "bad"][..],
+        &["disable", "bad"],
+        &["rename", "bad", "--to", "x"],
+    ] {
+        let run = machine(&config, args);
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+    }
+    let run = machine(&config, &["remove", "bad"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        !text.contains("bad") && text.contains("[machines.ok]"),
+        "{text}"
+    );
+}
+
+/// Run a `--machine` relay with `echo` standing in for ssh: stdout is the
+/// ssh argument list, the remote command last.
+#[cfg(unix)]
+fn relay(dir: &tempfile::TempDir, config: &Path, args: &[&str]) -> Run {
+    let bin = dir.path().join("bin");
+    if !bin.exists() {
+        std::fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", bin.join("ssh")).unwrap();
+    }
+    par_mux_with(
+        args,
+        &[
+            ("PATH", bin.to_str().expect("utf-8 path")),
+            ("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path")),
+        ],
+    )
+}
+
+/// r2-daemon-14 (and 13's relay): a relayed attach lands on the saved
+/// session unless it names a target.
+#[cfg(unix)]
+#[test]
+fn a_relayed_attach_uses_the_saved_session() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(
+        &dir,
+        b"[machines.lab]\ntarget = \"h\"\nsession = \"work\"\n\n\
+          [machines.bare]\ntarget = \"h\"\n\n[machines.bad]\n",
+    );
+    for (args, remote) in [
+        (
+            &["attach"][..],
+            "par-mux attach -t work --mode passthrough\n",
+        ),
+        (
+            &["attach", "-t", "x"],
+            "par-mux attach -t x --mode passthrough\n",
+        ),
+        (
+            &["attach", "-tx"],
+            "par-mux attach -tx --mode passthrough\n",
+        ),
+        (
+            &["attach", "--mode=render"],
+            "par-mux attach --mode=render -t work\n",
+        ),
+        (&["ls"], "par-mux ls\n"),
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+    let run = relay(&dir, &config, &["--machine=bare", "attach"]);
+    assert!(
+        run.stdout.ends_with(" par-mux attach --mode passthrough\n"),
+        "{}{}",
+        run.stdout,
+        run.stderr
+    );
+    let run = relay(&dir, &config, &["--machine", "bad", "ls"]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+}
+
+/// r2-daemon-15: the local verbs are refused by their parsed meaning, not
+/// by the spelling of any word.
+#[cfg(unix)]
+#[test]
+fn a_relay_refuses_local_verbs_and_only_those() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(&dir, b"[machines.lab]\ntarget = \"h\"\n");
+    for args in [
+        &["restart"][..],
+        &["--restart"],
+        &["config"],
+        &["--gen-config"],
+        &["machine", "list"],
+        &["update"],
+        &["--install-skill"],
+        &["--foreground"],
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert_eq!(run.code, Some(2), "{args:?} relayed: {}", run.stdout);
+    }
+    for (args, remote) in [
+        (
+            &["attach", "-t", "update"][..],
+            "par-mux attach -t update --mode passthrough\n",
+        ),
+        (&["--stop"], "par-mux --stop\n"),
+        (&["stop"], "par-mux stop\n"),
+        (&["--cmd", "attach"], "par-mux --cmd attach\n"),
+    ] {
+        let mut argv = vec!["--machine", "lab"];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+}
+
+/// r2-new-code-03: every `machine add` that reports success is in the file.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn concurrent_machine_adds_all_survive() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = config_in(&dir, b"");
+    for round in 0..5 {
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let config = &config;
+                scope.spawn(move || {
+                    let label = format!("m{round}-{n}");
+                    let run = machine(config, &["add", "host", "--label", &label]);
+                    assert_eq!(run.code, Some(0), "{}", run.stderr);
+                });
+            }
+        });
+    }
+    let run = machine(&config, &["list"]);
+    assert_eq!(run.stdout.lines().count(), 40, "{}", run.stdout);
+}
+
+/// r2-new-code-04: the written config is private, stays linked, and survives
+/// a write that fails.
+#[cfg(unix)]
+#[test]
+fn gen_config_writes_a_private_file_atomically() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("target.toml");
+    let link = dir.path().join("config.toml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let env = [("PAR_MUX_CONFIG", link.to_str().expect("utf-8 path"))];
+
+    let run = par_mux_with(&["--gen-config"], &env);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(mode(&target), 0o600);
+
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let run = par_mux_with(&["--gen-config", "--force"], &env);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(mode(&target), 0o644);
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+
+    let before = std::fs::read(&target).unwrap();
+    let mut limited = Command::new("/bin/sh");
+    limited
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0; exec \"$0\" --gen-config --force",
+        ])
+        .arg(env!("CARGO_BIN_EXE_par-mux"))
+        .env(env[0].0, env[0].1)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let run = run_par_mux(limited);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+
+    let run = par_mux_with(
+        &["--gen-config", "--force"],
+        &[("PAR_MUX_CONFIG", "/dev/null")],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}

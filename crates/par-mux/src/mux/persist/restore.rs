@@ -610,13 +610,15 @@ fn spawn_restored_pane(
     // `start-command` policy) re-runs the ORIGINAL start command — every
     // flag — exporting the hook-reported session id as
     // PAR_MUX_RESUME_SESSION_ID, so a supervised wrapper passes --resume
-    // itself. Otherwise the historical resume chain: the hook-reported
-    // invocation first, the per-agent table second, handed to the factory
-    // as STRUCTURED argv so Windows can spawn without a cmd.exe string
-    // re-parse (the factory's string path POSIX-quotes, which cmd treats
+    // itself. Otherwise the resume chain: the agent's launch arguments plus
+    // the resume shape when the launch is the agent itself and can be read,
+    // else the hook-reported invocation, else the per-agent table. It is
+    // handed to the factory as STRUCTURED argv so Windows can spawn without
+    // a cmd.exe string re-parse (the factory's string path POSIX-quotes,
+    // which cmd treats
     // as literal characters), with the `[daemon.agent-append]` words
-    // riding along, deduped against the tokens the resume shape itself
-    // carries. Every failure mode of that chain is an Option degrading to
+    // riding along, each flag-and-value unit skipped when the argv already
+    // carries it. Every failure mode of that chain is an Option degrading to
     // the pane's original `spawn_command`, exactly Phase 3 behavior; no
     // retry and no probe (an agent that accepts a resume flag and starts
     // fresh is 6.4's after-the-fact question, not spawn time's). A chain
@@ -825,6 +827,9 @@ fn spawn_restored_pane(
     if let Some(raw) = pane.agent_launch_argv.as_deref() {
         created.set_metadata("agent_launch_argv", raw);
     }
+    // Without a command (a superseded or generated one was dropped) the
+    // flag would keep a later agent in this pane from ever resuming.
+    created.set_restore_start_command(pane.restore_start_command && spawn_command.is_some());
     // A re-restored pane keeps a cwd floor too: its spawn cwd is the
     // persisted cwd the restore just used (None only when the state had
     // none and the factory default answered).

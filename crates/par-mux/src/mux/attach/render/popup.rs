@@ -18,6 +18,7 @@ use super::hyperlinks::LinkRef;
 use super::paint::{map_color, map_flags, pane_fg};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
+use crate::mux::attach::settings_write::{edit_popups, PopupEdit, PopupError};
 use crate::mux::pane_stream::StreamEvent;
 use crate::mux::popup::{resolve_geometry, CellRect, Popup};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
@@ -469,6 +470,10 @@ impl WindowSession {
     /// as the scratch window's size. An area under the minimum closes
     /// the popup.
     pub(super) fn fit_popup(&mut self, conn: &mut AttachConn) {
+        // Both resize paths end here: an open settings dialog re-fits too.
+        if matches!(self.modals.current, super::Modal::Settings(_)) {
+            self.refresh_settings();
+        }
         let Some(open) = self.modals.popup.as_ref() else {
             return;
         };
@@ -708,10 +713,10 @@ impl WindowSession {
 
     /// Commit a popup row's prompt: an empty text deletes the popup (on
     /// the add row it cancels), anything else must parse as `KEY [WxH]
-    /// COMMAND` with a key no other popup holds (a bad one flashes and
-    /// the prompt stays up). The whole `[[client.popup]]` array is
-    /// rewritten, then the reload applies it. Returns whether the prompt
-    /// closed.
+    /// COMMAND` with a key no other popup in the file holds (a bad one
+    /// flashes and the prompt stays up). Only that entry of the file's
+    /// list changes, then the reload applies it. Returns whether the
+    /// prompt closed.
     pub(super) fn popup_setting_commit(
         &mut self,
         conn: &mut AttachConn,
@@ -719,73 +724,53 @@ impl WindowSession {
         index: usize,
         text: &str,
     ) -> bool {
-        let mut entries = edit.back.popups.clone();
-        if text.is_empty() {
-            if index < entries.len() {
-                entries.remove(index);
-            }
-        } else {
-            let entry = match crate::mux::popup::parse_spelling(text, entries.get(index)) {
-                Ok(entry) => entry,
-                Err(err) => {
-                    self.chrome.flash(format!("popup: {err}"));
-                    self.draw_status_row();
-                    return false;
-                }
-            };
-            if index < entries.len() {
-                entries[index] = entry;
-            } else {
-                entries.push(entry);
-            }
-            if let Err(err) = crate::mux::popup::validate(&entries) {
-                self.chrome.flash(err);
+        let previous = edit.back.popups.get(index);
+        let entry = match (!text.is_empty())
+            .then(|| crate::mux::popup::parse_spelling(text, previous))
+            .transpose()
+        {
+            Ok(entry) => entry,
+            Err(err) => {
+                self.chrome.flash(format!("popup: {err}"));
                 self.draw_status_row();
                 return false;
             }
+        };
+        let change = match (previous, &entry) {
+            (Some(old), Some(new)) => Some(PopupEdit::Replace(&old.key, new)),
+            (Some(old), None) => Some(PopupEdit::Remove(&old.key)),
+            (None, Some(new)) => Some(PopupEdit::Add(new)),
+            (None, None) => None,
+        };
+        let written = change.map(|change| match &self.settings_path {
+            Some(path) => edit_popups(path, change),
+            None => Err(PopupError::Write(
+                "no config file location known".to_string(),
+            )),
+        });
+        match written {
+            None => {}
+            Some(Ok(())) => self.reload_config(conn),
+            Some(Err(PopupError::Refused(why))) => {
+                self.chrome.flash(why);
+                self.draw_status_row();
+                return false;
+            }
+            Some(Err(PopupError::Gone)) => {
+                let key = previous.map_or("", |old| old.key.as_str());
+                let gone = format!("popup {key}: no longer in config.toml");
+                // After the reload, whose own warning would hide it.
+                self.reload_config(conn);
+                self.chrome.flash(gone);
+                self.draw_status_row();
+            }
+            Some(Err(PopupError::Write(why))) => {
+                self.chrome.flash(format!("settings not saved: {why}"));
+                self.draw_status_row();
+            }
         }
-        let tables = entries.iter().map(popup_table).collect();
-        let mut back = edit.back.clone();
-        if self.settings_write_and_reload(
-            conn,
-            "popup",
-            crate::mux::attach::settings_write::SettingValue::Tables(tables),
-        ) {
-            back.popups = self.popup_entries();
-            back.selected = back
-                .selected
-                .min(back.section.row_count(&back) + back.popup_rows() - 1);
-        }
-        self.open_modal(super::Modal::Settings(back));
+        self.open_modal(super::Modal::Settings(edit.back.clone()));
         self.refresh_settings();
         true
     }
-}
-
-/// One entry as `[[client.popup]]` table fields.
-fn popup_table(
-    entry: &crate::mux::popup::PopupEntry,
-) -> Vec<(String, crate::mux::attach::settings_write::TableField)> {
-    use crate::mux::attach::settings_write::TableField;
-    let size = |s: crate::mux::popup::PopupSize| match s {
-        crate::mux::popup::PopupSize::Cells(n) => TableField::Int(i64::from(n)),
-        crate::mux::popup::PopupSize::Percent(_) => TableField::Str(s.spell()),
-    };
-    let mut fields = vec![
-        ("key".to_string(), TableField::Str(entry.key.clone())),
-        (
-            "command".to_string(),
-            TableField::Str(entry.command.clone()),
-        ),
-    ];
-    if let Some(w) = entry.width() {
-        fields.push(("width".to_string(), size(w)));
-    }
-    if let Some(h) = entry.height() {
-        fields.push(("height".to_string(), size(h)));
-    }
-    if let Some(d) = &entry.description {
-        fields.push(("description".to_string(), TableField::Str(d.clone())));
-    }
-    fields
 }

@@ -509,14 +509,17 @@ fn a_cleared_history_is_seen_behind_new_output() {
     let (_rx, mut conn, mut session) = two_pane_session("cm-ed3-new", FakeScript::default());
     copy_lines(&mut session, 60);
     chord(&mut session, &mut conn, b'[');
-    let before = session.copy_state();
-    let row = before.cursor_absolute_line - before.scrollback_len;
+    session.modals.copy_mode_auto_exit = false;
+    session.route_plain(b"k", &mut conn);
+    session.route_plain(b"y", &mut conn);
+    let want = yanked(&session);
+    session.notify.outbox.clear();
 
     session.feed_pane("%1", b"\x1b[3Ja\r\nb\r\n", None);
 
-    let state = session.copy_state();
-    assert_eq!(state.scrollback_len, 2);
-    assert_eq!(state.cursor_absolute_line, row + 2);
+    assert_eq!(session.copy_state().scrollback_len, 0);
+    session.route_plain(b"y", &mut conn);
+    assert_eq!(yanked(&session), want);
 }
 
 /// A wheel-scrolled view holds its place in the history. With the history
@@ -539,4 +542,223 @@ fn a_cleared_history_releases_a_scrolled_view() {
     }
 
     assert_eq!(session.renderer.scroll_offset_of(1), 0);
+}
+
+/// Output in pane 1, through the session's own feed path.
+fn print(session: &mut WindowSession, lines: std::ops::Range<usize>) {
+    let text: String = lines.map(|i| format!("new {i}\r\n")).collect();
+    session.feed_pane("%1", text.as_bytes(), None);
+}
+
+/// Pane 1's rows as the next frame paints them.
+fn painted(session: &mut WindowSession) -> Vec<String> {
+    session.renderer.render_frame();
+    let rect = session.renderer.pane_rect(1).expect("pane 1");
+    (rect.y..(rect.y + rect.height).min(session.renderer.frame_height()))
+        .map(|y| {
+            (rect.x..rect.x + rect.width)
+                .map(|x| session.renderer.frames.buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+                .trim_end_matches(['│', ' '])
+                .to_string()
+        })
+        .collect()
+}
+
+/// Copy mode over 60 numbered lines, line N on absolute line N.
+fn copying_numbered(tag: &str) -> (crate::mux::attach::conn::AttachConn, WindowSession) {
+    let (_rx, mut conn, mut session) = two_pane_session(tag, FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.modals.copy_mode_auto_exit = false;
+    (conn, session)
+}
+
+fn lines(range: std::ops::RangeInclusive<usize>) -> String {
+    range.map(|i| format!("line {i:02}\n")).collect()
+}
+
+/// r2-attach-01: the cursor, a selection, a mark and a search match stay on
+/// their text while the pane prints, in the history, on the frozen screen
+/// and across the two.
+#[test]
+fn copy_positions_stay_on_their_text_while_the_pane_prints() {
+    let boundary = copying_numbered("cm-pin-size")
+        .1
+        .copy_state()
+        .scrollback_len;
+    for pushes in [1, 7, 30] {
+        for (before, after, want) in [
+            (&b"gg10jVjj"[..], &b""[..], lines(10..=12)),
+            (b"gg10jmaG", b"'a", lines(10..=10)),
+            (b"/line 10\r", b"n", lines(10..=10)),
+            (b"Gk", b"", lines(59..=59)),
+            (b"gg59jma0gg", b"'a", lines(59..=59)),
+        ] {
+            let (mut conn, mut session) = copying_numbered("cm-pin");
+            session.route_plain(before, &mut conn);
+            print(&mut session, 0..pushes);
+            session.route_plain(after, &mut conn);
+            session.route_plain(b"y", &mut conn);
+            assert_eq!(yanked(&session), [want], "{before:?}, {pushes} pushed");
+        }
+        let (mut conn, mut session) = copying_numbered("cm-pin-across");
+        let keys = format!("gg{}jV3j", boundary - 2);
+        session.route_plain(keys.as_bytes(), &mut conn);
+        print(&mut session, 0..pushes);
+        session.route_plain(b"y", &mut conn);
+        assert_eq!(yanked(&session), [lines(boundary - 2..=boundary + 1)]);
+    }
+}
+
+/// r2-attach-13: copy mode paints the screen it copies from, and every way
+/// out paints the live one.
+#[test]
+fn copy_mode_paints_the_frozen_screen() {
+    for output in [
+        &b"\x1b[2J\x1b[Hredrawn"[..],
+        b"a\r\nb\r\nc\r\n",
+        b"\x1b[?1049h\x1b[Hredrawn",
+    ] {
+        for leave in ["q", "y", "focus"] {
+            let (mut conn, mut session) = copying_numbered("cm-paint");
+            session.modals.copy_mode_auto_exit = true;
+            let entry = painted(&mut session);
+            session.feed_pane("%1", output, None);
+            assert_eq!(painted(&mut session), entry, "{output:?}");
+            match leave {
+                "focus" => {
+                    let x = session.renderer.pane_rect(2).expect("pane 2").x;
+                    let press = format!("\x1b[<0;{};3M", x + 3);
+                    session.route_stdin_bytes(&mut conn, press.as_bytes());
+                }
+                key => drop(session.route_plain(key.as_bytes(), &mut conn)),
+            }
+            assert!(!session.is_copy(), "{leave}");
+            assert_ne!(painted(&mut session), entry, "{leave}: live again");
+        }
+    }
+}
+
+/// Pane 1 shows its live screen and follows its output again.
+fn assert_live(session: &mut WindowSession) {
+    session.feed_pane("%1", b"\x1b[2J\x1b[Hlive again", None);
+    assert_eq!(session.renderer.scroll_offset_of(1), 0);
+    assert_eq!(painted(session)[0], "live again");
+}
+
+/// r2-attach-07: copy mode stays on its pane when the focus is moved from
+/// outside, and ends when the user moves it or the pane goes.
+#[test]
+fn copy_mode_belongs_to_its_pane() {
+    let other = |session: &mut WindowSession| {
+        session.feed_pane("%2", b"\x1b[2J\x1b[Hother pane\r\n", None);
+    };
+    let (mut conn, mut session) = copying_numbered("cm-pane-push");
+    other(&mut session);
+    session.route_plain(b"gg10j", &mut conn);
+    session.renderer.focus(2);
+    print(&mut session, 0..7);
+    session.route_plain(b"y", &mut conn);
+    assert_eq!(yanked(&session), [lines(10..=10)]);
+    session.route_plain(b"q", &mut conn);
+    assert_live(&mut session);
+
+    for way in ["click", "o", "gone"] {
+        let (mut conn, mut session) = copying_numbered("cm-pane-user");
+        other(&mut session);
+        session.route_plain(b"gg", &mut conn);
+        match way {
+            "click" => {
+                let x = session.renderer.pane_rect(2).expect("pane 2").x;
+                let press = format!("\x1b[<0;{};3M", x + 3);
+                session.route_stdin_bytes(&mut conn, press.as_bytes());
+            }
+            "o" => drop(chord(&mut session, &mut conn, b'o')),
+            _ => {
+                session.install_layout(parse_layout("80x24,0,0,2").expect("parses"), &[]);
+            }
+        }
+        assert!(!session.is_copy(), "{way}");
+        session.route_plain(b"y", &mut conn);
+        assert!(yanked(&session).is_empty(), "{way}: {:?}", yanked(&session));
+        if way != "gone" {
+            assert_live(&mut session);
+        }
+    }
+}
+
+/// Pane 1 with a full history.
+fn fill_history(session: &mut WindowSession) {
+    print(session, 0..10_100);
+    session.renderer.focus(1);
+}
+
+/// r2-attach-02: with a full history, a scrolled view, a copy-mode selection
+/// and a mouse selection stay on their text while lines are evicted.
+#[test]
+fn a_full_history_keeps_views_and_selections_on_their_text() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-full", FakeScript::default());
+    fill_history(&mut session);
+    let rect = session.renderer.pane_rect(1).expect("pane 1");
+    assert!(session.renderer.wheel_scroll(rect.x + 1, rect.y + 1, 60));
+    let view = painted(&mut session);
+    print(&mut session, 20_000..20_032);
+    assert_eq!(painted(&mut session), view, "the wheel view");
+    session.renderer.exit_scroll_mode(1);
+
+    let len = session.renderer.pane_terminal(1).expect("pane");
+    let line = len.active_grid().scrollback_len() - 50;
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (line, 0),
+        head: (line, 20),
+    }));
+    let dragged = session.renderer.selection_text().expect("selected");
+    print(&mut session, 30_000..30_032);
+    assert_eq!(session.renderer.selection_text(), Some(dragged));
+    session.renderer.set_selection(None);
+
+    chord(&mut session, &mut conn, b'[');
+    session.modals.copy_mode_auto_exit = false;
+    session.route_plain(b"50kV", &mut conn);
+    session.route_plain(b"y", &mut conn);
+    let want = yanked(&session);
+    session.notify.outbox.clear();
+    session.route_plain(b"V", &mut conn);
+    print(&mut session, 40_000..40_032);
+    session.route_plain(b"y", &mut conn);
+    assert_eq!(yanked(&session), want, "the copy-mode selection");
+}
+
+/// r2-attach-10: a visit to the alternate screen, with or without ED 3 there,
+/// leaves a scrolled view of the main screen and a copy-mode position alone.
+#[test]
+fn the_alternate_screen_leaves_a_scrolled_view_alone() {
+    const ENTER: &[u8] = b"\x1b[?1049h";
+    for writes in [
+        &[ENTER, b"\x1b[?1049l"][..],
+        &[b"\x1b[?1049h\x1b[?1049l"],
+        &[ENTER, b"\x1b[3J", b"\x1b[?1049l"],
+        &[b"\x1b[?1049h\x1b[3J\x1b[?1049l"],
+    ] {
+        let (_rx, mut conn, mut session) = two_pane_session("cm-alt-view", FakeScript::default());
+        copy_lines(&mut session, 200);
+        let rect = session.renderer.pane_rect(1).expect("pane 1");
+        assert!(session.renderer.wheel_scroll(rect.x + 1, rect.y + 1, 60));
+        let view = painted(&mut session);
+        for &write in writes {
+            session.feed_pane("%1", write, None);
+        }
+        assert_eq!(painted(&mut session), view, "{writes:?}");
+
+        chord(&mut session, &mut conn, b'[');
+        session.modals.copy_mode_auto_exit = false;
+        session.route_plain(b"gg10j", &mut conn);
+        for &write in writes {
+            session.feed_pane("%1", write, None);
+        }
+        session.route_plain(b"y", &mut conn);
+        assert_eq!(yanked(&session), [lines(10..=10)], "{writes:?}");
+    }
 }

@@ -4,6 +4,7 @@ use super::iterm::CwdCapability;
 use crate::grid::Grid;
 use crate::shell_integration::ShellIntegrationMarker;
 use crate::terminal::{CommandHistoryState, EventBroker, ShellState, Terminal};
+use crate::zone::{Zone, ZoneType};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -210,6 +211,27 @@ fn close_open_zone(
     });
 }
 
+/// The zones of the prompt still waiting for its command: the list ends in a
+/// Prompt zone, or in one and its Command zone, and `D` closed neither.
+fn waiting_prompt<'a>(
+    shell_state: &ShellState,
+    grid: &'a Grid,
+) -> Option<(&'a Zone, Option<&'a Zone>)> {
+    let zones = grid.zones();
+    let last = zones.last()?;
+    if shell_state.closed_zone_id == Some(last.id) {
+        return None;
+    }
+    match last.zone_type {
+        ZoneType::Prompt => Some((last, None)),
+        ZoneType::Command => {
+            let prompt = zones.len().checked_sub(2).map(|i| &zones[i])?;
+            (prompt.zone_type == ZoneType::Prompt).then_some((prompt, Some(last)))
+        }
+        _ => None,
+    }
+}
+
 /// The command named by the text of `133;C`. The text is the command itself,
 /// unless it is a list of semantic-prompt options, where only `cmdline_url=`
 /// (percent-encoded; fish 4 sends it) and `cmdline=` name one.
@@ -294,7 +316,10 @@ fn handle_osc133(
                     shell_state.shell_depth = 1;
                 }
                 shell_state.in_command_output = false;
-                if !alt_screen_active {
+                // A redraw of the waiting prompt on its row keeps its zones.
+                let redraw = waiting_prompt(shell_state, grid)
+                    .is_some_and(|(prompt, _)| prompt.abs_row_start == abs_line);
+                if !alt_screen_active && !redraw {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
                     close_open_zone(shell_state, grid, events, close_row);
                     let zone_id = events.alloc_zone_id();
@@ -312,6 +337,7 @@ fn handle_osc133(
                 }
             }
             Some('B') => {
+                let after_prompt_start = shell_state.shell_integration.in_prompt();
                 shell_state
                     .shell_integration
                     .set_marker(ShellIntegrationMarker::CommandStart);
@@ -325,7 +351,20 @@ fn handle_osc133(
                     timestamp: Some(ts),
                     cursor_line: Some(cursor_line),
                 });
-                if !alt_screen_active {
+                // A redrawn prompt may now end on another row. Without a new
+                // `A`, only a `B` on the same row is a redraw.
+                let redraw = waiting_prompt(shell_state, grid).is_some_and(|(_, command)| {
+                    command.is_some_and(|c| after_prompt_start || c.abs_row_start == abs_line)
+                });
+                if !alt_screen_active && redraw {
+                    grid.restart_last_zone(abs_line);
+                    if let Some(zone) = grid.last_zone_mut() {
+                        zone.command = shell_state
+                            .shell_integration
+                            .running_command()
+                            .map(|s| s.to_string());
+                    }
+                } else if !alt_screen_active {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
                     close_open_zone(shell_state, grid, events, close_row);
                     let zone_id = events.alloc_zone_id();

@@ -281,8 +281,10 @@ __bp_preexec_invoke_exec() {
 
     # An entry added since the last prompt: not the user's command. PS0 runs
     # for every command entered, so until it has, none was. That covers the
-    # pipes and lists the line match below cannot.
-    if (( ${#__bp_trailing[@]} > 0 )) && [[ -z "${__par_term_emu_ps0_status-}" &&
+    # pipes and lists the line match below cannot. ble.sh runs commands of its
+    # own here too, added entries or not.
+    if { [[ -n "${BLE_VERSION-}" ]] || (( ${#__bp_trailing[@]} > 0 )); } &&
+        [[ -z "${__par_term_emu_ps0_status-}" &&
         "${PS0-}" == *"$__par_term_emu_ps0_prefix"* ]]; then
         __bp_preexec_interactive_mode="on"
         return
@@ -337,7 +339,12 @@ __bp_install_trap() {
     # trap is listed too, with - as its command.
     [[ "${__bp_saved_trap-}" == "trap -- "* ]] || __bp_saved_trap=""
     eval "set -- $__bp_saved_trap"
-    if [[ -n "${3-}" && "${3-}" != - ]]; then
+    if [[ "${3-}" == '__lp_before_command "$_"' ]] && declare -F __lp_preexec > /dev/null; then
+        # liquidprompt's trap waits for the last PROMPT_COMMAND entry, which
+        # the gate below hides. Run its hook the way it does beside bash-preexec.
+        [[ " ${preexec_functions[*]-} " == *" __lp_preexec "* ]] ||
+            preexec_functions+=(__lp_preexec)
+    elif [[ -n "${3-}" && "${3-}" != - ]]; then
         # The user's trap is for their commands, not for ours. Plain globs:
         # @( ) needs extglob on 3.2. `&& :` keeps a failed status from firing
         # the ERR trap or errexit.
@@ -611,6 +618,19 @@ function __par_term_emu_prompt_command () {
     PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 
+# A theme's precmd hook runs behind the prompt function at the first prompt and
+# can replace the marked PS1, so mark it once more. It reported no command.
+__par_term_emu_first_prompt() {
+    local i
+    for i in "${!precmd_functions[@]}"; do
+        [[ "${precmd_functions[i]}" != __par_term_emu_first_prompt ]] ||
+            unset "precmd_functions[$i]"
+    done
+    [[ "$PS1" != "${PAR_TERM_EMU_PREV_PS1-}" ]] || return 0
+    __par_term_emu_prompted=""
+    __par_term_emu_prompt_command
+}
+
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
@@ -633,6 +653,7 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
                 PROMPT_COMMAND[__par_term_emu_i]="$__par_term_emu_tail"
             fi
             __par_term_emu_placed="yes"
+            precmd_functions+=(__par_term_emu_first_prompt)
             break
         done
     fi

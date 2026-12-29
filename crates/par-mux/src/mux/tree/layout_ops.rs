@@ -984,7 +984,8 @@ impl MuxTree {
 
     /// Point every tracked client view displaying a window of
     /// `workspace_id`'s sessions at `window` — the shared-selection follow
-    /// for a workspace switch. Returns the windows whose extent changed.
+    /// for a workspace switch. Returns the windows whose extent changed, the
+    /// ones the viewers left included.
     pub fn follow_workspace_views(
         &mut self,
         workspace_id: WorkspaceId,
@@ -994,7 +995,7 @@ impl MuxTree {
             .workspace(workspace_id)
             .map(|ws| ws.sessions.clone())
             .unwrap_or_default();
-        let mut resized = Vec::new();
+        let mut candidates = vec![window];
         let ids: Vec<u64> = self
             .client_views
             .iter()
@@ -1004,19 +1005,21 @@ impl MuxTree {
                         .session_of_window(view.window)
                         .is_some_and(|s| session_ids.contains(&s))
             })
-            .map(|(id, _)| *id)
+            .map(|(id, view)| {
+                candidates.push(view.window);
+                *id
+            })
             .collect();
         for id in ids {
-            resized.extend(self.set_client_view_keep_size(id, window));
+            self.set_client_view_keep_size(id, window);
         }
-        resized.extend(self.refit_reported_windows(&[window]));
-        resized
+        self.refit_reported_windows(&candidates)
     }
 
     /// Move one client's view pointer without re-deriving extents from its
     /// stored report (the follow paths size the target window from ALL
     /// moved contributions at once, not client by client).
-    fn set_client_view_keep_size(&mut self, client_id: u64, window: WindowId) -> Vec<WindowId> {
+    fn set_client_view_keep_size(&mut self, client_id: u64, window: WindowId) {
         if !self.client_views.values().any(|view| view.window == window) {
             self.note_pre_viewer_extent(window);
         }
@@ -1024,10 +1027,9 @@ impl MuxTree {
             Some(view) => {
                 view.window = window;
             }
-            None => return Vec::new(),
+            None => return,
         }
         self.follow_client_focus(client_id, window);
-        Vec::new()
     }
 
     /// Record `window`'s current extent the moment its viewer count is

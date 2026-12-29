@@ -21,7 +21,9 @@ export function armModifiers(mods: Modifiers, consume: () => void): void {
 /** `key` (a character or a special key's sequence) with `mods` applied. */
 export function withModifiers(key: string, mods: Modifiers): string {
   if (key.length === 1 && key >= ' ' && key <= '~') {
-    let out = mods.ctrl ? getCtrlCode(key) : mods.shift ? key.toUpperCase() : key;
+    // xterm sends Ctrl+digit and Ctrl+/ as control bytes only without Shift.
+    const ctrl = mods.ctrl && !(mods.shift && '2345678/'.includes(key));
+    let out = ctrl ? getCtrlCode(key) : mods.shift ? key.toUpperCase() : key;
     if (mods.alt) out = getAltCode(out);
     return out;
   }

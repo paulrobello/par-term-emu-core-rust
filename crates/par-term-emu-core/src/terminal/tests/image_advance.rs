@@ -99,3 +99,113 @@ fn an_image_below_the_scroll_region_leaves_it_alone() {
         assert_eq!(term.all_graphics()[0].position.1, 5, "{name}");
     }
 }
+
+/// Cursor, both histories with their wrap flags, and every placement.
+fn state(term: &Terminal) -> String {
+    let grid = term.grid();
+    let line = |cells: &[crate::cell::Cell]| cells.iter().map(|c| c.c).collect::<String>();
+    let history: Vec<_> = (0..grid.scrollback_len())
+        .map(|i| {
+            (
+                line(grid.scrollback_line(i).unwrap()),
+                grid.is_scrollback_wrapped(i),
+            )
+        })
+        .collect();
+    let screen: Vec<_> = (0..grid.rows())
+        .map(|y| (line(grid.row(y).unwrap()), grid.is_line_wrapped(y)))
+        .collect();
+    let image = |g: &crate::graphics::TerminalGraphic| {
+        (
+            g.kitty_placement_id,
+            g.position,
+            g.scroll_offset_rows,
+            g.scrollback_row,
+        )
+    };
+    let placed: Vec<_> = term.all_graphics().iter().map(image).collect();
+    let gone: Vec<_> = term.all_scrollback_graphics().iter().map(image).collect();
+    format!(
+        "cursor {:?}\nhistory {history:?}\nscreen {screen:?}\nplaced {placed:?}\ngone {gone:?}\nbookmarks {:?}",
+        (term.cursor.col, term.cursor.row),
+        term.get_bookmarks()
+            .iter()
+            .map(|b| b.row)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Placements of one to eight rows on several lines, one of them already cut,
+/// with a child beside one and another child far below its parent.
+fn crowded(margins: &str) -> Terminal {
+    let mut term = Terminal::with_scrollback(20, 12, 15);
+    term.set_cell_dimensions(10, 20);
+    for i in 0..30 {
+        term.process(format!("line {i} {}\r\n", "w".repeat(i % 3 * 9)).as_bytes());
+    }
+    term.process(b"\x1b_Ga=t,i=1,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\");
+    let put = |term: &mut Terminal, control: &str| {
+        term.process(format!("\x1b_Ga=p,i=1,C=1,q=2,{control}\x1b\\").as_bytes());
+    };
+    for (p, (row, rows)) in [(5, 3), (1, 8), (2, 1), (3, 2), (6, 6), (12, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        term.process(format!("\x1b[{row};1H").as_bytes());
+        put(&mut term, &format!("p={},r={rows}", p + 1));
+    }
+    put(&mut term, "p=20,P=1,Q=3,H=1");
+    put(&mut term, "p=21,P=1,Q=4,H=2,V=8");
+    term.process(margins.as_bytes());
+    term.add_bookmark(2, None);
+    term.add_bookmark(-3, None);
+    term
+}
+
+#[test]
+fn feeding_past_an_image_matches_feeding_line_by_line() {
+    // A full screen, a region at the top, one below it, the cursor under the
+    // region, and left/right margins.
+    for margins in [
+        "\x1b[4;1H",
+        "\x1b[1;5r\x1b[2;1H",
+        "\x1b[1;8r\x1b[8;1H",
+        "\x1b[4;9r\x1b[5;1H",
+        "\x1b[2;4r\x1b[11;1H",
+        "\x1b[?69h\x1b[3;15s\x1b[4;5H",
+        "\x1b[20h\x1b[1;6r\x1b[3;7H",
+    ] {
+        for feeds in [1, 2, 5, 9, 13, 40, 1024, 5000] {
+            let mut fed = crowded(margins);
+            let mut batched = crowded(margins);
+            for _ in 0..feeds.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS) {
+                fed.write_char('\n');
+            }
+            fed.write_char('\r');
+            batched.advance_past_image(feeds);
+            assert_eq!(state(&batched), state(&fed), "{margins:?} {feeds}");
+        }
+    }
+}
+
+#[test]
+fn a_tall_image_adjusts_the_other_placements_once() {
+    let feed = |others: usize| {
+        let mut term = Terminal::with_scrollback(80, 24, 1000);
+        term.process(b"\x1b_Ga=t,i=1,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\x1b[24;1H");
+        for p in 1..=others {
+            term.process(format!("\x1b_Ga=p,i=1,p={p},C=1,q=2\x1b\\").as_bytes());
+        }
+        term.process(b"\x1b[1;5r");
+        let tall = b"\x1b[H\x1b_Ga=p,i=1,p=9999,r=9999,q=2\x1b\\".repeat(40);
+        let start = std::time::Instant::now();
+        term.process(&tall);
+        start.elapsed()
+    };
+    let (alone, crowded) = (feed(0), feed(990));
+    let limit = alone * 5 + std::time::Duration::from_millis(500);
+    assert!(
+        crowded < limit,
+        "{crowded:?} with 990 others, {alone:?} alone"
+    );
+}

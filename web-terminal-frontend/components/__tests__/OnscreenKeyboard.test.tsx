@@ -193,4 +193,24 @@ describe('modifiers', () => {
     act(() => { out = applyArmedModifiers(' '); });
     expect(out).toBe('\x00');
   });
+
+  it('sends xterm control bytes for Ctrl with 2 to 8 and /', () => {
+    open();
+    const out: string[] = [];
+    for (const key of '2345678/') {
+      press('Ctrl');
+      act(() => { out.push(applyArmedModifiers(key)); });
+    }
+    expect(out).toEqual(['\x00', '\x1b', '\x1c', '\x1d', '\x1e', '\x1f', '\x7f', '\x1f']);
+  });
+
+  it('keeps the character when Ctrl and Shift are both armed on those keys', () => {
+    open();
+    const out: string[] = [];
+    for (const key of '2345678/') {
+      press('Ctrl'); press('Shift');
+      act(() => { out.push(applyArmedModifiers(key)); });
+    }
+    expect(out.join('')).toBe('2345678/');
+  });
 });

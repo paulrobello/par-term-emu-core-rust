@@ -506,7 +506,7 @@ fn test_chunk_accumulation_cap_resets_parser() {
         .parse_chunk(&format!("a=T,m=0;{}", b64))
         .expect_err("the fifth 16 MiB chunk crosses the cap");
     assert!(err.to_string().contains("payload exceeds"));
-    assert!(parser.data_chunks.is_empty(), "parser reset on overflow");
+    assert!(parser.data.is_empty(), "parser reset on overflow");
     assert_eq!(parser.data_bytes, 0, "byte counter reset with it");
     // A fresh small transmission parses cleanly afterward.
     let _ = parser.parse_chunk("a=T;QUFB").unwrap();
@@ -1445,6 +1445,7 @@ fn test_build_graphic_put_virtual_placement() {
     parser.rows = Some(2);
 
     let mut store = GraphicsStore::new();
+    store.store_kitty_image(7, 1, 1, vec![0; 4]);
     let result = parser.build_graphic((4, 5), &mut store).unwrap();
     match result {
         KittyGraphicResult::VirtualPlacement {
@@ -3327,4 +3328,162 @@ fn deletes_by_screen_position_keep_virtual_placements_and_their_data() {
         assert!(store.get_virtual_placement(7, 1).is_none(), "{delete}");
         assert!(store.get_kitty_image(7).is_none(), "{delete}");
     }
+}
+
+#[test]
+fn delete_all_with_many_virtual_placements_is_quick() {
+    const FEW: u32 = 512;
+    const MANY: u32 = 4096;
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    let filled = |images: u32| {
+        let mut store = GraphicsStore::new();
+        for i in 1..=images {
+            kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i={i};{b64}")).unwrap();
+            kitty_command(&mut store, &format!("a=p,i={i},p=1,U=1")).unwrap();
+        }
+        store
+    };
+    let delete_time = |store: &mut GraphicsStore| {
+        let start = std::time::Instant::now();
+        kitty_command(store, "a=d,d=A").unwrap();
+        start.elapsed()
+    };
+    let (mut few, mut many) = (filled(FEW), filled(MANY));
+    // The two sizes are sampled alternately so host load reaches both, and the
+    // fastest sample of each is the one least disturbed by it.
+    let (mut few_time, mut many_time) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..15 {
+        few_time = few_time.min(delete_time(&mut few));
+        many_time = many_time.min(delete_time(&mut many));
+    }
+    // 8 times the images: about 8 times the time when the cost is linear,
+    // about 64 times when it grows with the square.
+    let ratio = many_time.as_secs_f64() / few_time.as_secs_f64();
+    println!("delete ratio {ratio:.1} ({few_time:?} -> {many_time:?})");
+    assert!(
+        ratio < 24.0,
+        "{MANY} images took {ratio:.1} times as long as {FEW} ({few_time:?} -> {many_time:?})"
+    );
+    assert!((1..=FEW).all(|i| few.get_kitty_image(i).is_some()));
+    assert!((1..=MANY).all(|i| many.get_kitty_image(i).is_some()));
+}
+
+#[test]
+fn a_virtual_put_of_an_unknown_image_is_not_found() {
+    let mut store = GraphicsStore::new();
+    let err = kitty_command(&mut store, "a=p,i=9,U=1").unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOENT");
+    assert!(store.all_virtual_placements().is_empty());
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=9;{b64}")).unwrap();
+    kitty_command(&mut store, "a=p,i=9,U=1").unwrap();
+    assert_eq!(store.all_virtual_placements().len(), 1);
+}
+
+#[test]
+fn a_virtual_placement_over_the_cap_is_refused() {
+    let mut store = GraphicsStore::new();
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    for p in 1..=crate::graphics::MAX_VIRTUAL_PLACEMENTS {
+        kitty_command(&mut store, &format!("a=p,i=1,p={p},U=1")).unwrap();
+    }
+    for command in [
+        "a=p,i=1,p=999999,U=1".to_string(),
+        format!("a=T,f=32,s=1,v=1,i=2,p=1,U=1;{b64}"),
+    ] {
+        let err = kitty_command(&mut store, &command).unwrap_err();
+        assert_eq!(err.kitty_code(), "ENOSPC", "{command}");
+    }
+    kitty_command(&mut store, "a=p,i=1,p=1,U=1").unwrap();
+}
+
+#[test]
+fn a_frame_over_the_limits_is_refused() {
+    let mut store = GraphicsStore::new();
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    let frame = format!("a=f,f=32,s=1,v=1,i=1;{b64}");
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    for _ in 1..crate::graphics::MAX_ANIMATION_FRAMES {
+        kitty_command(&mut store, &frame).unwrap();
+    }
+    let dropped = store.dropped_count();
+    let err = kitty_command(&mut store, &frame).unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOSPC");
+    assert_eq!(store.dropped_count(), dropped + 1);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=1,r=1024;{b64}")).unwrap();
+
+    let mut store = GraphicsStore::with_limits(crate::graphics::GraphicsLimits {
+        max_total_memory: 4,
+        ..Default::default()
+    });
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    let err = kitty_command(&mut store, &frame).unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOSPC");
+}
+
+/// Frame changes a playing animation makes within a fixed number of ticks.
+fn frame_changes(store: &mut GraphicsStore, id: u32) -> usize {
+    let mut changes = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline
+        && store.get_animation(id).unwrap().state == crate::graphics::AnimationState::Playing
+    {
+        changes += store.update_animations().len();
+        std::hint::spin_loop();
+    }
+    changes
+}
+
+#[test]
+fn a_loop_count_and_state_sent_before_the_second_frame_are_kept() {
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    let image = format!("a=t,f=32,s=1,v=1,i=1;{b64}");
+    let frame = format!("a=f,f=32,s=1,v=1,i=1,z=1;{b64}");
+
+    // kitten icat --loop 2: count and root gap, then the frames.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,r=1,z=1,v=2").unwrap();
+    kitty_command(&mut store, &frame).unwrap();
+    kitty_command(&mut store, "a=a,i=1,s=3").unwrap();
+    assert_eq!(frame_changes(&mut store, 1), 3, "v= before a=f");
+
+    // s=3 alone starts playback when the frame arrives.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,s=3").unwrap();
+    kitty_command(&mut store, &frame).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while store.update_animations().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "s= before a=f");
+        std::hint::spin_loop();
+    }
+
+    // A still image being played uses up no loops.
+    let mut store = GraphicsStore::new();
+    kitty_command(&mut store, &image).unwrap();
+    kitty_command(&mut store, "a=a,i=1,r=1,z=1,v=2,s=3").unwrap();
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(100) {
+        assert!(store.update_animations().is_empty());
+        std::hint::spin_loop();
+    }
+    assert_eq!(store.get_animation(1).unwrap().loops_completed, 0);
+    kitty_command(&mut store, &frame).unwrap();
+    assert_eq!(frame_changes(&mut store, 1), 3, "v= and s= before a=f");
+}
+
+#[test]
+fn an_open_upload_keeps_only_what_it_uses() {
+    let mut parser = KittyParser::new();
+    let keys: Vec<String> = (0..100_000).map(|i| format!("k{i}=v")).collect();
+    parser
+        .parse_chunk(&format!("a=t,m=1,{};QQ==", keys.join(",")))
+        .unwrap();
+    for _ in 0..1000 {
+        parser.parse_chunk("m=1;QQ==").unwrap();
+    }
+    assert!(format!("{parser:?}").len() < 8192, "upload keeps its input");
+    assert_eq!(parser.get_data().unwrap().len(), 1001);
 }

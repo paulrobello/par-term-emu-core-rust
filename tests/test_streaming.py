@@ -1040,3 +1040,35 @@ def test_forked_child_can_exit_holding_a_server(leave):
     server.shutdown("done")
     assert done, "the forked child hung"
     assert status == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+@pytest.mark.timeout(30)
+def test_server_start_in_a_forked_child_is_refused(pty_terminal, streaming_port):
+    """The runtime threads stay in the parent, so a child must not bind."""
+    server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            server.start()
+        except RuntimeError as error:
+            if "process" in str(error) and not port_open(streaming_port):
+                code = 0
+        finally:
+            os._exit(code)
+    deadline = time.monotonic() + 15
+    done, status = os.waitpid(pid, os.WNOHANG)
+    while not done and time.monotonic() < deadline:
+        time.sleep(0.01)
+        done, status = os.waitpid(pid, os.WNOHANG)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    assert done and os.waitstatus_to_exitcode(status) == 0
+
+    # The parent's server is unaffected.
+    server.start()
+    assert wait_for(lambda: port_open(streaming_port))
+    server.shutdown("test shutdown")

@@ -928,8 +928,7 @@ impl WindowSession {
         ) {
             Ok(chords) => {
                 if width_changed && file.client.sidebar_width.is_some() {
-                    self.render_opts.sidebar_width = chords.sidebar_width;
-                    self.chrome_geometry_changed();
+                    self.apply_sidebar_width(chords.sidebar_width);
                     self.persist_sidebar();
                 }
                 let known_border = self.apply_chords(&chords, file);
