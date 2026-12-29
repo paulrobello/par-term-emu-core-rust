@@ -143,7 +143,12 @@ fn attach_mid_sequence(tag: &str, opener: &str, rest: &str) {
     let screen = host.content();
     let _ = child.kill();
     let _ = child.wait();
-    assert!(!screen.contains("hidden"), "printed as text: {screen:?}");
+    // The status row shows the pane's title, which the finished OSC sets.
+    let pane: Vec<&str> = screen.lines().take(23).collect();
+    assert!(
+        !pane.iter().any(|row| row.contains("hidden")),
+        "printed as text: {screen:?}"
+    );
     assert!(status_row_has_session(&screen), "status row: {screen:?}");
 }
 

@@ -28,10 +28,10 @@ const HELD_END: usize = if cfg!(target_os = "linux") {
     600 * 1024
 };
 
-/// [`start`], on Linux with a small send buffer on every accepted socket: its
-/// default buffers take a whole response of this size.
+/// [`start`], except on Windows with a small send buffer on every accepted
+/// socket: the default buffers can take a whole response of this size.
 fn start_for_held_end(change: impl FnOnce(&mut StreamingConfig)) -> Running {
-    if !cfg!(target_os = "linux") {
+    if cfg!(windows) {
         return start(change);
     }
     let socket = tokio::net::TcpSocket::new_v4().expect("socket");
