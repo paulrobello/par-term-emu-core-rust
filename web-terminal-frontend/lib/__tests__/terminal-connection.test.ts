@@ -1039,6 +1039,48 @@ describe('TerminalConnection preset session', () => {
   });
 });
 
+describe('TerminalConnection refused fixed pane', () => {
+  const refusal = (message: string, code = 'session_refused') =>
+    serverFrame({ case: 'error', value: create(ErrorSchema, { message, code }) });
+
+  /** Connect to `url`, be answered with `frame`, lose the socket, wait. */
+  const answeredWith = (url: string, frame: ArrayBuffer) => {
+    const { conn, cbs } = makeConnection(url);
+    conn.connect();
+    sockets[0].simulateOpen();
+    sockets[0].simulateMessage(frame);
+    sockets[0].simulateClose();
+    vi.advanceTimersByTime(60_000);
+    return { conn, cbs };
+  };
+
+  it.each(['ws://x/ws?session=pane-3', 'ws://x/ws?readonly=1&session=pane-3'])(
+    'stops dialing %s once the pane does not exist',
+    (url) => {
+      const { conn, cbs } = answeredWith(url, refusal('mux pane does not exist'));
+      expect(sockets).toHaveLength(1);
+      expect(cbs.onShutdown).toHaveBeenCalledWith('mux pane does not exist', 'session-ended');
+      expect(cbs.onServerError).not.toHaveBeenCalled();
+      conn.connect();
+      expect(sockets).toHaveLength(2);
+      conn.dispose();
+    },
+  );
+
+  it.each([
+    ['ws://x/ws?session=workspace-active', 'mux pane does not exist', 'session_refused'],
+    ['ws://x/ws', 'mux pane does not exist', 'session_refused'],
+    ['ws://x/ws?session=pane-3', 'mux daemon unreachable', 'session_refused'],
+    ['ws://x/ws?session=pane-3', 'mux connection lost', 'session_refused'],
+    ['ws://x/ws?session=pane-3', 'mux pane does not exist', ''],
+  ])('keeps retrying %s after "%s" (%s)', (url, message, code) => {
+    const { conn, cbs } = answeredWith(url, refusal(message, code));
+    expect(sockets.length).toBeGreaterThan(1);
+    expect(cbs.onServerError).toHaveBeenCalledWith(message, code);
+    conn.dispose();
+  });
+});
+
 describe('API key', () => {
   it('is added when dialing and appears in no report or log', () => {
     const logged: unknown[] = [];

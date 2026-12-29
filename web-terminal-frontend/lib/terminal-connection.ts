@@ -229,6 +229,20 @@ export class TerminalConnection {
       : url;
   }
 
+  /**
+   * A daemon that says a fixed pane does not exist is up and has restored its
+   * panes, so that answer is final. Every other refusal can change on retry.
+   */
+  private isGonePane(message: string, code: string | undefined): boolean {
+    const session = new URLSearchParams(this.url.split('?')[1] ?? '').get('session');
+    return (
+      code === 'session_refused' &&
+      message === 'mux pane does not exist' &&
+      session !== null &&
+      session.startsWith('pane-')
+    );
+  }
+
   private rememberPresetSession(sessionId: string): void {
     const query = new URLSearchParams(this.url.split('?')[1] ?? '');
     if (query.get('preset') && !query.get('session')) {
@@ -393,9 +407,16 @@ export class TerminalConnection {
         debugLog('Bell received');
         break;
 
-      case 'error':
-        this.callbacks.onServerError?.(msg.message.value.message, msg.message.value.code);
+      case 'error': {
+        const { message, code } = msg.message.value;
+        if (this.isGonePane(message, code)) {
+          this.retryCancelled = true;
+          this.callbacks.onShutdown?.(message, 'session-ended');
+        } else {
+          this.callbacks.onServerError?.(message, code);
+        }
         break;
+      }
 
       case 'shutdown': {
         const shutdown = msg.message.value;

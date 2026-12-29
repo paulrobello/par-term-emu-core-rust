@@ -112,6 +112,18 @@ def test_kitty_disambiguate_mode(term):
     assert term.encode_key(F5, 0) == b"\x1b[15~"
 
 
+@pytest.mark.parametrize(
+    ("key", "plain", "code"), [(13, b"\r", 13), (9, b"\t", 9), (127, b"\x7f", 127)]
+)
+def test_kitty_enter_tab_backspace(term, key, plain, code):
+    term.set_keyboard_flags(1)
+    assert term.encode_key(key, 0) == plain
+    assert term.encode_key(key, SHIFT) == f"\x1b[{code};2u".encode()
+    assert term.encode_key(27, 0) == b"\x1b[27u"
+    term.set_keyboard_flags(9)
+    assert term.encode_key(key, 0) == f"\x1b[{code}u".encode()
+
+
 def test_unknown_key_encodes_to_nothing(term):
     assert term.encode_key(0, 0) == b""
     assert term.encode_key(57388, 0) == b""
