@@ -2586,6 +2586,58 @@ fn machine_relay_builds_the_ssh_invocation() {
     assert!(run.stderr.contains("no saved machine"), "{}", run.stderr);
 }
 
+/// r3-daemon-07: a target ssh would read as an option is refused, bracketed
+/// or not, by `machine add` and by the relay of a hand-edited config, which
+/// never starts ssh. The saved entry can still be listed and removed.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_machine_target_ssh_would_read_as_an_option_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let config = root.path().join("config.toml");
+    let config_str = config.to_str().expect("utf-8 path");
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ran = root.path().join("ssh-ran");
+    let stub = bin.join("ssh");
+    std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let env = [("PAR_MUX_CONFIG", config_str), ("PATH", path.as_str())];
+
+    for target in ["-oProxyCommand=x", "[-oProxyCommand=x]:22", "[-x]"] {
+        let run = par_mux_with(&["machine", "add", "--label", "bad", "--", target], &env);
+        assert_eq!(run.code, Some(2), "{target}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("as an option"),
+            "{target}: {}",
+            run.stderr
+        );
+
+        std::fs::write(&config, format!("[machines.bad]\ntarget = \"{target}\"\n")).unwrap();
+        let run = par_mux_with(&["--machine", "bad", "--cmd", "list-sessions"], &env);
+        assert_eq!(run.code, Some(2), "{target}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("as an option"),
+            "{target}: {}",
+            run.stderr
+        );
+        assert!(!ran.exists(), "{target}: ssh was started");
+
+        for verb in [
+            &["machine", "list"][..],
+            &["machine", "disable", "bad"],
+            &["machine", "rename", "bad", "--to", "worse"],
+            &["machine", "remove", "worse"],
+        ] {
+            let run = par_mux_with(verb, &env);
+            assert_eq!(run.code, Some(0), "{target} {verb:?}: {}", run.stderr);
+        }
+    }
+}
+
 /// `--integration-status` covers every bundled asset in one grammar: the
 /// hook lines (4 own-config agents + the 8 registry arms + the claude-mod
 /// row), the two extension lines, and the skill line, each

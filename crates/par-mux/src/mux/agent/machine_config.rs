@@ -272,6 +272,27 @@ fn split_host_port(target: &str) -> (&str, Option<&str>) {
     (target, None)
 }
 
+/// Refuse a target ssh would read as an option: one starting with `-`, as
+/// written or as the word [`ssh_relay_command`] passes once the brackets are
+/// gone. Whitespace and control characters are refused too, since they would
+/// break `machine list`'s one-line-per-machine contract (PM-036): a target
+/// is a single argv word (user@host, an alias, or the documented host:port
+/// shapes).
+pub fn refuse_option_target(target: &str) -> Result<(), String> {
+    if target.starts_with('-') || split_target_port(target).0.starts_with('-') {
+        return Err(format!(
+            "machine target {target:?} begins with '-', which ssh would read as an option"
+        ));
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!(
+            "machine targets are one word (user@host, an alias, or host:port); whitespace \
+             and control characters are refused: {target:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The ssh invocation a `--machine <label>` relay runs: `ssh` with
 /// non-interactive auth for one-shot commands, a forced pty for attach
 /// (the remote passthrough client needs a terminal to raw; ssh then owns
@@ -467,6 +488,29 @@ mod tests {
             }
             tail.extend([host, "par-mux"]);
             assert_eq!(cmd[9..], tail, "{target}");
+        }
+    }
+
+    #[test]
+    fn add_refuses_a_target_ssh_would_read_as_an_option() {
+        let err = refuse_option_target("-oFoo=bar").unwrap_err();
+        assert!(err.contains("-oFoo=bar"), "{err}");
+        assert!(refuse_option_target("[-oFoo=bar]:22").is_err());
+        assert!(refuse_option_target("[-x]").is_err());
+        assert!(refuse_option_target("user@host").is_ok());
+    }
+
+    /// PM-036: whitespace and control characters break `machine list`'s
+    /// one-line-per-machine contract; the target is one argv word.
+    #[test]
+    fn add_refuses_targets_with_whitespace_or_control_characters() {
+        let err = refuse_option_target("a\nb").unwrap_err();
+        assert!(err.contains("one word"), "{err}");
+        assert!(refuse_option_target("x -oFoo=bar").is_err());
+        assert!(refuse_option_target("a\u{7}b").is_err());
+        // The documented shapes stay legal.
+        for target in ["user@host", "myalias", "host:2222", "[::1]:2200"] {
+            assert!(refuse_option_target(target).is_ok(), "{target}");
         }
     }
 
