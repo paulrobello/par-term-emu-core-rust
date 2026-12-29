@@ -5512,10 +5512,12 @@ class Terminal:
             Asciicast v3 format string
         """
     def export_graphics_json(self) -> Any:
-        """Export all graphics metadata as a JSON string for session persistence
+        """Export graphics as a JSON string for session persistence
 
-        Serializes all active placements, scrollback graphics, and animation state
-        into a JSON string. Image pixel data is base64-encoded inline.
+        The string holds the placements, scrollback graphics, stored Kitty
+        images (placed or not), virtual placements and animations, with
+        base64-encoded pixel data. A pixel buffer that several of them share is
+        written once.
 
         Returns:
             JSON string containing the serialized graphics snapshot
@@ -6926,14 +6928,17 @@ class Terminal:
     def import_graphics_json(self, json: Any) -> Any:
         """Import graphics metadata from a JSON string to restore session state
 
-        Deserializes graphics from JSON and restores active placements, scrollback
-        graphics, and animation state. Existing graphics are cleared first.
+        Replaces the existing graphics, stored images, animations and virtual
+        placements with those of the JSON string, within the store's limits.
 
         Args:
             json: JSON string from a previous export_graphics_json() call
 
         Returns:
-            Number of graphics restored
+            Number of placements and scrollback graphics in the store afterwards
+
+        Raises:
+            RuntimeError: The data is invalid. Nothing is changed.
 
         Example:
             >>> json_str = terminal.export_graphics_json()
