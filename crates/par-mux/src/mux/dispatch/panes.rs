@@ -557,6 +557,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         reflow,
         parts,
         cell,
+        label,
     ) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
@@ -602,6 +603,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             target.terminal().read().xterm_resize(),
             target.snapshot_capture_parts(),
             cell,
+            target.user_title().is_some(),
         ))
     }) {
         Ok(v) => v,
@@ -638,6 +640,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         exited: dead.then_some(exit_code),
         cwd,
         cwdhost,
+        label,
     };
     // The presence tail (D35): all whitespace-free key=value tokens, so
     // older clients keep parsing the fixed prefix, and a timestamp with

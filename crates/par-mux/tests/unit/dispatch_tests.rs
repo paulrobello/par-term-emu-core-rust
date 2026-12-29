@@ -5102,3 +5102,22 @@ fn load_layout_announces_the_panes_and_windows_it_replaced() {
     assert!(ctx_reply.contains("%error"), "{ctx_reply}");
     assert_eq!(h.drain(), Vec::<String>::new());
 }
+
+/// `label=1` says the pane has a user title (`select-pane -T`), which
+/// `pane-title` alone cannot tell apart from the program's OSC title.
+#[test]
+fn pane_info_marks_a_user_title_with_label_1() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s labelled"));
+    let pane = "%0";
+    let row = |h: &Harness| assert_ok(&h.run(&format!("pane-info -t {pane}"))).join(" ");
+    let has_label = |line: &str| line.split_whitespace().any(|t| t == "label=1");
+
+    assert!(!has_label(&row(&h)), "no user title yet: {}", row(&h));
+    assert_ok(&h.run(&format!("select-pane -t {pane} -T 'my build'")));
+    assert!(has_label(&row(&h)), "user title set: {}", row(&h));
+    let parsed = crate::mux::ipc::PaneInfoRow::parse(&row(&h)).expect("row parses");
+    assert!(parsed.to_string().ends_with(" label=1"), "{parsed}");
+    assert_ok(&h.run(&format!("select-pane -t {pane} -T ''")));
+    assert!(!has_label(&row(&h)), "user title cleared: {}", row(&h));
+}

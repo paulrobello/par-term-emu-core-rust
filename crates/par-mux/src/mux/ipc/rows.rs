@@ -417,7 +417,7 @@ where
 
 /// One `pane-info -t <pane>` reply line: `%N @W COLSxROWS`, then optional
 /// whitespace-free `cmd=<base64>` / `exited=<code|?>` / `cwd=<base64>` /
-/// `cwdhost=<base64>` tokens.
+/// `cwdhost=<base64>` / `label=1` tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneInfoRow {
     /// The pane id, `%N`.
@@ -438,6 +438,9 @@ pub struct PaneInfoRow {
     /// wire; `None` when the cwd did not come from an OSC 7 report (a
     /// kernel or spawn-floor cwd is local by construction).
     pub cwdhost: Option<String>,
+    /// `label=1`: the pane has a user title (`select-pane -T`); absent
+    /// otherwise.
+    pub label: bool,
 }
 
 impl fmt::Display for PaneInfoRow {
@@ -460,6 +463,9 @@ impl fmt::Display for PaneInfoRow {
         }
         if let Some(host) = &self.cwdhost {
             write!(f, " cwdhost={host}")?;
+        }
+        if self.label {
+            f.write_str(" label=1")?;
         }
         Ok(())
     }
@@ -487,6 +493,7 @@ impl PaneInfoRow {
         let mut exited = None;
         let mut cwd = None;
         let mut cwdhost = None;
+        let mut label = false;
         for token in fields {
             if let Some(value) = token.strip_prefix("cmd=") {
                 cmd = Some(value.to_string());
@@ -496,6 +503,8 @@ impl PaneInfoRow {
                 cwd = Some(value.to_string());
             } else if let Some(value) = token.strip_prefix("cwdhost=") {
                 cwdhost = Some(value.to_string());
+            } else if token == "label=1" {
+                label = true;
             }
         }
         Some(Self {
@@ -506,6 +515,7 @@ impl PaneInfoRow {
             exited,
             cwd,
             cwdhost,
+            label,
         })
     }
 }
@@ -542,6 +552,7 @@ mod tests {
             exited,
             cwd: None,
             cwdhost: None,
+            label: false,
         }
     }
 
@@ -574,6 +585,13 @@ mod tests {
         let golden = "%3 @1 80x24 cwd=L3RtcA== cwdhost=c3NoaG9zdA==";
         assert_eq!(row.to_string(), golden);
         assert_eq!(PaneInfoRow::parse(golden), Some(row));
+        // A user title; a row without the token has no label.
+        let mut row = pane_info(None, None);
+        row.label = true;
+        let golden = "%3 @1 80x24 label=1";
+        assert_eq!(row.to_string(), golden);
+        assert_eq!(PaneInfoRow::parse(golden), Some(row));
+        assert!(!PaneInfoRow::parse("%3 @1 80x24").unwrap().label);
     }
 
     /// ARC-141: the fixed prefix is required; an unknown tail token is
