@@ -705,3 +705,38 @@ fn agent_insert_marks_status_dirty_and_rows_trail_ungrouped() {
     );
     assert!(received_within_300ms(&rx).is_empty(), "no round trip");
 }
+
+/// Commit `text` on the dialog's `side panel > width` row.
+fn commit_width(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    text: &str,
+) {
+    session.enter_settings();
+    session.route_stdin_bytes(conn, b"j\r");
+    type_and_commit(session, conn, text);
+    session.leave_settings();
+}
+
+/// r2-attach-03: a width the dialog or another client writes reaches the
+/// live panel and parks the grid refit, as a drag release does.
+#[test]
+fn a_written_side_panel_width_resizes_the_live_panel() {
+    let (_rx, mut conn, mut session) = command_menu_session("widthlive");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\nsidebar-width = 20\n").unwrap();
+    session.settings_path = Some(path.clone());
+    session.reload_config(&mut conn);
+    session.pending.grid_refit = false;
+
+    commit_width(&mut session, &mut conn, "30");
+    assert_eq!(session.renderer.sidebar_width(), 30, "the dialog's width");
+    assert!(session.pending.grid_refit, "the panes re-size");
+
+    std::fs::write(&path, "[client]\nsidebar-width = 34\n").unwrap();
+    session.pending.grid_refit = false;
+    session.on_config_changed();
+    assert_eq!(session.renderer.sidebar_width(), 34, "another client's");
+    assert!(session.pending.grid_refit);
+}
