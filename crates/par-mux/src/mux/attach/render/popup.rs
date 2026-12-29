@@ -442,7 +442,10 @@ impl WindowSession {
                         return;
                     }
                     let (cols, rows) = (size.0.max(1), size.1.max(1));
-                    let mut emulator = PaneEmulator::new(cols, rows);
+                    // An image without a stated cell size moves the cursor by
+                    // the cells its pixels cover.
+                    let cell_px = self.renderer.image_cell_px();
+                    let mut emulator = PaneEmulator::with_cell_px(cols, rows, cell_px);
                     emulator.feed(&seed);
                     if let Some(view) = self.renderer.popup_mut() {
                         view.emulator = Some(emulator);

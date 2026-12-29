@@ -704,3 +704,43 @@ fn a_resize_signal_with_an_unchanged_size_repaints_once() {
         sink.rows
     );
 }
+
+/// r3-attach-04: an image without `c=`/`r=` moves the cursor by the cells it
+/// covers, so the mirror needs the daemon's cell size, also a later one.
+#[cfg(unix)]
+#[test]
+fn the_popup_mirror_places_text_after_an_image_as_its_pane_does() {
+    // 10x40 pixels, no `c=`/`r=`: two rows of 10x20 cells.
+    let image = {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 10 * 40 * 4]);
+        format!("\x1b_Ga=T,f=32,s=10,v=40;{data}\x1b\\x")
+    };
+    let row_after = |cell_px, late: bool| {
+        let (_rx, mut conn, mut session) = popup_session("popupcells");
+        session.renderer.set_daemon_cell_px(Some((10, 20)));
+        chord(&mut session, &mut conn, b't');
+        settle(&mut session, &mut conn);
+        settle(&mut session, &mut conn);
+        fake_send(StreamEvent::Seed {
+            pane: "%9".to_string(),
+            size: (46, 9),
+            exited: None,
+            seed: Vec::new(),
+        });
+        session.drain_popup(&mut conn);
+        if late {
+            session.renderer.set_daemon_cell_px(Some(cell_px));
+        }
+        fake_send(StreamEvent::Output(image.clone().into_bytes()));
+        session.drain_popup(&mut conn);
+        session
+            .renderer
+            .popup_terminal()
+            .expect("popup")
+            .cursor()
+            .row
+    };
+    assert_eq!(row_after((10, 20), false), 2, "two rows of 20 pixels");
+    assert_eq!(row_after((10, 10), true), 4, "four rows of 10 pixels");
+}

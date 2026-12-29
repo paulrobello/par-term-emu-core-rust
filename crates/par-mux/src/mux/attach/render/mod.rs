@@ -1091,8 +1091,13 @@ impl WindowSession {
     /// emulator's clipboard state, and this re-emits the wire form to the
     /// host, once. A write made in a pane out of focus waits for the focus.
     /// The host's OSC 52 policy applies, the same contract the scroll-mode
-    /// yank rides.
+    /// yank rides. A popup owns the input while it is up, so its writes are
+    /// bridged instead.
     fn bridge_pane_clipboard(&mut self) {
+        if self.renderer.popup.is_some() {
+            self.bridge_popup_clipboard();
+            return;
+        }
         if !self.relay_clipboard {
             return;
         }
