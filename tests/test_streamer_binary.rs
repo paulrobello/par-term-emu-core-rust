@@ -332,7 +332,7 @@ async fn read_until(socket: &mut Socket, streamed: &mut String, needle: &str) {
 }
 
 /// A shell that exits is restarted and takes input again; the character its
-/// last output cut in two shows as U+FFFD.
+/// last output cut in two is dropped.
 #[tokio::test]
 async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
     let home = tempfile::tempdir().expect("home");
@@ -340,11 +340,20 @@ async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
     let (mut socket, _) = join(&server.1).await;
     send(
         &mut socket,
-        ClientMessage::input("printf '\\342'; exit\n".into()),
+        ClientMessage::input("printf 'C''UT\\342'; exit\n".into()),
     )
     .await;
     let mut streamed = String::new();
-    read_until(&mut socket, &mut streamed, "\u{FFFD}").await;
+    // Typing before the new shell's prompt can echo behind the cut byte on
+    // the old terminal, where it rightly reads as U+FFFD.
+    while !streamed
+        .split_once("CUT")
+        .is_some_and(|(_, after)| after.contains("$ "))
+    {
+        if let ServerMessage::Output { data, .. } = next_message(&mut socket).await {
+            streamed.push_str(&data);
+        }
+    }
     let restarted = tokio::time::timeout(Duration::from_secs(20), async {
         // Input sent before the new shell is attached is lost: send again.
         while !streamed.contains("BACK") {
@@ -358,6 +367,7 @@ async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
     })
     .await;
     assert!(restarted.is_ok(), "no restarted shell: {streamed}");
+    assert!(!streamed.contains('\u{FFFD}'), "the cut byte was sent");
 }
 
 /// Without restart, an exited shell is reaped and leaves no zombie.

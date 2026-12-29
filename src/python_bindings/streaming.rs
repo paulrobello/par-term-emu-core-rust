@@ -1011,7 +1011,7 @@ impl PyStreamingServer {
                 match data {
                     Some(data) if serving => producer.applied(data, size),
                     Some(data) => producer.discard(data),
-                    // The end of a child's output, with no lock held: send
+                    // The end of a child's output, with no lock held: drop
                     // what it left of a character.
                     None if serving => {
                         producer.finish();
@@ -2621,10 +2621,10 @@ assert term.wait_for_text('ready', timeout=5.0)
         });
     }
 
-    /// What the child left of a character when it exited is sent then, as
-    /// `par-term-streamer` does, and not held for another child.
+    /// What a child left of a character when it exited is dropped, as the
+    /// terminal drops it, and does not join the next child's output.
     #[test]
-    fn a_character_cut_by_the_childs_exit_is_sent_at_the_exit() {
+    fn a_character_cut_by_the_childs_exit_is_dropped() {
         Python::attach(|py| {
             let term = py
                 .get_type::<PyPtyTerminal>()
@@ -2641,10 +2641,36 @@ assert term.wait_for_text('ready', timeout=5.0)
             let mut client = py.detach(|| runtime.block_on(connect(&addr)));
             term.call_method1("spawn", ("/bin/sh", ["-c", r"printf 'A\342\224'"]))
                 .expect("spawn");
-            let seen = py.detach(|| runtime.block_on(receives(&mut client, "\u{fffd}")));
+            term.call_method0("wait").expect("exit");
+            term.call_method1("spawn", ("/bin/sh", ["-c", "printf Z"]))
+                .expect("spawn");
+            // Everything up to the Z: held bytes would reach the viewer as
+            // U+FFFD ahead of it, in the same message as the A or their own.
+            let seen = py.detach(|| {
+                runtime.block_on(async {
+                    let mut seen = Vec::new();
+                    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                        while let Some(Ok(message)) = client.next().await {
+                            let data = message.into_data();
+                            let last = contains(&data, "Z");
+                            seen.push(data);
+                            if last {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                    seen
+                })
+            });
             server.call_method1("shutdown", ("done",)).ok();
             term.call_method0("kill").ok();
-            assert!(seen, "the tail was not sent");
+            assert!(seen.iter().any(|data| contains(data, "A")), "no output");
+            assert!(seen.last().is_some_and(|data| contains(data, "Z")));
+            assert!(
+                !seen.iter().any(|data| contains(data, "\u{fffd}")),
+                "the tail was sent"
+            );
         });
     }
 
