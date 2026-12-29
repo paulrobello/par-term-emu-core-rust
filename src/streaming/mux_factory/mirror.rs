@@ -536,7 +536,8 @@ pub(super) fn history_flag(terminal: &Terminal, advertised: bool) -> String {
 pub(super) struct Seed {
     pub(super) screen: String,
     /// The sequences for what the screen does not carry: modifyOtherKeys,
-    /// pointer shape and badge. Empty when the pane has none of them.
+    /// the program's colours, pointer shape and badge. Empty when the pane has
+    /// none of them.
     state: String,
     /// The kitty keyboard flags the closing line names.
     keyboard: Option<u16>,
@@ -573,7 +574,37 @@ impl Seed {
 const MAX_SEED_BADGE_BYTES: usize = 8 * 1024;
 const MAX_SEED_POINTER_BYTES: usize = 88;
 
-/// The sequences that set what `closing` (`mok=`) and the graphics
+/// The longest colour list a seed may name, as base64: every palette entry
+/// and the three default colours fit.
+const MAX_SEED_COLOR_BYTES: usize = 8 * 1024;
+
+/// The sequences `colors=` names, when every one of them sets a palette entry
+/// or a default colour to `#rrggbb`; nothing else reaches the mirror.
+fn seed_colors(closing: &str) -> Option<String> {
+    use base64::Engine as _;
+    let value = closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("colors="))
+        .filter(|value| value.len() <= MAX_SEED_COLOR_BYTES)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let sets_a_color = |sequence: &str| {
+        let body = sequence.strip_prefix("\x1b]")?.strip_suffix('\x07')?;
+        let (target, hex) = body.rsplit_once(";#")?;
+        let named = matches!(target, "10" | "11" | "12")
+            || target
+                .strip_prefix("4;")
+                .is_some_and(|index| index.parse::<u8>().is_ok());
+        (named && hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())
+    };
+    text.split_inclusive('\x07')
+        .all(|sequence| sets_a_color(sequence).is_some())
+        .then_some(text)
+}
+
+/// The sequences that set what `closing` (`mok=`, `colors=`) and the graphics
 /// section (`%badge`, `%pointer`, base64) name. A program chooses the two
 /// section values, so one that could end its sequence early is dropped.
 fn seed_state(lines: &[String], closing: &str) -> String {
@@ -582,6 +613,7 @@ fn seed_state(lines: &[String], closing: &str) -> String {
     if let Some(mode @ 1..=2) = closing_flag(closing, "mok") {
         state += &format!("\x1b[>4;{mode}m");
     }
+    state += &seed_colors(closing).unwrap_or_default();
     let section = lines
         .iter()
         .rposition(|line| line == GRAPHICS_SEED_BEGIN)
@@ -1391,19 +1423,24 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
         && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
+/// Keyboard flags, modifyOtherKeys level, badge, pointer shape and the
+/// program's colours.
+type NamedState = (u16, u8, Option<String>, Option<String>, String);
+
 /// What a replay names beside the screen, as the mirror has it.
-fn named_state(term: &Terminal) -> (u16, u8, Option<String>, Option<String>) {
+fn named_state(term: &Terminal) -> NamedState {
     (
         term.keyboard_flags(),
         term.modify_other_keys_mode(),
         term.badge_format().map(str::to_string),
         term.pointer_shape().map(str::to_string),
+        term.program_color_sequences(),
     )
 }
 
 /// Replace the mirror's screen with the pane's, when they differ: after a
 /// resize, and as the second replay after a retarget or respawn. The keyboard
-/// state, badge and pointer shape a reply names are applied either way, since
+/// state, colours, badge and pointer shape a reply names are applied either way, since
 /// a program can change them without drawing. One it does not name is kept:
 /// an older daemon sends no `%badge` or `%pointer` line.
 pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closing: &str) {
@@ -1527,11 +1564,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
 }
 
 /// The messages for a badge or pointer shape that changed since `before`.
-fn named_changes(
-    before: &(u16, u8, Option<String>, Option<String>),
-    term: &Terminal,
-) -> Vec<OutputChunk> {
-    let (_, _, badge, pointer) = named_state(term);
+fn named_changes(before: &NamedState, term: &Terminal) -> Vec<OutputChunk> {
+    let (_, _, badge, pointer, _) = named_state(term);
     let mut told = Vec::new();
     if badge != before.2 {
         told.push(ServerMessage::badge_changed(term.evaluate_badge()));
@@ -2365,6 +2399,79 @@ mod retarget_tests {
             }
             assert_eq!(shown(&seeded), shown(&source), "{command}");
         }
+    }
+
+    /// The colours a replay's closing line names, `OSC 11;#102030` here.
+    const NAMED: &str = "%end 0 1 1 gen=2 colors=G10xMTsjMTAyMDMwBw== kbd=0 mok=0";
+
+    /// r4-mirror-01: the programs' colours reach the mirror and its viewers
+    /// on every seed, the same screen's included.
+    #[test]
+    fn a_seed_names_the_programs_colours() {
+        let retargeted = |link: &Arc<MirrorLink>| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: Seed::parse(&[], NAMED).pushed_state(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        };
+        let redrawn_screen =
+            |link: &Arc<MirrorLink>| apply_resize_seed(link, &["\x1b[Hseeded".to_string()], NAMED);
+        let same = |link: &Arc<MirrorLink>| {
+            let reply = same_screen_reply(link, &[]);
+            apply_resize_seed(link, &reply, NAMED)
+        };
+        for (apply, who) in [
+            (&retargeted as &dyn Fn(&Arc<MirrorLink>), "retarget"),
+            (&redrawn_screen, "resize"),
+            (&same, "same screen"),
+        ] {
+            let link = buffering_link();
+            apply(&link);
+            let (viewer, _) = viewer_after(&link, b"");
+            for (term, side) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
+                assert_eq!(term.default_bg(), Color::Rgb(16, 32, 48), "{who} {side}");
+            }
+        }
+    }
+
+    /// Only the colour settings themselves are taken from `colors=`.
+    #[test]
+    fn a_malformed_colour_list_is_not_fed_to_the_mirror() {
+        use base64::Engine as _;
+        let state = |text: &str| {
+            let named = base64::engine::general_purpose::STANDARD.encode(text);
+            Seed::parse(&[], &format!("%end 0 1 1 gen=2 colors={named}")).pushed_state()
+        };
+        let good = "\x1b]4;255;#010203\x07\x1b]12;#0a0B0c\x07";
+        assert_eq!(state(good), good);
+        for bad in [
+            "INJECTED",
+            "\x1b]2;title\x07",
+            "\x1b]4;256;#010203\x07",
+            "\x1b]11;#01020\x07",
+            "\x1b]11;?\x07",
+            "\x1b]11;#010203\x07INJECTED",
+            "\x1b]11;#010203\x1b[2J\x07",
+        ] {
+            assert_eq!(state(bad), "", "{bad:?}");
+        }
+        let huge = "\x1b]11;#010203\x07".repeat(2000);
+        assert_eq!(state(&huge), "");
+        assert_eq!(Seed::parse(&[], "%end 0 1 1 colors=!!!").pushed_state(), "");
     }
 
     /// r4-mirror-11: a seeded relative placement goes and moves with its

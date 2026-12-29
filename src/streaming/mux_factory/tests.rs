@@ -4980,6 +4980,24 @@ fn a_new_mirror_has_the_keyboard_state_badge_and_pointer_of_its_pane() {
     assert_eq!(term.pointer_shape(), Some("wait"));
 }
 
+/// r4-mirror-01: a mirror has the colours set before it connected.
+#[test]
+fn a_new_mirror_has_the_colours_its_pane_set() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            replay("colors=G10xMTsjMTAyMDMwBw== kbd=0 mok=0", "")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert_eq!(term.default_bg(), crate::color::Color::Rgb(16, 32, 48));
+}
+
 /// A program chooses these values: one that would end its sequence early is
 /// not fed to the mirror.
 #[test]
