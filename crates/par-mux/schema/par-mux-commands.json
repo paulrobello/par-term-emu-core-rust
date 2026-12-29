@@ -388,12 +388,13 @@
       "flags": [
         "-C",
         "-G",
+        "-H",
         "-I",
         "-p",
         "-T",
         "-t"
       ],
-      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G] [-G] [-T] or [-C WxH] [-p WxH] [-I …]"
+      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G] [-G] [-T] [-H lines] or [-C WxH] [-p WxH] [-I …]"
     },
     {
       "name": "reload-config",
