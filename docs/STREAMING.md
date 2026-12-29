@@ -2168,12 +2168,14 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 # Static-bundle Host allowlist (DNS-rebinding defense, SEC-003): when the server
 # binds a loopback address (the default 127.0.0.1), requests for the static web
 # frontend are refused with 403 unless their Host header names 127.0.0.1, ::1,
-# localhost, or the configured bind address — a page on attacker.com whose DNS
+# localhost, the configured bind address, or the host of an --allowed-origins
+# entry — a page on attacker.com whose DNS
 # rebinds to 127.0.0.1 cannot load the frontend bundle. Always on for loopback
 # binds (there is no flag: loopback Host values are a closed set, so this cannot
 # break legitimate loopback use); inactive when binding a non-loopback address.
 # An IPv4-mapped loopback address (::ffff:127.0.0.1) is a loopback bind.
-# Without authentication, /sessions applies the same check.
+# Without authentication, /sessions applies this check without the hosts of the
+# --allowed-origins entries, so it still refuses them.
 
 # Clients can authenticate API key via:
 #   Header: Authorization: Bearer secret-token-here
