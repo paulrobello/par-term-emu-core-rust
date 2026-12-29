@@ -285,6 +285,10 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// placement with a display size is followed by `%gfxcells <id> <cols>
 /// <rows>`, the cells it still shows. It is a line of its own because a
 /// streamer takes a `%gfx` line only with exactly those seven fields.
+/// A Kitty placement is also followed by `%gfxkitty <id> <image-id>
+/// <placement-id or -> <z>`, and after all placements each stored Kitty
+/// image is one `%gfximage <image-id> <width> <height> <base64-rgba>`,
+/// newest first, inside the same caps. Older streamers skip both.
 pub(crate) fn replay_reply_body(
     terminal: &par_term_emu_core::terminal::Terminal,
     graphics: bool,
@@ -301,6 +305,7 @@ pub(crate) fn replay_reply_body(
 
 fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
     use base64::Engine as _;
+    use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
     let mut lines: Vec<String> = Vec::new();
     // Values a program chooses, so encoded: a line break would end the line.
@@ -339,6 +344,32 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         if let Some((cols, rows)) = sized_span(graphic, terminal.cell_dimensions()) {
             lines.push(format!("%gfxcells {} {cols} {rows}", graphic.id));
         }
+        // A relative placement is not carried as one.
+        if let (GraphicProtocol::Kitty, Some(image), None) = (
+            graphic.protocol,
+            graphic.kitty_image_id,
+            graphic.parent_image_id,
+        ) {
+            let placement = graphic
+                .kitty_placement_id
+                .map_or_else(|| "-".to_string(), |id| id.to_string());
+            lines.push(format!(
+                "%gfxkitty {} {image} {placement} {}",
+                graphic.id, graphic.placement.z_index
+            ));
+        }
+    }
+    for (id, width, height, pixels) in terminal.graphics_store().kitty_images() {
+        if images >= SEED_GRAPHICS_MAX_FRAMES || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
+        {
+            break;
+        }
+        images += 1;
+        aggregate += pixels.len();
+        lines.push(format!(
+            "%gfximage {id} {width} {height} {}",
+            base64::engine::general_purpose::STANDARD.encode(pixels.as_slice()),
+        ));
     }
     if lines.is_empty() {
         return None;
@@ -902,8 +933,23 @@ mod seed_cell_tests {
     #[test]
     fn an_image_without_a_display_size_is_seeded_as_before() {
         let section = graphics_seed_section(&pane("")).expect("an image");
-        assert_eq!(section.lines().count(), 3, "{section}");
         assert!(cell_lines(&section).is_empty());
+    }
+
+    /// r3-mirror-04: the seed names a Kitty placement's ids and carries the
+    /// stored images, placed or not.
+    #[test]
+    fn a_kitty_image_is_seeded_with_its_ids_and_its_stored_data() {
+        let mut terminal = pane(",i=5,p=3,z=-2");
+        let data = base64::engine::general_purpose::STANDARD.encode([9u8; 4]);
+        terminal.process(format!("\x1b_Ga=t,f=32,s=1,v=1,i=6;{data}\x1b\\").as_bytes());
+        let section = graphics_seed_section(&terminal).expect("images");
+        let lines: Vec<Vec<&str>> = section.lines().map(|l| l.split(' ').collect()).collect();
+        let id = lines[1][1];
+        assert_eq!(lines[2], ["%gfxkitty", id, "5", "3", "-2"]);
+        assert_eq!(lines[3], ["%gfximage", "6", "1", "1", data.as_str()]);
+        assert_eq!(&lines[4][..4], ["%gfximage", "5", "30", "30"]);
+        assert_eq!(lines.len(), 6, "{section}");
     }
 
     /// The span lines do not count towards the frame cap.

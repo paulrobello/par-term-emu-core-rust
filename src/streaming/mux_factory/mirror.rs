@@ -636,6 +636,22 @@ pub(super) struct SeedGraphicFrame {
     /// `(cols, rows)` of a placement with a display size, from its
     /// `%gfxcells` line.
     cells: Option<(u32, u32)>,
+    kitty: SeedKitty,
+}
+
+/// What a seed frame says about Kitty.
+#[derive(Clone, Copy)]
+enum SeedKitty {
+    /// A placement of another protocol, or from a daemon that names no ids.
+    None,
+    /// From a placement's `%gfxkitty` line.
+    Placement {
+        image: u32,
+        placement: Option<u32>,
+        z: i32,
+    },
+    /// A `%gfximage` line: stored data, shown nowhere.
+    Stored { image: u32 },
 }
 
 /// Daemon placement ids plus this offset keep seed graphics out of the
@@ -676,6 +692,12 @@ pub(super) fn split_graphics_seed(lines: &[String]) -> (String, Vec<SeedGraphicF
             frame.cells = Some(cells);
         }
     }
+    for (id, kitty) in section.iter().filter_map(|line| parse_seed_kitty(line)) {
+        if let Some(frame) = frames.iter_mut().find(|frame| frame.id == id) {
+            frame.kitty = kitty;
+        }
+    }
+    frames.extend(section.iter().filter_map(|line| parse_seed_image(line)));
     (screen, frames)
 }
 
@@ -703,6 +725,48 @@ fn parse_seed_graphic(line: &str) -> Option<SeedGraphicFrame> {
         height,
         data,
         cells: None,
+        kitty: SeedKitty::None,
+    })
+}
+
+/// Parse one `%gfxkitty <id> <image-id> <placement-id or -> <z>` line.
+fn parse_seed_kitty(line: &str) -> Option<(u64, SeedKitty)> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let ["%gfxkitty", id, image, placement, z] = fields[..] else {
+        return None;
+    };
+    let placement = match placement {
+        "-" => None,
+        id => Some(id.parse().ok()?),
+    };
+    let kitty = SeedKitty::Placement {
+        image: image.parse().ok()?,
+        placement,
+        z: z.parse().ok()?,
+    };
+    Some((id.parse().ok()?, kitty))
+}
+
+/// Parse one `%gfximage <image-id> <width> <height> <base64-rgba>` line.
+fn parse_seed_image(line: &str) -> Option<SeedGraphicFrame> {
+    use base64::Engine as _;
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let ["%gfximage", image, width, height, data] = fields[..] else {
+        return None;
+    };
+    Some(SeedGraphicFrame {
+        id: 0,
+        col: 0,
+        row: 0,
+        width: width.parse().ok()?,
+        height: height.parse().ok()?,
+        data: base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?,
+        cells: None,
+        kitty: SeedKitty::Stored {
+            image: image.parse().ok()?,
+        },
     })
 }
 
@@ -727,7 +791,26 @@ pub(super) fn ingest_graphics_seed(
     frames: &[SeedGraphicFrame],
 ) -> Vec<u64> {
     let mut ingested: Vec<u64> = Vec::new();
+    // Oldest first, and ahead of every placement: storing an image deletes
+    // the placements of its id.
     for frame in frames.iter().rev() {
+        if let SeedKitty::Stored { image } = frame.kitty {
+            let (width, height) = (frame.width as usize, frame.height as usize);
+            let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4));
+            if bytes == Some(frame.data.len()) && frame.data.len() <= MAX_INLINE_IMAGE_BYTES {
+                terminal.graphics_store_mut().store_kitty_image(
+                    image,
+                    width,
+                    height,
+                    frame.data.clone(),
+                );
+            }
+        }
+    }
+    for frame in frames.iter().rev() {
+        if matches!(frame.kitty, SeedKitty::Stored { .. }) {
+            continue;
+        }
         if frame.data.len() > MAX_INLINE_IMAGE_BYTES {
             crate::debug_error!(
                 "STREAMING",
@@ -752,6 +835,25 @@ pub(super) fn ingest_graphics_seed(
             rows: frame.cells.map(|(_, rows)| rows),
         });
         let _ = apply_inline_image(terminal, &message);
+        if let SeedKitty::Placement {
+            image,
+            placement,
+            z,
+        } = frame.kitty
+        {
+            // So that the program's later `a=d` and `a=p` by id find it.
+            if let Some(graphic) = terminal
+                .graphics_store_mut()
+                .all_graphics_mut()
+                .iter_mut()
+                .find(|graphic| graphic.id == SEED_GRAPHICS_ID_OFFSET + frame.id)
+            {
+                graphic.protocol = crate::graphics::GraphicProtocol::Kitty;
+                graphic.kitty_image_id = Some(image);
+                graphic.kitty_placement_id = placement;
+                graphic.placement.z_index = z;
+            }
+        }
         ingested.push(SEED_GRAPHICS_ID_OFFSET + frame.id);
     }
     ingested
@@ -1179,6 +1281,7 @@ fn missing_images(
     // under an id of the mirror's own.
     let new: Vec<SeedGraphicFrame> = seed
         .iter()
+        .filter(|frame| !matches!(frame.kitty, SeedKitty::Stored { .. }))
         .filter(|frame| {
             !term.all_graphics().iter().any(|shown| {
                 shown.position.0 == frame.col as usize
@@ -2128,6 +2231,56 @@ mod retarget_tests {
         }
     }
 
+    /// r3-mirror-04: a seeded Kitty image is deleted and shown again by id
+    /// as it is in the pane.
+    #[test]
+    fn a_seeded_kitty_image_answers_its_id() {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode([9u8; 10 * 40 * 4]);
+        // Pixels of the frames are those of `data`.
+        let lines = [
+            "\x1b[H".to_string(),
+            GRAPHICS_SEED_BEGIN.to_string(),
+            format!("%gfx 3 0 0 10 40 {data}"),
+            "%gfxkitty 3 5 - -2".to_string(),
+            format!("%gfximage 5 10 40 {data}"),
+            format!("%gfximage 6 10 40 {data}"),
+            GRAPHICS_SEED_END.to_string(),
+        ];
+        // The added lines leave the placement's own line as it was.
+        let frames = split_graphics_seed(&lines).1;
+        assert_eq!(
+            (frames[0].id, frames[0].width, frames[0].height),
+            (3, 10, 40)
+        );
+        let shown = |term: &Terminal| {
+            let mut all: Vec<_> = term
+                .all_graphics()
+                .iter()
+                .map(|g| (g.kitty_image_id, g.position, g.width, g.height))
+                .collect();
+            all.sort_unstable();
+            (all, term.cursor().col, term.cursor().row)
+        };
+        for command in ["a=d,d=I,i=5", "a=p,i=6", "a=p,i=5"] {
+            let mut source = Terminal::new(80, 24);
+            source.process(
+                format!(
+                    "\x1b_Ga=t,f=32,s=10,v=40,i=6;{data}\x1b\\\
+                     \x1b_Ga=T,f=32,s=10,v=40,i=5,z=-2,C=1;{data}\x1b\\"
+                )
+                .as_bytes(),
+            );
+            let mut seeded = Terminal::new(80, 24);
+            ingest_graphics_seed(&mut seeded, &split_graphics_seed(&lines).1);
+            assert_eq!(shown(&seeded), shown(&source), "before {command}");
+            for term in [&mut source, &mut seeded] {
+                term.process(format!("\x1b_G{command}\x1b\\").as_bytes());
+            }
+            assert_eq!(shown(&seeded), shown(&source), "{command}");
+        }
+    }
+
     /// The replay of `link`'s own screen, so only `flags` differs.
     fn same_screen_reply(link: &MirrorLink, extra: &[String]) -> Vec<String> {
         let screen = link.terminal.read().export_screen_restore_sequence();
@@ -2260,6 +2413,7 @@ mod retarget_tests {
             height: shown.height,
             data: shown.data.clone(),
             cells: None,
+            kitty: SeedKitty::None,
         };
         let same = missing_images(&link, &mut term, &[seeded(shown.col)], 1, "pane-1");
         assert!(same.is_empty(), "{same:?}");
