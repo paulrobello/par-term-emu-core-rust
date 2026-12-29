@@ -824,3 +824,67 @@ fn an_orphaned_render_client_keeps_its_images_on_a_stop() {
     assert!(!after.contains("\x1b_Ga=d"), "{after:?}");
     host.killer.kill().ok();
 }
+
+/// `bg` of a stopped job: it stops again and writes nothing.
+fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
+    let from = seen.len();
+    step(job, "bg");
+    read_until(&job.host, seen, "bg", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("STEPDONE")
+    });
+    wait_state(job.pid, "stopped again", |s| s.starts_with('T'));
+    drain(&job.host, seen);
+    assert!(
+        !seen[from..].contains(&0x1b),
+        "{mode}: {:?}",
+        String::from_utf8_lossy(&seen[from..])
+    );
+    assert!(cooked(&job.host), "{mode}");
+}
+
+/// A wrapped job stopped, then `bg`: the whole job stops again, so that `fg`
+/// continues the client too, and a TERM ends it without a write.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_wrapped_client_survives_bg_then_fg_or_a_termination() {
+    for (tag, terminate) in [("wrapbg", false), ("wrapbgterm", true)] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let mut job = spawn_job_under(
+            &fixture,
+            &["-t", &pane],
+            "passthrough",
+            DEFAULT_CLIENT_CONFIG,
+            Some(WRAPPER),
+        );
+        let mut seen = Vec::new();
+        turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+        // SAFETY: reads the group of the client this test started.
+        let group = unsafe { libc::getpgid(job.pid as libc::pid_t) };
+        // SAFETY: signals that group.
+        assert_eq!(unsafe { libc::kill(-group, libc::SIGTSTP) }, 0);
+        read_until(&job.host, &mut seen, "no stop", |b| {
+            String::from_utf8_lossy(b).contains("STOPPEDJOB")
+        });
+        wait_state(job.pid, "the client", |s| s.starts_with('T'));
+        drain(&job.host, &mut seen);
+        background(&mut job, &mut seen, tag);
+        wait_state(group as u32, "the wrapper", |s| s.starts_with('T'));
+        if terminate {
+            let from = seen.len();
+            signal(job.pid, libc::SIGTERM);
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::kill(-group, libc::SIGCONT) }, 0);
+            wait_state(job.pid, tag, |s| s.is_empty() || s.starts_with('Z'));
+            drain(&job.host, &mut seen);
+            assert!(
+                !seen[from..].contains(&0x1b),
+                "{:?}",
+                String::from_utf8_lossy(&seen[from..])
+            );
+            assert!(cooked(&job.host));
+        } else {
+            resume(&mut job, &mut seen, &mut client, &pane, "AFTERWRAPBG");
+        }
+    }
+}

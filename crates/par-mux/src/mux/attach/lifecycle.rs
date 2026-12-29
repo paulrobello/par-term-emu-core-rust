@@ -243,6 +243,7 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         disown_terminal();
         SUSPENDED.store(true, Ordering::SeqCst);
     }
+    let mut stopped = false;
     loop {
         // One that landed while the terminal was given back ends the client
         // now, not after a continue.
@@ -251,8 +252,16 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         }
         // SIGSTOP, not SIGTSTP: the request was caught, and the group was
         // just found able to be continued.
+        // A client continued without the terminal stops the whole group, so
+        // that a wrapper stops with it and the shell's `fg` continues both.
         #[cfg(unix)]
-        let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+        if stopped {
+            // SAFETY: signals this process group.
+            unsafe { libc::kill(0, libc::SIGSTOP) };
+        } else {
+            let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+        }
+        stopped = true;
         #[cfg(unix)]
         await_taken_signal();
         // One Ctrl-Z can bring two of these signals: this stop answers both.
