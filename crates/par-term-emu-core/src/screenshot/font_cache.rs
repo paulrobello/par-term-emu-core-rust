@@ -841,11 +841,6 @@ impl FontCache {
         self.emoji_font.is_some() || !self.cjk_fonts.is_empty()
     }
 
-    /// Get the regular font data for use with text shaper
-    pub fn regular_font_data(&self) -> Arc<Vec<u8>> {
-        self.regular.font_data().clone()
-    }
-
     /// Get the emoji font data for use with text shaper (if loaded)
     pub fn emoji_font_data(&mut self) -> Option<Arc<Vec<u8>>> {
         // Lazy load emoji font if not already loaded
@@ -855,8 +850,9 @@ impl FontCache {
         self.emoji_font.as_ref().map(|f| f.font_data().clone())
     }
 
-    /// Get the CJK font data for use with text shaper (if loaded)
+    /// Get the CJK font data (if loaded)
     /// Returns the first (primary) CJK font data
+    #[cfg(test)]
     pub fn cjk_font_data(&mut self) -> Option<Arc<Vec<u8>>> {
         // Lazy load CJK fonts if not already loaded
         if self.cjk_fonts.is_empty() {

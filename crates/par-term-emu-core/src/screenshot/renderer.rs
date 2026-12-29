@@ -13,7 +13,7 @@ use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
-use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
+use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
 use super::{cell_colors, DefaultColors};
 
 /// A graphic, the image row of its top edge (negative when its top is above
@@ -108,35 +108,10 @@ impl Renderer {
         self.defaults = defaults;
     }
 
-    /// Create and configure a TextShaper with fonts from FontCache
-    fn create_text_shaper(font_cache: &mut FontCache) -> ScreenshotResult<TextShaper> {
-        // Get font data from cache
-        let regular_data = font_cache.regular_font_data();
-        let mut shaper = TextShaper::new(regular_data)?;
-
-        // Add emoji font if available
-        if let Some(emoji_data) = font_cache.emoji_font_data() {
-            if let Err(e) = shaper.set_emoji_font(emoji_data) {
-                crate::debug::log(
-                    crate::debug::DebugLevel::Error,
-                    "SCREENSHOT",
-                    &format!("Failed to load emoji font: {e} - emoji rendering may be degraded"),
-                );
-            }
-        }
-
-        // Add CJK font if available
-        if let Some(cjk_data) = font_cache.cjk_font_data() {
-            if let Err(e) = shaper.set_cjk_font(cjk_data) {
-                crate::debug::log(
-                    crate::debug::DebugLevel::Error,
-                    "SCREENSHOT",
-                    &format!("Failed to load CJK font: {e} - CJK rendering may be degraded"),
-                );
-            }
-        }
-
-        Ok(shaper)
+    /// A shaper over the emoji font, the only one that is shaped: the main
+    /// font, which the caller chooses, is only rasterized by character.
+    fn create_text_shaper(font_cache: &mut FontCache) -> Option<TextShaper> {
+        font_cache.emoji_font_data().map(TextShaper::new)
     }
 
     /// [`Renderer::render_placed`] with each graphic at its own row, without
@@ -234,7 +209,7 @@ impl Renderer {
         if self.shaper.is_none()
             && (0..grid.rows()).any(|row| Self::row_has_regional_indicators(grid, row))
         {
-            self.shaper = Self::create_text_shaper(&mut self.font_cache).ok();
+            self.shaper = Self::create_text_shaper(&mut self.font_cache);
         }
 
         let layered = bordered || !under.is_empty();
@@ -255,7 +230,7 @@ impl Renderer {
             for row in 0..grid.rows() {
                 let clip_bottom = self.clip_bottom(grid, row);
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
-                    self.render_shaped_line(&mut image, row, grid, clip_bottom)?;
+                    self.render_flag_row(&mut image, row, grid, clip_bottom)?;
                 } else {
                     for col in 0..grid.cols() {
                         if let Some(cell) = grid.get(col, row) {
@@ -288,7 +263,7 @@ impl Renderer {
                 // and we have a shaper available
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
-                    self.render_shaped_line(&mut image, row, grid, self.canvas_height)?;
+                    self.render_flag_row(&mut image, row, grid, self.canvas_height)?;
                 } else {
                     // Use normal character-by-character rendering
                     for col in 0..grid.cols() {
@@ -545,7 +520,20 @@ impl Renderer {
             )?;
         }
 
-        // Render text decorations
+        self.render_decorations(image, cell, x, y, fg);
+
+        Ok(())
+    }
+
+    /// Paint a cell's underline, strikethrough and overline.
+    fn render_decorations(
+        &self,
+        image: &mut RgbaImage,
+        cell: &Cell,
+        x: u32,
+        y: u32,
+        fg: (u8, u8, u8),
+    ) {
         if cell.flags.underline() {
             let underline_color = cell.underline_color().map(|c| c.to_rgb()).unwrap_or(fg);
             self.render_underline(image, x, y, cell.flags.underline_style, underline_color);
@@ -558,8 +546,6 @@ impl Renderer {
         if cell.flags.overline() {
             self.render_overline(image, x, y, fg);
         }
-
-        Ok(())
     }
 
     /// Resolve effective foreground and background colors
@@ -883,20 +869,23 @@ impl Renderer {
         }
     }
 
-    /// Render a line using text shaping (for flag emojis and complex emoji).
+    /// Whether a cell of a row with flags is shaped: it shows emoji only.
+    fn is_emoji_cell(cell: &Cell) -> bool {
+        !cell.flags.hidden() && is_emoji(cell.c) && cell.combining().iter().all(|&c| is_emoji(c))
+    }
+
+    /// Paint the text of a row with flag emojis over its backgrounds. Each
+    /// run of adjacent emoji cells is shaped, so that two Regional
+    /// Indicators make one flag; every other cell is drawn as on any row.
     /// `clip_bottom` is the exclusive bottom edge the glyphs may paint to.
-    fn render_shaped_line(
+    fn render_flag_row(
         &mut self,
         image: &mut RgbaImage,
         row: usize,
         grid: &Grid,
         clip_bottom: u32,
     ) -> ScreenshotResult<()> {
-        // Get line text first. A concealed cell is shaped as blank, or its
-        // combining marks would land on the next column and be drawn.
-        let mut line_text = String::new();
-        // The grid column of the cell that added each char of `line_text`.
-        let mut char_to_col = Vec::new();
+        let mut run = Vec::new();
         for col in 0..grid.cols() {
             let Some(cell) = grid.get(col, row) else {
                 continue;
@@ -904,131 +893,62 @@ impl Renderer {
             if cell.flags.wide_char_spacer() {
                 continue;
             }
-            let start = line_text.len();
-            if !cell.flags.hidden() {
-                cell.push_grapheme(&mut line_text);
-            } else if cell.flags.wide_char() {
-                line_text.push_str("  ");
-            } else {
-                line_text.push(' ');
+            if Self::is_emoji_cell(cell) {
+                run.push(col);
+                continue;
             }
-            char_to_col.extend(line_text[start..].chars().map(|_| col));
+            self.render_emoji_run(image, row, grid, &run, clip_bottom)?;
+            run.clear();
+            let clip_right = self.glyph_right_edge(grid, col, row);
+            self.render_cell_text(image, cell, col, row, clip_right, clip_bottom)?;
         }
-        if line_text.is_empty() {
-            return Ok(());
-        }
+        self.render_emoji_run(image, row, grid, &run, clip_bottom)
+    }
 
-        // Shape the line (need mutable borrow)
-        let shaped_glyphs = match &mut self.shaper {
-            Some(shaper) => shaper.shape_line(&line_text),
-            None => {
-                // Fallback to character-by-character rendering
-                for col in 0..grid.cols() {
-                    if let Some(cell) = grid.get(col, row) {
-                        self.render_cell_text(
-                            image,
-                            cell,
-                            col,
-                            row,
-                            self.canvas_width,
-                            self.canvas_height,
-                        )?;
-                    }
-                }
-                return Ok(());
+    /// Shape and paint the emoji cells at `cols` of `row`.
+    fn render_emoji_run(
+        &mut self,
+        image: &mut RgbaImage,
+        row: usize,
+        grid: &Grid,
+        cols: &[usize],
+        clip_bottom: u32,
+    ) -> ScreenshotResult<()> {
+        let y = row as u32 * self.cell_height + self.config.padding_px;
+        let mut text = String::new();
+        // The grid column of the cell that added each byte of `text`: a
+        // shaped glyph's cluster is a byte offset.
+        let mut byte_to_col = Vec::new();
+        for &col in cols {
+            if let Some(cell) = grid.get(col, row) {
+                let x = col as u32 * self.cell_width + self.config.padding_px;
+                let (fg, _) = self.resolve_colors(cell);
+                self.render_decorations(image, cell, x, y, fg);
+                cell.push_grapheme(&mut text);
+                byte_to_col.resize(text.len(), col);
             }
+        }
+        let Some(shaper) = &mut self.shaper else {
+            return Ok(());
         };
 
-        // Render decorations first, then the shaped glyphs below; the
-        // backgrounds were painted before this call
-        for col in 0..grid.cols() {
+        for shaped in shaper.shape_line(&text) {
+            let Some(&col) = byte_to_col.get(shaped.glyph.cluster as usize) else {
+                continue;
+            };
             if let Some(cell) = grid.get(col, row) {
-                let x = col as u32 * self.cell_width + self.config.padding_px;
-                let y = row as u32 * self.cell_height + self.config.padding_px;
-
-                // Skip wide character spacers
-                if cell.flags.wide_char_spacer() {
-                    continue;
-                }
-
                 let (fg, _) = self.resolve_colors(cell);
-
-                // Render text decorations (underline, strikethrough, overline)
-                if cell.flags.underline() {
-                    let underline_color = cell.underline_color().map(|c| c.to_rgb()).unwrap_or(fg);
-                    self.render_underline(image, x, y, cell.flags.underline_style, underline_color);
-                }
-
-                if cell.flags.strikethrough() {
-                    self.render_strikethrough(image, x, y, fg);
-                }
-
-                if cell.flags.overline() {
-                    self.render_overline(image, x, y, fg);
-                }
-            }
-        }
-
-        // Now render shaped glyphs using cluster information
-        // HarfBuzz clusters are BYTE offsets, not character indices!
-        // We need to:
-        // 1. Map byte offset -> character index
-        // 2. Map character index -> grid column
-
-        // Build byte offset -> character index mapping
-        let text_bytes = line_text.len();
-        let mut byte_to_char = vec![0; text_bytes + 1];
-        let mut byte_offset = 0;
-        for (char_idx, c) in line_text.chars().enumerate() {
-            let char_len = c.len_utf8();
-            for i in 0..char_len {
-                if byte_offset + i < byte_to_char.len() {
-                    byte_to_char[byte_offset + i] = char_idx;
-                }
-            }
-            byte_offset += char_len;
-        }
-
-        // Render each shaped glyph at its corresponding grid column
-        for shaped in &shaped_glyphs {
-            let byte_cluster = shaped.glyph.cluster as usize;
-
-            // Convert byte offset to character index
-            if byte_cluster >= byte_to_char.len() {
-                continue; // Cluster out of range
-            }
-            let char_index = byte_to_char[byte_cluster];
-
-            // Find the grid column for this character
-            if char_index >= char_to_col.len() {
-                continue; // Character index out of range
-            }
-
-            let col = char_to_col[char_index];
-            if let Some(cell) = grid.get(col, row) {
-                // Skip hidden or space characters
-                if cell.flags.hidden() || cell.c == ' ' {
-                    continue;
-                }
-
-                let x = col as u32 * self.cell_width + self.config.padding_px;
-                let y = row as u32 * self.cell_height + self.config.padding_px;
-
-                let (fg, _) = self.resolve_colors(cell);
-
-                // Render the shaped glyph
                 self.render_shaped_glyph(
                     image,
-                    shaped,
+                    &shaped,
                     GlyphDraw {
-                        x,
+                        x: col as u32 * self.cell_width + self.config.padding_px,
                         y,
                         fg,
                         bold: cell.flags.bold(),
                         clip_right: self.canvas_width,
                         clip_bottom,
                     },
-                    cell.c,
                 )?;
             }
         }
@@ -1042,7 +962,6 @@ impl Renderer {
         image: &mut RgbaImage,
         shaped: &ShapedGlyphWithFont,
         draw: GlyphDraw,
-        c: char,
     ) -> ScreenshotResult<()> {
         let GlyphDraw {
             x,
@@ -1073,17 +992,7 @@ impl Renderer {
         // Calculate baseline position
         let font_line_height = ascent - descent;
 
-        // For block-drawing characters, don't add vertical padding so they fill the full cell
-        let is_block_char = matches!(c,
-            '\u{2580}'..='\u{259F}' | // Block Elements
-            '\u{2500}'..='\u{257F}'   // Box Drawing
-        );
-
-        let vertical_padding = if is_block_char {
-            0
-        } else {
-            (self.cell_height as i32 - font_line_height) / 2
-        };
+        let vertical_padding = (self.cell_height as i32 - font_line_height) / 2;
         let baseline_y = y as i32 + vertical_padding + ascent;
 
         // Apply HarfBuzz positioning (convert from 26.6 fixed point to pixels)
@@ -3157,9 +3066,9 @@ mod tests {
         assert_layered_matches_border_free(&mut bare, &grid, (0, 2), "without padding");
     }
 
-    /// A row with Regional Indicators is shaped in both orders, after the
-    /// row's backgrounds and with none between its glyphs, so a bold glyph's
-    /// spill into the next cell shows in both alike.
+    /// A row with Regional Indicators is drawn after its backgrounds in both
+    /// orders, and a bold glyph's spill into the next cell is clipped in both
+    /// alike.
     #[test]
     fn borders_layered_order_draws_a_shaped_row_as_the_per_cell_order_does() {
         let mut r = border_renderer(2, 6);

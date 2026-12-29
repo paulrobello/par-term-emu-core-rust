@@ -152,7 +152,7 @@ The main font renders all regular text. Emoji and CJK characters are always rout
 - **Font loading**: System fonts are lazy-loaded only when needed (first emoji/CJK character encountered)
 - **Comprehensive fallback**: The library tries multiple font sources in sequence to maximize glyph coverage
 - **CJK character caching**: The library caches which system CJK font has each character for performance optimization
-- **Flag emoji shaping**: Lines containing regional-indicator flag emoji are shaped as whole lines for correct flag rendering; all other text renders character by character
+- **Flag emoji shaping**: On a line with regional-indicator flag emoji, each run of adjacent emoji cells is shaped with the emoji font; every other cell, and all other text, renders character by character
 - **No system fonts needed**: Works out-of-the-box with embedded fonts (JetBrains Mono + Noto Emoji)
 
 ## Installation Options (Optional)

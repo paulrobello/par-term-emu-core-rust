@@ -650,3 +650,27 @@ fn covered_images_in_pixels_mode_cost_little() {
     println!("one {one:?}, 150 {many:?}");
     assert!(many < 10 * one, "one {one:?}, 150 {many:?}");
 }
+
+#[test]
+fn a_flag_on_the_row_changes_no_other_cell() {
+    for line in [
+        "\u{2588}\u{2580}\u{2584}\u{258C}\u{2590}\u{2582}\u{2592}",
+        "=> != -> <=",
+        "e\u{301}a\u{308}",
+        "\x1b[1mbold MW\x1b[0m",
+        "\u{250C}\u{2500}\u{252C}\u{2500}\u{2510}\u{2502}",
+        "\u{D55C}\u{4F60}\u{3042}",
+        "\u{2192}\u{1F468}\u{200D}\u{1F469}",
+        "\x1b[4;9;53mxy\x1b[0m\x1b[7mz",
+    ] {
+        let take = |flag: &str| {
+            let mut term = Terminal::new(20, 1);
+            term.process(format!("{line}\x1b[0m\x1b[1;17H{flag}").as_bytes());
+            let shot = Shot::take(&term, ScreenshotConfig::default());
+            (0..16).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+        };
+        let (with, without) = (take("\u{1F1FA}\u{1F1F8}"), take(""));
+        let changed: Vec<usize> = (0..16).filter(|&c| with[c] != without[c]).collect();
+        assert!(changed.is_empty(), "{line:?}: cells {changed:?}");
+    }
+}
