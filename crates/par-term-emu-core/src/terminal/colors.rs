@@ -134,6 +134,11 @@ impl Terminal {
         out
     }
 
+    /// The palette entries a program set with OSC 4, by index.
+    pub fn program_palette(&self) -> &std::collections::BTreeMap<u8, (u8, u8, u8)> {
+        &self.theme.program_palette
+    }
+
     /// Get cursor color (OSC 12)
     pub fn cursor_color(&self) -> Color {
         self.theme.cursor_color

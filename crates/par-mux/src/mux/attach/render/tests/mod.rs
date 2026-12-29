@@ -28,6 +28,7 @@ mod chords;
 mod copy_mode_tests;
 mod hyperlinks;
 mod kitty;
+mod pane_cells;
 mod popup;
 mod replay_retry;
 mod scrollback_edit;
