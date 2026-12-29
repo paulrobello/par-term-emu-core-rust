@@ -825,6 +825,25 @@ fn an_orphaned_render_client_keeps_its_images_on_a_stop() {
     host.killer.kill().ok();
 }
 
+/// SIGSTOP cannot be caught, so the client hands nothing back. The shell's
+/// own `stty` then stands for bash, which restores its modes. `back` is what
+/// the shell prints once it has the job back: the first stop ends the job's
+/// line, a later one ends an `fg` step.
+fn stop_uncaught(job: &mut Job, seen: &mut Vec<u8>, back: &str) {
+    signal(job.pid, libc::SIGSTOP);
+    read_until(&job.host, seen, "the shell did not get the job back", |b| {
+        String::from_utf8_lossy(b).contains(back)
+    });
+    // The terminal is still raw, where Enter is not a newline.
+    let from = seen.len();
+    job.host.to_child.write_all(b"stty sane\n").expect("type");
+    read_until(&job.host, seen, "stty", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("STEPDONE")
+    });
+    drain(&job.host, seen);
+    assert!(cooked(&job.host));
+}
+
 /// `bg` of a stopped job: it stops again and writes nothing.
 fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
     let from = seen.len();
@@ -840,6 +859,55 @@ fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
         String::from_utf8_lossy(&seen[from..])
     );
     assert!(cooked(&job.host), "{mode}");
+}
+
+/// After SIGSTOP and `fg` the client takes the terminal again, with and
+/// without a `bg` in between.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_client_stopped_by_sigstop_sets_the_terminal_up_again() {
+    for (tag, mode, bg) in [
+        ("contpt", "passthrough", false),
+        ("contrd", "render", false),
+        ("contbgpt", "passthrough", true),
+        ("contbgrd", "render", true),
+    ] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let mut job = spawn_job(&fixture, &["-t", &pane], mode, DEFAULT_CLIENT_CONFIG);
+        let mut seen = Vec::new();
+        turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+        for (marker, back) in [("CONTONE", "STOPPEDJOB"), ("CONTTWO", "STEPDONE")] {
+            seen.clear();
+            stop_uncaught(&mut job, &mut seen, back);
+            if bg {
+                background(&mut job, &mut seen, mode);
+            }
+            resume(&mut job, &mut seen, &mut client, &pane, marker);
+            assert!(host_terminal(&seen).bracketed_paste(), "{tag}");
+        }
+    }
+}
+
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn the_session_picker_takes_the_terminal_again_after_sigstop() {
+    let (fixture, _daemon, mut client) = fixture_with_session("pickcont");
+    common::send(&mut client, "new-session -s other").expect("second session");
+    let config = "[client]\nsidebar-on-launch = false\nsession-picker = true\n";
+    let mut job = spawn_job(&fixture, &[], "passthrough", config);
+    let mut seen = Vec::new();
+    read_until(&job.host, &mut seen, "the picker", |b| {
+        String::from_utf8_lossy(b).contains("other")
+    });
+    drain(&job.host, &mut seen);
+    stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
+    let from = seen.len();
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "the picker again", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("other")
+    });
+    assert!(!cooked(&job.host));
 }
 
 /// A wrapped job stopped, then `bg`: the whole job stops again, so that `fg`

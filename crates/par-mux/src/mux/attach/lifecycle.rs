@@ -32,6 +32,11 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 /// SIGTSTP arrived and the client has not stopped yet.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// The client was continued while the terminal was its own, with no stop
+/// caught before: SIGSTOP cannot be, and the shell restores its modes over
+/// ours.
+static CONTINUED: AtomicBool = AtomicBool::new(false);
+
 /// The terminal has been given back for a stop: nothing may write to it.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
@@ -196,14 +201,16 @@ pub(crate) fn resumes() -> u32 {
     RESUMES.load(Ordering::SeqCst)
 }
 
-/// Whether to stop now; asking takes the request.
+/// Whether to call [`stop`] now: a stop was requested, or the client was
+/// continued and has to set the terminal up again. Asking takes the request.
 pub(crate) fn take_stop() -> bool {
-    STOP.swap(false, Ordering::Relaxed)
+    STOP.swap(false, Ordering::Relaxed) | CONTINUED.load(Ordering::SeqCst)
 }
 
-/// Whether the guards have already given the terminal back.
+/// Whether the terminal is not ours to write to: the guards have given it
+/// back, or the client was continued in the background.
 pub(crate) fn suspended() -> bool {
-    SUSPENDED.load(Ordering::SeqCst)
+    SUSPENDED.load(Ordering::SeqCst) || (CONTINUED.load(Ordering::SeqCst) && !in_foreground())
 }
 
 /// What a stop leaves the client to do.
@@ -219,9 +226,16 @@ pub(crate) enum Stopped {
 /// Give the terminal back with `leave`, stop, and return once the client is
 /// continued in the foreground or told to end. A client with no job-control
 /// shell above it keeps running, as the kernel would have it.
+///
+/// After a continue with no stop before it there is nothing to stop for: in
+/// the foreground `leave` runs at once, and in the background only once the
+/// client has the terminal again.
 pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     use std::io::IsTerminal as _;
-    if orphaned_group() {
+    // A hold in the foreground is a stop requested since the continue.
+    let continued = CONTINUED.swap(false, Ordering::SeqCst)
+        && !(HOLDING.load(Ordering::SeqCst) && in_foreground());
+    if !continued && orphaned_group() {
         // The kernel's own answer may differ, and in the background a caught
         // signal would then be raised again and again.
         if !in_foreground() {
@@ -237,25 +251,38 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     // stop was being released.
     HOLDING.store(true, Ordering::SeqCst);
     set_background_stops();
+    let mut leave = Some(leave);
+    let mut give_back = || {
+        if let Some(leave) = leave.take() {
+            leave();
+            // Raw mode is over: the hold's release must not catch these again.
+            disown_terminal();
+        }
+    };
     if terminal {
-        leave();
-        // Raw mode is over: the hold's release must not catch these again.
-        disown_terminal();
+        if !continued {
+            give_back();
+        }
         SUSPENDED.store(true, Ordering::SeqCst);
     }
     let mut stopped = false;
-    loop {
+    // `bg` continues a job without the terminal: wait for `fg`.
+    while !(continued && in_foreground()) {
         // One that landed while the terminal was given back ends the client
         // now, not after a continue.
         if pending_signal().is_some() {
             return Stopped::End;
         }
+        // No shell is left to bring it to the foreground.
+        if continued && orphaned_group() {
+            return Stopped::End;
+        }
         // SIGSTOP, not SIGTSTP: the request was caught, and the group was
-        // just found able to be continued.
-        // A client continued without the terminal stops the whole group, so
-        // that a wrapper stops with it and the shell's `fg` continues both.
+        // just found able to be continued. A client continued without the
+        // terminal stops the whole group, so that a wrapper stops with it
+        // and the shell's `fg` continues both.
         #[cfg(unix)]
-        if stopped {
+        if stopped || continued {
             // SAFETY: signals this process group.
             unsafe { libc::kill(0, libc::SIGSTOP) };
         } else {
@@ -269,14 +296,9 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         if pending_signal().is_some() {
             return Stopped::End;
         }
-        if !terminal {
+        if !terminal || in_foreground() {
             break;
         }
-        // `bg` continues a job without the terminal: wait for `fg`.
-        if in_foreground() {
-            break;
-        }
-        // No shell is left to bring it to the foreground.
         if orphaned_group() {
             return Stopped::End;
         }
@@ -285,6 +307,7 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         release_background_stops();
         return Stopped::CarryOn;
     }
+    give_back();
     RESUMES.fetch_add(1, Ordering::SeqCst);
     SUSPENDED.store(false, Ordering::SeqCst);
     release_background_stops();
@@ -388,6 +411,20 @@ fn install_signal_handlers() {
     extern "C" fn record_resize(_: std::ffi::c_int) {
         RESIZED.store(true, Ordering::SeqCst);
     }
+
+    extern "C" fn record_continue(_: std::ffi::c_int) {
+        if OWNED.load(Ordering::SeqCst) && !HOLDING.load(Ordering::SeqCst) {
+            CONTINUED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let continued = SigAction::new(
+        SigHandler::Handler(record_continue),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler only uses atomics.
+    let _ = unsafe { sigaction(Signal::SIGCONT, &continued) };
 
     // Not one-shot: every resize counts. A reader installed later (crossterm,
     // for the picker) calls this handler too.

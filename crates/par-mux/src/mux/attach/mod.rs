@@ -1349,6 +1349,10 @@ pub(crate) fn write_all_blocking<W: std::io::Write>(
 fn write_host(bytes: &[u8]) {
     #[cfg(test)]
     HOST_BYTES.with_borrow_mut(|host| host.extend_from_slice(bytes));
+    // The loop can come here after a continue, before it has asked.
+    if lifecycle::suspended() {
+        return;
+    }
     let mut stdout = std::io::stdout().lock();
     let _ = write_all_blocking(&mut stdout, bytes);
     let _ = stdout.flush();
