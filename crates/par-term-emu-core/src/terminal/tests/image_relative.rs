@@ -265,3 +265,28 @@ fn a_scroll_leaves_every_child_beside_its_parent() {
         }
     }
 }
+
+#[test]
+fn a_child_named_by_image_alone_leaves_with_the_parent_it_got() {
+    // The parent with a placement id, then without one.
+    for (parent, delete) in [(",p=1", "a=d,d=i,i=1,p=1"), ("", "a=d,d=p,x=5,y=5")] {
+        let mut term = Terminal::with_scrollback(80, 24, 50);
+        for i in 1..=3 {
+            command(&mut term, &format!("a=t,f=32,s=1,v=1,i={i},q=2;/wAA/w=="));
+        }
+        term.process(b"\x1b[5;5H");
+        command(&mut term, &format!("a=p,i=1{parent},C=1,q=2"));
+        term.process(b"\x1b[6;6H");
+        command(&mut term, "a=p,i=2,p=9,C=1,q=2");
+        // A child of placement 9, which then hangs from image 1 by itself.
+        command(&mut term, "a=p,i=1,p=2,P=2,Q=9,H=1,q=2");
+        command(&mut term, "a=p,i=2,p=9,P=1,H=1,q=2");
+        assert_eq!(placed(&term).len(), 3, "{delete}");
+        command(&mut term, delete);
+        assert_eq!(placed(&term), [], "{delete}");
+        term.process(b"\x1b[1;1H");
+        command(&mut term, "a=p,i=3,p=7,C=1,q=2");
+        command(&mut term, "a=d,d=i,i=3,p=7");
+        assert_eq!(placed(&term), [], "{delete}");
+    }
+}

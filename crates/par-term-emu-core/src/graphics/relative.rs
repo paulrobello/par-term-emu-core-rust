@@ -75,6 +75,14 @@ impl GraphicsStore {
             }
         }
 
+        // The parent found now is the one to follow: by image alone, a later
+        // lookup could find another placement, even one of this child's own.
+        if child.parent_placement_id.unwrap_or(0) == 0 {
+            if let Some(id) = parent.kitty_placement_id.filter(|&p| p != 0) {
+                child.parent_placement_id = Some(id);
+            }
+        }
+
         let on_screen = self
             .all_graphics()
             .iter()
@@ -132,7 +140,8 @@ impl GraphicsStore {
         self.relative_passes
     }
 
-    /// Drop the placements whose parent is gone, their children with them,
+    /// Drop the placements whose parent is gone or whose parents run in a
+    /// circle, their children with them,
     /// and move the others to their offset from the parent. Costs one pass
     /// over the placements when none is relative.
     pub(super) fn settle_relatives(&mut self) {
@@ -158,7 +167,7 @@ impl GraphicsStore {
                         parent_key(child).is_some_and(|key| {
                             !parents.contains_key(&(child.placement.buffer, key.0, key.1))
                                 && !elsewhere_holds(&elsewhere, key)
-                        })
+                        }) || own_ancestor(&parents, child)
                     })
                     .map(|child| child.id)
                     .collect()
@@ -310,6 +319,19 @@ fn parent_key(child: &TerminalGraphic) -> Option<(u32, u32)> {
         child.parent_image_id?,
         child.parent_placement_id.unwrap_or(0),
     ))
+}
+
+/// Whether going up from `child` leads back to it. A parent named by image
+/// alone can turn out to be a descendant once the one it was is gone.
+fn own_ancestor(parents: &Index<'_>, child: &TerminalGraphic) -> bool {
+    let parent_of = |g: &TerminalGraphic| {
+        let (image, placement) = parent_key(g)?;
+        let found = parents.get(&(g.placement.buffer, image, placement))?;
+        Some(found.1)
+    };
+    std::iter::successors(parent_of(child), |g| parent_of(g))
+        .take(MAX_PARENT_DEPTH + 1)
+        .any(|g| g.id == child.id)
 }
 
 /// Scrollback and virtual placements hold their children on either screen.
