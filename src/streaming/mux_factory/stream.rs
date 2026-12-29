@@ -984,7 +984,26 @@ fn forward_pane_events(
             TerminalEvent::GraphicsAdded { image_id, row } => {
                 forward_graphics_added(link, image_id, row);
             }
-            // Mirrors stream text via %output itself.
+            // Mirror terminals raise no directory of their own: see above.
+            TerminalEvent::EnvironmentChanged { ref key, .. } if key == "cwd" => {}
+            TerminalEvent::UserVarChanged { .. }
+            | TerminalEvent::HyperlinkAdded { .. }
+            | TerminalEvent::ProgressBarChanged { .. }
+            | TerminalEvent::ScreenCleared { .. }
+            | TerminalEvent::ShellIntegrationEvent { .. }
+            | TerminalEvent::ZoneOpened { .. }
+            | TerminalEvent::ZoneClosed { .. }
+            | TerminalEvent::ZoneScrolledOut { .. }
+            | TerminalEvent::SubShellDetected { .. }
+            | TerminalEvent::RemoteHostTransition { .. }
+            | TerminalEvent::EnvironmentChanged { .. } => {
+                if let Some(msg) = terminal_event_to_server_message(event) {
+                    send_chunk(link, OutputChunk::event(msg));
+                }
+            }
+            // Mirrors stream text via %output itself. File transfers, upload
+            // requests, sizes and triggers are the daemon's, or are reported
+            // by the bridge.
             _ => {}
         }
     }
@@ -1272,6 +1291,51 @@ pub(super) mod tests {
         handle.join().expect("the writer thread finishes");
         assert!(link.pane() == 1 || link.pane() == 2);
         assert!(checks >= 1_000, "the reader made real progress: {checks}");
+    }
+
+    /// r4-mirror-12: what a pane's output raises reaches the viewers as the
+    /// same messages a shell session sends.
+    #[test]
+    fn a_panes_events_are_forwarded() {
+        let link = buffering_link();
+        let mut source = crate::terminal::Terminal::new(40, 5);
+        source.process(
+            b"\x1b]1337;SetUserVar=a=dg==\x07\x1b]934;set;id=b;state=normal;percent=40\x07\
+              \x1b]8;;http://x.test/\x07L\x1b]8;;\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07\
+              out\r\n\x1b]133;D;3\x07\x1b[2J",
+        );
+        let mut events = source.poll_events();
+        events.push(TerminalEvent::EnvironmentChanged {
+            key: "cwd".to_string(),
+            value: "/elsewhere".to_string(),
+            old_value: None,
+        });
+        events.push(TerminalEvent::UploadRequested {
+            format: "tgz".to_string(),
+        });
+        forward_pane_events(&link, &None, "s", events);
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let sent: Vec<String> = chunks
+            .iter()
+            .filter_map(|chunk| chunk.event.as_deref())
+            .map(|message| format!("{message:?}"))
+            .collect();
+        for want in [
+            "UserVarChanged",
+            "ProgressBarChanged",
+            "HyperlinkAdded",
+            "ShellIntegrationEvent",
+            "ZoneOpened",
+            "ZoneClosed",
+            "ScreenCleared",
+        ] {
+            assert!(sent.iter().any(|m| m.starts_with(want)), "{want}: {sent:?}");
+        }
+        for unwanted in ["/elsewhere", "UploadRequested"] {
+            assert!(!sent.iter().any(|m| m.contains(unwanted)), "{sent:?}");
+        }
     }
 
     /// A glyph severed at a relay chunk seam must survive: the first chunk

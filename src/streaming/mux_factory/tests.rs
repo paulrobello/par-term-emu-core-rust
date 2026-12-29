@@ -5019,6 +5019,9 @@ fn a_new_mirror_has_the_user_variables_of_its_badge() {
     let term = session.terminal.read();
     assert_eq!(term.evaluate_badge().as_deref(), Some("on main"));
     assert_eq!(term.get_user_vars().len(), 1);
+    drop(term);
+    // r4-mirror-12: what the seed raised is not announced with later output.
+    assert!(session.terminal.write().poll_events().is_empty());
 }
 
 /// A program chooses these values: one that would end its sequence early is
