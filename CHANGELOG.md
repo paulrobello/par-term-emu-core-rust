@@ -19,14 +19,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rust, streaming: `ClientMessage::Input { data }` holds `Vec<u8>` instead of
   `String`. The wire bytes, the serde JSON, the Python dict and
   `ClientMessage::input(String)` are unchanged. (`5d6f768d`)
+- Rust: `ImageDataRef` has a new variant, `Buffer(usize)`, an index into the
+  new `GraphicsSnapshot::buffers`, and `GraphicsSnapshot` has the new public
+  fields `buffers`, `images` (`SerializableImage`) and `virtual_placements`.
+  `SerializableGraphic::to_terminal_graphic` returns an error for `Buffer`. The
+  graphics export keeps format version 1 and older exports still load, but an
+  older build cannot read an export that uses `Buffer`. (`59cceef0`)
+- Rust, tmux control and par-mux: `TmuxNotification` gains `CellSize { width,
+  height }`, `MuxCommand::RefreshClient` gains `history`, and
+  `machine_config::machines_from` returns `Machines` (`good` and `bad` entries)
+  instead of a map. Update struct literals and exhaustive matches. (`0dba4a91`,
+  `9a15b6ce`, `cc0c6550`)
+- par-mux: the `-G` section of a replay gains `%badge`, `%pointer`, `%gfxkitty`
+  and `%gfximage` lines, and can be present for a pane with no placements. A
+  client that parses the section must use or skip them. (`21f45a70`,
+  `5774428a`)
+- par-mux: command numbers in control mode start at an unpredictable value on
+  each connection, not at a fixed one. Take the number from `%begin`.
+  (`8c569f75`)
+- Streaming: a mux session whose daemon connection is lost ends with the
+  `shutdown` reason "mux connection lost", not "mux pane closed". (`377ea276`)
+- Streaming: `selection_changed` reports an unknown requested mode as `chars`
+  instead of repeating the client's string. (`1ad2dc80`)
 
 ### Security
-- `disable_insecure_sequences` (off by default) also drops the OSC 1337 commands
-  `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload`: inline
-  images, file transfers and upload requests. Turning it on ends an open
+- `disable_insecure_sequences` (off by default) also drops the OSC 1337
+  commands `File`, `MultipartFile`, `FilePart`, `FileEnd` and `RequestUpload`:
+  inline images, file transfers and upload requests. Turning it on ends an open
   transfer as failed. (`656cbed5`)
 - par-mux: a config.toml that par-mux creates has mode 0600, and rewriting one
   drops write access for group and others. (`a95a2388`)
+- `PtyTerminal.paste` removes every bracketed paste end marker (`ESC[201~` and
+  its U+009B form) from the text, also one that a removal joins together, so
+  pasted text cannot end the paste and run as typed input. par-mux
+  `agent-prompt` and file uploads, which removed the plain form once, now do
+  the same, and `par-mux attach` also removes the U+009B form. (`2ffe61d9`)
+- par-mux: a bracketed machine target that begins with `-` once the brackets
+  are gone is refused, by `machine add` and by the `--machine` relay.
+  (`f943860f`)
 
 ### Fixed
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
@@ -76,7 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming uploads: a commit before the last chunk and a chunk over the limit
   abort the upload and free the daemon's slot, a failed commit names the file it
   left, and an upload the daemon has dropped no longer blocks others in the
-  session. (`823b6d84`, `a422f629`, `4a58462e`, `96575bfe`)
+  session. (`823b6d84`, `a422f629`, `4a58462e`, `96575bfe`, `d945e3c2`)
 - Streaming: an invalid `pane-` or `workspace-` session id is refused instead of
   opening the first pane, and a clipboard `set` over 1 MiB is refused with
   `payload_too_large`. (`113ee527`, `959bce49`)
@@ -84,89 +114,230 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their text while the pane prints, and the frozen screen that is shown is what
   gets copied. Copy mode stays on its pane when another client moves the focus.
   A scrolled view holds its place with a full history and across a visit to the
-  alternate screen.
+  alternate screen. (`bedb6880`, `3c6e5e4a`)
 - par-mux: attach clients with different cell sizes place images with the
   daemon's cell size. The replay reply carries `cell=WxH` and `%cell-size`
-  reports a change; older clients ignore both.
+  reports a change; older clients ignore both. The popup uses that size too.
+  (`a3ff4d9c`, `543332bd`, `0dba4a91`, `3d825a7c`)
 - par-mux: a passthrough attach follows the pane's size when another viewer or
   a split keeps the pane smaller than the terminal, and switching workspaces
-  sizes the windows that viewers leave.
+  sizes the windows that viewers leave. (`05b78b97`, `c8c959d1`)
 - par-mux: the settings dialog and theme editor change only the entry you edit,
   keep comments and what was added elsewhere, apply a new side panel width at
-  once, and keep the selected row visible in short terminals.
+  once, show the attach mode as written, and keep the selected row visible in
+  short terminals.
+  (`c67f3f15`, `f3208ea5`, `f37d149c`, `a7352482`, `ed366314`, `ec026e14`,
+  `040ed89a`)
 - par-mux: the `machine` verbs do not replace a config.toml they cannot read,
   keep comments and unknown keys, and treat one damaged `[machines]` entry as a
   warning. `machine rename` refuses an existing label. `--machine LABEL attach`
-  lands on the saved session. par-mux's own writes of config.toml take a lock
-  and no longer overwrite each other.
+  lands on the saved session. `--machine` refuses local verbs by the parsed
+  command line, so a target named `update` is no longer refused. par-mux's own
+  writes of config.toml take a lock and no longer overwrite each other.
+  (`6c7d8a68`, `995e3bb8`, `f85d0e5e`, `c8f817af`, `cc0c6550`, `57bbb72b`,
+  `c17b589f`, `91a7de3b`)
 - par-mux: `plugin update` that fails or lacks `--trust` no longer uninstalls
-  the plugin. Parallel plugin commands keep all records, a stuck plugin no
-  longer blocks the hooks of others, and a FIFO in place of a plugin or pattern
-  file no longer blocks the daemon.
+  the plugin, and it refuses a source whose manifest has another name. Parallel
+  plugin commands keep all records, `plugin remove` also deletes a plugin
+  directory with no record, a stuck plugin no longer blocks the hooks of
+  others, and a FIFO in place of a plugin or pattern file no longer blocks the
+  daemon. (`d8f617bd`, `9addae6f`, `28a6fa23`, `cfc97fdf`, `66bbd28b`)
 - par-mux: `--restart` and `plugin` keep the running daemon's state directory
   when the shell has another `HOME` or `XDG_STATE_HOME`, and `--restart`
   through a symlink whose socket is gone starts the daemon with the saved
-  session.
+  session. (`99bc5125`, `213d9bba`)
 - par-mux: `new-session --restore start-command` holds for any number of
   restarts, not one. A restart no longer passes shell syntax of a start command
   to a resumed agent, no longer submits a claude or codex launch prompt again,
-  and no longer repeats a `resume`.
+  and no longer repeats a `resume`. `daemon.agent-append` keeps a flag together
+  with its value when the start command already has the flag. (`48603f05`,
+  `c47d7995`, `238b70c1`, `c6cd9314`, `d42c9a4b`, `7773b2b0`)
 - par-mux: a start at the process limit serves without git badges and the host
-  probe instead of failing after the restore.
+  probe instead of failing after the restore. (`0224e015`)
 - par-mux: programs in panes no longer inherit SIGTSTP, SIGUSR1 and SIGUSR2 as
-  ignored.
+  ignored. (`11d66aab`)
 - par-mux: `show-notification` titles that start with a number and `;` are no
-  longer read as a progress command.
+  longer read as a progress command. (`7321deab`)
 - Streaming: a `workspace-active` viewer follows to the next pane when the
   shown pane, window or workspace closes, and does not miss a change made while
-  it connects.
+  it connects. (`dded28d3`, `cc230421`, `99311c22`, `8e9b8e26`)
 - Streaming: heavy output in other panes no longer disconnects a viewer. The
-  daemon sends a mirror connection only its own pane's output, and a lost
-  connection ends with "mux connection lost" instead of "mux pane closed".
+  daemon sends a mirror connection only its own pane's output. (`aae2fedb`,
+  `3dad421a`, `377ea276`, `59a8a1ee`)
 - Streaming: viewers of a par-mux pane get the program's colors, keyboard mode,
-  badge and pointer shape when they join and when the pane changes.
-- Streaming: dials no longer wait for each other while the daemon does not
-  answer, and a dial to a live pane is not refused when the viewer that opened
-  it leaves at the same moment.
+  badge and pointer shape when they join and when the pane changes. The colors
+  include every palette entry the program set, 0 to 255, also one equal to the
+  host's. A program's own pop clears replayed Kitty keyboard flags.
+  (`e63ff69b`, `6ac88f4a`, `2eb99450`, `c1c5a382`, `e000ba11`, `251e61a2`,
+  `21f45a70`)
+- Streaming: a dial no longer waits for dials of other sessions while the
+  daemon does not answer, and a dial to a live pane is not refused when the
+  viewer that opened it leaves at the same moment. (`1ce8624f`, `16257a5d`)
 - par-mux: a program can no longer cut short a control-mode reply by printing a
-  line that looks like its end. Command numbers start at an unpredictable value
-  on each connection; take the number from `%begin`.
+  line that looks like its end. (`8c569f75`)
 - Narrowing the terminal in the default resize mode no longer moves the cursor
   back onto printed text. Resizes no longer split or add a space at wide
   characters and flags, lose an unlimited history, or take quadratic time on
-  one long wrapped line.
+  one long wrapped line. (`419944c3`, `08550771`, `9113c74d`, `641f0304`,
+  `44727bd8`, `da4caec8`, `074f9b38`, `059224bf`)
 - Restoring a snapshot with wrong line counts no longer exhausts memory.
+  (`7e057797`)
 - `CSI 3 J` on the alternate screen no longer reports the scrollback as
-  cleared.
-- Kitty graphics: deletes with many virtual placements, a tall image on a
-  screen with many images, and long animations no longer stall the terminal or
-  the par-mux daemon. Relative placements in a circle are dropped, commands
-  over a limit answer ENOSPC, and unknown images answer ENOENT.
+  cleared. (`7badb3ab`)
+- Kitty graphics: deletes with many virtual placements or that remove nothing,
+  a tall image on a screen with many images, and long animations no longer
+  stall the terminal or the par-mux daemon. A relative placement keeps the
+  parent it was attached to, eviction spares a parent, placements in a circle
+  are dropped, and the depth limit of 8 (ETOODEEP) also counts the children a
+  placement already has. A loop count or state sent before the second frame is
+  kept, an animation frame or virtual placement over a limit answers ENOSPC, a
+  virtual placement of an unknown image answers ENOENT, and an open upload no
+  longer holds unknown keys or per-chunk overhead. (`8c1c0e66`, `6fd9c193`,
+  `e771dc28`, `fb6603f1`, `0fe4432c`, `6b7cb0ef`, `53388462`, `1d59d551`,
+  `d09576c7`, `ecb63871`, `5d7e8f96`, `b729bb5c`)
+- Kitty graphics: an animation command means the same wherever `a=` stands, and
+  deleting an animation's frames (`d=f`, `d=F`) shows the root image again on
+  its live placements. (`0b5164bc`, `8908dfe7`)
 - Screenshots: box-drawing corners meet the lines beside them, text after a
-  joined emoji keeps its column, and many overlapping images render faster.
-- Instant Replay frames use the recorded terminal's width and settings, and an
-  asciicast export no longer includes images that arrived after the recording
-  stopped.
+  joined emoji keeps its column, and many overlapping images render faster. A
+  screen with no flag emoji no longer loads a font for shaping, and white space
+  no longer reads the system emoji and CJK fonts. (`db73f9e2`, `0b3f73fa`,
+  `8618f276`, `987e13fe`, `f4d6dbcf`)
+- Screenshots draw all 32 block elements (27 were blank). A flag emoji no
+  longer changes how the rest of its line is drawn, and a damaged `font_path`
+  font can no longer hang a screenshot of a flag row. (`ffadeef8`, `c1e5d950`)
+- Screenshots in `pixels` mode scale an image to the cells it asks for (`c=`
+  and `r=`, iTerm2 `width=` and `height=`), no longer wrap a far-right
+  placement to the left edge, and no longer blend hidden or off-canvas pixels.
+  (`03d2b5f8`)
+- Instant Replay frames use the recorded terminal's width and settings, also
+  its colors, pixel and cell size, Sixel and OSC limits,
+  `disable_insecure_sequences` and Kitty file media `off`. Stepping forward
+  inside an entry no longer replays the entry, and an asciicast export no longer
+  includes images that arrived after the recording stopped. (`2c63c729`,
+  `25dde058`, `b20087fb`, `db41d88b`, `bc0cce07`)
 - Unknown OSC 1337 commands no longer raise `inline_image_dropped`. OSC 9 and
   OSC 777 notification text keeps its `;`. Redrawing a waiting prompt adds no
-  command zones. A failed respawn keeps the last exit status.
+  command zones. A failed respawn keeps the last exit status. (`db26971b`,
+  `7527a258`, `aeaff812`, `7321deab`)
 - Shell integration: no second `133;B` in fish 4.3 and newer, liquidprompt
   shows a failed exit status again, the first bash prompt keeps its marks with
   bash-preexec, and ble.sh no longer reports an empty line as the last command.
+  (`7ac0dc4e`, `20f62ef0`, `6a00e638`, `af184a18`)
+- Shell integration: a due signal trap no longer ends bash 5.2, a `bind -x` key
+  or a trap at the bash prompt no longer reports the previous command as run
+  again, `read` in fish no longer reports its command as finished, and fish
+  keeps its marks after config.fish is sourced again or a prompt function is
+  replaced. (`d9858347`, `480cbe91`, `bfe278d9`, `cddeb769`)
 - Python: taking a screenshot no longer makes calls from other threads raise
   "Already borrowed". `StreamingServer.start()` raises `RuntimeError` in a
-  process forked after the server was created.
+  process forked after the server was created. (`67c3cd61`, `c56ecc5f`)
 - Web page: armed Ctrl with `2` to `8` or `/` sends the xterm control byte.
+  (`dfa92fa2`)
+- Resizing there and back keeps the host's pixel size, a saved wrap ends when a
+  new width takes it off the last column, and `CSI @`, `CSI P` and insert mode
+  no longer add a space to a wrapped wide line. (`15ccb79a`, `0eef55cd`,
+  `30b8430c`)
+- A macro that holds U+212A KELVIN SIGN plays it back instead of `k`.
+  (`3e667cdd`)
+- `CSI b` with a wide or non-ASCII character, `CSI P`, DECERA and DECSERA no
+  longer leave a space in the text where a wide character later wraps, which
+  could cut a URL. With xterm-style resize reflow, wide characters come back
+  from a one-column screen with both cells. `export_html` no longer puts a space
+  after each wide character. (`536b5087`, `bf7d82df`, `1616bd42`, `6b392884`)
+- OSC 104 restores the host's configured palette, not the built-in one, and one
+  OSC 4 or OSC 104 sequence applies all its entries, not only the first.
+  (`84a449a2`, `eba1d9e3`)
+- A replayed screen restores the saved and live cell border pens. (`97c4dbe8`)
+- Graphics export and import keep stored Kitty images and virtual placements,
+  write shared pixels once, give imported graphics new ids so a Kitty delete
+  cannot remove an unrelated image, and resume a playing animation. A refused
+  import leaves the graphics unchanged, and animation frames are size-checked.
+  (`59cceef0`)
+- `spawn()` reports an argument list over the kernel limit also when it consists
+  of many short entries. (`bcd66026`)
+- A program that exits inside an escape sequence or a synchronized update no
+  longer leaves streaming viewers blank or reading the next program's output as
+  part of it. The respawn sends the ending bytes to viewers and to output
+  callbacks, and a character cut off by the exit is dropped, not sent as
+  U+FFFD. (`319edc17`)
+- Streaming: a viewer left inside a Kitty image command gets `ESC \` before its
+  screen is replaced, a lag resync included. Join, refresh and lag resync carry
+  the Kitty keyboard flags and `modifyOtherKeys`. (`4b9f9299`, `331a60e6`)
+- Streaming: viewers can delete and show again the Kitty images that a par-mux
+  pane held before they connected. (`5774428a`)
+- Streaming uploads: a begin during the owner's disconnect is told that an
+  upload is in progress, and killing a pane mid-upload frees the daemon's slot.
+  (`b9d4c1f2`, `df714bea`)
+- par-mux attach: render mode draws hidden, strikethrough and blinking text, so
+  text a program conceals is no longer readable on the host, and it plays
+  running Kitty animations. A passthrough attach takes reverse video back from
+  the host on a pane switch and on detach. A terminal resized and restored
+  within one poll is repainted, and a resize while attaching through the
+  session picker no longer cuts the host probe short. (`e564ccda`, `c347a242`,
+  `03cce99b`, `ee5f3b97`, `a4e636f7`)
+- par-mux attach: a popup relays its program's OSC 52 clipboard writes to the
+  host and shows its pane's screen after a resize, also with
+  `xterm-resize-reflow`. (`2589a63d`, `9fe9e62b`)
+- par-mux attach: after a search that finds nothing, `n` and `N` no longer walk
+  the matches of the search before it, and the "prefer default workspace" row of
+  the settings dialog shows the value in force. (`c34c178c`, `f5794c97`)
+- par-mux: `load-layout` tells clients which panes and windows it replaced, so
+  streaming viewers of a removed pane are closed and those of a restarted pane
+  are re-seeded. (`693b2f4a`)
+- par-mux: a restart and `load-layout` keep a dead pane that `exit-action hold`
+  or `shell` holds, and drop one whose workspace says `remove`. (`ac6975b9`,
+  `813a0655`)
+- par-mux: a restart skips a last-good or history snapshot with a damaged tree
+  and tries the next one, and `load-layout` loads layouts of format version 3.
+  (`28285c8f`, `7f903326`)
+- par-mux: a respawned pane no longer restores the screen from before the
+  respawn. The grid file revision in the saved state now names the pane
+  instance. (`f9c933e8`)
+- par-mux: an agent's launch flags no longer reach the next agent in its pane,
+  a restart puts the resume prompt before the `agent-append` words, and it
+  removes launch flags that choose or fork a session (claude, pi, omp).
+  (`f58fa3ec`, `27a3c7b8`, `edf764b5`)
+- par-mux: a machine target `user@[IPv6]:port`, or a bracketed address without a
+  port, reaches ssh as the address it names. (`1259e5e9`)
+- par-mux: `plugin install` keeps a file's owner execute bit. Run `plugin update
+  <name> --trust` to get it back for an installed plugin. (`cd4598e0`)
 
 ### Changed
 - The graphics count limit applies to the primary and the alternate screen
   separately, so up to twice as many placements can be stored. The byte limit
-  still covers both.
+  still covers both. (`6fd9c193`)
+- `fill_rectangle` behaves as DECFRA: it ends cut wide characters and soft
+  wraps, and does nothing for a control character or a character that is not one
+  column wide. `erase_rectangle` behaves as DECERA: the cells become default
+  blanks, without the current background color. (`7fdb0f54`)
+- `import_graphics_json` replaces stored images, animations and virtual
+  placements too, and returns the number of placements and scrollback graphics
+  in the store afterwards. (`59cceef0`)
+- Shell integration, bash and fish: off macOS the host name is looked up once at
+  shell start, not at every prompt, as zsh did already, so a renamed host shows
+  in a new shell. `par_term_emu_hostname` overrides it. (`f90387e5`)
+- par-mux: window, session and workspace switches no longer move a streaming
+  mirror's size report. It stays with the pane the mirror names. (`c8355452`)
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
   bytes to a session's output between the child's sequences. It has no Python
   binding. (`db362439`)
+- Rust: `Terminal::strip_paste_end` and
+  `Terminal::export_screen_restore_sequence_with_history`. Neither has a Python
+  binding. (`2ffe61d9`, `9a15b6ce`)
+- par-mux: `refresh-client -H <lines>` (feature token `history`) limits the
+  history a replay carries, which the render client and the streaming mirror
+  send as their scrollback limit, so a replay of a very deep history carries no
+  more than they keep. (`9a15b6ce`, `fd1db57b`)
+- par-mux wire: the closing line of a replay carries `kbd=` and `mok=` also
+  when the reply raced the pane's output, and `show-options` reports
+  `platform-state-dir=`. (`21f45a70`, `99bc5125`)
+- Python: `TmuxNotification` has the type `cell-size`, with `value` as `"WxH"`.
+  (`0dba4a91`)
+- Rust: `GraphicsStore::kitty_images` and `Terminal::program_color_sequences`.
+  Neither has a Python binding. (`5774428a`, `c1c5a382`, `e63ff69b`)
 
 ## [0.105.0] - 2026-12-27
 
