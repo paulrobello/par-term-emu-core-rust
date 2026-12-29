@@ -32,8 +32,8 @@ pub(crate) fn handle_osc_title(
             }
         }
         "22" | "23" => {
-            if let Some(title) = title_state.title_stack.pop() {
-                title_state.title = title;
+            if let Some(title) = title_state.pop_title() {
+                events.push(TerminalEvent::TitleChanged(title));
             }
         }
         _ => {}

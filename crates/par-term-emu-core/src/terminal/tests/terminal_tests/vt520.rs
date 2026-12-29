@@ -335,3 +335,27 @@ fn test_window_commands_and_cursor_commands_leave_the_bell_volumes() {
     term.process(b"\x1b]2;kept\x07\x1b[22 t\x1b]2;new\x07\x1b[23t");
     assert_eq!(term.title(), "new");
 }
+
+#[test]
+fn test_a_restored_title_is_told() {
+    let titles = |term: &mut Terminal| -> Vec<String> {
+        term.poll_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TerminalEvent::TitleChanged(title) => Some(title),
+                _ => None,
+            })
+            .collect()
+    };
+    for (push, pop) in [("\x1b[22t", "\x1b[23t"), ("\x1b]21\x1b\\", "\x1b]23\x1b\\")] {
+        let mut term = Terminal::new(20, 4);
+        term.process(format!("\x1b]2;shell\x07{push}\x1b]2;editor\x07").as_bytes());
+        titles(&mut term);
+        term.process(pop.as_bytes());
+        assert_eq!(titles(&mut term), ["shell"], "{pop:?}");
+        // An empty stack and an equal title raise nothing.
+        term.process(pop.as_bytes());
+        term.process(format!("{push}{pop}").as_bytes());
+        assert!(titles(&mut term).is_empty(), "{pop:?}");
+    }
+}

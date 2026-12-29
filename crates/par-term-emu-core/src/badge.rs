@@ -546,6 +546,19 @@ mod tests {
     }
 
     #[test]
+    fn test_evaluate_badge_format_bounds_the_result() {
+        let mut vars = SessionVariables::new();
+        vars.set_custom("big", "a".repeat(700_000));
+        vars.set_custom("accent", "\u{e9}".repeat(4000));
+        let format = r"\(big)".repeat(1000);
+        assert_eq!(evaluate_badge_format(&format, &vars).len(), 4096);
+        assert_eq!(evaluate_badge_format(&"x".repeat(9000), &vars).len(), 4096);
+        let cut = evaluate_badge_format(r"a\(accent)tail", &vars);
+        assert_eq!(cut.len(), 4095);
+        assert!(cut.ends_with('\u{e9}'));
+    }
+
+    #[test]
     fn test_badge_format_variables() {
         let format = r"a \(session.username)@\(host) \\(no) \n \(host)";
         assert_eq!(badge_format_variables(format), ["username", "host", "host"]);

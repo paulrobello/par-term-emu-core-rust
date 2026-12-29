@@ -514,6 +514,16 @@ impl TitleState {
         }
         self.title_stack.push(title);
     }
+
+    /// Restore the newest pushed title. Returns it when the title changed.
+    pub(crate) fn pop_title(&mut self) -> Option<String> {
+        let title = self.title_stack.pop()?;
+        if title == self.title {
+            return None;
+        }
+        self.title = title.clone();
+        Some(title)
+    }
 }
 
 /// The pointer shape the host terminal was asked to adopt (OSC 22 in its

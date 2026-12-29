@@ -9,8 +9,8 @@
 use crate::cursor::Cursor;
 use crate::grid::Grid;
 use crate::terminal::{
-    AttributeChangeExtent, HostConfig, MarginState, Terminal, TerminalModes, TextAttributes,
-    TitleState,
+    AttributeChangeExtent, EventBroker, HostConfig, MarginState, Terminal, TerminalEvent,
+    TerminalModes, TextAttributes, TitleState,
 };
 use vte::Params;
 
@@ -49,6 +49,7 @@ pub(super) fn window_ctx(term: &mut Terminal) -> WindowCtx<'_> {
             response: &mut term.response_buffer,
             host: &term.host,
             title_state: &mut term.title_state,
+            events: &mut term.events,
             warning_bell_volume: &mut term.bell_volumes.warning,
             pixel_size: (term.pixels.width, term.pixels.height),
             size,
@@ -277,6 +278,7 @@ struct XtwinopsCtx<'a> {
     response: &'a mut Vec<u8>,
     host: &'a HostConfig,
     title_state: &'a mut TitleState,
+    events: &'a mut EventBroker,
     warning_bell_volume: &'a mut u8,
     /// `(width, height)` in pixels.
     pixel_size: (usize, usize),
@@ -290,6 +292,7 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
         response,
         host,
         title_state,
+        events,
         warning_bell_volume,
         pixel_size,
         size,
@@ -390,8 +393,8 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
         }
         23 => {
             // Pop icon name and window title from stack
-            if let Some(title) = title_state.title_stack.pop() {
-                title_state.title = title;
+            if let Some(title) = title_state.pop_title() {
+                events.push(TerminalEvent::TitleChanged(title));
             }
         }
         0 | 7 | 8 | 12 | 15 | 17 | 20 | 21 => {
