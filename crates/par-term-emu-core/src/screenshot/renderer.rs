@@ -90,9 +90,6 @@ impl Renderer {
         }
         let (canvas_width, canvas_height) = (width as u32, height as u32);
 
-        // Initialize text shaper with font data
-        let shaper = Self::create_text_shaper(&mut font_cache).ok();
-
         Ok(Self {
             config,
             font_cache,
@@ -100,7 +97,7 @@ impl Renderer {
             cell_height,
             canvas_width,
             canvas_height,
-            shaper,
+            shaper: None,
             images_under_text: false,
             defaults: None,
         })
@@ -231,6 +228,14 @@ impl Renderer {
         let under = stacked.partition_point(|(_, graphic, _)| graphic.placement.z_index < 0);
         let (under, over) = stacked.split_at(under);
         self.images_under_text = !under.is_empty();
+
+        // The shaper reads the large system fonts, so only a screen with a
+        // row to shape creates it.
+        if self.shaper.is_none()
+            && (0..grid.rows()).any(|row| Self::row_has_regional_indicators(grid, row))
+        {
+            self.shaper = Self::create_text_shaper(&mut self.font_cache).ok();
+        }
 
         let layered = bordered || !under.is_empty();
         if layered {
@@ -2248,6 +2253,18 @@ mod tests {
 
     /// A config over a black canvas with every colour transform pinned off,
     /// so asserted pixels are exact, and `padding_px` pixels of padding.
+    #[test]
+    fn plain_ascii_reads_no_fallback_font() {
+        let mut r = border_renderer(2, 8);
+        let mut grid = Grid::new(8, 2, 0);
+        for (col, c) in "Hello".chars().enumerate() {
+            grid.set(col, 0, Cell::new(c));
+        }
+        r.render_grid(&grid, None, &[]).unwrap();
+        assert!(r.shaper.is_none(), "no row needs shaping");
+        assert!(!r.font_cache.has_fallback_fonts());
+    }
+
     fn pinned_config(padding_px: u32) -> ScreenshotConfig {
         ScreenshotConfig {
             padding_px,
@@ -2983,7 +3000,6 @@ mod tests {
     #[test]
     fn borders_layered_order_draws_a_shaped_row_as_the_per_cell_order_does() {
         let mut r = border_renderer(2, 6);
-        assert!(r.shaper.is_some(), "the embedded fonts provide a shaper");
         let c = spilling_glyph(&mut r, &['H', 'X', 'W', 'M', 'A', 'V', 'B', 'D', 'O', 'Q']);
         let mut grid = Grid::new(6, 2, 0);
         grid.set(0, 0, Cell::new('\u{1F1FA}'));
@@ -2993,6 +3009,7 @@ mod tests {
         grid.set(5, 1, Cell::new(' '));
 
         assert_layered_matches_border_free(&mut r, &grid, (5, 1), "a shaped row");
+        assert!(r.shaper.is_some(), "the embedded fonts provide a shaper");
     }
 
     /// A glyph taller than its row spills downward, and the per-cell order
