@@ -13,7 +13,7 @@ use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
-use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
+use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
 use super::{cell_colors, DefaultColors};
 
 /// A graphic, the image row of its top edge (negative when its top is above
@@ -108,35 +108,10 @@ impl Renderer {
         self.defaults = defaults;
     }
 
-    /// Create and configure a TextShaper with fonts from FontCache
-    fn create_text_shaper(font_cache: &mut FontCache) -> ScreenshotResult<TextShaper> {
-        // Get font data from cache
-        let regular_data = font_cache.regular_font_data();
-        let mut shaper = TextShaper::new(regular_data)?;
-
-        // Add emoji font if available
-        if let Some(emoji_data) = font_cache.emoji_font_data() {
-            if let Err(e) = shaper.set_emoji_font(emoji_data) {
-                crate::debug::log(
-                    crate::debug::DebugLevel::Error,
-                    "SCREENSHOT",
-                    &format!("Failed to load emoji font: {e} - emoji rendering may be degraded"),
-                );
-            }
-        }
-
-        // Add CJK font if available
-        if let Some(cjk_data) = font_cache.cjk_font_data() {
-            if let Err(e) = shaper.set_cjk_font(cjk_data) {
-                crate::debug::log(
-                    crate::debug::DebugLevel::Error,
-                    "SCREENSHOT",
-                    &format!("Failed to load CJK font: {e} - CJK rendering may be degraded"),
-                );
-            }
-        }
-
-        Ok(shaper)
+    /// A shaper over the emoji font, the only one that is shaped: the main
+    /// font, which the caller chooses, is only rasterized by character.
+    fn create_text_shaper(font_cache: &mut FontCache) -> Option<TextShaper> {
+        font_cache.emoji_font_data().map(TextShaper::new)
     }
 
     /// [`Renderer::render_placed`] with each graphic at its own row, without
@@ -234,7 +209,7 @@ impl Renderer {
         if self.shaper.is_none()
             && (0..grid.rows()).any(|row| Self::row_has_regional_indicators(grid, row))
         {
-            self.shaper = Self::create_text_shaper(&mut self.font_cache).ok();
+            self.shaper = Self::create_text_shaper(&mut self.font_cache);
         }
 
         let layered = bordered || !under.is_empty();
@@ -255,7 +230,7 @@ impl Renderer {
             for row in 0..grid.rows() {
                 let clip_bottom = self.clip_bottom(grid, row);
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
-                    self.render_shaped_line(&mut image, row, grid, clip_bottom)?;
+                    self.render_flag_row(&mut image, row, grid, clip_bottom)?;
                 } else {
                     for col in 0..grid.cols() {
                         if let Some(cell) = grid.get(col, row) {
@@ -288,7 +263,7 @@ impl Renderer {
                 // and we have a shaper available
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
-                    self.render_shaped_line(&mut image, row, grid, self.canvas_height)?;
+                    self.render_flag_row(&mut image, row, grid, self.canvas_height)?;
                 } else {
                     // Use normal character-by-character rendering
                     for col in 0..grid.cols() {
@@ -315,11 +290,7 @@ impl Renderer {
     fn render_graphics(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
         match self.config.sixel_render_mode {
             SixelRenderMode::Disabled => {}
-            SixelRenderMode::Pixels => {
-                for &(row, graphic, skip) in graphics {
-                    self.render_sixel_pixels(image, graphic, row, skip);
-                }
-            }
+            SixelRenderMode::Pixels => self.render_pixels(image, graphics),
             SixelRenderMode::HalfBlocks => self.render_halfblocks(image, graphics),
         }
     }
@@ -549,7 +520,20 @@ impl Renderer {
             )?;
         }
 
-        // Render text decorations
+        self.render_decorations(image, cell, x, y, fg);
+
+        Ok(())
+    }
+
+    /// Paint a cell's underline, strikethrough and overline.
+    fn render_decorations(
+        &self,
+        image: &mut RgbaImage,
+        cell: &Cell,
+        x: u32,
+        y: u32,
+        fg: (u8, u8, u8),
+    ) {
         if cell.flags.underline() {
             let underline_color = cell.underline_color().map(|c| c.to_rgb()).unwrap_or(fg);
             self.render_underline(image, x, y, cell.flags.underline_style, underline_color);
@@ -562,8 +546,6 @@ impl Renderer {
         if cell.flags.overline() {
             self.render_overline(image, x, y, fg);
         }
-
-        Ok(())
     }
 
     /// Resolve effective foreground and background colors
@@ -664,44 +646,34 @@ impl Renderer {
         fg: (u8, u8, u8),
         bg: (u8, u8, u8),
     ) -> ScreenshotResult<()> {
-        let cell_w = self.cell_width;
-        let cell_h = self.cell_height;
+        let (cell_w, cell_h) = (self.cell_width, self.cell_height);
         let origin = (x, y);
-        let fill_bg = |image: &mut RgbaImage, cols, rows| {
-            if !self.images_under_text {
-                self.fill_block_rect(image, origin, cols, rows, bg);
-            }
-        };
+        if !self.images_under_text {
+            self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h, bg);
+        }
 
-        match c {
-            // Upper half block: foreground on top, background on bottom
-            '\u{2580}' => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h / 2, fg);
-                fill_bg(image, 0..cell_w, cell_h / 2..cell_h);
+        // A shade is the whole cell in part foreground, over what the canvas
+        // holds, so an image under the text shows through it.
+        if let '\u{2591}'..='\u{2593}' = c {
+            let alpha = [64, 128, 191][c as usize - 0x2591];
+            for py in y..(y + cell_h).min(self.canvas_height) {
+                for px in x..(x + cell_w).min(self.canvas_width) {
+                    blend_rgba_pixel(
+                        image,
+                        px,
+                        py,
+                        fg,
+                        alpha,
+                        self.canvas_width,
+                        self.canvas_height,
+                    );
+                }
             }
-            // Lower half block: background on top, foreground on bottom
-            '\u{2584}' => {
-                fill_bg(image, 0..cell_w, 0..cell_h / 2);
-                self.fill_block_rect(image, origin, 0..cell_w, cell_h / 2..cell_h, fg);
-            }
-            // Full block: all foreground
-            '\u{2588}' => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h, fg);
-            }
-            // Left half block
-            '\u{258C}' => {
-                self.fill_block_rect(image, origin, 0..cell_w / 2, 0..cell_h, fg);
-                fill_bg(image, cell_w / 2..cell_w, 0..cell_h);
-            }
-            // Right half block
-            '\u{2590}' => {
-                fill_bg(image, 0..cell_w / 2, 0..cell_h);
-                self.fill_block_rect(image, origin, cell_w / 2..cell_w, 0..cell_h, fg);
-            }
-            // For other block elements, fall back to background rendering
-            _ => {
-                fill_bg(image, 0..cell_w, 0..cell_h);
-            }
+            return Ok(());
+        }
+
+        for (cols, rows) in block_rects(c, cell_w, cell_h) {
+            self.fill_block_rect(image, origin, cols, rows, fg);
         }
 
         Ok(())
@@ -897,20 +869,23 @@ impl Renderer {
         }
     }
 
-    /// Render a line using text shaping (for flag emojis and complex emoji).
+    /// Whether a cell of a row with flags is shaped: it shows emoji only.
+    fn is_emoji_cell(cell: &Cell) -> bool {
+        !cell.flags.hidden() && is_emoji(cell.c) && cell.combining().iter().all(|&c| is_emoji(c))
+    }
+
+    /// Paint the text of a row with flag emojis over its backgrounds. Each
+    /// run of adjacent emoji cells is shaped, so that two Regional
+    /// Indicators make one flag; every other cell is drawn as on any row.
     /// `clip_bottom` is the exclusive bottom edge the glyphs may paint to.
-    fn render_shaped_line(
+    fn render_flag_row(
         &mut self,
         image: &mut RgbaImage,
         row: usize,
         grid: &Grid,
         clip_bottom: u32,
     ) -> ScreenshotResult<()> {
-        // Get line text first. A concealed cell is shaped as blank, or its
-        // combining marks would land on the next column and be drawn.
-        let mut line_text = String::new();
-        // The grid column of the cell that added each char of `line_text`.
-        let mut char_to_col = Vec::new();
+        let mut run = Vec::new();
         for col in 0..grid.cols() {
             let Some(cell) = grid.get(col, row) else {
                 continue;
@@ -918,131 +893,62 @@ impl Renderer {
             if cell.flags.wide_char_spacer() {
                 continue;
             }
-            let start = line_text.len();
-            if !cell.flags.hidden() {
-                cell.push_grapheme(&mut line_text);
-            } else if cell.flags.wide_char() {
-                line_text.push_str("  ");
-            } else {
-                line_text.push(' ');
+            if Self::is_emoji_cell(cell) {
+                run.push(col);
+                continue;
             }
-            char_to_col.extend(line_text[start..].chars().map(|_| col));
+            self.render_emoji_run(image, row, grid, &run, clip_bottom)?;
+            run.clear();
+            let clip_right = self.glyph_right_edge(grid, col, row);
+            self.render_cell_text(image, cell, col, row, clip_right, clip_bottom)?;
         }
-        if line_text.is_empty() {
-            return Ok(());
-        }
+        self.render_emoji_run(image, row, grid, &run, clip_bottom)
+    }
 
-        // Shape the line (need mutable borrow)
-        let shaped_glyphs = match &mut self.shaper {
-            Some(shaper) => shaper.shape_line(&line_text),
-            None => {
-                // Fallback to character-by-character rendering
-                for col in 0..grid.cols() {
-                    if let Some(cell) = grid.get(col, row) {
-                        self.render_cell_text(
-                            image,
-                            cell,
-                            col,
-                            row,
-                            self.canvas_width,
-                            self.canvas_height,
-                        )?;
-                    }
-                }
-                return Ok(());
+    /// Shape and paint the emoji cells at `cols` of `row`.
+    fn render_emoji_run(
+        &mut self,
+        image: &mut RgbaImage,
+        row: usize,
+        grid: &Grid,
+        cols: &[usize],
+        clip_bottom: u32,
+    ) -> ScreenshotResult<()> {
+        let y = row as u32 * self.cell_height + self.config.padding_px;
+        let mut text = String::new();
+        // The grid column of the cell that added each byte of `text`: a
+        // shaped glyph's cluster is a byte offset.
+        let mut byte_to_col = Vec::new();
+        for &col in cols {
+            if let Some(cell) = grid.get(col, row) {
+                let x = col as u32 * self.cell_width + self.config.padding_px;
+                let (fg, _) = self.resolve_colors(cell);
+                self.render_decorations(image, cell, x, y, fg);
+                cell.push_grapheme(&mut text);
+                byte_to_col.resize(text.len(), col);
             }
+        }
+        let Some(shaper) = &mut self.shaper else {
+            return Ok(());
         };
 
-        // Render decorations first, then the shaped glyphs below; the
-        // backgrounds were painted before this call
-        for col in 0..grid.cols() {
+        for shaped in shaper.shape_line(&text) {
+            let Some(&col) = byte_to_col.get(shaped.glyph.cluster as usize) else {
+                continue;
+            };
             if let Some(cell) = grid.get(col, row) {
-                let x = col as u32 * self.cell_width + self.config.padding_px;
-                let y = row as u32 * self.cell_height + self.config.padding_px;
-
-                // Skip wide character spacers
-                if cell.flags.wide_char_spacer() {
-                    continue;
-                }
-
                 let (fg, _) = self.resolve_colors(cell);
-
-                // Render text decorations (underline, strikethrough, overline)
-                if cell.flags.underline() {
-                    let underline_color = cell.underline_color().map(|c| c.to_rgb()).unwrap_or(fg);
-                    self.render_underline(image, x, y, cell.flags.underline_style, underline_color);
-                }
-
-                if cell.flags.strikethrough() {
-                    self.render_strikethrough(image, x, y, fg);
-                }
-
-                if cell.flags.overline() {
-                    self.render_overline(image, x, y, fg);
-                }
-            }
-        }
-
-        // Now render shaped glyphs using cluster information
-        // HarfBuzz clusters are BYTE offsets, not character indices!
-        // We need to:
-        // 1. Map byte offset -> character index
-        // 2. Map character index -> grid column
-
-        // Build byte offset -> character index mapping
-        let text_bytes = line_text.len();
-        let mut byte_to_char = vec![0; text_bytes + 1];
-        let mut byte_offset = 0;
-        for (char_idx, c) in line_text.chars().enumerate() {
-            let char_len = c.len_utf8();
-            for i in 0..char_len {
-                if byte_offset + i < byte_to_char.len() {
-                    byte_to_char[byte_offset + i] = char_idx;
-                }
-            }
-            byte_offset += char_len;
-        }
-
-        // Render each shaped glyph at its corresponding grid column
-        for shaped in &shaped_glyphs {
-            let byte_cluster = shaped.glyph.cluster as usize;
-
-            // Convert byte offset to character index
-            if byte_cluster >= byte_to_char.len() {
-                continue; // Cluster out of range
-            }
-            let char_index = byte_to_char[byte_cluster];
-
-            // Find the grid column for this character
-            if char_index >= char_to_col.len() {
-                continue; // Character index out of range
-            }
-
-            let col = char_to_col[char_index];
-            if let Some(cell) = grid.get(col, row) {
-                // Skip hidden or space characters
-                if cell.flags.hidden() || cell.c == ' ' {
-                    continue;
-                }
-
-                let x = col as u32 * self.cell_width + self.config.padding_px;
-                let y = row as u32 * self.cell_height + self.config.padding_px;
-
-                let (fg, _) = self.resolve_colors(cell);
-
-                // Render the shaped glyph
                 self.render_shaped_glyph(
                     image,
-                    shaped,
+                    &shaped,
                     GlyphDraw {
-                        x,
+                        x: col as u32 * self.cell_width + self.config.padding_px,
                         y,
                         fg,
                         bold: cell.flags.bold(),
                         clip_right: self.canvas_width,
                         clip_bottom,
                     },
-                    cell.c,
                 )?;
             }
         }
@@ -1056,7 +962,6 @@ impl Renderer {
         image: &mut RgbaImage,
         shaped: &ShapedGlyphWithFont,
         draw: GlyphDraw,
-        c: char,
     ) -> ScreenshotResult<()> {
         let GlyphDraw {
             x,
@@ -1087,17 +992,7 @@ impl Renderer {
         // Calculate baseline position
         let font_line_height = ascent - descent;
 
-        // For block-drawing characters, don't add vertical padding so they fill the full cell
-        let is_block_char = matches!(c,
-            '\u{2580}'..='\u{259F}' | // Block Elements
-            '\u{2500}'..='\u{257F}'   // Box Drawing
-        );
-
-        let vertical_padding = if is_block_char {
-            0
-        } else {
-            (self.cell_height as i32 - font_line_height) / 2
-        };
+        let vertical_padding = (self.cell_height as i32 - font_line_height) / 2;
         let baseline_y = y as i32 + vertical_padding + ascent;
 
         // Apply HarfBuzz positioning (convert from 26.6 fixed point to pixels)
@@ -1298,59 +1193,90 @@ impl Renderer {
         }
     }
 
-    /// Render Sixel graphic onto the image using actual pixels
-    fn render_sixel_pixels(
-        &self,
-        image: &mut RgbaImage,
-        graphic: &TerminalGraphic,
-        row: i64,
-        skip: usize,
-    ) {
-        let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
+    /// Draw graphics, bottom first in the order given, pixel by pixel: at
+    /// their own size, or scaled by nearest neighbour to the cells that
+    /// `c=`/`r=` (iTerm2 `width=`/`height=`) ask for.
+    ///
+    /// Like [`Renderer::render_halfblocks`], the colours of a pixel are
+    /// combined from the top image down and reach the canvas once. The
+    /// buffer holds one row, as the canvas can be very large.
+    fn render_pixels(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
+        let pad = i64::from(self.config.padding_px);
+        let (cell_w, cell_h) = (i64::from(self.cell_width), i64::from(self.cell_height));
+        let right_edge = i64::from(self.canvas_width);
+        let bottom_edge = i64::from(self.canvas_height);
+        let images: Vec<PixelImage> = graphics
+            .iter()
+            .filter_map(|&(base_row, graphic, skip)| {
+                let source = graphic.source_rect()?;
+                let column = i64::try_from(graphic.position.0).unwrap_or(i64::MAX);
+                let left = pad.saturating_add(column.saturating_mul(cell_w));
+                let mut top = pad.saturating_add(base_row.saturating_mul(cell_h));
+                let placement = &graphic.placement;
+                let scaled = [placement.columns, placement.rows]
+                    .iter()
+                    .any(|size| size.is_some_and(|cells| cells > 0));
+                // The size drawn, and how many of its pixel rows, from the
+                // top, belong to skipped cell rows.
+                let (size, cut) = if scaled {
+                    let (cols, rows) = graphic.cell_span(self.cell_width, self.cell_height);
+                    (
+                        (cols as i64 * cell_w, rows as i64 * cell_h),
+                        (skip as i64).saturating_mul(cell_h),
+                    )
+                } else {
+                    // Skipped cell rows cover as many source rows as the
+                    // image's own scaling gives them; the first one left
+                    // starts below them.
+                    let mut hidden = 0;
+                    if skip > 0 {
+                        hidden =
+                            graphic.hidden_pixel_rows((self.cell_width, self.cell_height)) as i64;
+                        top = top
+                            .saturating_add((skip as i64).saturating_mul(cell_h))
+                            .saturating_sub(hidden);
+                    }
+                    ((source.2 as i64, source.3 as i64), hidden)
+                };
+                // The rows above the image are cut; nothing is drawn in the
+                // top padding.
+                let rows =
+                    top.saturating_add(cut).max(pad)..top.saturating_add(size.1).min(bottom_edge);
+                let cols = left..left.saturating_add(size.0).min(right_edge);
+                (!rows.is_empty() && !cols.is_empty()).then_some(PixelImage {
+                    graphic,
+                    source,
+                    size,
+                    top,
+                    rows,
+                    cols,
+                })
+            })
+            .collect();
+
+        let (Some(first_row), Some(end_row), Some(first_col), Some(end_col)) = (
+            images.iter().map(|i| i.rows.start).min(),
+            images.iter().map(|i| i.rows.end).max(),
+            images.iter().map(|i| i.cols.start).min(),
+            images.iter().map(|i| i.cols.end).max(),
+        ) else {
             return;
         };
-        // Calculate pixel position from terminal position
-        let x_offset = self.config.padding_px + graphic.position.0 as u32 * self.cell_width;
-        let pad = i64::from(self.config.padding_px);
-        let cell_height = i64::from(self.cell_height);
-        let mut y_offset = pad.saturating_add(row.saturating_mul(cell_height));
-        // Skipped cell rows cover as many source rows as the image's own
-        // scaling gives them; the first one left starts below them.
-        let mut skipped = 0;
-        if skip > 0 {
-            skipped = graphic.hidden_pixel_rows((self.cell_width, self.cell_height));
-            y_offset = y_offset
-                .saturating_add((skip as i64).saturating_mul(cell_height))
-                .saturating_sub(skipped as i64);
-        }
-        // The rows above the image are cut; nothing is drawn in the padding.
-        let cut = ((pad - y_offset).max(0) as usize).max(skipped);
-
-        // Blit the Sixel graphic pixels onto the image
-        for py in cut..src_h {
-            let dest_y = y_offset + py as i64;
-            if dest_y >= i64::from(self.canvas_height) {
-                break;
-            }
-            for px in 0..src_w {
-                if let Some((r, g, b, a)) = graphic.get_pixel(src_x + px, src_y + py) {
-                    // Skip fully transparent pixels
-                    if a == 0 {
-                        continue;
+        let mut line = vec![HalfCell::default(); (end_col - first_col) as usize];
+        for y in first_row..end_row {
+            line.fill(HalfCell::default());
+            // Pixels through which something still shows.
+            let mut open = line.len();
+            for shown in images.iter().rev() {
+                if shown.rows.contains(&y) {
+                    shown.cover_row(y, first_col, &mut line, &mut open);
+                    if open == 0 {
+                        break;
                     }
-
-                    let dest_x = x_offset + px as u32;
-                    // Alpha blend the Sixel pixel
-                    blend_rgba_pixel(
-                        image,
-                        dest_x,
-                        dest_y as u32,
-                        (r, g, b),
-                        a,
-                        self.canvas_width,
-                        self.canvas_height,
-                    );
                 }
+            }
+            for (x, pixel) in (first_col as u32..).zip(&line) {
+                pixel.paint(image, x, y as u32);
             }
         }
     }
@@ -1415,11 +1341,7 @@ impl Renderer {
                         for dx in 0..self.cell_width {
                             let (px, py) = (x + dx, y + dy);
                             if px < self.canvas_width && py < self.canvas_height {
-                                let under = image.get_pixel(px, py);
-                                let [r, g, b] = std::array::from_fn(|i| {
-                                    (half.color[i] + f32::from(under[i]) * half.through) as u8
-                                });
-                                image.put_pixel(px, py, Rgba([r, g, b, 255]));
+                                half.paint(image, px, py);
                             }
                         }
                     }
@@ -1544,8 +1466,51 @@ impl HalfBlockImage<'_> {
     }
 }
 
-/// The images over one half of a cell, combined: the colour they add and the
-/// share of the canvas colour that still shows through them.
+/// One graphic as [`Renderer::render_pixels`] samples it. Positions are in
+/// canvas pixels.
+struct PixelImage<'a> {
+    graphic: &'a TerminalGraphic,
+    /// Its source rectangle: x, y, width, height.
+    source: (usize, usize, usize, usize),
+    /// The size the source rectangle is drawn at.
+    size: (i64, i64),
+    /// Where the first row of that size falls, drawn or not.
+    top: i64,
+    /// The rows and columns drawn, inside the canvas.
+    rows: std::ops::Range<i64>,
+    cols: std::ops::Range<i64>,
+}
+
+impl PixelImage<'_> {
+    /// Put this image under what `line`, which starts at canvas column
+    /// `first_col`, holds for the canvas row `y`. `open` counts down the
+    /// pixels that get covered.
+    fn cover_row(&self, y: i64, first_col: i64, line: &mut [HalfCell], open: &mut usize) {
+        let (src_x, src_y, src_w, src_h) = self.source;
+        // The source pixel under the centre of drawn pixel `at`.
+        let sample = |at: i64, source: usize, drawn: i64| {
+            ((2 * at as u64 + 1) * source as u64 / (2 * drawn as u64)) as usize
+        };
+        let sy = src_y + sample(y.saturating_sub(self.top), src_h, self.size.1);
+        let start = (self.cols.start - first_col) as usize;
+        let end = (self.cols.end - first_col) as usize;
+        for (at, pixel) in line[start..end].iter_mut().enumerate() {
+            if pixel.through == 0.0 {
+                continue;
+            }
+            let sx = src_x + sample(at as i64, src_w, self.size.0);
+            if let Some((r, g, b, a)) = self.graphic.get_pixel(sx, sy) {
+                if a != 0 {
+                    pixel.put_under((r, g, b), a);
+                    *open -= usize::from(pixel.through == 0.0);
+                }
+            }
+        }
+    }
+}
+
+/// The images over one pixel or one half of a cell, combined: the colour they
+/// add and the share of the canvas colour that still shows through them.
 #[derive(Debug, Clone, Copy)]
 struct HalfCell {
     color: [f32; 3],
@@ -1572,6 +1537,54 @@ impl HalfCell {
         if self.through < 1.0 / 1024.0 {
             self.through = 0.0;
         }
+    }
+
+    /// Put the combined images over the canvas pixel at `(x, y)`, which
+    /// stays as it is when no image reached here.
+    fn paint(&self, image: &mut RgbaImage, x: u32, y: u32) {
+        if self.through == 1.0 {
+            return;
+        }
+        let under = image.get_pixel(x, y);
+        let [r, g, b] =
+            std::array::from_fn(|i| (self.color[i] + f32::from(under[i]) * self.through) as u8);
+        image.put_pixel(x, y, Rgba([r, g, b, 255]));
+    }
+}
+
+/// The foreground rectangles, as columns and rows of a `w` by `h` cell, of a
+/// block element other than the shades.
+fn block_rects(c: char, w: u32, h: u32) -> Vec<(std::ops::Range<u32>, std::ops::Range<u32>)> {
+    let (left, right) = (0..w / 2, w / 2..w);
+    let (top, bottom) = (0..h / 2, h / 2..h);
+    let code = c as u32;
+    match code {
+        0x2580 => vec![(0..w, top)],
+        0x2584 => vec![(0..w, bottom)],
+        // Lower n/8 blocks, up to the full block.
+        0x2581..=0x2588 => vec![(0..w, h * (8 - (code - 0x2580)) / 8..h)],
+        0x258C => vec![(left, 0..h)],
+        // Left n/8 blocks, narrowing from 7/8.
+        0x2589..=0x258F => vec![(0..(w * (0x2590 - code) / 8).max(1), 0..h)],
+        0x2590 => vec![(right, 0..h)],
+        0x2594 => vec![(0..w, 0..(h / 8).max(1))],
+        0x2595 => vec![(w * 7 / 8..w, 0..h)],
+        0x2596..=0x259F => {
+            // One bit per quadrant: upper left, upper right, lower left,
+            // lower right.
+            let mask = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14][(code - 0x2596) as usize];
+            [
+                (left.clone(), top.clone()),
+                (right.clone(), top),
+                (left, bottom.clone()),
+                (right, bottom),
+            ]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(bit, rect)| (mask & (1 << bit) != 0).then_some(rect))
+            .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -2319,9 +2332,27 @@ mod tests {
         for (col, c) in "Hello".chars().enumerate() {
             grid.set(col, 0, Cell::new(c));
         }
-        r.render_grid(&grid, None, &[]).unwrap();
+        // White space, in the main font (U+00A0) or not, is just blank.
+        let blanks = ['\u{A0}', '\u{2002}', '\u{3000}'];
+        for (col, c) in blanks.into_iter().enumerate() {
+            let cell = Cell::with_colors(
+                c,
+                crate::color::Color::Rgb(255, 255, 255),
+                crate::color::Color::Rgb(0, 0, 200),
+            );
+            grid.set(col * 2, 1, cell);
+        }
+        let image = r.render_grid(&grid, None, &[]).unwrap();
         assert!(r.shaper.is_none(), "no row needs shaping");
         assert!(!r.font_cache.has_fallback_fonts());
+        for (col, c) in blanks.into_iter().enumerate() {
+            for dy in 0..r.cell_height as i32 {
+                for dx in 0..r.cell_width as i32 {
+                    let got = px(&image, &r, col * 2, 1, dx, dy);
+                    assert_eq!(got, (0, 0, 200), "{c:?} at ({dx}, {dy})");
+                }
+            }
+        }
     }
 
     fn pinned_config(padding_px: u32) -> ScreenshotConfig {
@@ -3053,9 +3084,9 @@ mod tests {
         assert_layered_matches_border_free(&mut bare, &grid, (0, 2), "without padding");
     }
 
-    /// A row with Regional Indicators is shaped in both orders, after the
-    /// row's backgrounds and with none between its glyphs, so a bold glyph's
-    /// spill into the next cell shows in both alike.
+    /// A row with Regional Indicators is drawn after its backgrounds in both
+    /// orders, and a bold glyph's spill into the next cell is clipped in both
+    /// alike.
     #[test]
     fn borders_layered_order_draws_a_shaped_row_as_the_per_cell_order_does() {
         let mut r = border_renderer(2, 6);

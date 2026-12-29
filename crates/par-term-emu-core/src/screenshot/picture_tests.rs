@@ -465,3 +465,282 @@ fn a_thousand_placements_in_half_blocks_render_quickly() {
     let took = start.elapsed();
     assert!(took.as_secs_f32() < 2.0, "took {took:?}");
 }
+
+/// A config that draws the colours given by SGR unchanged.
+fn exact_colours() -> ScreenshotConfig {
+    ScreenshotConfig {
+        minimum_contrast: 0.0,
+        iterm2_color_boost: false,
+        ..ScreenshotConfig::default()
+    }
+}
+
+/// The pixels of the cell at `(col, 0)`, row by row.
+fn pixels_of(shot: &Shot, col: u32) -> Vec<[u8; 3]> {
+    (0..shot.ch)
+        .flat_map(|dy| (0..shot.cw).map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| shot.at(col, 0, dx, dy))
+        .collect()
+}
+
+#[test]
+fn every_block_element_fills_its_part_of_the_cell() {
+    let block = |c: char, sgr: &str| {
+        let term = term_with(&format!("\x1b[{sgr}38;2;0;255;0m{c}"));
+        Shot::take(&term, exact_colours())
+    };
+    let ink = |c: char| {
+        pixels_of(&block(c, ""), 0)
+            .iter()
+            .filter(|&&p| p != BLACK)
+            .count()
+    };
+    let blank: Vec<char> = ('\u{2580}'..='\u{259F}').filter(|&c| ink(c) == 0).collect();
+    assert!(blank.is_empty(), "blank: {blank:?}");
+
+    // Lower eighths grow upwards to the full block, left eighths shrink
+    // from it.
+    let lower: Vec<usize> = ('\u{2581}'..='\u{2588}').map(ink).collect();
+    assert!(lower.windows(2).all(|w| w[0] < w[1]), "lower: {lower:?}");
+    let left: Vec<usize> = ('\u{2588}'..='\u{258F}').map(ink).collect();
+    assert!(left.windows(2).all(|w| w[0] > w[1]), "left: {left:?}");
+
+    let (cw, ch) = (block(' ', "").cw, block(' ', "").ch);
+    let check = |c: char, sgr: &str, want: &dyn Fn(u32, u32) -> bool| {
+        let shot = block(c, sgr);
+        for dy in 0..ch {
+            for dx in 0..cw {
+                let got = shot.at(0, 0, dx, dy) == GREEN;
+                assert_eq!(got, want(dx, dy), "{c:?} {sgr:?} at ({dx}, {dy})");
+            }
+        }
+    };
+    check('\u{2581}', "", &|_, y| y >= ch * 7 / 8);
+    check('\u{258F}', "", &|x, _| x < (cw / 8).max(1));
+    check('\u{2594}', "", &|_, y| y < (ch / 8).max(1));
+    check('\u{2595}', "", &|x, _| x >= cw * 7 / 8);
+    // Upper left, upper right, lower left, lower right.
+    for (c, parts) in [
+        ('\u{2596}', [false, false, true, false]),
+        ('\u{2597}', [false, false, false, true]),
+        ('\u{2598}', [true, false, false, false]),
+        ('\u{2599}', [true, false, true, true]),
+        ('\u{259A}', [true, false, false, true]),
+        ('\u{259B}', [true, true, true, false]),
+        ('\u{259C}', [true, true, false, true]),
+        ('\u{259D}', [false, true, false, false]),
+        ('\u{259E}', [false, true, true, false]),
+        ('\u{259F}', [false, true, true, true]),
+    ] {
+        let quadrant =
+            |x: u32, y: u32| parts[usize::from(x >= cw / 2) + 2 * usize::from(y >= ch / 2)];
+        check(c, "", &quadrant);
+        // Reverse video swaps which part takes the green.
+        let term = term_with(&format!("\x1b[7;38;2;0;255;0m{c}"));
+        let shot = Shot::take(&term, exact_colours());
+        for (x, y) in [(0, 0), (cw - 1, 0), (0, ch - 1), (cw - 1, ch - 1)] {
+            let want = if quadrant(x, y) { BLACK } else { GREEN };
+            assert_eq!(shot.at(0, 0, x, y), want, "reversed {c:?} at ({x}, {y})");
+        }
+    }
+
+    let shades: Vec<u8> = ['\u{2591}', '\u{2592}', '\u{2593}']
+        .map(|c| block(c, "").at(0, 0, cw / 2, ch / 2)[1])
+        .to_vec();
+    for (got, want) in shades.iter().zip([64u8, 128, 191]) {
+        assert!(got.abs_diff(want) <= 1, "shades: {shades:?}");
+    }
+}
+
+#[test]
+fn an_image_under_a_block_element_shows_where_the_block_does_not_cover() {
+    let mut term = term_with("\x1b[38;2;0;0;255m\u{2582}\u{2592}");
+    add_image(&mut term, (0, 0), (2, 1), -1, solid(RED));
+    let shot = Shot::take(&term, exact_colours());
+    assert_eq!(shot.top(0, 0), RED);
+    assert_eq!(shot.bottom(0, 0), BLUE);
+    let shade = shot.top(1, 0);
+    assert!(
+        shade[0].abs_diff(127) <= 1 && shade[2].abs_diff(128) <= 1,
+        "{shade:?}"
+    );
+}
+
+/// How many pixels of the image are not the colour of its corner.
+fn drawn(shot: &Shot) -> usize {
+    let corner = *shot.image.get_pixel(0, 0);
+    shot.image.pixels().filter(|&&p| p != corner).count()
+}
+
+/// An image of `width` by `height` pixels of `rgba` at the top left, placed
+/// with `c=` and `r=` when given.
+fn add_pixels(
+    term: &mut Terminal,
+    (width, height): (usize, usize),
+    rgba: [u8; 4],
+    (columns, rows): (Option<u32>, Option<u32>),
+) {
+    let (cw, ch) = cell();
+    let mut graphic = TerminalGraphic::new(
+        next_graphic_id(),
+        GraphicProtocol::Kitty,
+        (0, 0),
+        width,
+        height,
+        rgba.repeat(width * height),
+    );
+    graphic.set_cell_dimensions(cw as u32, ch as u32);
+    graphic.placement.columns = columns;
+    graphic.placement.rows = rows;
+    term.graphics_store_mut().add_graphic(graphic);
+}
+
+#[test]
+fn an_image_placed_beyond_the_right_edge_draws_nothing() {
+    for column in [100, 477_218_589, (1usize << 31) - 1] {
+        let mut term = Terminal::new(COLS, ROWS);
+        add_image(&mut term, (0, 0), (1, 1), 0, solid(RED));
+        let mut placed = term.graphics_store().all_graphics()[0].clone();
+        placed.position.0 = column;
+        term.graphics_store_mut().clear();
+        term.graphics_store_mut().add_graphic(placed);
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+        assert_eq!(drawn(&shot), 0, "column {column}");
+    }
+}
+
+#[test]
+fn pixels_mode_scales_an_image_to_the_cells_it_asks_for() {
+    let (cw, ch) = cell();
+    let take = |size| {
+        let mut term = Terminal::new(24, 30);
+        add_pixels(&mut term, (8, 8), [255, 0, 0, 255], size);
+        Shot::take(&term, mode_config(SixelRenderMode::Pixels))
+    };
+    assert_eq!(drawn(&take((None, None))), 64, "native size");
+    assert_eq!(drawn(&take((Some(20), Some(10)))), 20 * cw * 10 * ch);
+    // The square source stays square, rounded up to whole rows.
+    let high = (20 * cw).div_ceil(ch);
+    assert_eq!(drawn(&take((Some(20), None))), 20 * cw * high * ch);
+}
+
+#[test]
+#[ignore = "load-sensitive: a wall-clock bound"]
+fn covered_images_in_pixels_mode_cost_little() {
+    // One image drawn over itself, as placements of one Kitty image are.
+    let mut term = Terminal::new(80, 24);
+    add_pixels(&mut term, (16384, 400), [255, 0, 0, 128], (None, None));
+    let graphic = term.graphics_store().all_graphics()[0].clone();
+    let took = |placements: usize| {
+        let placed = vec![(0i64, &graphic, 0usize); placements];
+        let mut renderer = Renderer::new(24, 80, mode_config(SixelRenderMode::Pixels)).unwrap();
+        let start = std::time::Instant::now();
+        renderer
+            .render_placed(
+                term.active_grid(),
+                None,
+                &placed,
+                &Default::default(),
+                (255, 255, 255),
+            )
+            .unwrap();
+        start.elapsed()
+    };
+    let (one, many) = (took(1), took(150));
+    println!("one {one:?}, 150 {many:?}");
+    assert!(many < 10 * one, "one {one:?}, 150 {many:?}");
+}
+
+#[test]
+fn a_flag_on_the_row_changes_no_other_cell() {
+    for line in [
+        "\u{2588}\u{2580}\u{2584}\u{258C}\u{2590}\u{2582}\u{2592}",
+        "=> != -> <=",
+        "e\u{301}a\u{308}",
+        "\x1b[1mbold MW\x1b[0m",
+        "\u{250C}\u{2500}\u{252C}\u{2500}\u{2510}\u{2502}",
+        "\u{D55C}\u{4F60}\u{3042}",
+        "\u{2192}\u{1F468}\u{200D}\u{1F469}",
+        "\x1b[4;9;53mxy\x1b[0m\x1b[7mz",
+    ] {
+        let take = |flag: &str| {
+            let mut term = Terminal::new(20, 1);
+            term.process(format!("{line}\x1b[0m\x1b[1;17H{flag}").as_bytes());
+            let shot = Shot::take(&term, ScreenshotConfig::default());
+            (0..16).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+        };
+        let (with, without) = (take("\u{1F1FA}\u{1F1F8}"), take(""));
+        let changed: Vec<usize> = (0..16).filter(|&c| with[c] != without[c]).collect();
+        assert!(changed.is_empty(), "{line:?}: cells {changed:?}");
+    }
+}
+
+/// A font whose GSUB table points its feature list elsewhere in the table
+/// makes a shaper run practically without end.
+#[test]
+fn a_damaged_main_font_is_not_shaped_on_a_flag_row() {
+    let system = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    let mut font = std::fs::read(system)
+        .unwrap_or_else(|_| include_bytes!("JetBrainsMono-Regular.ttf").to_vec());
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let entry = (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|&at| &font[at..at + 4] == b"GSUB")
+        .expect("a GSUB table");
+    let gsub = u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    font[gsub + 6] = 172;
+    let path = std::env::temp_dir().join(format!("par-gsub-{}.ttf", std::process::id()));
+    std::fs::write(&path, font).unwrap();
+
+    let (done, rendered) = std::sync::mpsc::channel();
+    let config = ScreenshotConfig {
+        font_path: Some(path.clone()),
+        ..ScreenshotConfig::default()
+    };
+    std::thread::spawn(move || {
+        let term = term_with("H \u{1F1FA}\u{1F1F8}");
+        done.send(render_terminal(&term, config, 0).map(|_| ()))
+    });
+    let result = rendered.recv_timeout(std::time::Duration::from_secs(20));
+    std::fs::remove_file(path).ok();
+    result
+        .expect("the render did not finish")
+        .expect("the screenshot renders");
+}
+
+#[test]
+fn overlapping_pixel_images_blend_in_z_order() {
+    // (colour, alpha, z, column, columns wide), added out of z order. All
+    // cover column 2; only the first covers column 0; the opaque one lies in
+    // the middle of the stack over columns 3 and 4.
+    type Layer = ([u8; 3], u8, i32, usize, usize);
+    let layers: [Layer; 4] = [
+        (BLUE, 128, 2, 1, 3),
+        (RED, 64, 0, 0, 3),
+        (GREEN, 255, 1, 2, 3),
+        (BLUE, 192, -1, 2, 3),
+    ];
+    let mut term = white_screen();
+    for ([r, g, b], a, z, col, wide) in layers {
+        add_image(&mut term, (col, 0), (wide, 1), z, move |_, _| [r, g, b, a]);
+    }
+    let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+    let mut stacked = layers;
+    stacked.sort_by_key(|&(_, _, z, _, _)| z);
+    for column in 0..COLS {
+        let mut want = WHITE;
+        for (colour, a, _, col, wide) in stacked {
+            if (col..col + wide).contains(&column) {
+                let a = f32::from(a) / 255.0;
+                want = std::array::from_fn(|i| {
+                    (f32::from(colour[i]) * a + f32::from(want[i]) * (1.0 - a)) as u8
+                });
+            }
+        }
+        let got = shot.top(column as u32, 0);
+        assert!(
+            (0..3).all(|i| got[i].abs_diff(want[i]) <= 2),
+            "column {column}: {got:?}, one blend per image gives {want:?}"
+        );
+    }
+}
