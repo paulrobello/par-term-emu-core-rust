@@ -245,6 +245,9 @@ impl KittyParser {
             let rows = self.rows.unwrap_or(1) as usize;
             let placement_id = self.placement_id.unwrap_or(0);
             self.reject_relative_virtual()?;
+            if store.get_kitty_image(image_id).is_none() {
+                return Err(GraphicsError::KittyNotFound("Image not found".to_string()));
+            }
 
             // Create virtual placement without image data
             let mut graphic = TerminalGraphic::new(

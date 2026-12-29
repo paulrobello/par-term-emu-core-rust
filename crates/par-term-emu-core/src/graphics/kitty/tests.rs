@@ -1445,6 +1445,7 @@ fn test_build_graphic_put_virtual_placement() {
     parser.rows = Some(2);
 
     let mut store = GraphicsStore::new();
+    store.store_kitty_image(7, 1, 1, vec![0; 4]);
     let result = parser.build_graphic((4, 5), &mut store).unwrap();
     match result {
         KittyGraphicResult::VirtualPlacement {
@@ -3347,4 +3348,16 @@ fn delete_all_with_many_virtual_placements_is_quick() {
         "300 deletes took {elapsed:?}"
     );
     assert!((1..=4096).all(|i| store.get_kitty_image(i).is_some()));
+}
+
+#[test]
+fn a_virtual_put_of_an_unknown_image_is_not_found() {
+    let mut store = GraphicsStore::new();
+    let err = kitty_command(&mut store, "a=p,i=9,U=1").unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOENT");
+    assert!(store.all_virtual_placements().is_empty());
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=9;{b64}")).unwrap();
+    kitty_command(&mut store, "a=p,i=9,U=1").unwrap();
+    assert_eq!(store.all_virtual_placements().len(), 1);
 }
