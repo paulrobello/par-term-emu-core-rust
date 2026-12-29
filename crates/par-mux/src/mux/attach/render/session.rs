@@ -358,6 +358,7 @@ impl WindowSession {
         self.notify.sound = chords.sound.clone();
         self.sidebar_on_launch = chords.sidebar_on_launch;
         self.session_picker = chords.session_picker;
+        self.prefer_default_workspace = chords.prefer_default_workspace;
         self.git_status = chords.git_status;
         self.git_poll_secs = chords.git_poll_secs;
         self.modals.popups = chords.popups.clone();
