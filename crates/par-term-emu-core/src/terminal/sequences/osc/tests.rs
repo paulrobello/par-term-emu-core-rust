@@ -2936,3 +2936,44 @@ fn palette_entries_from_16_up_are_the_programs_until_reset() {
     term.process(osc4(256, "#0a0b0c").as_bytes());
     assert_eq!(term.program_color_sequences(), "");
 }
+
+/// r3-core-06: every pair of an OSC 4 and every index of an OSC 104 applies,
+/// also past the 16 parameters vte keeps and over several reads.
+#[test]
+fn osc4_and_osc104_apply_every_entry() {
+    let pairs: String = (0..16).map(|i| format!(";{i};#0000{i:02x}")).collect();
+    let set = format!("\x1b]4{pairs}\x07");
+    let reset = format!(
+        "\x1b]104{}\x1b\\",
+        (0..16).map(|i| format!(";{i}")).collect::<String>()
+    );
+    let entry = |i: usize| crate::color::Color::Rgb(0, 0, i as u8);
+    for chunk in [1, 7, usize::MAX] {
+        let mut term = Terminal::new(20, 5);
+        let defaults = *term.get_ansi_palette();
+        for part in set.as_bytes().chunks(chunk) {
+            term.process(part);
+        }
+        for i in 0..16 {
+            assert_eq!(term.get_ansi_palette()[i], entry(i), "{i}, chunk {chunk}");
+        }
+        for part in reset.as_bytes().chunks(chunk) {
+            term.process(part);
+        }
+        assert_eq!(*term.get_ansi_palette(), defaults, "chunk {chunk}");
+        assert_eq!(term.program_color_sequences(), "");
+    }
+}
+
+#[test]
+fn a_bad_entry_does_not_stop_the_others() {
+    let mut term = Terminal::new(20, 5);
+    term.process(b"\x1b]4;x;#010101;1;?;2;nonsense;3;#030303;200;#040404;5\x07");
+    assert_eq!(
+        term.program_color_sequences(),
+        "\x1b]4;3;#030303\x07\x1b]4;200;#040404\x07"
+    );
+    assert_eq!(term.drain_responses(), b"");
+    term.process(b"\x1b]104;x;3;;200\x07");
+    assert_eq!(term.program_color_sequences(), "");
+}

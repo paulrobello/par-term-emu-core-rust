@@ -1538,8 +1538,9 @@ pub(crate) struct SecurityFlagsState {
     pub(crate) osc_in_osc: bool,
     /// SEC-003 incremental OSC guard: payload bytes fed for the in-flight OSC.
     pub(crate) osc_in_flight: usize,
-    /// How much of `133;C;` the in-flight OSC payload starts with.
-    pub(crate) osc_mark_prefix: u8,
+    /// The first bytes of the in-flight OSC payload, which name the commands
+    /// that may hold more than 16 parameters.
+    pub(crate) osc_prefix: [u8; 6],
     /// The `;` bytes of the in-flight OSC payload.
     pub(crate) osc_semicolons: usize,
     /// SEC-003 incremental OSC guard: set when the in-flight OSC exceeded
@@ -1556,7 +1557,7 @@ impl Default for SecurityFlagsState {
             osc_seen_esc: false,
             osc_in_osc: false,
             osc_in_flight: 0,
-            osc_mark_prefix: 0,
+            osc_prefix: [0; 6],
             osc_semicolons: 0,
             osc_discard_dispatch: false,
         }

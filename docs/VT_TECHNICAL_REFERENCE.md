@@ -924,12 +924,12 @@ terminal.clear_progress()
 
 | Sequence | Operation | Security |
 |----------|-----------|----------|
-| `OSC 4 ; idx ; colorspec ST` | Set ANSI palette color | Requires insecure sequences enabled |
+| `OSC 4 ; idx ; colorspec [; idx ; colorspec ...] ST` | Set palette colors 0-255 (16 up are replayed to viewers, not rendered) | Requires insecure sequences enabled |
 | `OSC 10 ; colorspec ST` | Set default foreground | Requires insecure sequences enabled |
 | `OSC 11 ; colorspec ST` | Set default background | Requires insecure sequences enabled |
 | `OSC 12 ; colorspec ST` | Set cursor color | Requires insecure sequences enabled |
-| `OSC 104 ST` | Reset all ANSI colors | Requires insecure sequences enabled |
-| `OSC 104 ; idx ST` | Reset specific ANSI color | Requires insecure sequences enabled |
+| `OSC 104 ST` | Reset all palette colors to the host's configured ones | Requires insecure sequences enabled |
+| `OSC 104 ; idx [; idx ...] ST` | Reset the named palette colors to the host's configured ones | Requires insecure sequences enabled |
 | `OSC 110 ST` | Reset default foreground to the host-configured color, else the built-in | Requires insecure sequences enabled |
 | `OSC 111 ST` | Reset default background to the host-configured color, else the built-in | Requires insecure sequences enabled |
 | `OSC 112 ST` | Reset cursor color to the host-configured color, else the built-in | Requires insecure sequences enabled |
