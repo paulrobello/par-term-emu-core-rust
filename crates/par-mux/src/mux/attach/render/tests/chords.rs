@@ -4204,3 +4204,70 @@ fn help_and_palette_list_the_layout_chords() {
         ["C-b M-1", "C-b M-2", "C-b M-3", "C-b M-4", "C-b M-5"]
     );
 }
+
+/// The bytes forwarded to panes among the recorded lines.
+fn forwarded(rx: &std::sync::mpsc::Receiver<(String, String)>) -> Vec<String> {
+    let mut lines = drained(rx);
+    lines.retain(|line| line.starts_with("send-keys"));
+    lines
+}
+
+/// Route one report and return what it forwarded.
+fn report(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    rx: &std::sync::mpsc::Receiver<(String, String)>,
+    mouse: SgrMouse,
+) -> Vec<String> {
+    session.route_mouse(conn, mouse);
+    settle(session, conn);
+    forwarded(rx)
+}
+
+/// A pane's border ring, gap band and scrollbar gutter are not its
+/// content: a click or wheel step there reaches no program.
+#[test]
+fn clicks_and_wheels_outside_the_content_are_not_forwarded() {
+    type Setup = fn(&mut WindowSession);
+    // SGR cells (1-based; the tab strip takes host row 1) on pane %2,
+    // whose rect starts at content column 40.
+    let cases: [(&str, Setup, u16, u16); 4] = [
+        ("top border", |s| s.renderer.set_pane_borders(true), 61, 2),
+        ("right border", |s| s.renderer.set_pane_borders(true), 80, 6),
+        ("gap", |s| s.renderer.set_pane_gaps(1), 80, 6),
+        ("gutter", |s| s.renderer.set_scrollbar_gutter(true), 80, 6),
+    ];
+    for (i, (name, setup, col, row)) in cases.into_iter().enumerate() {
+        let (rx, mut conn, mut session) =
+            two_pane_session(&format!("m-edge{i}"), FakeScript::default());
+        setup(&mut session);
+        session.renderer.feed_output(2, b"\x1b[?1003h\x1b[?1006h");
+        session.route_mouse(&mut conn, sgr(0, col, row, false));
+        settle(&mut session, &mut conn);
+        let lines = drained(&rx);
+        assert_eq!(lines, vec!["select-pane -t %2".to_string()], "{name} press");
+        for (what, cb, release) in [
+            ("release", 0, true),
+            ("wheel", 64, false),
+            ("hover", 35, false),
+        ] {
+            let sent = report(&mut session, &mut conn, &rx, sgr(cb, col, row, release));
+            assert_eq!(sent, Vec::<String>::new(), "{name} {what}");
+        }
+    }
+}
+
+/// A drag that started in the content keeps reaching its program when
+/// it leaves: the release on the border is sent, clamped.
+#[test]
+fn a_drag_released_on_the_border_still_reaches_the_pressed_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("m-edge-drag", FakeScript::default());
+    session.renderer.set_pane_borders(true);
+    session.renderer.feed_output(2, b"\x1b[?1002h\x1b[?1006h");
+    let mut send = |session: &mut WindowSession, mouse| report(session, &mut conn, &rx, mouse);
+    assert_eq!(send(&mut session, sgr(0, 61, 6, false)).len(), 1, "press");
+    assert_eq!(send(&mut session, sgr(32, 80, 6, false)).len(), 1, "drag");
+    assert_eq!(send(&mut session, sgr(0, 80, 6, true)).len(), 1, "release");
+    // The release ended the press: a later one there is nobody's.
+    assert!(send(&mut session, sgr(0, 80, 6, true)).is_empty());
+}
