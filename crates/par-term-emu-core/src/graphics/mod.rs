@@ -366,15 +366,18 @@ impl GraphicProtocol {
 /// Limits for graphics to prevent resource exhaustion
 #[derive(Debug, Clone, Copy)]
 pub struct GraphicsLimits {
-    /// Maximum image width in pixels.
+    /// Maximum image width in pixels. Nothing enforces it: decoded graphics
+    /// are bounded by [`MAX_IMAGE_DIMENSION`].
     pub max_width: u32,
-    /// Maximum image height in pixels.
+    /// Maximum image height in pixels. Nothing enforces it: decoded graphics
+    /// are bounded by [`MAX_IMAGE_DIMENSION`].
     pub max_height: u32,
-    /// Maximum pixel count per image.
+    /// Maximum pixel count per image. Nothing enforces it: decoded graphics
+    /// are bounded by [`MAX_IMAGE_PIXELS`].
     pub max_pixels: usize,
     /// Maximum total graphics memory in bytes.
     pub max_total_memory: usize,
-    /// Maximum number of visible graphics.
+    /// Maximum number of visible graphics, per screen (primary and alternate).
     pub max_graphics_count: usize,
     /// Maximum number of graphics kept in scrollback.
     pub max_scrollback_graphics: usize,
@@ -1017,15 +1020,16 @@ impl GraphicsStore {
         self.ledger_rebuilds
     }
 
-    /// The placement to evict for room: the oldest that neither another
-    /// placement nor `incoming` names as its parent, else the oldest. Never
-    /// `spare`.
+    /// The placement of `screen` to evict for room: the oldest that neither
+    /// another placement nor `incoming` names as its parent, else the oldest.
+    /// Never `spare`.
     fn eviction_victim(
         &self,
+        screen: PlacementBuffer,
         incoming: Option<&TerminalGraphic>,
         spare: Option<u64>,
     ) -> Option<usize> {
-        let candidate = |g: &TerminalGraphic| Some(g.id) != spare;
+        let candidate = |g: &TerminalGraphic| g.placement.buffer == screen && Some(g.id) != spare;
         let oldest = self.placements.iter().position(candidate)?;
         let relative = |g: &TerminalGraphic| g.parent_image_id.is_some();
         if !incoming.is_some_and(relative) && !self.placements.iter().any(relative) {
@@ -1063,14 +1067,56 @@ impl GraphicsStore {
     }
 
     /// Remove [`Self::eviction_victim`], if there is one.
-    fn evict_placement(&mut self, incoming: Option<&TerminalGraphic>, spare: Option<u64>) -> bool {
-        let Some(at) = self.eviction_victim(incoming, spare) else {
+    fn evict_placement(
+        &mut self,
+        screen: PlacementBuffer,
+        incoming: Option<&TerminalGraphic>,
+        spare: Option<u64>,
+    ) -> bool {
+        let Some(at) = self.eviction_victim(screen, incoming, spare) else {
             return false;
         };
         self.settle_ledger();
         let removed = self.placements.recorded().remove(at);
         self.ledger.unplace(&removed.pixels);
         true
+    }
+
+    /// Evict for the byte budget, which is store-wide: from the screen in
+    /// use first, then from the hidden one, never the newest placement.
+    fn evict_for_bytes(&mut self) -> bool {
+        let newest = self.newest_placement();
+        let hidden = match self.active_buffer {
+            PlacementBuffer::Primary => PlacementBuffer::Alternate,
+            PlacementBuffer::Alternate => PlacementBuffer::Primary,
+        };
+        self.evict_placement(self.active_buffer, None, newest)
+            || self.evict_placement(hidden, None, newest)
+    }
+
+    fn screen_count(&self, screen: PlacementBuffer) -> usize {
+        let of_screen = |g: &&TerminalGraphic| g.placement.buffer == screen;
+        self.placements.iter().filter(of_screen).count()
+    }
+
+    /// Hold each screen to `max_graphics_count`, returning how many left.
+    fn enforce_count_limit(&mut self) -> usize {
+        let mut evicted = 0;
+        for screen in [PlacementBuffer::Primary, PlacementBuffer::Alternate] {
+            let excess = self
+                .screen_count(screen)
+                .saturating_sub(self.limits.max_graphics_count);
+            for _ in 0..excess {
+                evicted += usize::from(self.evict_placement(screen, None, None));
+            }
+        }
+        evicted
+    }
+
+    /// Remove the one placement [`Self::evict_for_bytes`] leaves.
+    fn remove_newest_placement(&mut self) {
+        let newest = self.newest_placement();
+        self.retain_placements(|g| Some(g.id) != newest);
     }
 
     /// The last placement made, which the byte budget never takes.
@@ -1162,8 +1208,9 @@ impl GraphicsStore {
         let dropped = self.dropped_count;
         // Herdr replay dedup is handled by the retransmit-delete in
         // store_kitty_image (spec-mandated); no position-based heuristic here.
-        if self.placements.len() >= self.limits.max_graphics_count {
-            self.evict_placement(Some(&graphic), None);
+        let screen = graphic.placement.buffer;
+        if self.screen_count(screen) >= self.limits.max_graphics_count {
+            self.evict_placement(screen, Some(&graphic), None);
             self.dropped_count += 1;
         }
         self.settle_ledger();
@@ -1195,7 +1242,7 @@ impl GraphicsStore {
 
     /// Hold placement pixel bytes to `max_total_memory` (SEC-001): evict the
     /// oldest scrollback graphic first, then a visible placement as
-    /// [`Self::eviction_victim`] picks it, never the newest placement. Kept separate from the kitty image budget,
+    /// [`Self::evict_for_bytes`] picks it, never the newest placement. Kept separate from the kitty image budget,
     /// so the store's worst case is twice `max_total_memory`.
     fn enforce_placement_budget(&mut self) {
         let budget = self.limits.max_total_memory;
@@ -1203,7 +1250,7 @@ impl GraphicsStore {
         while self.ledger.placed() > budget {
             if !self.scrollback.is_empty() {
                 self.remove_oldest_scrollback();
-            } else if !self.evict_placement(None, self.newest_placement()) {
+            } else if !self.evict_for_bytes() {
                 break;
             }
             self.dropped_count += 1;
@@ -1214,8 +1261,9 @@ impl GraphicsStore {
             while !aggregate.admits(0) && self.placements.len() + self.scrollback.len() > 0 {
                 if !self.scrollback.is_empty() {
                     self.remove_oldest_scrollback();
-                } else if !self.evict_placement(None, self.newest_placement()) {
-                    self.evict_placement(None, None);
+                } else if !self.evict_for_bytes() {
+                    // Only the newest is left, and it does not fit either.
+                    self.remove_newest_placement();
                 }
                 self.dropped_count += 1;
                 self.sync_shared_budget();
@@ -1373,10 +1421,7 @@ impl GraphicsStore {
         while self.scrollback.len() > self.limits.max_scrollback_graphics {
             self.remove_oldest_scrollback();
         }
-        while self.placements.len() > self.limits.max_graphics_count {
-            self.evict_placement(None, None);
-            self.dropped_count += 1;
-        }
+        self.dropped_count += self.enforce_count_limit();
         self.sync_shared_budget();
         self.settle_relatives();
     }
@@ -1486,9 +1531,7 @@ impl GraphicsStore {
     pub fn set_max_graphics(&mut self, max: usize) {
         self.limits.max_graphics_count = max;
         // Enforce new limit
-        while self.placements.len() > max {
-            self.evict_placement(None, None);
-        }
+        self.enforce_count_limit();
         self.settle_relatives();
     }
 
@@ -3005,6 +3048,36 @@ mod tests {
         assert_eq!(images(&store), [3, 4, 5]);
         store.set_max_graphics(1);
         assert_eq!(images(&store), [5]);
+    }
+
+    #[test]
+    fn the_limits_hold_each_screen_on_its_own() {
+        let on = |buffer, id| {
+            let mut g = member(id, None);
+            g.placement.buffer = buffer;
+            g
+        };
+        let kept = |store: &GraphicsStore, buffer| {
+            let placements = store.placements_of_both_screens().iter();
+            placements.filter(|g| g.placement.buffer == buffer).count()
+        };
+        use PlacementBuffer::{Alternate, Primary};
+        // By count, then by bytes (four per image).
+        for (count, bytes, alternate) in [(20, 1000, 20), (1000, 80, 10)] {
+            let mut store = limited(count, bytes);
+            for id in 1..=10 {
+                store.add_graphic(on(Primary, id));
+            }
+            store.set_active_buffer(Alternate);
+            for id in 11..=110 {
+                store.add_graphic(on(Alternate, id));
+            }
+            assert_eq!(kept(&store, Primary), 10, "{count} {bytes}");
+            assert_eq!(kept(&store, Alternate), alternate, "{count} {bytes}");
+            store.set_max_graphics(3);
+            assert_eq!(kept(&store, Primary), 3);
+            assert_eq!(kept(&store, Alternate), 3);
+        }
     }
 }
 

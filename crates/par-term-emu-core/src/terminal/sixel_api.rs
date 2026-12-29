@@ -35,16 +35,17 @@ impl Terminal {
         self.graphics.cell_dimensions = (width.max(1), height.max(1));
     }
 
-    /// Get the maximum number of graphics retained for this terminal
+    /// Get the maximum number of graphics retained per screen
     pub fn max_sixel_graphics(&self) -> usize {
         self.graphics.graphics_store.limits().max_graphics_count
     }
 
-    /// Set the maximum number of graphics retained for this terminal.
+    /// Set the maximum number of graphics retained per screen (primary and
+    /// alternate each hold up to this many).
     ///
     /// The value is clamped to a safe range and applies to graphics created
-    /// after the change. If the new limit is lower than the current number of
-    /// graphics, the oldest graphics are dropped to respect the limit.
+    /// after the change. If the new limit is lower than the number of graphics
+    /// on a screen, that screen's oldest graphics are dropped to respect it.
     pub fn set_max_sixel_graphics(&mut self, max_graphics: usize) {
         use crate::sixel::SIXEL_HARD_MAX_GRAPHICS;
 
@@ -73,8 +74,8 @@ impl Terminal {
     ///
     /// Returns:
     /// - limits: SixelLimits (max width/height/repeat)
-    /// - max_graphics: maximum number of retained graphics
-    /// - current_graphics: current number of graphics stored
+    /// - max_graphics: maximum number of retained graphics per screen
+    /// - current_graphics: current number of graphics stored on both screens
     /// - dropped_graphics: number of graphics dropped due to limits
     pub fn sixel_stats(&self) -> (sixel::SixelLimits, usize, usize, usize) {
         let limits = self.graphics.sixel_limits;
