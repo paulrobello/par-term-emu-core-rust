@@ -1158,6 +1158,7 @@ def _interrupted(script: str, deadline: float) -> None:
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
+        check=False,
         text=True,
         timeout=deadline,
     )
