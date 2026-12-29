@@ -68,7 +68,7 @@ use client::*;
 // the two export forms cannot drift (card 01a19947).
 #[cfg(test)]
 pub(super) use client::replay_reply_body;
-pub(super) use client::{replay_reply_body_with_history, replay_reply_flags};
+pub(super) use client::{program_colors, replay_reply_body_with_history, replay_reply_flags};
 use layouts::*;
 use panes::*;
 use sessions::*;
