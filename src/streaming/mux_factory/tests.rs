@@ -2406,20 +2406,32 @@ fn the_owners_disconnect_aborts_the_upload_daemon_side() {
             .then(|| format!("{name} still staged in {:?}", staged_files(&name)))
     });
 
-    // A fresh upload may begin (the session's pipe was never wedged).
-    phone_send(
-        &rt,
-        &mut watcher,
-        PhoneMessage::UploadBegin {
-            filename: "fresh.txt".into(),
-            total_bytes: 3,
-        },
-    );
-    match rt.block_on(next_wire_message(&mut watcher, |m| {
-        matches!(m, ServerMessage::UploadStarted { .. })
-    })) {
-        ServerMessage::UploadStarted { .. } => {}
-        other => panic!("expected the fresh upload_started, got {other:?}"),
+    // A fresh upload may begin (the session's pipe was never wedged). The
+    // spool can go before the owner's claim on the session does, so a refusal
+    // that says so is asked again.
+    let deadline = Instant::now() + CEILING;
+    loop {
+        phone_send(
+            &rt,
+            &mut watcher,
+            PhoneMessage::UploadBegin {
+                filename: "fresh.txt".into(),
+                total_bytes: 3,
+            },
+        );
+        match rt.block_on(next_wire_message(&mut watcher, |m| {
+            matches!(
+                m,
+                ServerMessage::UploadStarted { .. } | ServerMessage::UploadFinished { .. }
+            )
+        })) {
+            ServerMessage::UploadStarted { .. } => break,
+            ServerMessage::UploadFinished {
+                error: Some(reason),
+                ..
+            } if reason.contains("already in progress") && Instant::now() < deadline => {}
+            other => panic!("expected the fresh upload_started, got {other:?}"),
+        }
     }
     phone_send(&rt, &mut watcher, PhoneMessage::UploadAbort);
     rt.block_on(next_wire_message(&mut watcher, |m| {
