@@ -614,6 +614,7 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
 - Absolute rows of zones, `zone_opened`/`zone_closed`/`zone_scrolled_out` events and `CommandExecution.output_start_row`/`output_end_row` count the lines since the start. The screen's first row is the number of lines scrolled so far, and the oldest stored line is that number minus `scrollback_len()`. Once the history has dropped a line, a row is no longer a buffer index: subtract the oldest stored row to get one. `cursor_line` of shell integration events stays a buffer index (`scrollback_len + cursor_row`).
 - Zones are only created on the primary screen buffer; alternate screen (e.g., vim, less) does not generate zones.
 - Zones are automatically evicted when their rows scroll out of the scrollback buffer.
+- A prompt redrawn on the same row keeps its Prompt and Command zone and sends no new zone events.
 - Zones are cleared on terminal reset.
 
 **Example:**
@@ -739,8 +740,8 @@ Image IDs are strings. A programmatically added `InlineImage` keeps the `id` it 
 - `get_allow_file_media() -> str`: Get the current Kitty file-media mode (`"off"`, `"temp_only"`, or `"all"`)
 - `get_sixel_limits() -> tuple[int, int]`: Get Sixel size limits (width, height)
 - `set_sixel_limits(max_width: int, max_height: int, max_repeat: int)`: Set Sixel size limits and max attribute repeat count
-- `get_sixel_graphics_limit() -> int`: Get maximum Sixel graphics count
-- `set_sixel_graphics_limit(max_graphics: int)`: Set maximum Sixel graphics count
+- `get_sixel_graphics_limit() -> int`: Get the maximum number of graphics (every protocol, not only Sixel) retained per screen, primary and alternate each
+- `set_sixel_graphics_limit(max_graphics: int)`: Set the maximum number of graphics (every protocol) retained per screen; lowering it drops the oldest graphics of a screen that holds more
 - `get_sixel_stats() -> dict[str, int]`: Get Sixel statistics
 - `get_dropped_sixel_graphics() -> int`: Get count of graphics dropped due to limits (Sixel and Kitty share the store and this counter)
 
@@ -988,7 +989,7 @@ Single active progress bar state, separate from the multiple concurrent [Named P
 - `poll_cwd_events() -> list[dict]`: Drain only CWD change events (fields: new_cwd, old_cwd?, hostname?, username?, timestamp — still stringly-typed)
 - `poll_shell_integration_events() -> list[dict]`: Drain only shell integration events (fields: event_type, command?, exit_code?, timestamp?, cursor_line?)
 - `poll_upload_requests() -> list[str]`: Drain only upload request events, returning format strings from pending `UploadRequested` events
-- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was cleared (ED 3J, which keeps the visible screen, or a program's full reset `ESC c`, which clears both), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
+- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was cleared (ED 3J, which keeps the visible screen, or a program's full reset `ESC c`, which clears both), `False` for screen-only clears (ED 2J). `CSI 3 J` on the alternate screen clears nothing and raises no event. Use this to invalidate scrollback zone/mark metadata on the frontend.
 
 **Event types returned by `poll_events()` / `poll_subscribed_events()`:**
 `bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region` (reserved, never emitted), `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
@@ -1918,7 +1919,7 @@ Difference between two screen snapshots. Obtain one from `diff_snapshots(old_sna
 Tmux control mode notification.
 
 **Properties:**
-- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
+- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
 - `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's own report) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
 - `workspace_id: str | None`: For `agent-state-changed`, the pane's owning workspace id (`+N`, the side panel's grouping key — the same value `list-agents`' `ws=` token reports). `None` when the daemon sent no `ws=` token
 - `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane)
@@ -1936,7 +1937,7 @@ Tmux control mode notification.
 - `flags: str | None`: Raw flags
 - `delay_ms: int | None`: Delay in milliseconds
 - `subscription_name: str | None`: Subscription name
-- `value: str | None`: Subscription value; for `agent-state-changed`, the agent's new state (`agent-released` and `agent-telemetry-changed` carry identity only — re-query `list-agents` for the payload); for `pane-border-color` (par-mux-fed), the pane's new own border color as `#rrggbb`, `None` when the color was cleared
+- `value: str | None`: Subscription value; for `agent-state-changed`, the agent's new state (`agent-released` and `agent-telemetry-changed` carry identity only — re-query `list-agents` for the payload); for `pane-border-color` (par-mux-fed), the pane's new own border color as `#rrggbb`, `None` when the color was cleared; for `cell-size` (par-mux-fed), the client cell size in pixels as `<W>x<H>`, for example `5x10`
 - `window_layout: str | None`: Window layout string; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
 - `window_visible_layout: str | None`: Visible window layout; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
 - `window_raw_flags: str | None`: Raw window flags string; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
@@ -2197,7 +2198,7 @@ Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches t
 
 ### Server Lifecycle
 
-- `start()`: Start the server in a background thread (non-blocking)
+- `start()`: Start the server in a background thread (non-blocking). Raises `RuntimeError` in a process forked after the server was created: create the server in the process that starts it
 - `shutdown(reason: str)`: Shutdown the server and disconnect all clients
 - `client_count() -> int`: Get the number of connected clients
 - `max_clients() -> int`: Get the maximum allowed clients
@@ -2362,7 +2363,7 @@ Encode a server message into binary protobuf format.
 | `"file_transfer_completed"` | `id`, `filename`, `size` | Transfer finished successfully |
 | `"file_transfer_failed"` | `id`, `reason` | Transfer failed (decode error, size exceeded, cancelled) |
 | `"upload_requested"` | `format` | Host requested a file upload (e.g., `"tgz"`) |
-| `"screen_cleared"` | `include_scrollback` | Screen or scrollback cleared (`True` if scrollback was cleared: ED 3J, which keeps the screen, or `ESC c`) |
+| `"screen_cleared"` | `include_scrollback` | Screen or scrollback cleared (`True` if scrollback was cleared: ED 3J, which keeps the screen, or `ESC c`). `CSI 3 J` on the alternate screen clears nothing and raises no event |
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
 
 **Example:**

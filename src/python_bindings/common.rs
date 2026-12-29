@@ -958,22 +958,27 @@ macro_rules! impl_terminal_sixel_graphics {
                 Ok(())
             }
 
-            /// Get maximum number of Sixel graphics retained
+            /// Get maximum number of graphics retained per screen
+            ///
+            /// The limit holds for the primary and the alternate screen each,
+            /// and counts the graphics of every protocol, not only Sixel.
             ///
             /// Returns:
-            ///     Maximum number of in-memory Sixel graphics for this terminal
+            ///     Maximum number of in-memory graphics per screen
             fn get_sixel_graphics_limit(&self) -> pyo3::PyResult<usize> {
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.max_sixel_graphics())
             }
 
-            /// Set maximum number of Sixel graphics retained
+            /// Set maximum number of graphics retained per screen
             ///
             /// Args:
-            ///     max_graphics: Maximum number of in-memory Sixel graphics
+            ///     max_graphics: Maximum number of in-memory graphics per screen
             ///
-            /// Oldest graphics are dropped if the new limit is lower than the
-            /// current number of graphics. The value is clamped to a safe range.
+            /// The limit holds for the primary and the alternate screen each,
+            /// and counts the graphics of every protocol, not only Sixel.
+            /// Lowering it drops the oldest graphics of a screen that holds more.
+            /// The value is clamped to a safe range.
             fn set_sixel_graphics_limit(& $($m)? self, max_graphics: usize) -> pyo3::PyResult<()> {
                 let mut t = self.term_mut();
                 t.set_max_sixel_graphics(max_graphics);
@@ -2768,8 +2773,7 @@ macro_rules! impl_terminal_screenshot_methods {
                 reason = "Python keyword arguments, one per screenshot option; a struct would change the Python API"
             )]
             fn screenshot(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 format: &str,
                 font_path: Option<String>,
                 font_size: f32,
@@ -2804,11 +2808,13 @@ macro_rules! impl_terminal_screenshot_methods {
                 };
 
                 // Theme settings from the terminal are the defaults when the
-                // corresponding args are not explicitly provided. The read
-                // guard lives only inside this block, so the render below runs
-                // without holding the terminal lock (ARC-004).
+                // corresponding args are not explicitly provided. The object
+                // borrow and the read guard live only inside this block: the
+                // render below releases the GIL, and a borrow held over it
+                // refuses every `&mut self` method on other threads (ARC-004).
                 let (term_bold_brightening, term_bg_color, snap) = {
-                    let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
+                    let this = slf.try_borrow()?;
+                    let t = $crate::python_bindings::common::TerminalAccess::term_ref(&*this);
                     (
                         t.bold_brightening(),
                         t.default_bg().to_rgb(),
@@ -2850,7 +2856,7 @@ macro_rules! impl_terminal_screenshot_methods {
                     ..Default::default()
                 };
 
-                $crate::python_bindings::common::render_snapshot_detached(py, &snap, config)
+                $crate::python_bindings::common::render_snapshot_detached(slf.py(), &snap, config)
             }
 
             /// Take a screenshot and save to file
@@ -2918,8 +2924,7 @@ macro_rules! impl_terminal_screenshot_methods {
                 reason = "Python keyword arguments, one per screenshot option; a struct would change the Python API"
             )]
             fn screenshot_to_file(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 path: &str,
                 format: Option<&str>,
                 font_path: Option<String>,
@@ -2946,8 +2951,8 @@ macro_rules! impl_terminal_screenshot_methods {
                     .or_else(|| Path::new(path).extension().and_then(|s| s.to_str()))
                     .unwrap_or("png");
 
-                let bytes = self.screenshot(
-                    py,
+                let bytes = Self::screenshot(
+                    slf,
                     detected_format,
                     font_path,
                     font_size,
@@ -2994,17 +2999,17 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     RuntimeError: If rendering fails
             #[pyo3(signature = (config, scrollback_offset=0))]
             fn screenshot_config(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 config: &$crate::python_bindings::screenshot_config::PyScreenshotConfig,
                 scrollback_offset: usize,
             ) -> pyo3::PyResult<Vec<u8>> {
                 let cfg = config.to_screenshot_config()?;
                 let snap = {
-                    let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
+                    let this = slf.try_borrow()?;
+                    let t = $crate::python_bindings::common::TerminalAccess::term_ref(&*this);
                     t.render_snapshot_for(&cfg, scrollback_offset)
                 };
-                $crate::python_bindings::common::render_snapshot_detached(py, &snap, cfg)
+                $crate::python_bindings::common::render_snapshot_detached(slf.py(), &snap, cfg)
             }
 
             /// Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
@@ -3019,13 +3024,12 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     OSError: If the file cannot be written
             #[pyo3(signature = (path, config, scrollback_offset=0))]
             fn screenshot_to_file_config(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 path: &str,
                 config: &$crate::python_bindings::screenshot_config::PyScreenshotConfig,
                 scrollback_offset: usize,
             ) -> pyo3::PyResult<()> {
-                let bytes = self.screenshot_config(py, config, scrollback_offset)?;
+                let bytes = Self::screenshot_config(slf, config, scrollback_offset)?;
                 std::fs::write(path, bytes).map_err(|e| {
                     pyo3::exceptions::PyIOError::new_err(format!("Failed to write file: {}", e))
                 })

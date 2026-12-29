@@ -40,8 +40,12 @@ if begin; status --is-interactive; and \
     printf "\033]133;A\007"
   end
 
+  # fish 4.3 added B: a second one opens an empty command zone
+  set -g __par_term_emu_native_prompt_end (string match -qr '^(4\.([3-9]|[1-9][0-9])|([5-9]|[1-9][0-9])\.)' -- $version; and echo 1; or echo 0)
+
   # OSC 133 ; B - Mark prompt end (command input starts)
   function par_term_emu_prompt_end
+    test $__par_term_emu_native_prompt_end = 1; and return
     printf "\033]133;B\007"
   end
 
