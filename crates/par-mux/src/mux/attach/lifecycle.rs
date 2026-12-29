@@ -277,17 +277,7 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         if continued && orphaned_group() {
             return Stopped::End;
         }
-        // SIGSTOP, not SIGTSTP: the request was caught, and the group was
-        // just found able to be continued. A client continued without the
-        // terminal stops the whole group, so that a wrapper stops with it
-        // and the shell's `fg` continues both.
-        #[cfg(unix)]
-        if stopped || continued {
-            // SAFETY: signals this process group.
-            unsafe { libc::kill(0, libc::SIGSTOP) };
-        } else {
-            let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
-        }
+        stop_now(stopped || continued);
         stopped = true;
         #[cfg(unix)]
         await_taken_signal();
@@ -313,6 +303,23 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     release_background_stops();
     Stopped::SetUp
 }
+
+/// SIGSTOP, not SIGTSTP: the request was caught, and the group was just
+/// found able to be continued. A client continued without the terminal stops
+/// the whole group, so that a wrapper stops with it and the shell's `fg`
+/// continues both.
+#[cfg(unix)]
+fn stop_now(whole_group: bool) {
+    if whole_group {
+        // SAFETY: signals this process group.
+        unsafe { libc::kill(0, libc::SIGSTOP) };
+    } else {
+        let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_now(_whole_group: bool) {}
 
 /// Whether no shell could continue this process group once stopped: none of
 /// its members' parents is in another group of the session. The walk goes up

@@ -13,8 +13,9 @@ pub struct PyTmuxNotification {
     pub notification_type: String,
 
     /// Provenance of an agent-state-changed state: "hook" (the agent claimed
-    /// it) or "scrape" (a pattern matched pane content). None for every
-    /// other notification type and for lines with no `source=` token.
+    /// it), "scrape" (a pattern matched pane content) or "self" (the pane's
+    /// own report through report-state). None for every other notification
+    /// type and for lines with no `source=` token.
     pub source: Option<String>,
 
     /// Pane ID (for notifications that involve a pane)
