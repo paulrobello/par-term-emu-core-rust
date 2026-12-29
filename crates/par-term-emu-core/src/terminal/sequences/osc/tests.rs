@@ -2838,3 +2838,22 @@ fn other_osc1337_commands_still_work_when_insecure_sequences_are_disabled() {
     assert_eq!(term.badge_format(), Some("hi"));
     assert!(!super::is_insecure_osc(&term.security_state, "1337"));
 }
+
+/// r2-new-code-06: only the file commands can drop an inline image.
+#[test]
+fn unknown_osc1337_commands_drop_no_inline_image() {
+    let mut term = Terminal::new(80, 24);
+    for command in [
+        "ShellIntegrationVersion=1;shell=bash",
+        "SetMark",
+        "CopyToClipboard=general",
+    ] {
+        term.process(&osc1337(command));
+        assert_eq!(term.poll_events(), Vec::new(), "{command}");
+    }
+    term.process(&osc1337("File=inline=1"));
+    assert!(matches!(
+        term.poll_events().as_slice(),
+        [crate::terminal::TerminalEvent::InlineImageDropped { .. }]
+    ));
+}
