@@ -4718,6 +4718,45 @@ fn a_workspace_switch_during_the_handshake_is_followed() {
     });
 }
 
+/// r3-new-code-01: a second kill can land between the commands of a
+/// re-resolution, so one of them answers `%error`; the mirror resolves again
+/// and moves to what is active then.
+#[test]
+fn a_workspace_mirror_resolves_again_when_the_pane_dies_under_it() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let killed = Arc::new(AtomicBool::new(false));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-title") && !switched.swap(true, Ordering::SeqCst) {
+            format!("%window-close @0\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && killed.load(Ordering::SeqCst) {
+            reply("%3 0 *")
+        } else if line.starts_with("list-panes") && switched.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else if line == "refresh-client -t %2 -G" {
+            killed.store(true, Ordering::SeqCst);
+            crate::mux::emit_block(7, "can't find pane %2", false)
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    wait("the retarget", || {
+        let Some(link) = factory
+            .sessions
+            .read()
+            .get(ACTIVE_WORKSPACE_SESSION_ID)
+            .cloned()
+        else {
+            return Some("the session ended".to_string());
+        };
+        (link.pane() != 3).then(|| format!("pane %{}", link.pane()))
+    });
+    assert!(server.get_session(ACTIVE_WORKSPACE_SESSION_ID).is_some());
+}
+
 #[test]
 fn a_workspace_mirror_outlives_the_window_it_shows() {
     let rt = runtime();

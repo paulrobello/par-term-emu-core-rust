@@ -779,18 +779,37 @@ pub(super) fn follow_active_workspace(
     if link.closed.load(Ordering::Relaxed) {
         return Follow::Lost;
     }
-    match resolve_workspace_target(socket, link, timeout) {
-        Ok(Some(target)) => {
-            apply_workspace_target(link, session_id, server, target);
-            Follow::Moved
-        }
-        Ok(None) => Follow::Current,
-        Err(err) => {
-            crate::debug_error!("STREAMING", "workspace-active re-resolution failed: {err}");
-            Follow::Lost
+    // Another kill can land between the resolution's commands, which then
+    // answer `%error`: ask again from the start.
+    let deadline = Instant::now() + RESOLVE_WINDOW;
+    loop {
+        match resolve_workspace_target(socket, link, timeout) {
+            Ok(Some(target)) => {
+                apply_workspace_target(link, session_id, server, target);
+                return Follow::Moved;
+            }
+            Ok(None) => return Follow::Current,
+            // `Other` is the daemon's `%error` or a listing with no active
+            // pane. No session, and a lost daemon, have other kinds.
+            Err(err)
+                if err.kind() == io::ErrorKind::Other
+                    && Instant::now() < deadline
+                    && !link.closed.load(Ordering::Relaxed) =>
+            {
+                std::thread::sleep(RESOLVE_PAUSE);
+            }
+            Err(err) => {
+                crate::debug_error!("STREAMING", "workspace-active re-resolution failed: {err}");
+                return Follow::Lost;
+            }
         }
     }
 }
+
+/// How long a re-resolution that the daemon refuses is retried, and the pause
+/// between two attempts.
+const RESOLVE_WINDOW: Duration = Duration::from_secs(2);
+const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
 
 /// Resolve the daemon's active workspace pane over its own short-lived
 /// connection, with everything the re-seed needs, or `None` when the
