@@ -874,3 +874,20 @@ fn italic_text_leans_to_the_right() {
         assert_eq!(cells("3", line), cells("0", line), "{line:?}");
     }
 }
+
+#[test]
+fn a_shaped_glyph_is_rasterized_once() {
+    use super::font_cache::FontCache;
+    use super::shaper::FontType;
+    let mut fonts = FontCache::new(None, 14.0).unwrap();
+    let mut get = |id, bold| {
+        fonts
+            .get_glyph_by_id(id, FontType::Regular, bold)
+            .unwrap()
+            .bitmap
+    };
+    let (first, again, bold) = (get(40, false), get(40, false), get(40, true));
+    assert!(std::sync::Arc::ptr_eq(&first, &again), "cached");
+    assert!(!std::sync::Arc::ptr_eq(&first, &bold), "bold is its own");
+    assert_ne!(first, bold);
+}

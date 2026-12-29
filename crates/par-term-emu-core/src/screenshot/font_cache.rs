@@ -8,6 +8,7 @@ use swash::zeno::{Angle, Transform};
 use swash::FontRef;
 
 use super::error::{ScreenshotError, ScreenshotResult};
+use super::shaper::FontType;
 use super::utils::{is_cjk, is_emoji};
 
 // Embedded default font (JetBrains Mono Regular)
@@ -109,6 +110,9 @@ pub struct FontCache {
     /// Bounded LRU (ARC-017) — least-recently-used glyphs are evicted at
     /// `GLYPH_CACHE_CAPACITY` instead of clearing the whole cache.
     cache: LruCache<(char, u32, bool, bool), CachedGlyph>,
+    /// Shaped glyphs: (glyph id, font, bold) -> final, scaled glyph. Apart
+    /// from `cache`, as glyph ids and characters are different key spaces.
+    id_cache: LruCache<(u32, FontType, bool), CachedGlyph>,
     /// Font size in pixels
     font_size: f32,
     /// Cached cell dimensions (width, height)
@@ -140,6 +144,9 @@ impl FontCache {
             cjk_fonts: Vec::new(),          // Lazy-loaded when needed
             cjk_font_cache: HashMap::new(), // Cache for character-to-font mapping
             cache: LruCache::new(
+                NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
+            ),
+            id_cache: LruCache::new(
                 NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
             ),
             font_size,
@@ -755,10 +762,13 @@ impl FontCache {
     pub fn get_glyph_by_id(
         &mut self,
         glyph_id: u32,
-        font_type: super::shaper::FontType,
+        font_type: FontType,
         bold: bool,
     ) -> Option<CachedGlyph> {
-        use super::shaper::FontType;
+        let key = (glyph_id, font_type, bold);
+        if let Some(glyph) = self.id_cache.get(&key) {
+            return Some(glyph.clone());
+        }
 
         // Ensure fonts are loaded
         match font_type {
@@ -808,11 +818,13 @@ impl FontCache {
                 (bitmap, metrics)
             };
 
-        Some(CachedGlyph {
+        let glyph = CachedGlyph {
             metrics: final_metrics,
             bitmap: final_bitmap.into(),
             format,
-        })
+        };
+        self.id_cache.put(key, glyph.clone());
+        Some(glyph)
     }
 
     /// Get cell dimensions (width, height) in pixels
