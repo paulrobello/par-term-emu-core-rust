@@ -1058,6 +1058,12 @@ impl WindowSession {
     /// Re-compose the overlay from the dialog's state.
     pub(super) fn refresh_settings(&mut self) {
         self.apply_theme();
+        let popups = self.popup_entries();
+        if let Modal::Settings(state) = &mut self.modals.current {
+            state.popups = popups;
+            let count = state.section.row_count(state) + state.popup_rows();
+            state.selected = state.selected.min(count.saturating_sub(1));
+        }
         let Modal::Settings(state) = &self.modals.current else {
             return;
         };

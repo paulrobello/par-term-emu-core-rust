@@ -8,6 +8,7 @@
 use super::super::popup::{PopupControl, PopupLink};
 use super::*;
 #[cfg(unix)]
+use crate::mux::attach::conn::AttachConn;
 use crate::mux::pane_stream::StreamEvent;
 #[cfg(unix)]
 use std::cell::RefCell;
@@ -490,5 +491,155 @@ mod busy_pipe {
         .expect("no daemon takes the connection");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
         assert!(err.to_string().ends_with("within 1000ms"), "{err}");
+    }
+}
+
+const POPUPS: &str = "# top\n[client]\nresize-step = 2 # step\n\n# first\n[[client.popup]]\nkey = \"a\" # ka\ncommand = \"one\"\nextra = 1\n\n# second\n[[client.popup]]\nkey = \"b\"\n# about b\ncommand = \"two\" # cmd\n\n[daemon]\nexit-empty = false\n";
+
+const THIRD: &str = "\n# third\n[[client.popup]]\nkey = \"c\"\ncommand = \"three\"\n";
+
+/// A dialog on its general tab over `config`, its popups loaded.
+fn popup_dialog(
+    tag: &str,
+    config: &str,
+) -> (
+    AttachConn,
+    WindowSession,
+    std::path::PathBuf,
+    tempfile::TempDir,
+) {
+    let (_rx, mut conn, mut session) = command_menu_session(tag);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, config).unwrap();
+    session.settings_path = Some(path.clone());
+    session.reload_config(&mut conn);
+    session.enter_settings();
+    session.route_stdin_bytes(&mut conn, b"\t\t");
+    (conn, session, path, dir)
+}
+
+/// Open popup row `at` (`2` = the add row of a two-popup dialog; 16 fixed rows).
+fn open_popup_row(session: &mut WindowSession, conn: &mut AttachConn, at: usize) {
+    session.route_stdin_bytes(conn, &[b'k'; 40]);
+    session.route_stdin_bytes(conn, &vec![b'j'; 16 + at]);
+    session.route_stdin_bytes(conn, b"\r");
+    assert!(session.is_prompt(), "row {at}");
+}
+
+/// r2-attach-06: adding, changing and deleting one popup leaves every
+/// other byte of the file alone.
+#[test]
+fn a_popup_write_keeps_the_other_tables() {
+    let (mut conn, mut session, path, _dir) = popup_dialog("popupbytes", POPUPS);
+    let file = || std::fs::read_to_string(&path).unwrap();
+    open_popup_row(&mut session, &mut conn, 2);
+    type_and_commit(&mut session, &mut conn, "c three");
+    let added = POPUPS.replace(
+        "\n[daemon]",
+        "\n[[client.popup]]\nkey = \"c\"\ncommand = \"three\"\n\n[daemon]",
+    );
+    assert_eq!(file(), added);
+    open_popup_row(&mut session, &mut conn, 1);
+    type_and_commit(&mut session, &mut conn, "b 50x10 htop");
+    let edited = added.replace(
+        "command = \"two\" # cmd\n",
+        "command = \"htop\" # cmd\nwidth = 50\nheight = 10\n",
+    );
+    assert_eq!(file(), edited);
+    open_popup_row(&mut session, &mut conn, 2);
+    type_and_commit(&mut session, &mut conn, "");
+    assert_eq!(
+        file(),
+        edited.replace("\n[[client.popup]]\nkey = \"c\"\ncommand = \"three\"\n", "")
+    );
+}
+
+/// r2-attach-05: a dialog opened before another writer added a popup
+/// changes only the entry it edits, and renews its list.
+#[test]
+fn a_stale_popup_dialog_keeps_what_others_added() {
+    let keys = |session: &WindowSession| {
+        session
+            .modals
+            .popups
+            .iter()
+            .map(|p| format!("{} {}", p.entry.key, p.entry.command))
+            .collect::<Vec<_>>()
+    };
+    let grown = POPUPS.replace("\n[daemon]", &format!("{THIRD}\n[daemon]"));
+    for (row, text, want) in [
+        (2, "d four", vec!["a one", "b two", "c three", "d four"]),
+        (0, "a uno", vec!["a uno", "b two", "c three"]),
+        (0, "", vec!["b two", "c three"]),
+    ] {
+        let (mut conn, mut session, path, _dir) = popup_dialog("popupstale", POPUPS);
+        std::fs::write(&path, &grown).unwrap();
+        open_popup_row(&mut session, &mut conn, row);
+        type_and_commit(&mut session, &mut conn, text);
+        assert_eq!(keys(&session), want, "{text:?}");
+    }
+    // Added under the dialog: a clash keeps the prompt up.
+    let (mut conn, mut session, path, _dir) = popup_dialog("popupclash", POPUPS);
+    std::fs::write(&path, &grown).unwrap();
+    open_popup_row(&mut session, &mut conn, 2);
+    type_and_commit(&mut session, &mut conn, "c mine");
+    assert!(session.is_prompt(), "clash");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), grown);
+    session.leave_prompt();
+    // Gone under the dialog: nothing is written.
+    let gone = grown.replace("key = \"a\" # ka", "key = \"q\"");
+    for text in ["a uno", ""] {
+        std::fs::write(&path, POPUPS).unwrap();
+        session.reload_config(&mut conn);
+        session.enter_settings();
+        session.route_stdin_bytes(&mut conn, b"\t\t");
+        open_popup_row(&mut session, &mut conn, 0);
+        std::fs::write(&path, &gone).unwrap();
+        type_and_commit(&mut session, &mut conn, text);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), gone, "{text:?}");
+        assert!(!session.is_prompt());
+        assert!(
+            session
+                .chrome
+                .flash_text()
+                .is_some_and(|f| f.contains("no longer")),
+            "{:?}",
+            session.chrome.flash_text()
+        );
+        session.leave_settings();
+    }
+    // Another client's reload renews an open dialog's rows.
+    let (_conn, mut session, path, _dir) = popup_dialog("popuprenew", POPUPS);
+    std::fs::write(&path, &grown).unwrap();
+    session.on_config_changed();
+    let rows = overlay_text(&session).join("\n");
+    assert!(
+        matches!(&session.modals.current, Modal::Settings(s) if s.popups.len() == 3),
+        "{rows}"
+    );
+}
+
+/// The inline spellings the loader accepts are edited in place too.
+#[test]
+fn a_popup_write_edits_inline_spellings_in_place() {
+    for config in [
+        "[client]\npopup = [{ key = \"a\", command = \"one\" }, { key = \"b\", command = \"two\" }]\n",
+        "client = { popup = [{ key = \"a\", command = \"one\" }, { key = \"b\", command = \"two\" }] }\n",
+    ] {
+        let (mut conn, mut session, path, _dir) = popup_dialog("popupinline", config);
+        let file = || std::fs::read_to_string(&path).unwrap();
+        open_popup_row(&mut session, &mut conn, 1);
+        type_and_commit(&mut session, &mut conn, "b htop");
+        assert_eq!(file(), config.replace("\"two\"", "\"htop\""));
+        open_popup_row(&mut session, &mut conn, 0);
+        type_and_commit(&mut session, &mut conn, "");
+        assert_eq!(
+            file(),
+            config.replace("{ key = \"a\", command = \"one\" }, { key = \"b\", command = \"two\" }", "{ key = \"b\", command = \"htop\" }")
+        );
+        open_popup_row(&mut session, &mut conn, 1);
+        type_and_commit(&mut session, &mut conn, "c three");
+        assert_eq!(session.modals.popups.len(), 2, "{}", file());
     }
 }
