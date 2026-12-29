@@ -5,7 +5,7 @@
 // The fake-stream helpers serve the unix-only tests (the launcher path
 // is unix-only), so they are compiled there alone.
 #[cfg(unix)]
-use super::super::popup::{PopupControl, PopupLink};
+use super::super::popup::{PopupControl, PopupEvent, PopupLink};
 use super::*;
 use crate::mux::attach::conn::AttachConn;
 #[cfg(unix)]
@@ -22,7 +22,7 @@ type Sizes = std::rc::Rc<RefCell<Vec<(u16, u16)>>>;
 #[cfg(unix)]
 thread_local! {
     /// The fake stream's event sender and the size reports it got.
-    static FAKE: RefCell<Option<(Sender<StreamEvent>, Sizes)>> = const { RefCell::new(None) };
+    static FAKE: RefCell<Option<(Sender<PopupEvent>, Sizes)>> = const { RefCell::new(None) };
 }
 
 #[cfg(unix)]
@@ -55,7 +55,7 @@ fn fake_send(event: StreamEvent) {
             .as_ref()
             .expect("stream opened")
             .0
-            .send(event)
+            .send(event.into())
             .expect("send");
     });
 }
@@ -440,7 +440,8 @@ fn the_popup_mirror_takes_the_keyboard_state_the_seed_names() {
     let event = link
         .events
         .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("seed");
+        .expect("seed")
+        .event;
     daemon.join().expect("daemon");
     let StreamEvent::Seed { seed, .. } = event else {
         panic!("not a seed: {event:?}");
@@ -817,4 +818,79 @@ fn a_popups_clipboard_write_survives_its_close_and_a_detach() {
     let mut sink = RepaintSink::default();
     session.popup_teardown(&mut conn, &mut sink);
     assert!(sink.raw.starts_with(b"\x1b]52;"), "after prefix d");
+}
+
+/// r3-attach-03: a resize asks for the pane's screen again, and the mirror
+/// takes the reply's reflow mode, keyboard state and fence.
+#[cfg(unix)]
+#[test]
+fn a_popup_resize_replays_the_pane_and_fences_its_output() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut next = move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("a command");
+            line.trim_end().to_string()
+        };
+        assert_eq!(next(), "control-pane -t %9");
+        let seed = crate::mux::emit_block(1, "pane %9 46x9 gen=1 kbd=1 mok=0\nSEED", true);
+        stream.write_all(seed.as_bytes()).expect("seed");
+        assert_eq!(next(), "refresh-client -t %9 -C 46x9");
+        let empty = crate::mux::emit_block(2, "", true);
+        stream.write_all(empty.as_bytes()).expect("size reply");
+        assert_eq!(next(), "refresh-client -t %9");
+        let replay = crate::mux::emit_block_flags(
+            3,
+            "\x1b[H\x1b[2JREPLAYED",
+            true,
+            "1 gen=10 reflow=1 kbd=5 mok=2",
+        );
+        stream.write_all(replay.as_bytes()).expect("replay");
+        stream
+            .write_all(b"%output %9 gen=10 STALE\n%output %9 gen=11 +fresh\n")
+            .expect("output");
+        // Held open until the client has read everything.
+        let _ = next_eof(&stream);
+    });
+    fn next_eof(stream: &std::os::unix::net::UnixStream) -> std::io::Result<usize> {
+        std::io::Read::read(&mut &*stream, &mut [0u8; 64])
+    }
+
+    let (_rx, mut conn, mut session) = popup_session("popupreplay");
+    session.modals.popup_opener = super::super::popup::open_stream;
+    session.modals.socket = Some(socket);
+    chord(&mut session, &mut conn, b't');
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    let screen = |session: &WindowSession| {
+        session
+            .renderer
+            .popup_terminal()
+            .map(|t| t.content())
+            .unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !screen(&session).contains("fresh") && std::time::Instant::now() < deadline {
+        session.drain_popup(&mut conn);
+        std::thread::yield_now();
+    }
+    assert_eq!(screen(&session).trim_end(), "REPLAYED+fresh");
+    let term = session.renderer.popup_terminal().expect("mirror");
+    assert!(term.xterm_resize(), "reflow=1");
+    assert_eq!(
+        (term.keyboard_flags(), term.modify_other_keys_mode()),
+        (5, 2)
+    );
+    session.close_popup(&mut conn);
+    drop(session);
+    daemon.join().expect("daemon");
 }

@@ -19,7 +19,7 @@ use super::paint::{map_color, map_flags, pane_fg};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::settings_write::{edit_popups, PopupEdit, PopupError};
-use crate::mux::pane_stream::StreamEvent;
+use crate::mux::pane_stream::{ReplayFlags, StreamEvent};
 use crate::mux::popup::{resolve_geometry, CellRect, Popup};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
 use ratatui::buffer::CellDiffOption;
@@ -38,14 +38,31 @@ pub(super) trait PopupControl {
 
 impl PopupControl for crate::mux::pane_stream::StreamWriter {
     fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
-        crate::mux::pane_stream::StreamWriter::resize(self, cols, rows)
+        crate::mux::pane_stream::StreamWriter::resize(self, cols, rows)?;
+        // The mirror reflowed on its own: take the pane's screen again.
+        self.replay()
+    }
+}
+
+/// One stream event, with what its reply said if it replays the pane.
+pub(super) struct PopupEvent {
+    pub(super) event: StreamEvent,
+    pub(super) replay: Option<ReplayFlags>,
+}
+
+impl From<StreamEvent> for PopupEvent {
+    fn from(event: StreamEvent) -> Self {
+        Self {
+            event,
+            replay: None,
+        }
     }
 }
 
 /// An open popup pane stream: its events in wire order and its size
 /// reports.
 pub(super) struct PopupLink {
-    pub(super) events: Receiver<StreamEvent>,
+    pub(super) events: Receiver<PopupEvent>,
     pub(super) control: Box<dyn PopupControl>,
 }
 
@@ -82,7 +99,11 @@ pub(super) fn open_stream(
                     seed.extend(format!("\x1b[>4;{level}m").into_bytes());
                 }
             }
-            if tx.send(event).is_err() {
+            let replay = match event {
+                StreamEvent::Reply { .. } => reader.replay_flags(),
+                _ => None,
+            };
+            if tx.send(PopupEvent { event, replay }).is_err() {
                 return;
             }
         }
@@ -419,7 +440,7 @@ impl WindowSession {
     /// popup.
     pub(super) fn drain_popup(&mut self, conn: &mut AttachConn) {
         loop {
-            let event = match self
+            let PopupEvent { event, replay } = match self
                 .modals
                 .popup
                 .as_ref()
@@ -463,7 +484,16 @@ impl WindowSession {
                     self.close_popup(conn);
                     return;
                 }
-                StreamEvent::Respawned | StreamEvent::Reply { .. } => {}
+                StreamEvent::Reply { body, .. } => {
+                    let emulator = self.renderer.popup_mut().and_then(|v| v.emulator.as_mut());
+                    if let (Some(emulator), Some(flags)) = (emulator, replay) {
+                        emulator.set_xterm_resize(flags.reflow);
+                        emulator.set_replay_keyboard(flags.keyboard);
+                        // The lines join back exactly, as for a tiled pane.
+                        emulator.replay(body.join("\n").as_bytes());
+                    }
+                }
+                StreamEvent::Respawned => {}
             }
         }
     }
