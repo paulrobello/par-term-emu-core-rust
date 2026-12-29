@@ -365,3 +365,45 @@ fn an_image_spans_the_daemons_cells() {
         assert_eq!((geom.x_off, geom.y_off), (4 * own.0 / 10, 8 * own.1 / 20));
     }
 }
+
+/// A popup view holding a mirror, as the renderer keeps it.
+fn popup_view() -> crate::mux::attach::render::popup::PopupView {
+    crate::mux::attach::render::popup::PopupView {
+        outer: crate::mux::popup::CellRect {
+            x: 0,
+            y: 0,
+            width: 42,
+            height: 12,
+        },
+        title: "popup".to_string(),
+        emulator: Some(PaneEmulator::new(40, 10)),
+        pane: None,
+    }
+}
+
+/// r3-attach-04: a cell size report reaches the popup's mirror too.
+#[test]
+fn a_cell_size_report_reaches_the_popup_mirror() {
+    let mut renderer = two_pane_with_sidebar();
+    renderer.set_popup(Some(popup_view()));
+    renderer.set_daemon_cell_px(Some((7, 14)));
+    let term = renderer.popup_terminal().expect("popup");
+    assert_eq!(term.cell_dimensions(), (7, 14));
+}
+
+/// r3-attach-05: forgetting the clipboards forgets the popup's too.
+#[test]
+fn forget_clipboards_clears_the_popup_mirror() {
+    let mut renderer = two_pane_with_sidebar();
+    let mut view = popup_view();
+    let emulator = view.emulator.as_mut().expect("mirror");
+    let _ = emulator.feed(b"\x1b]52;c;aGk=\x07");
+    assert!(emulator.terminal().get_clipboard().is_some());
+    renderer.set_popup(Some(view));
+    renderer.forget_clipboards();
+    assert!(renderer
+        .popup_terminal()
+        .expect("popup")
+        .get_clipboard()
+        .is_none());
+}

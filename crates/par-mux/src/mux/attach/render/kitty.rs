@@ -186,6 +186,9 @@ impl PaneRenderer {
         for emulator in self.emulators.values_mut() {
             emulator.set_cell_px(cell_px);
         }
+        if let Some(emulator) = self.popup.as_mut().and_then(|p| p.emulator.as_mut()) {
+            emulator.set_cell_px(cell_px);
+        }
         self.frames.dirty = true;
     }
 
