@@ -211,8 +211,15 @@ impl PaneRenderer {
                 // The selection reverses its cells — whole lines in
                 // scroll mode, the drag's span for a mouse selection,
                 // the column slice for copy mode's block.
+                // A wide character is one cell here: either of its
+                // columns takes it.
+                let at = usize::from(col);
+                let right = (core_cell.width() == 2).then_some(at + 1);
                 if let Some(selection) = self.selection {
-                    if selection.covers(rect.pane, abs_line, usize::from(col)) {
+                    if std::iter::once(at)
+                        .chain(right)
+                        .any(|c| selection.covers(rect.pane, abs_line, c))
+                    {
                         let style = cell.style().add_modifier(RtModifier::REVERSED);
                         cell.set_style(style);
                     }
@@ -220,7 +227,10 @@ impl PaneRenderer {
                 // Copy mode's cursor cell paints reversed (the mode's
                 // own cursor; the host cursor is hidden while it is up).
                 if let Some((pane, line, cursor_col)) = self.copy_cursor {
-                    if pane == rect.pane && line == abs_line && cursor_col == usize::from(col) {
+                    if pane == rect.pane
+                        && line == abs_line
+                        && (cursor_col == at || Some(cursor_col) == right)
+                    {
                         let style = cell.style().add_modifier(RtModifier::REVERSED);
                         cell.set_style(style);
                     }
