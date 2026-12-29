@@ -1613,3 +1613,63 @@ fn deleting_a_virtual_parent_removes_its_child() {
         assert_eq!(term.graphics_store().all_virtual_placements().len(), 0);
     }
 }
+
+/// An animation command with `keys`, `a=<action>` put at `at`, its payload
+/// split over `chunks`; what it left behind.
+fn animation_outcome(action: char, keys: &[&str], at: usize, chunks: usize) -> String {
+    let mut term = Terminal::new(80, 24);
+    let red = base64_of(&[255, 0, 0, 255, 255, 0, 0, 255]);
+    let green = [0, 255, 0, 255, 0, 255, 0, 255];
+    kitty(&mut term, &format!("a=T,f=32,s=2,v=1,i=1,q=2;{red}"));
+    for _ in 0..2 {
+        kitty(
+            &mut term,
+            &format!("a=f,f=32,s=2,v=1,i=1,z=40,q=2;{}", base64_of(&green)),
+        );
+    }
+    let mut keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+    keys.insert(at, format!("a={action}"));
+    let keys = keys.join(",");
+    let reply = if action != 'f' {
+        kitty(&mut term, &keys)
+    } else if chunks == 1 {
+        kitty(&mut term, &format!("{keys};{}", base64_of(&green)))
+    } else {
+        let first = kitty(&mut term, &format!("{keys},m=1;{}", base64_of(&green[..3])));
+        first + &kitty(&mut term, &format!("m=0;{}", base64_of(&green[3..])))
+    };
+    let animation = term.graphics_store().get_animation(1).unwrap();
+    let mut frames: Vec<_> = animation
+        .frames
+        .values()
+        .map(|f| (f.frame_number, f.delay_ms, f.gapless, f.pixels.to_vec()))
+        .collect();
+    frames.sort();
+    format!(
+        "{reply:?} {:?} loops={} current={} shown={:?} root={:?} {frames:?}",
+        animation.state,
+        animation.loop_count,
+        animation.current_frame,
+        term.all_graphics()[0].pixels,
+        term.graphics_store().get_kitty_image(1),
+    )
+}
+
+#[test]
+fn animation_keys_mean_the_same_wherever_a_stands() {
+    let cases: [(char, &[&str]); 4] = [
+        ('f', &["i=1", "r=1", "X=1", "s=2", "v=1"]),
+        ('f', &["i=1", "c=1", "z=70", "Y=255", "s=2", "v=1", "f=32"]),
+        ('a', &["i=1", "s=3", "v=5"]),
+        ('a', &["i=1", "c=2", "r=2", "z=90"]),
+    ];
+    for (action, keys) in cases {
+        for chunks in [1, 2] {
+            let first = animation_outcome(action, keys, 0, chunks);
+            for at in [keys.len() / 2, keys.len()] {
+                let moved = animation_outcome(action, keys, at, chunks);
+                assert_eq!(moved, first, "a={action},{keys:?} at {at}, {chunks}");
+            }
+        }
+    }
+}

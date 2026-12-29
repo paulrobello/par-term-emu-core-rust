@@ -140,10 +140,12 @@ impl KittyParser {
         self.more_chunks = false;
 
         // Parse key=value pairs
-        for pair in params_str.split(',') {
-            if let Some((key, value)) = pair.split_once('=') {
-                self.apply_param(key, value);
-            }
+        // The protocol gives key order no meaning, and `a=` decides what
+        // other keys mean, so it goes first.
+        let pairs = || params_str.split(',').filter_map(|p| p.split_once('='));
+        let action = pairs().filter(|(key, _)| *key == "a");
+        for (key, value) in action.chain(pairs().filter(|(key, _)| *key != "a")) {
+            self.apply_param(key, value);
         }
 
         // Resolve delete criteria after the whole key=value list has been
@@ -165,8 +167,8 @@ impl KittyParser {
     }
 
     /// Apply one `key=value` control parameter. Overloaded keys (`s`, `v`,
-    /// `c`, `r`, `z`) read `self.action`, so an `a=` earlier in the same
-    /// list takes effect for the keys after it.
+    /// `c`, `r`, `z`, `X`, `Y`) read `self.action`, so [`Self::parse_chunk`]
+    /// applies `a=` before them.
     fn apply_param(&mut self, key: &str, value: &str) {
         if let Some((_, slot)) = UNSIGNED_PARAMS.iter().find(|(k, _)| *k == key) {
             *slot(self) = value.parse().ok();
