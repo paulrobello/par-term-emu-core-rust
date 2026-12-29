@@ -82,6 +82,41 @@ fn a_reset_of_a_large_blank_screen_does_not_rebuild_it() {
 }
 
 #[test]
+fn clearing_a_large_blank_screen_does_not_rewrite_it() {
+    let builds = || {
+        let start = Instant::now();
+        for _ in 0..5 {
+            std::hint::black_box(Terminal::with_scrollback(1000, 500, 100));
+        }
+        start.elapsed()
+    };
+    let clears = || {
+        let mut term = Terminal::with_scrollback(1000, 500, 100);
+        let start = Instant::now();
+        term.process(&b"\x1b[2J".repeat(400));
+        start.elapsed()
+    };
+    // Four hundred clears cost less than five builds.
+    assert_within(1, builds, clears);
+}
+
+#[test]
+fn a_clear_leaves_default_cells_behind_any_text() {
+    let mut term = Terminal::with_scrollback(30, 6, 20);
+    term.set_cell_borders(true);
+    term.process(b"\x1b[41mcoloured\x1b[0m\r\n");
+    term.process(
+        b"\x1b[2;1H\x1bP$cell-border;pen;top=1\x1b\\bordered\x1bP$cell-border;reset\x1b\\",
+    );
+    term.process("\x1b[3;27H\u{4e16}\u{754c}\x1b[6;30Hz".as_bytes());
+    term.process(b"\x1b[4;1H\x1b[44m\x1b[K\x1b[0m\x1b[2J");
+    let fresh = Terminal::with_scrollback(30, 6, 20);
+    for row in 0..6 {
+        assert_eq!(term.grid.row(row), fresh.grid.row(row), "row {row}");
+    }
+}
+
+#[test]
 fn a_reset_leaves_the_grids_as_new() {
     let mut term = Terminal::with_scrollback(30, 6, 20);
     term.process(&b"\x1b[41mtext that wraps around the thirty columns\r\n".repeat(20));
