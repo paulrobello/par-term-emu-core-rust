@@ -3164,7 +3164,9 @@ mod tests {
             .process(b"\x1b]0;TITLE\x07\x1b]1337;SetBadgeFormat=QkFER0U=\x07\x1b]22;pointer\x07");
         assert_eq!(session.lag_resync_frames().len(), 2, "no producer");
 
-        session.output_producer().queue_events(&mut terminal.write());
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
         let frames = session.lag_resync_frames();
         assert!(frames
             .iter()
@@ -3185,17 +3187,20 @@ mod tests {
         let (session, _) = producing_session();
         *session.graphics_panes.write() = Some(Default::default());
         let directory = || {
-            session.lag_resync_frames().into_iter().find_map(|f| match f {
-                ServerMessage::CwdChanged {
-                    old_cwd: None,
-                    new_cwd,
-                    hostname,
-                    username: None,
-                    timestamp: None,
-                    is_local,
-                } => Some((new_cwd, hostname, is_local)),
-                _ => None,
-            })
+            session
+                .lag_resync_frames()
+                .into_iter()
+                .find_map(|f| match f {
+                    ServerMessage::CwdChanged {
+                        old_cwd: None,
+                        new_cwd,
+                        hostname,
+                        username: None,
+                        timestamp: None,
+                        is_local,
+                    } => Some((new_cwd, hostname, is_local)),
+                    _ => None,
+                })
         };
         session.update_mux_cwd("/srv/x".into(), Some("elsewhere.invalid".into()));
         let ServerMessage::Connected {
