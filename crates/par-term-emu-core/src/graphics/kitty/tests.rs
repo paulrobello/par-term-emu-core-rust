@@ -3332,22 +3332,40 @@ fn deletes_by_screen_position_keep_virtual_placements_and_their_data() {
 
 #[test]
 fn delete_all_with_many_virtual_placements_is_quick() {
-    let mut store = GraphicsStore::new();
+    const FEW: u32 = 512;
+    const MANY: u32 = 4096;
     let b64 = rgba_b64(&[[255, 0, 0, 255]]);
-    for i in 1..=4096 {
-        kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i={i};{b64}")).unwrap();
-        kitty_command(&mut store, &format!("a=p,i={i},p=1,U=1")).unwrap();
+    let filled = |images: u32| {
+        let mut store = GraphicsStore::new();
+        for i in 1..=images {
+            kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i={i};{b64}")).unwrap();
+            kitty_command(&mut store, &format!("a=p,i={i},p=1,U=1")).unwrap();
+        }
+        store
+    };
+    let delete_time = |store: &mut GraphicsStore| {
+        let start = std::time::Instant::now();
+        kitty_command(store, "a=d,d=A").unwrap();
+        start.elapsed()
+    };
+    let (mut few, mut many) = (filled(FEW), filled(MANY));
+    // The two sizes are sampled alternately so host load reaches both, and the
+    // fastest sample of each is the one least disturbed by it.
+    let (mut few_time, mut many_time) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..15 {
+        few_time = few_time.min(delete_time(&mut few));
+        many_time = many_time.min(delete_time(&mut many));
     }
-    let start = std::time::Instant::now();
-    for _ in 0..300 {
-        kitty_command(&mut store, "a=d,d=A").unwrap();
-    }
-    let elapsed = start.elapsed();
+    // 8 times the images: about 8 times the time when the cost is linear,
+    // about 64 times when it grows with the square.
+    let ratio = many_time.as_secs_f64() / few_time.as_secs_f64();
+    println!("delete ratio {ratio:.1} ({few_time:?} -> {many_time:?})");
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "300 deletes took {elapsed:?}"
+        ratio < 24.0,
+        "{MANY} images took {ratio:.1} times as long as {FEW} ({few_time:?} -> {many_time:?})"
     );
-    assert!((1..=4096).all(|i| store.get_kitty_image(i).is_some()));
+    assert!((1..=FEW).all(|i| few.get_kitty_image(i).is_some()));
+    assert!((1..=MANY).all(|i| many.get_kitty_image(i).is_some()));
 }
 
 #[test]
