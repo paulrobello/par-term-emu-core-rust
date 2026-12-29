@@ -470,6 +470,10 @@ impl WindowSession {
     /// as the scratch window's size. An area under the minimum closes
     /// the popup.
     pub(super) fn fit_popup(&mut self, conn: &mut AttachConn) {
+        // Both resize paths end here: an open settings dialog re-fits too.
+        if matches!(self.modals.current, super::Modal::Settings(_)) {
+            self.refresh_settings();
+        }
         let Some(open) = self.modals.popup.as_ref() else {
             return;
         };

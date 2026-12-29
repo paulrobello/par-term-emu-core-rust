@@ -658,3 +658,75 @@ fn settings_attach_mode_row_follows_every_write() {
         "another client"
     );
 }
+
+/// The overlay rows the frame is tall enough to paint hold the selection,
+/// and with `footer` end on the footer.
+fn assert_selection_shown(session: &WindowSession, footer: bool, case: &str) {
+    let (_, _, _, height) = session.renderer.overlay_geometry().expect("up");
+    let rows = &session.renderer.overlay.as_ref().expect("up").1;
+    let shown = &rows[..height];
+    assert!(
+        shown.iter().any(|r| r.text.contains('\u{25B8}')),
+        "{case}: selection shown"
+    );
+    if footer {
+        assert!(shown[height - 1].footer, "{case}: footer shown");
+    }
+}
+
+/// r2-attach-15: in a short terminal the selection stays on a painted row
+/// in every tab and in the theme editor, and a click applies the row hit.
+#[test]
+fn settings_in_a_short_terminal_keeps_the_selection_painted() {
+    for rows in 6..=16u16 {
+        let (_rx, mut conn, mut session) = command_menu_session("setshort");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[client]\n").unwrap();
+        session.settings_path = Some(path.clone());
+        // Open tall, then shrink the host with the dialog up.
+        session.enter_settings();
+        session.refit_renderer(80, rows);
+        session.fit_popup(&mut conn);
+        let walk = |session: &mut WindowSession, conn: &mut _, what: &str| {
+            for key in [b'j'; 30].into_iter().chain([b'k'; 30]) {
+                session.route_stdin_bytes(conn, &[key]);
+                if matches!(session.modals.current, Modal::Settings(_)) {
+                    let case = format!("{rows} rows, {what}");
+                    assert_selection_shown(session, rows >= 10, &case);
+                }
+            }
+        };
+        for tab in 0..7 {
+            walk(&mut session, &mut conn, &format!("tab {tab}"));
+            session.route_stdin_bytes(&mut conn, b"\t");
+        }
+        // The borders tab's `new theme…`, then the editor.
+        session.route_stdin_bytes(&mut conn, b"\t");
+        session.route_stdin_bytes(&mut conn, &[b'j'; 11]);
+        session.route_stdin_bytes(&mut conn, b"\r");
+        type_and_commit(&mut session, &mut conn, "mine");
+        assert!(session.theme_editor_up(), "{rows} rows");
+        walk(&mut session, &mut conn, "editor");
+        // Close the editor; general tab, click `session strip` (row 7).
+        session.route_stdin_bytes(&mut conn, b"q\t");
+        session.route_stdin_bytes(&mut conn, b"jjjjjjj");
+        let (x0, y0, _, _) = session.renderer.overlay_geometry().expect("up");
+        let at = session
+            .renderer
+            .overlay
+            .as_ref()
+            .expect("up")
+            .1
+            .iter()
+            .position(|r| r.text.contains("\u{25B8} session strip"))
+            .expect("selected row");
+        session.route_mouse(
+            &mut conn,
+            sgr(0, (x0 + 4) as u16, (y0 + 3 + at) as u16, false),
+        );
+        settle(&mut session, &mut conn);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("session-strip"), "{rows} rows: {written}");
+    }
+}

@@ -771,12 +771,42 @@ pub(super) const PANEL_WIDTH: usize = 64;
 /// The body's fixed row count (the keys section scrolls inside it).
 pub(super) const BODY_ROWS: usize = 8;
 
+/// The lines above a panel's body, each with the rank at which a short
+/// frame drops it (lowest first), fitted into `room` rows with the footer
+/// and at least one body row. Returns the lines kept, whether the footer
+/// is, and the body's row count.
+pub(super) fn fit_panel(mut head: Vec<(u8, HelpRow)>, room: usize) -> (Vec<HelpRow>, bool, usize) {
+    for rank in 0..3 {
+        if head.len().saturating_add(2) > room {
+            head.retain(|(at, _)| *at > rank);
+        }
+    }
+    let footer = room >= 2;
+    let visible = room
+        .saturating_sub(head.len() + usize::from(footer))
+        .clamp(1, BODY_ROWS);
+    (
+        head.into_iter().map(|(_, row)| row).collect(),
+        footer,
+        visible,
+    )
+}
+
+/// `top` moved as little as keeps `selected` inside a `visible`-row window
+/// over `count` rows.
+fn scroll_top(top: usize, selected: usize, visible: usize, count: usize) -> usize {
+    let top = top.min(count.saturating_sub(visible));
+    top.clamp((selected + 1).saturating_sub(visible), selected)
+}
+
 /// The label column's width.
 pub(super) const LABEL_WIDTH: usize = 20;
 
 /// The rows of one composed dialog plus each highlighted span
 /// `(row, from_col, to_col)` and the row index the body starts at.
 pub(super) struct SettingsPanel {
+    /// The body's row count in this frame.
+    pub visible: usize,
     pub rows: Vec<HelpRow>,
     pub highlights: Vec<(usize, usize, usize)>,
     pub body_start: usize,
@@ -821,11 +851,15 @@ fn field_display(spec: &SettingSpec, field: &FieldVal) -> String {
 /// multi-select (`[x]`/`[ ]`), or the integrations list — scrolled by
 /// the dialog's `top`, padded to a fixed height, then the footer
 /// controls. Pure — the unit-test surface.
-pub(super) fn compose_settings(state: &SettingsState, values: &SettingsValues) -> SettingsPanel {
+pub(super) fn compose_settings(
+    state: &SettingsState,
+    values: &SettingsValues,
+    room: usize,
+) -> SettingsPanel {
     if let Some(draft) = &state.editor {
-        return super::modal_theme::compose_editor(draft);
+        return super::modal_theme::compose_editor(draft, room);
     }
-    let mut rows: Vec<HelpRow> = Vec::new();
+    let mut head: Vec<(u8, HelpRow)> = Vec::new();
     let mut highlights = Vec::new();
     // The tab row: each tab ` name `, the current one highlighted.
     let mut tabs = String::new();
@@ -836,15 +870,19 @@ pub(super) fn compose_settings(state: &SettingsState, values: &SettingsValues) -
             highlights.push((0, from, tabs.chars().count()));
         }
     }
-    rows.push(row(tabs, false, false));
-    rows.push(row(String::new(), false, false));
+    head.push((2, row(tabs, false, false)));
+    head.push((0, row(String::new(), false, false)));
     let (heading, description) = state.section.heading();
-    rows.push(row(format!(" {heading}"), true, false));
-    rows.push(row(format!(" {description}"), false, false));
+    head.push((1, row(format!(" {heading}"), true, false)));
+    head.push((0, row(format!(" {description}"), false, false)));
     if let Some(note) = state.section.note() {
-        rows.push(row(format!(" {note}"), false, false));
+        head.push((0, row(format!(" {note}"), false, false)));
     }
-    rows.push(row(String::new(), false, false));
+    head.push((0, row(String::new(), false, false)));
+    let (mut rows, footer, visible) = fit_panel(head, room);
+    if rows.is_empty() {
+        highlights.clear();
+    }
     let body_start = rows.len();
     let body: Vec<String> = match state.section {
         SettingsSection::Integrations => state
@@ -917,11 +955,8 @@ pub(super) fn compose_settings(state: &SettingsState, values: &SettingsValues) -
     };
     // The selection's highlight rides the composed pointer row inside
     // the body's scrolled window.
-    let selected_in_body = state
-        .selected
-        .saturating_sub(state.top)
-        .min(BODY_ROWS.saturating_sub(1));
-    for i in 0..BODY_ROWS {
+    let selected_in_body = state.selected.saturating_sub(state.top).min(visible - 1);
+    for i in 0..visible {
         let at = state.top + i;
         let text = body.get(at).cloned().unwrap_or_default();
         if i == selected_in_body && at < body.len() {
@@ -938,11 +973,14 @@ pub(super) fn compose_settings(state: &SettingsState, values: &SettingsValues) -
         }
         _ => " \u{2191}\u{2193} select \u{b7} enter edit \u{b7} tab section \u{b7} esc close ",
     };
-    rows.push(row(controls.to_string(), false, true));
+    if footer {
+        rows.push(row(controls.to_string(), false, true));
+    }
     SettingsPanel {
         rows,
         highlights,
         body_start,
+        visible,
     }
 }
 
@@ -1055,19 +1093,26 @@ impl WindowSession {
         }
     }
 
-    /// Re-compose the overlay from the dialog's state.
+    /// Re-compose the overlay from the dialog's state: the popup rows are
+    /// the ones in force now, and the body scrolls to the selection in
+    /// whatever height the frame has.
     pub(super) fn refresh_settings(&mut self) {
         self.apply_theme();
         let popups = self.popup_entries();
-        if let Modal::Settings(state) = &mut self.modals.current {
-            state.popups = popups;
-            let count = state.section.row_count(state) + state.popup_rows();
-            state.selected = state.selected.min(count.saturating_sub(1));
-        }
-        let Modal::Settings(state) = &self.modals.current else {
+        let values = self.settings_values();
+        let room = self.renderer.overlay_room();
+        let Modal::Settings(state) = &mut self.modals.current else {
             return;
         };
-        let panel = compose_settings(state, &self.settings_values());
+        state.popups = popups;
+        let count = state.section.row_count(state) + state.popup_rows();
+        state.selected = state.selected.min(count.saturating_sub(1));
+        let visible = compose_settings(state, &values, room).visible;
+        match &mut state.editor {
+            Some(draft) => draft.scroll_to_selection(visible),
+            None => state.top = scroll_top(state.top, state.selected, visible, count),
+        }
+        let panel = compose_settings(state, &values, room);
         self.renderer
             .set_overlay(Some((SETTINGS_TITLE, panel.rows, None)));
         self.renderer.set_overlay_highlights(panel.highlights);
@@ -1165,11 +1210,6 @@ impl WindowSession {
             if count > 0 {
                 state.selected =
                     (state.selected as isize + delta).clamp(0, count as isize - 1) as usize;
-                if state.selected < state.top {
-                    state.top = state.selected;
-                } else if state.selected >= state.top + BODY_ROWS {
-                    state.top = state.selected + 1 - BODY_ROWS;
-                }
             }
         }
         self.refresh_settings();
@@ -1533,14 +1573,18 @@ impl WindowSession {
         let Modal::Settings(state) = &self.modals.current else {
             return;
         };
+        let room = self.renderer.overlay_room();
+        let panel = compose_settings(state, &self.settings_values(), room);
+        let at = row
+            .checked_sub(panel.body_start)
+            .filter(|at| *at < panel.visible);
         if let Some(draft) = &state.editor {
-            let panel = compose_settings(state, &self.settings_values());
-            let at = row.checked_sub(panel.body_start);
-            let index = at.filter(|at| *at < BODY_ROWS).map(|at| draft.top + at);
+            let index = at.map(|at| draft.top + at);
             self.theme_editor_click(conn, index);
             return;
         }
-        if row == 0 {
+        // Body row 0 is overlay row 0 once the tab row has been dropped.
+        if row == 0 && panel.body_start > 0 {
             let mut from = 0;
             for (i, section) in SettingsSection::ALL.iter().enumerate() {
                 let to = from + section.tab().chars().count() + 2;
@@ -1556,12 +1600,11 @@ impl WindowSession {
             }
             return;
         }
-        let panel = compose_settings(state, &self.settings_values());
-        let Some(index) = row.checked_sub(panel.body_start) else {
+        let Some(index) = at else {
             return;
         };
         let count = state.section.row_count(state) + state.popup_rows();
-        if index < BODY_ROWS && state.top + index < count {
+        if state.top + index < count {
             let selected = state.top + index;
             if let Modal::Settings(state) = &mut self.modals.current {
                 state.selected = selected;
@@ -1707,7 +1750,7 @@ mod tests {
             "v1 \u{2192} v2 outdated".to_string(),
             true,
         )];
-        let composed = compose_settings(&state, &values());
+        let composed = compose_settings(&state, &values(), usize::MAX);
         let footer = &composed.rows.last().unwrap().text;
         assert!(
             footer.contains("update outdated"),
@@ -1738,7 +1781,7 @@ mod tests {
             ("codex".to_string(), "v2".to_string(), true),
             ("grok".to_string(), "not detected".to_string(), false),
         ];
-        let composed = compose_settings(&state, &values());
+        let composed = compose_settings(&state, &values(), usize::MAX);
         let body: Vec<&String> = composed.rows.iter().map(|r| &r.text).collect();
         let found = |needle: &str| body.iter().any(|t| t.contains(needle));
         assert!(
@@ -1772,7 +1815,7 @@ mod tests {
         // settings_move_selection applies.
         st.selected = 9;
         st.top = 9 + 1 - BODY_ROWS;
-        let composed = compose_settings(&st, &values());
+        let composed = compose_settings(&st, &values(), usize::MAX);
         let window: Vec<String> = composed.rows
             [composed.body_start..composed.body_start + BODY_ROWS]
             .iter()
@@ -1798,7 +1841,7 @@ mod tests {
     #[test]
     fn tabs_and_rows_fit_the_panel() {
         for section in SettingsSection::ALL {
-            let composed = compose_settings(&state(section), &values());
+            let composed = compose_settings(&state(section), &values(), usize::MAX);
             assert!(
                 composed.rows[0].text.chars().count() <= PANEL_WIDTH,
                 "{section:?}: tabs overflow: {:?}",
@@ -1823,7 +1866,7 @@ mod tests {
     fn row_sections_show_labels_and_values() {
         let mut st = state(SettingsSection::Borders);
         st.selected = 4; // focus color
-        let composed = compose_settings(&st, &values());
+        let composed = compose_settings(&st, &values(), usize::MAX);
         let rows: Vec<&str> = composed.rows[5..13]
             .iter()
             .map(|r| r.text.as_str())
@@ -1857,7 +1900,7 @@ mod tests {
         let mut st = state(SettingsSection::Borders);
         st.selected = first;
         st.top = keys.len() - BODY_ROWS;
-        let composed = compose_settings(&st, &values());
+        let composed = compose_settings(&st, &values(), usize::MAX);
         let rows: Vec<&str> = composed.rows[5..5 + BODY_ROWS]
             .iter()
             .map(|r| r.text.as_str())
@@ -1898,7 +1941,7 @@ mod tests {
         );
         let st = state(SettingsSection::Notify);
         let rows = |v: &SettingsValues| -> Vec<String> {
-            compose_settings(&st, v).rows[5..11]
+            compose_settings(&st, v, usize::MAX).rows[5..11]
                 .iter()
                 .map(|r| r.text.trim_end().to_string())
                 .collect()
@@ -1923,7 +1966,7 @@ mod tests {
         assert!(shown[2].contains('\u{2026}'), "{shown:?}");
         assert!(shown[4].ends_with("droid, codex"), "{shown:?}");
         assert!(shown[5].ends_with("mpv --no-video"), "{shown:?}");
-        for row in compose_settings(&st, &v).rows {
+        for row in compose_settings(&st, &v, usize::MAX).rows {
             assert_eq!(row.text.chars().count(), PANEL_WIDTH, "{:?}", row.text);
         }
     }
@@ -1936,14 +1979,14 @@ mod tests {
         let count = st.section.row_count(&st);
         // The reload chord's spelling (row 1, top of the window).
         st.selected = 1;
-        let composed = compose_settings(&st, &values());
+        let composed = compose_settings(&st, &values(), usize::MAX);
         let reload = composed.rows[5 + 1].text.clone();
         assert!(reload.starts_with(" \u{25B8} reload config"), "{reload}");
         assert!(reload.trim_end().ends_with("C-b C-r"), "{reload}");
         // The window's tail: the last row stays visible.
         st.selected = count - 1;
         st.top = count - BODY_ROWS;
-        let composed = compose_settings(&st, &values());
+        let composed = compose_settings(&st, &values(), usize::MAX);
         let last = composed.rows[5 + BODY_ROWS - 1].text.clone();
         assert!(last.contains("respawn dead pane"), "{last}");
         assert!(last.trim_end().ends_with(" r"), "{last}");
@@ -1967,7 +2010,9 @@ mod tests {
             let mut st = state(SettingsSection::Keys);
             st.selected = i;
             st.top = i;
-            let row = compose_settings(&st, &values()).rows[5].text.clone();
+            let row = compose_settings(&st, &values(), usize::MAX).rows[5]
+                .text
+                .clone();
             // The row's selection pointer and padding lead the label.
             let text = row.trim_start_matches(['\u{25B8}', ' ']);
             for (label, value) in expected {

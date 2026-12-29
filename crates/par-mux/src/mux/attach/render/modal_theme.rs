@@ -6,7 +6,7 @@
 
 use super::modal_palette::PaletteTarget;
 use super::modal_settings::{
-    row, SettingEdit, SettingKind, SettingSpec, SettingsPanel, SettingsState, BODY_ROWS,
+    fit_panel, row, SettingEdit, SettingKind, SettingSpec, SettingsPanel, SettingsState,
     LABEL_WIDTH, PANEL_WIDTH,
 };
 use super::{Modal, PromptTarget, WindowSession};
@@ -73,11 +73,14 @@ impl ThemeDraft {
         self.confirm_delete = false;
         self.selected =
             (self.selected as isize + delta).clamp(0, self.rows() as isize - 1) as usize;
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if self.selected >= self.top + BODY_ROWS {
-            self.top = self.selected + 1 - BODY_ROWS;
-        }
+    }
+
+    /// Keep the selection inside a `visible`-row body.
+    pub(super) fn scroll_to_selection(&mut self, visible: usize) {
+        self.top = self
+            .top
+            .min(self.rows().saturating_sub(visible))
+            .clamp((self.selected + 1).saturating_sub(visible), self.selected);
     }
 }
 
@@ -95,27 +98,31 @@ fn hex((r, g, b): Rgb) -> String {
 }
 
 /// The editor's panel, the settings dialog's size.
-pub(super) fn compose_editor(draft: &ThemeDraft) -> SettingsPanel {
+pub(super) fn compose_editor(draft: &ThemeDraft, room: usize) -> SettingsPanel {
     let mut palette = draft.palette();
     let unsaved = if draft.original.is_none() {
         " (not saved yet)"
     } else {
         ""
     };
-    let mut rows = vec![
-        row(" theme editor".to_string(), true, false),
-        row(String::new(), false, false),
-        row(format!(" {}{unsaved}", draft.name), true, false),
-        row(
-            format!(" colors marked base come from {}", draft.base),
-            false,
-            false,
+    let head = vec![
+        (1, row(" theme editor".to_string(), true, false)),
+        (0, row(String::new(), false, false)),
+        (2, row(format!(" {}{unsaved}", draft.name), true, false)),
+        (
+            0,
+            row(
+                format!(" colors marked base come from {}", draft.base),
+                false,
+                false,
+            ),
         ),
-        row(String::new(), false, false),
+        (0, row(String::new(), false, false)),
     ];
+    let (mut rows, footed, visible) = fit_panel(head, room);
     let body_start = rows.len();
     let mut highlights = Vec::new();
-    for at in draft.top..draft.top + BODY_ROWS {
+    for at in draft.top..draft.top + visible {
         let pointer = if at == draft.selected {
             "\u{25B8}"
         } else {
@@ -152,11 +159,14 @@ pub(super) fn compose_editor(draft: &ThemeDraft) -> SettingsPanel {
     } else {
         " \u{2191}\u{2193} select \u{b7} enter edit \u{b7} esc back without saving ".to_string()
     };
-    rows.push(row(footer, draft.confirm_delete, true));
+    if footed {
+        rows.push(row(footer, draft.confirm_delete, true));
+    }
     SettingsPanel {
         rows,
         highlights,
         body_start,
+        visible,
     }
 }
 
