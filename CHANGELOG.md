@@ -74,6 +74,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming: an invalid `pane-` or `workspace-` session id is refused instead of
   opening the first pane, and a clipboard `set` over 1 MiB is refused with
   `payload_too_large`. (`113ee527`, `959bce49`)
+- par-mux: in copy mode the cursor, selection, marks and search matches stay on
+  their text while the pane prints, and the frozen screen that is shown is what
+  gets copied. Copy mode stays on its pane when another client moves the focus.
+  A scrolled view holds its place with a full history and across a visit to the
+  alternate screen.
+- par-mux: attach clients with different cell sizes place images with the
+  daemon's cell size. The replay reply carries `cell=WxH` and `%cell-size`
+  reports a change; older clients ignore both.
+- par-mux: a passthrough attach follows the pane's size when another viewer or
+  a split keeps the pane smaller than the terminal, and switching workspaces
+  sizes the windows that viewers leave.
+- par-mux: the settings dialog and theme editor change only the entry you edit,
+  keep comments and what was added elsewhere, apply a new side panel width at
+  once, and keep the selected row visible in short terminals.
+- par-mux: the `machine` verbs do not replace a config.toml they cannot read,
+  keep comments and unknown keys, and treat one damaged `[machines]` entry as a
+  warning. `machine rename` refuses an existing label. `--machine LABEL attach`
+  lands on the saved session. par-mux's own writes of config.toml take a lock
+  and no longer overwrite each other.
+- par-mux: `plugin update` that fails or lacks `--trust` no longer uninstalls
+  the plugin. Parallel plugin commands keep all records, a stuck plugin no
+  longer blocks the hooks of others, and a FIFO in place of a plugin or pattern
+  file no longer blocks the daemon.
+- par-mux: `--restart` and `plugin` keep the running daemon's state directory
+  when the shell has another `HOME` or `XDG_STATE_HOME`, and `--restart`
+  through a symlink whose socket is gone starts the daemon with the saved
+  session.
+- par-mux: `new-session --restore start-command` holds for any number of
+  restarts, not one. A restart no longer passes shell syntax of a start command
+  to a resumed agent, no longer submits a claude or codex launch prompt again,
+  and no longer repeats a `resume`.
+- par-mux: a start at the process limit serves without git badges and the host
+  probe instead of failing after the restore.
+- par-mux: programs in panes no longer inherit SIGTSTP, SIGUSR1 and SIGUSR2 as
+  ignored.
+- par-mux: `show-notification` titles that start with a number and `;` are no
+  longer read as a progress command.
+- Streaming: a `workspace-active` viewer follows to the next pane when the
+  shown pane, window or workspace closes, and does not miss a change made while
+  it connects.
+- Streaming: heavy output in other panes no longer disconnects a viewer. The
+  daemon sends a mirror connection only its own pane's output, and a lost
+  connection ends with "mux connection lost" instead of "mux pane closed".
+- Streaming: viewers of a par-mux pane get the program's colors, keyboard mode,
+  badge and pointer shape when they join and when the pane changes.
+- Streaming: dials no longer wait for each other while the daemon does not
+  answer, and a dial to a live pane is not refused when the viewer that opened
+  it leaves at the same moment.
+- par-mux: a program can no longer cut short a control-mode reply by printing a
+  line that looks like its end. Command numbers start at an unpredictable value
+  on each connection; take the number from `%begin`.
+- Narrowing the terminal in the default resize mode no longer moves the cursor
+  back onto printed text. Resizes no longer split or add a space at wide
+  characters and flags, lose an unlimited history, or take quadratic time on
+  one long wrapped line.
+- Restoring a snapshot with wrong line counts no longer exhausts memory.
+- `CSI 3 J` on the alternate screen no longer reports the scrollback as
+  cleared.
+- Kitty graphics: deletes with many virtual placements, a tall image on a
+  screen with many images, and long animations no longer stall the terminal or
+  the par-mux daemon. Relative placements in a circle are dropped, commands
+  over a limit answer ENOSPC, and unknown images answer ENOENT.
+- Screenshots: box-drawing corners meet the lines beside them, text after a
+  joined emoji keeps its column, and many overlapping images render faster.
+- Instant Replay frames use the recorded terminal's width and settings, and an
+  asciicast export no longer includes images that arrived after the recording
+  stopped.
+- Unknown OSC 1337 commands no longer raise `inline_image_dropped`. OSC 9 and
+  OSC 777 notification text keeps its `;`. Redrawing a waiting prompt adds no
+  command zones. A failed respawn keeps the last exit status.
+- Shell integration: no second `133;B` in fish 4.3 and newer, liquidprompt
+  shows a failed exit status again, the first bash prompt keeps its marks with
+  bash-preexec, and ble.sh no longer reports an empty line as the last command.
+- Python: taking a screenshot no longer makes calls from other threads raise
+  "Already borrowed". `StreamingServer.start()` raises `RuntimeError` in a
+  process forked after the server was created.
+- Web page: armed Ctrl with `2` to `8` or `/` sends the xterm control byte.
+
+### Changed
+- The graphics count limit applies to the primary and the alternate screen
+  separately, so up to twice as many placements can be stored. The byte limit
+  still covers both.
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
