@@ -51,7 +51,7 @@ The library includes two embedded fonts that work without any external dependenc
 - Monochrome outline rendering (grayscale)
 - Automatic fallback when system color emoji fonts are not available
 - Works on all platforms without additional dependencies
-- Used as the emoji font when no system emoji font can be loaded (the choice is made once at load time, not per glyph)
+- Used as the emoji font when no system emoji font can be loaded, and searched after the system fonts for a glyph they lack
 
 JetBrains Mono is the default main font when no `font_path` is specified, and Noto Emoji provides emoji fallback on every platform regardless of which main font is used:
 
@@ -78,13 +78,14 @@ graph TD
     TryEmbeddedEmoji[Use Embedded Noto Emoji<br/>if no system emoji font found]
     TryCJK[Try System CJK Fonts<br/>All available in priority order]
     CheckCJKGlyph{Glyph Found?}
-    FinalFallback[Use Main Font Result<br/>May show as tofu box]
+    LaterFonts[Search the Remaining Emoji Fonts<br/>then embedded Noto Emoji]
+    FinalFallback[Main Font Glyph<br/>or its missing-glyph box]
     Success[Render Glyph]
 
     Start --> CheckType
     CheckType -->|Emoji| TrySystemEmoji
     CheckType -->|CJK| TryCJK
-    CheckType -->|White space| Blank[Main Font Glyph or Blank<br/>no fallback fonts read]
+    CheckType -->|Invisible or private use| Blank[Main Font Glyph or Blank<br/>no fallback fonts read]
     CheckType -->|Other| TryMain
 
     TryMain --> CheckSuccess
@@ -92,10 +93,12 @@ graph TD
     CheckSuccess -->|No or Empty Bitmap| TrySystemEmoji
 
     TrySystemEmoji -->|Found| Success
-    TrySystemEmoji -->|Loaded font lacks the glyph| FinalFallback
+    TrySystemEmoji -->|Loaded font and main font lack the glyph| LaterFonts
+    LaterFonts -->|Found| Success
+    LaterFonts -->|Not Found| FinalFallback
     TrySystemEmoji -->|No system emoji font found| TryEmbeddedEmoji
     TryEmbeddedEmoji -->|Found| Success
-    TryEmbeddedEmoji -->|Not Found| FinalFallback
+    TryEmbeddedEmoji -->|Not Found and main font lacks it| FinalFallback
 
     TryCJK --> CheckCJKGlyph
     CheckCJKGlyph -->|Yes| Success
@@ -106,7 +109,7 @@ graph TD
 
     class Start primary
     class TryMain,Blank,Success active
-    class TrySystemEmoji,TryCJK data
+    class TrySystemEmoji,TryCJK,LaterFonts data
     class TryEmbeddedEmoji external
     class FinalFallback warning
     class CheckType,CheckSuccess,CheckCJKGlyph neutral
@@ -123,16 +126,18 @@ graph TD
 
 The main font renders all regular text. Emoji and CJK characters are always routed to their dedicated fallback fonts first; the main font's own emoji/CJK glyphs are used only when every fallback fails.
 
-**White space** (except U+1680, which has a visible mark) takes the main font's glyph, or stays blank when the main font has none. It never loads a fallback font.
+**Characters with no picture** (white space except U+1680, which has a visible mark; control, format and other default-ignorable characters; the blank Braille pattern U+2800; and private use characters, including the Kitty placeholder U+10EEEE) take the main font's glyph, or stay blank when the main font has none. They never load a fallback font.
 
 **For Emoji Characters** (automatic fallback chain):
 
-1. **System emoji fonts** (the first font that loads is selected; tried in order until one loads):
+1. **System emoji fonts** (the first font that loads is selected and asked first; tried in order until one loads):
    - **macOS**: Apple Color Emoji, Arial Unicode, DejaVu Sans, AppleSDGothicNeo, CJKSymbolsFallback, PingFang, Hiragino Sans GB, Apple Symbols
    - **Linux**: NotoColorEmoji, NotoEmoji, NotoSans, NotoSansCJK, DejaVuSans, LiberationSans
    - **Windows**: Segoe UI Emoji, Segoe UI Symbol, Arial, MS Gothic, MS YaHei
 2. **Embedded Noto Emoji** (monochrome, selected as the emoji font when no system emoji font can be loaded)
-3. **Main font result** (may show as tofu box) if the selected emoji font lacks the glyph
+3. **Main font's glyph**, if the selected emoji font lacks it
+4. **The rest of the list, then the embedded Noto Emoji**, each file read once and only when a search reaches it
+5. **Main font's missing-glyph box** when no font has the character
 
 **For CJK Characters** (Chinese, Japanese, Korean):
 
@@ -141,15 +146,17 @@ The main font renders all regular text. Emoji and CJK characters are always rout
    - **Linux**: NotoSansCJK, DejaVuSans, LiberationSans
    - **Windows**: MS Gothic, MS YaHei, Malgun Gothic, Arial
 2. **Selected emoji font** (the first loadable system emoji font, or the embedded Noto Emoji when no system emoji font is found; additional fallback when the CJK fonts lack the glyph)
-3. **Main font result** (may show as tofu box) if all fallbacks fail
+3. **Main font's glyph**, then the rest of the emoji font list, then the main font's missing-glyph box
+
+Other characters that the main font lacks (symbols, Braille, check marks) are searched the same way as emoji.
 
 ### Behavior Summary
 
 | Character Type | Primary Font | Complete Order |
 |----------------|--------------|----------------|
 | Regular text | Main font (JetBrains Mono or custom) | Main font |
-| Emoji | System emoji font, or embedded Noto Emoji when none loads | System emoji fonts, embedded Noto Emoji (when no system font loads), main font (tofu) |
-| CJK | System CJK fonts | System CJK fonts (each in order), selected emoji font, main font (tofu) |
+| Emoji and symbols the main font lacks | Selected emoji font | Selected emoji font, main font, rest of the emoji list, embedded Noto Emoji, missing-glyph box |
+| CJK | System CJK fonts | System CJK fonts (each in order), selected emoji font, main font, rest of the emoji list, embedded Noto Emoji, missing-glyph box |
 
 **Key behaviors**:
 
@@ -312,7 +319,7 @@ This happens when none of the available fonts have the required glyph. The libra
 
 1. ALL available system CJK fonts (lazy-loaded when first CJK character is encountered, tried each in priority order)
 2. The selected emoji font (the first loadable system emoji font, or the embedded Noto Emoji when no system emoji font is found)
-3. Returns to main font result (shows as tofu box)
+3. The main font, the rest of the emoji font list and the embedded Noto Emoji; the main font's missing-glyph box if none has it
 
 **To fix this**:
 
@@ -345,14 +352,15 @@ The library uses this priority order for rendering characters:
 **Emoji characters**:
 
 1. System color emoji fonts (loaded in order: see full list above, first loadable font is selected)
-2. Embedded Noto Emoji (selected only when no system emoji font can be loaded)
-3. Main font result (may show as tofu box) if the selected emoji font lacks the glyph
+2. Main font glyph
+3. The rest of the list, then the embedded Noto Emoji
+4. Main font missing-glyph box
 
 **CJK characters**:
 
 1. System CJK fonts (loads ALL available in priority order: see full list above, tries each until a glyph is found)
 2. Selected emoji font (the first loadable system emoji font, or the embedded Noto Emoji when no system emoji font is found)
-3. Main font result (may show as tofu box) if all fallbacks fail
+3. Main font glyph, the rest of the emoji list, the embedded Noto Emoji, then the missing-glyph box
 
 **Note**: The main font (custom `font_path` or embedded JetBrains Mono) renders all regular text, but emoji and CJK characters are always routed to the fallback fonts first; the main font's own emoji/CJK glyphs are used only when every fallback fails. The library caches which system CJK font has each character (character to font index mapping) for performance optimization, avoiding repeated searches through all fonts for the same character.
 

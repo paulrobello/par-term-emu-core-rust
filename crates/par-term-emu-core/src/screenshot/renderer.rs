@@ -919,9 +919,13 @@ impl Renderer {
         }
     }
 
-    /// Whether a cell of a row with flags is shaped: it shows emoji only.
-    fn is_emoji_cell(cell: &Cell) -> bool {
-        !cell.flags.hidden() && is_emoji(cell.c) && cell.combining().iter().all(|&c| is_emoji(c))
+    /// Whether a cell of a row with flags is shaped: it shows emoji only,
+    /// and the shaped font has it. Any other is drawn as on any row.
+    fn is_emoji_cell(&mut self, cell: &Cell) -> bool {
+        !cell.flags.hidden()
+            && is_emoji(cell.c)
+            && cell.combining().iter().all(|&c| is_emoji(c))
+            && self.font_cache.emoji_font_has(cell.c)
     }
 
     /// Paint the text of a row with flag emojis over its backgrounds. Each
@@ -948,7 +952,7 @@ impl Renderer {
                 }
                 continue;
             }
-            if Self::is_emoji_cell(cell) {
+            if self.is_emoji_cell(cell) {
                 run.push(col);
                 continue;
             }

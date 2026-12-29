@@ -891,3 +891,52 @@ fn a_shaped_glyph_is_rasterized_once() {
     assert!(!std::sync::Arc::ptr_eq(&first, &bold), "bold is its own");
     assert_ne!(first, bold);
 }
+
+#[test]
+fn a_glyph_the_emoji_font_lacks_comes_from_a_later_font() {
+    if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").exists() {
+        return;
+    }
+    let cells = |text: &str| {
+        let term = term_with(&format!("\x1b[?25l{text}"));
+        let shot = Shot::take(&term, exact_colours());
+        (0..2).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    let signs = [
+        "\u{280B}", "\u{28FF}", "\u{2610}", "\u{2718}", "\u{25A2}", "\u{21B5}",
+    ];
+    let drawn: Vec<_> = signs.iter().map(|s| cells(s)).collect();
+    for (i, picture) in drawn.iter().enumerate() {
+        assert_ne!(*picture, cells(""), "{:?} is blank", signs[i]);
+        assert!(!drawn[..i].contains(picture), "{:?} repeats", signs[i]);
+    }
+    // A flag elsewhere on the row changes none of them.
+    for (sign, picture) in signs.iter().zip(&drawn) {
+        let flagged = cells(&format!("{sign}\x1b[1;5H\u{1F1FA}\u{1F1F8}"));
+        assert_eq!(flagged, *picture, "{sign:?} on a flag row");
+    }
+}
+
+#[test]
+fn a_character_no_font_has_draws_the_box_and_invisible_ones_load_nothing() {
+    use super::font_cache::FontCache;
+    let mut fonts = FontCache::new(None, 14.0).unwrap();
+    for c in [
+        '\u{A0}',
+        '\u{10EEEE}',
+        '\u{E000}',
+        '\u{100000}',
+        '\u{200B}',
+        '\u{FE0F}',
+        '\u{1}',
+    ] {
+        let glyph = fonts.get_glyph(c, false, false);
+        assert!(glyph.bitmap.iter().all(|&b| b == 0), "{c:?} draws");
+    }
+    assert!(!fonts.has_fallback_fonts());
+    // U+0378 and U+0379 are unassigned, so no font maps them.
+    let box_of = |fonts: &mut FontCache, c| fonts.get_glyph(c, false, false).bitmap.clone();
+    let first = box_of(&mut fonts, '\u{378}');
+    assert!(first.iter().any(|&b| b != 0), "no box");
+    assert_eq!(first, box_of(&mut fonts, '\u{379}'));
+}
