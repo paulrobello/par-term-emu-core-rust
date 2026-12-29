@@ -13,6 +13,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             size,
             cell_pixels,
             chrome,
+            history,
             graphics,
             tui,
         } => cmd_refresh_client(
@@ -21,6 +22,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             size,
             cell_pixels,
             chrome.unwrap_or_default(),
+            history,
             graphics,
             tui,
         ),
@@ -42,12 +44,14 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one per command flag
 pub(super) fn cmd_refresh_client(
     ctx: &Ctx<'_>,
     pane: Option<Target<PaneId>>,
     size: Option<(u16, u16)>,
     cell_pixels: Option<(u16, u16)>,
     chrome: PaneChrome,
+    history: Option<usize>,
     graphics: bool,
     tui: bool,
 ) -> Outcome {
@@ -84,7 +88,7 @@ pub(super) fn cmd_refresh_client(
             let resolved = ctx.tree.lock().resolve_pane_target(pane);
             match (resolved, size) {
                 (Ok(pane), Some(size)) => refresh_pane_window(ctx, pane, size, chrome),
-                (Ok(pane), None) => replay_pane_screen(ctx, pane, graphics),
+                (Ok(pane), None) => replay_pane_screen(ctx, pane, history, graphics),
                 (Err(err), _) => Outcome::err(ctx, &err.to_string()),
             }
         }
@@ -181,7 +185,12 @@ fn refresh_pane_window(
 /// cells (plain text trims them), and finally the cursor
 /// position/visibility/style and the input modes a full-screen app's next
 /// %output deltas assume.
-fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
+fn replay_pane_screen(
+    ctx: &Ctx<'_>,
+    pane: PaneId,
+    history: Option<usize>,
+    graphics: bool,
+) -> Outcome {
     let guard = ctx.tree.lock();
     match guard.pane(pane) {
         Some(target) => {
@@ -193,7 +202,7 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
             // an unapplied `%output` chunk's stamp will be higher.
             Outcome::ok_flags(
                 ctx,
-                &replay_reply_body(&terminal, graphics),
+                &replay_reply_body_with_history(&terminal, history, graphics),
                 &pane_replay_flags(&terminal, target.apply_generation(), target.dead()),
             )
         }
@@ -285,11 +294,16 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// placement with a display size is followed by `%gfxcells <id> <cols>
 /// <rows>`, the cells it still shows. It is a line of its own because a
 /// streamer takes a `%gfx` line only with exactly those seven fields.
-pub(crate) fn replay_reply_body(
+/// A Kitty placement is also followed by `%gfxkitty <id> <image-id>
+/// <placement-id or -> <z>`, and after all placements each stored Kitty
+/// image is one `%gfximage <image-id> <width> <height> <base64-rgba>`,
+/// newest first, inside the same caps. Older streamers skip both.
+pub(crate) fn replay_reply_body_with_history(
     terminal: &par_term_emu_core::terminal::Terminal,
+    history: Option<usize>,
     graphics: bool,
 ) -> String {
-    let mut seed = terminal.export_screen_restore_sequence();
+    let mut seed = terminal.export_screen_restore_sequence_with_history(history);
     if graphics {
         if let Some(section) = graphics_seed_section(terminal) {
             seed.push('\n');
@@ -299,8 +313,18 @@ pub(crate) fn replay_reply_body(
     seed
 }
 
+/// [`replay_reply_body_with_history`] with the whole history.
+#[cfg(test)]
+pub(crate) fn replay_reply_body(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    graphics: bool,
+) -> String {
+    replay_reply_body_with_history(terminal, None, graphics)
+}
+
 fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
     use base64::Engine as _;
+    use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
     let mut lines: Vec<String> = Vec::new();
     // Values a program chooses, so encoded: a line break would end the line.
@@ -339,6 +363,32 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         if let Some((cols, rows)) = sized_span(graphic, terminal.cell_dimensions()) {
             lines.push(format!("%gfxcells {} {cols} {rows}", graphic.id));
         }
+        // A relative placement is not carried as one.
+        if let (GraphicProtocol::Kitty, Some(image), None) = (
+            graphic.protocol,
+            graphic.kitty_image_id,
+            graphic.parent_image_id,
+        ) {
+            let placement = graphic
+                .kitty_placement_id
+                .map_or_else(|| "-".to_string(), |id| id.to_string());
+            lines.push(format!(
+                "%gfxkitty {} {image} {placement} {}",
+                graphic.id, graphic.placement.z_index
+            ));
+        }
+    }
+    for (id, width, height, pixels) in terminal.graphics_store().kitty_images() {
+        if images >= SEED_GRAPHICS_MAX_FRAMES || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
+        {
+            break;
+        }
+        images += 1;
+        aggregate += pixels.len();
+        lines.push(format!(
+            "%gfximage {id} {width} {height} {}",
+            base64::engine::general_purpose::STANDARD.encode(pixels.as_slice()),
+        ));
     }
     if lines.is_empty() {
         return None;
@@ -902,8 +952,23 @@ mod seed_cell_tests {
     #[test]
     fn an_image_without_a_display_size_is_seeded_as_before() {
         let section = graphics_seed_section(&pane("")).expect("an image");
-        assert_eq!(section.lines().count(), 3, "{section}");
         assert!(cell_lines(&section).is_empty());
+    }
+
+    /// r3-mirror-04: the seed names a Kitty placement's ids and carries the
+    /// stored images, placed or not.
+    #[test]
+    fn a_kitty_image_is_seeded_with_its_ids_and_its_stored_data() {
+        let mut terminal = pane(",i=5,p=3,z=-2");
+        let data = base64::engine::general_purpose::STANDARD.encode([9u8; 4]);
+        terminal.process(format!("\x1b_Ga=t,f=32,s=1,v=1,i=6;{data}\x1b\\").as_bytes());
+        let section = graphics_seed_section(&terminal).expect("images");
+        let lines: Vec<Vec<&str>> = section.lines().map(|l| l.split(' ').collect()).collect();
+        let id = lines[1][1];
+        assert_eq!(lines[2], ["%gfxkitty", id, "5", "3", "-2"]);
+        assert_eq!(lines[3], ["%gfximage", "6", "1", "1", data.as_str()]);
+        assert_eq!(&lines[4][..4], ["%gfximage", "5", "30", "30"]);
+        assert_eq!(lines.len(), 6, "{section}");
     }
 
     /// The span lines do not count towards the frame cap.

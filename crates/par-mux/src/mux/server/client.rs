@@ -1569,11 +1569,14 @@ impl Connection {
         );
         // Destructured before the dispatch moves the command: the raced
         // re-export needs the pane target and the `-G` flag.
-        let (pane_target, graphics) = match &command {
-            crate::mux::command::MuxCommand::RefreshClient { pane, graphics, .. } => {
-                (pane.clone(), *graphics)
-            }
-            _ => (None, false),
+        let (pane_target, history, graphics) = match &command {
+            crate::mux::command::MuxCommand::RefreshClient {
+                pane,
+                history,
+                graphics,
+                ..
+            } => (pane.clone(), *history, *graphics),
+            _ => (None, None, false),
         };
 
         let ctx = Ctx {
@@ -1657,7 +1660,7 @@ impl Connection {
                     read(tree, &|term, stamp| {
                         crate::mux::emit_block_flags(
                             command_number,
-                            &replay_reply_body(term, graphics),
+                            &replay_reply_body_with_history(term, history, graphics),
                             true,
                             &replay_reply_flags(term, stamp),
                         )

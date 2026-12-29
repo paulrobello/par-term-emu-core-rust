@@ -5,6 +5,7 @@
 //! and working directory tracking. All types support serde serialization for
 //! JSON/YAML interchange.
 
+use crate::cell_borders::{encode_pen_transition, BorderSet};
 use crate::cursor::Cursor;
 use crate::grid::pen_sequence;
 use crate::grid::Grid;
@@ -427,9 +428,19 @@ impl Terminal {
     /// cells that hold them, on screen and in the scrollback. A replay
     /// target with [`set_cell_borders`](Self::set_cell_borders) enabled
     /// rebuilds them; one without the protocol ignores the commands and shows
-    /// the text alone. The sequence ends with the current pen, set from SGR
-    /// 0, so no border pen is left behind.
+    /// the text alone. Each saved cursor is planted with its border pen, and
+    /// the sequence ends with the current pen, border pen included.
     pub fn export_screen_restore_sequence(&self) -> String {
+        self.export_screen_restore_sequence_with_history(None)
+    }
+
+    /// [`export_screen_restore_sequence`](Self::export_screen_restore_sequence)
+    /// carrying only the newest `max_history` scrollback rows (None = all),
+    /// at a cost that does not grow with the rows left out.
+    pub fn export_screen_restore_sequence_with_history(
+        &self,
+        max_history: Option<usize>,
+    ) -> String {
         let mut out = String::new();
 
         // Main-screen scrollback first, on the main screen, top-down from
@@ -441,12 +452,13 @@ impl Terminal {
         // below. A line kept from a wider screen fills more than one row. Each line starts with CR (line feed
         // does not return the carriage) — which also keeps a line's text
         // from starting a control-mode reply line with `%`.
-        let history = self.grid.scrollback_len();
+        let scrollback = self.grid.scrollback_len();
+        let history = max_history.map_or(scrollback, |max| max.min(scrollback));
         if history > 0 {
             let rows = self.grid.rows();
             out.push_str("\x1b[H");
             let mut filled = 0usize;
-            for index in 0..history {
+            for index in scrollback - history..scrollback {
                 out.push('\r');
                 let line = self.grid.scrollback_line(index);
                 filled =
@@ -701,7 +713,17 @@ impl Terminal {
             self.attrs.underline_color,
             &self.attrs.flags,
         ));
+        self.push_border_pen(&mut out, self.attrs.border_id);
         out
+    }
+
+    /// The commands that give a replay target, just after an SGR 0, the
+    /// border pen `id`. Nothing for the empty pen.
+    fn push_border_pen(&self, out: &mut String, id: u32) {
+        out.push_str(&encode_pen_transition(
+            BorderSet::EMPTY,
+            self.border_store().get(id),
+        ));
     }
 
     /// The SGR run for the pen held in a saved cursor slot.
@@ -753,6 +775,7 @@ impl Terminal {
             out.push_str(set);
         }
         out.push_str(&Self::saved_pen(slot));
+        self.push_border_pen(out, slot.saved_border_id);
         out.push_str(save);
         for (_, _, unset) in charsets.iter().filter(|c| c.0) {
             out.push_str(unset);

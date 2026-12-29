@@ -969,7 +969,11 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
     wait("the new pane's image behind the reset", || {
         while let Ok(msg) = updates.try_recv() {
             match msg {
-                ServerMessage::Output { data, .. } if data.starts_with("\x1bc") => reset = true,
+                ServerMessage::Output { data, .. }
+                    if data.starts_with(crate::streaming::session::SCREEN_RESET) =>
+                {
+                    reset = true
+                }
                 ServerMessage::InlineImage { image_id, .. } => {
                     assert!(reset, "the image went out before the reset");
                     assert!(image_id >= SEED_GRAPHICS_ID_OFFSET);
@@ -1336,7 +1340,7 @@ fn a_pane_resize_leaves_the_mirror_on_the_daemons_screen() {
     let mut resets = 0;
     while let Ok(msg) = rx.try_recv() {
         resets += usize::from(
-            matches!(msg, ServerMessage::Output { ref data, .. } if data.starts_with("\x1bc")),
+            matches!(msg, ServerMessage::Output { ref data, .. } if data.starts_with(crate::streaming::session::SCREEN_RESET)),
         );
     }
     assert_eq!(resets, 0, "an idle resize must not reset viewers");
@@ -2402,20 +2406,32 @@ fn the_owners_disconnect_aborts_the_upload_daemon_side() {
             .then(|| format!("{name} still staged in {:?}", staged_files(&name)))
     });
 
-    // A fresh upload may begin (the session's pipe was never wedged).
-    phone_send(
-        &rt,
-        &mut watcher,
-        PhoneMessage::UploadBegin {
-            filename: "fresh.txt".into(),
-            total_bytes: 3,
-        },
-    );
-    match rt.block_on(next_wire_message(&mut watcher, |m| {
-        matches!(m, ServerMessage::UploadStarted { .. })
-    })) {
-        ServerMessage::UploadStarted { .. } => {}
-        other => panic!("expected the fresh upload_started, got {other:?}"),
+    // A fresh upload may begin (the session's pipe was never wedged). The
+    // spool can go before the owner's claim on the session does, so a refusal
+    // that says so is asked again.
+    let deadline = Instant::now() + CEILING;
+    loop {
+        phone_send(
+            &rt,
+            &mut watcher,
+            PhoneMessage::UploadBegin {
+                filename: "fresh.txt".into(),
+                total_bytes: 3,
+            },
+        );
+        match rt.block_on(next_wire_message(&mut watcher, |m| {
+            matches!(
+                m,
+                ServerMessage::UploadStarted { .. } | ServerMessage::UploadFinished { .. }
+            )
+        })) {
+            ServerMessage::UploadStarted { .. } => break,
+            ServerMessage::UploadFinished {
+                error: Some(reason),
+                ..
+            } if reason.contains("already in progress") && Instant::now() < deadline => {}
+            other => panic!("expected the fresh upload_started, got {other:?}"),
+        }
     }
     phone_send(&rt, &mut watcher, PhoneMessage::UploadAbort);
     rt.block_on(next_wire_message(&mut watcher, |m| {
@@ -4716,6 +4732,90 @@ fn a_workspace_switch_during_the_handshake_is_followed() {
             .cloned()?;
         (link.pane() != 2).then(|| format!("pane %{}", link.pane()))
     });
+}
+
+/// r3-new-code-01: a second kill can land between the commands of a
+/// re-resolution, so one of them answers `%error`; the mirror resolves again
+/// and moves to what is active then.
+#[test]
+fn a_workspace_mirror_resolves_again_when_the_pane_dies_under_it() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let killed = Arc::new(AtomicBool::new(false));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-title") && !switched.swap(true, Ordering::SeqCst) {
+            format!("%window-close @0\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && killed.load(Ordering::SeqCst) {
+            reply("%3 0 *")
+        } else if line.starts_with("list-panes") && switched.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else if line == "refresh-client -t %2 -G" {
+            killed.store(true, Ordering::SeqCst);
+            crate::mux::emit_block(7, "can't find pane %2", false)
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    wait("the retarget", || {
+        let Some(link) = factory
+            .sessions
+            .read()
+            .get(ACTIVE_WORKSPACE_SESSION_ID)
+            .cloned()
+        else {
+            return Some("the session ended".to_string());
+        };
+        (link.pane() != 3).then(|| format!("pane %{}", link.pane()))
+    });
+    assert!(server.get_session(ACTIVE_WORKSPACE_SESSION_ID).is_some());
+}
+
+/// r3-mirror-06: the connect seed pushes the pane's keyboard flags.
+#[test]
+fn the_seeds_keyboard_flags_leave_with_the_programs_pop() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            crate::mux::emit_block_flags(7, "seeded", true, "1 gen=1 kbd=5")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let mut term = link.terminal.write();
+    assert_eq!(term.keyboard_flags(), 5);
+    term.process(b"\x1b[<u");
+    assert_eq!(term.keyboard_flags(), 0, "after the pop");
+}
+
+/// r3-mirror-08: a daemon that advertises `history` is asked for no more
+/// history than the mirror keeps.
+#[test]
+fn seed_requests_carry_the_mirrors_history_limit() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("list-commands") {
+            reply("refresh-client history")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let lines = link.terminal.read().grid().max_scrollback();
+    let want = format!("refresh-client -t %1 -G -H {lines}");
+    assert!(log.lock().contains(&want), "{:?}", log.lock());
 }
 
 #[test]

@@ -7,8 +7,8 @@ use super::control::{
     parse_pane_info, parse_reflow_token, MuxLines,
 };
 use super::mirror::{
-    ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply, MirrorLink,
-    MirrorTarget, Sink,
+    history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
+    MirrorLink, MirrorTarget, Sink,
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
@@ -176,8 +176,12 @@ pub(super) fn query_active_workspace_pane(
     timeout: Duration,
 ) -> io::Result<(String, u32)> {
     let session = command(writer, reader, "switch-client", timeout)?;
-    let session = active_session_from_reply(&session)
-        .ok_or_else(|| io::Error::other("the daemon has no active workspace session"))?;
+    let session = active_session_from_reply(&session).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the daemon has no active workspace session",
+        )
+    })?;
     let panes = command(writer, reader, &format!("list-panes -t {session}"), timeout)?;
     let pane = active_pane_from_listing(&panes).ok_or_else(|| {
         io::Error::other(format!("the active session {session} has no active pane"))
@@ -370,10 +374,11 @@ impl SessionFactory for MuxSessionFactory {
         // Asked before the seed: output that races a later query is lost.
         let title =
             pane_title(&mut writer, &reader, pane, timeout()).map_err(|e| fail("pane-title", e))?;
-        let seed = seed_reply(&mut writer, &reader, pane, timeout())
+        let history = history_flag(&terminal, advertises("refresh-client", "history"));
+        let seed = seed_reply(&mut writer, &reader, pane, &history, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
-        terminal.process(seed.state.as_bytes());
+        terminal.process(seed.pushed_state().as_bytes());
         terminal.set_title(title);
         // The daemon's pane answers terminal queries itself; the mirror's
         // copies would double every reply.
@@ -398,6 +403,7 @@ impl SessionFactory for MuxSessionFactory {
             daemon_stamp: crate::mux::handshake::stamp_field(daemon_stamp.as_deref()).to_owned(),
             cwd_polls: Default::default(),
             drop_commits: advertises("upload-commit", "drop-cell"),
+            history,
             pane: Arc::new(Mutex::new(pane)),
             target: Mutex::new(MirrorTarget {
                 pane,

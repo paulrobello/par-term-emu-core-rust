@@ -63,6 +63,23 @@ impl GraphicsStoreSnapshot {
 }
 
 impl GraphicsStore {
+    /// The stored Kitty images, placed or not, newest first, each as
+    /// `(image id, width, height, RGBA pixels)`.
+    pub fn kitty_images(&self) -> Vec<(u32, usize, usize, std::sync::Arc<Vec<u8>>)> {
+        let mut ids: Vec<(u32, _)> = self
+            .kitty_entries
+            .iter()
+            .map(|(id, entry)| (*id, entry.seq))
+            .collect();
+        ids.sort_unstable_by_key(|&(_, seq)| std::cmp::Reverse(seq));
+        ids.into_iter()
+            .filter_map(|(id, _)| {
+                let (width, height, pixels) = self.get_kitty_image(id)?;
+                Some((id, width, height, pixels))
+            })
+            .collect()
+    }
+
     /// Copy the graphics state a screenshot render or graphics export reads.
     /// Cost is one `Vec` clone per placement list with the pixel buffers
     /// `Arc`-shared (see [`GraphicsStoreSnapshot::from_store`]).
