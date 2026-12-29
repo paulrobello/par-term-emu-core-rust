@@ -1264,6 +1264,11 @@ impl WindowSession {
                 ));
             }
         }
+        // A resized or rebuilt pane may show another part of the frozen
+        // screen: bring the copy cursor back into view.
+        if self.modals.copy_pane().is_some_and(|p| panes.contains(&p)) {
+            self.after_copy_motion();
+        }
         all_ok
     }
 

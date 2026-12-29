@@ -608,7 +608,7 @@ impl WindowSession {
     /// Post-motion housekeeping: track a resize, sync the painted
     /// selection and cursor, follow the cursor with the viewport, and
     /// redraw the status row (the mode badge's position moved).
-    fn after_copy_motion(&mut self) {
+    pub(super) fn after_copy_motion(&mut self) {
         let Some(pane) = self.modals.copy_pane() else {
             return;
         };

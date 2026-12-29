@@ -92,22 +92,25 @@ pub(crate) struct Placement {
 }
 
 /// The cropped geometry of `graphic` inside a content view of
-/// `max_cols` x `max_rows` cells scrolled `scroll` rows into history,
+/// `max_cols` x `max_rows` cells moved down by `scroll` rows (up, negative),
 /// at `cell` pixels per cell. `None` when nothing of it is visible.
 pub(crate) fn clip(
     graphic: &TerminalGraphic,
-    scroll: usize,
+    scroll: isize,
     max_cols: u16,
     max_rows: u16,
     cell: (u32, u32),
 ) -> Option<Geom> {
     let (span_cols, span_rows) = graphic.cell_span(cell.0, cell.1);
     let (span_cols, span_rows) = (span_cols as u32, span_rows as u32);
-    let top_clip = graphic.scroll_offset_rows as u32;
+    let row0 = (graphic.position.1 as isize).checked_add(scroll)?;
+    // Rows above the view's top are cut like rows scrolled off the screen.
+    let above = u32::try_from(row0.min(0).unsigned_abs()).unwrap_or(u32::MAX);
+    let top_clip = (graphic.scroll_offset_rows as u32).saturating_add(above);
+    let row0 = row0.max(0) as usize;
     if span_cols == 0 || span_rows <= top_clip {
         return None;
     }
-    let row0 = graphic.position.1.checked_add(scroll)?;
     let col0 = graphic.position.0;
     if row0 >= usize::from(max_rows) || col0 >= usize::from(max_cols) {
         return None;
@@ -259,7 +262,7 @@ impl PaneRenderer {
             }
             let Some(mut geom) = clip(
                 graphic,
-                emulator.scroll_offset(),
+                emulator.image_offset(),
                 max_cols,
                 max_rows,
                 self.image_cell_px(),

@@ -407,3 +407,19 @@ fn forget_clipboards_clears_the_popup_mirror() {
         .get_clipboard()
         .is_none());
 }
+
+/// r3-attach-02: a view below the live screen's top, as a shorter pane gives
+/// copy mode, moves an image up and cuts what is above the view.
+#[test]
+fn a_view_below_the_screens_top_moves_an_image_up() {
+    let mut renderer = two_pane_with_sidebar();
+    renderer.feed_output(1, b"\x1b[5;1H");
+    renderer.feed_output(1, &kitty_image(20, 40, "C=1"));
+    let graphic = renderer.pane_terminal(1).expect("pane").all_graphics()[0].clone();
+    let geom = |scroll| super::super::kitty::clip(&graphic, scroll, 40, 10, (10, 20));
+    let moved = geom(-3).expect("visible");
+    assert_eq!((moved.y, moved.rows, moved.src_y), (1, 2, 0));
+    let cut = geom(-5).expect("half visible");
+    assert_eq!((cut.y, cut.rows, cut.src_y, cut.src_h), (0, 1, 20, 20));
+    assert!(geom(-6).is_none(), "wholly above the view");
+}
