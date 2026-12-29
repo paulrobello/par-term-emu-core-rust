@@ -2701,6 +2701,27 @@ fn reader_thread_failure_fails_spawn_and_rolls_back() {
     assert_respawn_works(&mut session);
 }
 
+/// r2-embed-08: the last child's status outlives a respawn whose reader
+/// thread cannot start.
+#[cfg(unix)]
+#[test]
+fn reader_thread_failure_keeps_the_last_exit_status() {
+    let mut session = new_test_session(80, 24, 100);
+    session.spawn("/bin/sh", &["-c", "exit 3"]).expect("spawn");
+    assert_eq!(session.wait().expect("wait"), 3);
+    test_seam::fail_next("pty-reader");
+    session
+        .spawn("/bin/sleep", &["30"])
+        .expect_err("a reader start failure must fail spawn");
+    assert_rolled_back(&session, "reader respawn");
+    assert_eq!(session.try_wait().expect("try_wait"), Some(3));
+    assert_eq!(session.wait().expect("wait"), 3);
+    session
+        .kill()
+        .expect("kill after an observed exit is a no-op");
+    assert_respawn_works(&mut session);
+}
+
 #[cfg(unix)]
 #[test]
 fn writer_handle_failure_reaps_the_spawned_child() {

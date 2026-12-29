@@ -1061,7 +1061,7 @@ impl PtySession {
         self.owner_pid = std::process::id();
         // A fresh record, not a cleared one: a previous reader still
         // draining keeps the old child's record (SEC-125).
-        self.reaped = Arc::new(Mutex::new(None));
+        let previous = std::mem::replace(&mut self.reaped, Arc::new(Mutex::new(None)));
         let input = self.input_handle();
         *self.current_input.lock() = input;
 
@@ -1071,8 +1071,9 @@ impl PtySession {
             // and reaps the child, leaving the never-started shape.
             self.running.store(false, Ordering::SeqCst);
             self.cleanup_previous_session();
-            // That recorded the killed child, which never started a session.
-            self.reaped = Arc::new(Mutex::new(None));
+            // That recorded the killed child, which never started a session:
+            // the last child's status stands.
+            self.reaped = previous;
             return Err(PtyError::ProcessSpawnError(format!(
                 "failed to start pty-reader: {e}"
             )));
