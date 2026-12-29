@@ -892,7 +892,7 @@ impl SessionFactory for BinarySessionFactory {
                 }
 
                 time::sleep(Duration::from_millis(500)).await;
-                // The old child's cut-off tail goes before the new output.
+                // The old child's cut-off character does not join the new output.
                 producer_clone.finish();
                 pump_detached(&producer_clone);
                 let restarted = {

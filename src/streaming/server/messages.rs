@@ -35,10 +35,11 @@ impl StreamingServer {
         let tabs = default_tab_stops(cols);
         // The reset keeps the viewer's default colors.
         let colors = terminal.program_color_sequences();
+        let keys = crate::streaming::session::keyboard_state_sequences(terminal);
         let history_limit = MAX_REFRESH_CONTENT_BYTES
-            .saturating_sub(RESET_PROGRAM_COLORS.len() + tabs.len() + colors.len());
+            .saturating_sub(RESET_PROGRAM_COLORS.len() + tabs.len() + colors.len() + keys.len());
         let restore = trim_history(terminal.export_screen_restore_sequence(), history_limit);
-        let content = [RESET_PROGRAM_COLORS, &tabs, &restore, &colors].concat();
+        let content = [RESET_PROGRAM_COLORS, &tabs, &restore, &colors, &keys].concat();
         let mut replies = vec![ServerMessage::refresh(cols as u16, rows as u16, content)];
         if with_borders {
             if let Some(borders) = StreamSessionState::border_snapshot_message_locked(terminal) {
@@ -556,7 +557,10 @@ impl StreamingServer {
                 let _ = pipe.abort();
             }
             match pipe.begin(&filename, total_bytes) {
-                Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
+                Ok(upload_id) => {
+                    session_for_op.upload_opened(client_id);
+                    vec![ServerMessage::UploadStarted { upload_id }]
+                }
                 Err(err) => {
                     crate::debug_error!(
                         "STREAMING",
@@ -1390,10 +1394,10 @@ impl StreamingServer {
                     None
                 }
             } else {
-                let sel_mode = match mode.as_str() {
-                    "block" => SelectionMode::Block,
-                    "line" => SelectionMode::Line,
-                    _ => SelectionMode::Character,
+                // The client's word is not broadcast: it has no length limit.
+                let (sel_mode, word) = match mode.as_str() {
+                    "block" => (SelectionMode::Block, "block"),
+                    _ => (SelectionMode::Character, "chars"),
                 };
                 terminal.set_selection(
                     (start_col as usize, start_row as usize),
@@ -1407,7 +1411,7 @@ impl StreamingServer {
                     Some(end_col),
                     Some(end_row),
                     text,
-                    mode,
+                    word.to_string(),
                     false,
                 ))
             }

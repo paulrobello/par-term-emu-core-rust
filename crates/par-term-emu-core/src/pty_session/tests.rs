@@ -3657,6 +3657,106 @@ fn a_respawn_ends_the_sequence_the_old_child_left_open() {
     }
 }
 
+/// A copy fed the applied output is told what the respawn ended, and shows
+/// what the terminal shows.
+#[cfg(unix)]
+#[test]
+fn a_respawn_ends_the_open_input_of_applied_output_copies_too() {
+    use std::time::Duration;
+    for tail in [
+        "\\303",
+        "\\033[3",
+        "\\033]0;ti",
+        "\\033_Gf=24;",
+        "\\033[?2026h",
+        "\\033[?2026hHELD\\033_Gf=24;",
+    ] {
+        let mut session = PtySession::new(40, 8, 100);
+        let copy = std::sync::Arc::new(parking_lot::Mutex::new(crate::terminal::Terminal::new(
+            40, 8,
+        )));
+        let fed = std::sync::Arc::clone(&copy);
+        let pending = parking_lot::Mutex::new(Vec::new());
+        let ended = std::sync::Arc::new(AtomicBool::new(false));
+        let end = std::sync::Arc::clone(&ended);
+        session.set_applied_output_callback(std::sync::Arc::new(move |data, _| {
+            // As a text viewer is fed: whole characters, the rest dropped at
+            // the end of output.
+            let mut pending = pending.lock();
+            let Some(data) = data else {
+                pending.clear();
+                end.store(true, Ordering::SeqCst);
+                return;
+            };
+            pending.extend_from_slice(data);
+            let whole = match std::str::from_utf8(&pending) {
+                Err(err) if err.error_len().is_none() => err.valid_up_to(),
+                _ => pending.len(),
+            };
+            fed.lock().process(&pending[..whole]);
+            pending.drain(..whole);
+        }));
+        let script = format!("printf 'ab{tail}'");
+        session.spawn("/bin/sh", &["-c", &script]).expect("spawn");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        wait_for(tail, deadline, || ended.load(Ordering::SeqCst));
+        session
+            .spawn("/bin/sh", &["-c", "printf XY; exec sleep 30"])
+            .expect("respawn");
+        assert!(
+            session.wait_until(Duration::from_secs(10), |t| t.content().contains("XY")),
+            "{tail}: {:?}",
+            session.content()
+        );
+        let want = session.terminal().read().content();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        wait_for(tail, deadline, || copy.lock().content() == want);
+        session.kill().expect("kill");
+    }
+}
+
+/// The end reaches the output callback and listeners too, without waiting for
+/// the new program to print.
+#[cfg(unix)]
+#[test]
+fn a_respawn_tells_output_consumers_before_the_new_program_prints() {
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Duration;
+    let mut session = PtySession::new(40, 8, 100);
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = Arc::clone(&ended);
+    session.set_applied_output_callback(Arc::new(move |data, _| {
+        if data.is_none() {
+            end.store(true, Ordering::SeqCst);
+        }
+    }));
+    session
+        .spawn("/bin/sh", &["-c", "printf 'ab\\033]0;ti'"])
+        .expect("spawn");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    wait_for("the end of output", deadline, || {
+        ended.load(Ordering::SeqCst)
+    });
+    let called = Arc::new(StdMutex::new(Vec::new()));
+    let heard = Arc::new(StdMutex::new(Vec::new()));
+    let sink = Arc::clone(&called);
+    session.set_output_callback(Arc::new(move |data| {
+        sink.lock().unwrap().extend_from_slice(data);
+    }));
+    let sink = Arc::clone(&heard);
+    session.add_output_listener(Arc::new(move |data| {
+        sink.lock().unwrap().extend_from_slice(data);
+    }));
+    session
+        .spawn("/bin/sh", &["-c", "exec sleep 30"])
+        .expect("respawn");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    wait_for("the end of the old input", deadline, || {
+        *called.lock().unwrap() == b"\x18\x1b\\" && *heard.lock().unwrap() == b"\x18\x1b\\"
+    });
+    session.kill().expect("kill");
+}
+
 /// R3-110: a child somebody else reaped is gone: `kill`, `try_wait` and
 /// `wait` succeed, and nothing is signalled.
 #[cfg(unix)]
