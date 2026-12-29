@@ -4539,7 +4539,8 @@ fn scripted(
                 let mut out = stream.try_clone().expect("clone");
                 for line in std::io::BufReader::new(stream).lines() {
                     let Ok(line) = line else { break };
-                    if out.write_all(answer(&line).as_bytes()).is_err() {
+                    let answer = answer(&line);
+                    if answer == HANG_UP || out.write_all(answer.as_bytes()).is_err() {
                         break;
                     }
                 }
@@ -4548,6 +4549,9 @@ fn scripted(
     });
     (dir, socket)
 }
+
+/// The answer on which [`scripted`] closes the connection.
+const HANG_UP: &str = "hang up";
 
 fn reply(body: &str) -> String {
     crate::mux::emit_block(7, body, true)
@@ -4683,4 +4687,73 @@ fn a_workspace_mirror_ends_with_the_last_workspace() {
             .get_session(ACTIVE_WORKSPACE_SESSION_ID)
             .map(|_| "open".to_string())
     });
+}
+
+/// A switch is followed on a short-lived connection, so the mirror's own
+/// declares the new pane before the replay that covers the gap: output
+/// between the two is in that replay or follows it.
+#[test]
+fn a_followed_pane_is_declared_before_its_second_replay() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (switch, seen) = (Arc::clone(&switched), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("pane-info") && switch.load(Ordering::SeqCst) {
+            format!("%workspaces-changed\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && switch.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    switched.store(true, Ordering::SeqCst);
+
+    wait("the new pane declared between its two replays", || {
+        let log = log.lock();
+        let replays: Vec<usize> = (0..log.len())
+            .filter(|&i| log[i] == "refresh-client -t %2 -G")
+            .collect();
+        let declared = replays.len() >= 2
+            && log[replays[0]..replays[1]]
+                .iter()
+                .any(|l| l == "pane-info -t %2 -M");
+        (!declared).then(|| log.join("\n"))
+    });
+}
+
+#[test]
+fn a_lost_daemon_connection_is_not_reported_as_a_closed_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let lose = Arc::new(AtomicBool::new(false));
+    let lost = Arc::clone(&lose);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-info") && lost.load(Ordering::SeqCst) {
+            HANG_UP.to_string()
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let mut updates = session.broadcast_tx.subscribe();
+
+    lose.store(true, Ordering::SeqCst);
+
+    let mut reason = None;
+    wait("the shutdown", || {
+        while let Ok(message) = updates.try_recv() {
+            if let ServerMessage::Shutdown { reason: why } = message {
+                reason = Some(why);
+            }
+        }
+        reason.is_none().then(|| "open".to_string())
+    });
+    assert_eq!(reason.as_deref(), Some("mux connection lost"));
 }

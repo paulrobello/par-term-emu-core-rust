@@ -564,6 +564,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         if mirror {
             if let Some(id) = ctx.client_id {
                 guard.streaming_mirrors.insert(id, pane);
+                ctx.output_epoch.show_only(id, pane);
             }
         }
         let (Some(target), Some(window)) = (guard.pane(pane), guard.window_of_pane(pane)) else {

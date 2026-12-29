@@ -30,12 +30,12 @@ pub(super) fn push_to_clients_except(clients: &Clients, skip: u64, line: String)
     fan_out(clients, Some(skip), BroadcastKind::General, line);
 }
 
-enum BroadcastKind {
+enum BroadcastKind<'a> {
     General,
-    LivePaneOutput,
+    LivePaneOutput(&'a OutputTally, PaneId),
 }
 
-fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: String) {
+fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind<'_>, line: String) {
     fan_out_each(clients, skip, kind, line, |_| None);
 }
 
@@ -43,14 +43,14 @@ fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: Stri
 fn fan_out_each(
     clients: &Clients,
     skip: Option<u64>,
-    kind: BroadcastKind,
+    kind: BroadcastKind<'_>,
     line: String,
     mut own: impl FnMut(u64) -> Option<String>,
 ) {
     let mut clients = clients.lock();
     let subscribed = |entry: &ClientEntry| match kind {
         BroadcastKind::General => true,
-        BroadcastKind::LivePaneOutput => entry.5,
+        BroadcastKind::LivePaneOutput(tally, pane) => entry.5 && tally.sends(entry.0, pane),
     };
     // Aggregate byte bound (ARC-008): the per-client budget alone lets K
     // stalled clients pin K x CLIENT_QUEUE_BYTES, so once the summed queue
@@ -192,6 +192,10 @@ pub(crate) fn record_and_broadcast(
 /// output ([`Self::note_output`]): the scrape tier reads the screen, so it
 /// runs after output changes it.
 pub(crate) struct OutputTally {
+    /// The one pane each streaming mirror (`pane-info -M`) is sent the
+    /// output of: the others' would fill its queue and get it evicted.
+    /// Locked after the clients and tree locks.
+    mirrors: Mutex<std::collections::HashMap<u64, PaneId>>,
     /// What seeded clients are owed. Locked after the clients and tree locks.
     tails: Mutex<SeedTails>,
     /// How many tails are owed, so the output path takes no lock at zero.
@@ -207,6 +211,7 @@ impl OutputTally {
     /// A tally whose output wakes `clock`.
     pub(crate) fn on(clock: crate::mux::background::Clock) -> Self {
         Self {
+            mirrors: Mutex::default(),
             tails: Mutex::default(),
             owed: std::sync::atomic::AtomicUsize::new(0),
             epoch: std::sync::atomic::AtomicU64::new(0),
@@ -251,8 +256,22 @@ impl OutputTally {
             .store(tails.owed.len(), std::sync::atomic::Ordering::Release);
     }
 
+    /// From now `client` is sent `pane`'s output and no other's.
+    pub(crate) fn show_only(&self, client: u64, pane: PaneId) {
+        self.mirrors.lock().insert(client, pane);
+    }
+
+    /// Whether `client` is sent `pane`'s output.
+    fn sends(&self, client: u64, pane: PaneId) -> bool {
+        self.mirrors
+            .lock()
+            .get(&client)
+            .is_none_or(|own| *own == pane)
+    }
+
     /// `client` is gone: drop what it is owed.
     pub(super) fn forget_client(&self, client: u64) {
+        self.mirrors.lock().remove(&client);
         let mut tails = self.tails.lock();
         tails.owed.retain(|(id, _), _| *id != client);
         self.owed
@@ -427,7 +446,7 @@ pub(crate) fn pane_output_sink(
         fan_out_each(
             &sinks,
             None,
-            BroadcastKind::LivePaneOutput,
+            BroadcastKind::LivePaneOutput(&epoch, pane_id),
             line,
             |client| {
                 let mut data = epoch.take_tail(client, pane_id, stamp)?;

@@ -164,6 +164,7 @@ pub(super) fn spawn_drain(
         next_status: Instant::now(),
         reseed: Reseed::default(),
         hold: Hold::default(),
+        pane_closed: false,
         // Reused scratch for the Output guard's live pane-id comparison so
         // the per-notification check allocates nothing (QA-004).
         pane_guard_buf: String::new(),
@@ -347,6 +348,9 @@ struct Drain {
     next_status: Instant,
     reseed: Reseed,
     hold: Hold,
+    /// The daemon reported the pane gone, or said goodbye: the end of the
+    /// stream is not a lost connection.
+    pane_closed: bool,
     pane_guard_buf: String,
 }
 
@@ -649,9 +653,7 @@ impl Drain {
                 );
                 self.replaced();
             }
-            TmuxNotification::Exit => {
-                self.link.alive.store(false, Ordering::Relaxed);
-            }
+            TmuxNotification::Exit => self.end(),
             _ => {}
         }
     }
@@ -676,11 +678,21 @@ impl Drain {
     /// when there is no other pane to show; any other mirror ends.
     fn follow_or_end(&mut self) {
         if !(self.link.follows_active && self.follow()) {
-            self.link.alive.store(false, Ordering::Relaxed);
+            self.end();
         }
     }
 
+    fn end(&mut self) {
+        self.pane_closed = true;
+        self.link.alive.store(false, Ordering::Relaxed);
+    }
+
     fn replaced(&mut self) {
+        // The daemon sends this connection the output of the pane it declared
+        // only, and the pane was read on another connection. Declared ahead of
+        // the replay below, which then covers what came in between. A failed
+        // write ends the drain at its next poll.
+        let _ = query_viewer_status(&self.link);
         let stamped = self.link.output_fence.lock().is_some();
         self.reseed.replaced(Instant::now(), stamped);
     }
@@ -837,7 +849,12 @@ impl Drain {
         link.writer.lock().take();
         if !link.closed.load(Ordering::Relaxed) {
             if let Some(server) = self.server.as_ref().and_then(std::sync::Weak::upgrade) {
-                server.close_session(&self.session_id, "mux pane closed".to_string());
+                let reason = if self.pane_closed {
+                    "mux pane closed"
+                } else {
+                    "mux connection lost"
+                };
+                server.close_session(&self.session_id, reason.to_string());
             }
         }
     }
@@ -2001,6 +2018,7 @@ pub(super) mod tests {
             next_status: Instant::now(),
             reseed: Reseed::default(),
             hold: Hold::default(),
+            pane_closed: false,
             pane_guard_buf: String::new(),
         };
         let (lines, sent) = numbered(3);

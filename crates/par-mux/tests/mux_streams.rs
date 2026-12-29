@@ -247,6 +247,39 @@ fn several_observers_each_get_only_their_panes_output() {
     let _ = rest;
 }
 
+/// A streaming mirror (`pane-info -M`) is sent its own pane's output only,
+/// so a flood elsewhere cannot fill its queue.
+#[test]
+fn a_mirror_gets_only_its_panes_output() {
+    let (fixture, _daemon, mut ctl, a, b) = two_panes("mirror-only");
+    let mut mirror = Conn::connect(fixture.socket());
+    mirror.command(&format!("pane-info -t {a} -M"));
+    for pane in [&a, &b] {
+        common::wait_daemon(
+            fixture.socket(),
+            &format!("capture-pane -t {pane}"),
+            |screen: &str| !screen.trim().is_empty(),
+            common::CEILING,
+            "the pane's first prompt",
+        );
+    }
+    ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
+    ctl.command(&format!("send-keys -t {b} Enter"));
+    ctl.until(
+        |l| l.contains("BMARKB"),
+        "pane B's marker on a control client",
+    );
+    ctl.command(&format!("send-keys -t {a} -l 'echo AMARK''A'"));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+
+    let lines = mirror.until(|l| l.contains("AMARKA"), "pane A's marker on its mirror");
+    let other = [format!("%output {b} "), format!("%pane-damage {b} ")];
+    assert!(
+        !lines.iter().any(|l| other.iter().any(|p| l.starts_with(p))),
+        "pane B's output reached a mirror of A: {lines:?}"
+    );
+}
+
 /// `clear-history` reaches a pane's followers as ED 3 in its output.
 #[test]
 fn clear_history_is_sent_to_control_and_observe_clients() {
