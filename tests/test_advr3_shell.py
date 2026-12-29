@@ -537,6 +537,23 @@ def test_readme_names_real_files_and_functions() -> None:
     assert "par_term_emu_shell_integration" not in readme
 
 
+# r3-embed-10
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_readme_fish_blocks_are_fish(tmp_path: Path) -> None:
+    assert FISH
+    readme = (SI / "README.md").read_text()
+    section = readme.split("#### Fish", 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"^```(\w*)\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+    # Every block of the manual installation section is one a fish user runs.
+    manual = re.findall(r"^```(\w+)$", section.split("\n## ")[0], re.MULTILINE)
+    assert manual and set(manual) == {"fish"}, manual
+    for i, (language, text) in enumerate(blocks):
+        if language == "fish":
+            script = tmp_path / f"{i}.fish"
+            script.write_text(text)
+            subprocess.run([FISH, "--no-config", "-n", str(script)], check=True)
+
+
 # R3-024
 @pytest.mark.skipif(FISH is None, reason="needs fish")
 def test_fish_marks_each_step_once(tmp_path: Path) -> None:

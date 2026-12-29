@@ -81,8 +81,12 @@ end
 
 Then copy the integration script:
 
-```bash
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust"
+```fish
+if set -q XDG_CONFIG_HOME
+    set CONFIG_DIR $XDG_CONFIG_HOME/par-term-emu-core-rust
+else
+    set CONFIG_DIR $HOME/.config/par-term-emu-core-rust
+end
 mkdir -p "$CONFIG_DIR"
 cp par_term_emu_core_rust_shell_integration.fish "$CONFIG_DIR/shell_integration.fish"
 source "$CONFIG_DIR/shell_integration.fish"
