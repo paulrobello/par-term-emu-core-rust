@@ -958,22 +958,27 @@ macro_rules! impl_terminal_sixel_graphics {
                 Ok(())
             }
 
-            /// Get maximum number of Sixel graphics retained
+            /// Get maximum number of graphics retained per screen
+            ///
+            /// The limit holds for the primary and the alternate screen each,
+            /// and counts the graphics of every protocol, not only Sixel.
             ///
             /// Returns:
-            ///     Maximum number of in-memory Sixel graphics for this terminal
+            ///     Maximum number of in-memory graphics per screen
             fn get_sixel_graphics_limit(&self) -> pyo3::PyResult<usize> {
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.max_sixel_graphics())
             }
 
-            /// Set maximum number of Sixel graphics retained
+            /// Set maximum number of graphics retained per screen
             ///
             /// Args:
-            ///     max_graphics: Maximum number of in-memory Sixel graphics
+            ///     max_graphics: Maximum number of in-memory graphics per screen
             ///
-            /// Oldest graphics are dropped if the new limit is lower than the
-            /// current number of graphics. The value is clamped to a safe range.
+            /// The limit holds for the primary and the alternate screen each,
+            /// and counts the graphics of every protocol, not only Sixel.
+            /// Lowering it drops the oldest graphics of a screen that holds more.
+            /// The value is clamped to a safe range.
             fn set_sixel_graphics_limit(& $($m)? self, max_graphics: usize) -> pyo3::PyResult<()> {
                 let mut t = self.term_mut();
                 t.set_max_sixel_graphics(max_graphics);

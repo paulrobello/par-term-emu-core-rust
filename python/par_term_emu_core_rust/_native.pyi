@@ -1656,10 +1656,13 @@ class PtyTerminal:
             Tuple of (used_lines, max_capacity)
         """
     def get_sixel_graphics_limit(self) -> Any:
-        """Get maximum number of Sixel graphics retained
+        """Get maximum number of graphics retained per screen
+
+        The limit holds for the primary and the alternate screen each,
+        and counts the graphics of every protocol, not only Sixel.
 
         Returns:
-            Maximum number of in-memory Sixel graphics for this terminal
+            Maximum number of in-memory graphics per screen
         """
     def get_sixel_limits(self) -> Any:
         """Get Sixel resource limits (max width, height, repeat)
@@ -2729,13 +2732,15 @@ class PtyTerminal:
             b: Blue component (0-255)
         """
     def set_sixel_graphics_limit(self, max_graphics: Any) -> Any:
-        """Set maximum number of Sixel graphics retained
+        """Set maximum number of graphics retained per screen
 
         Args:
-            max_graphics: Maximum number of in-memory Sixel graphics
+            max_graphics: Maximum number of in-memory graphics per screen
 
-        Oldest graphics are dropped if the new limit is lower than the
-        current number of graphics. The value is clamped to a safe range.
+        The limit holds for the primary and the alternate screen each,
+        and counts the graphics of every protocol, not only Sixel.
+        Lowering it drops the oldest graphics of a screen that holds more.
+        The value is clamped to a safe range.
         """
     def set_sixel_limits(self, max_width: Any, max_height: Any, max_repeat: Any) -> Any:
         """Set Sixel resource limits (max width, height, repeat)
@@ -6598,10 +6603,13 @@ class Terminal:
             ```
         """
     def get_sixel_graphics_limit(self) -> Any:
-        """Get maximum number of Sixel graphics retained
+        """Get maximum number of graphics retained per screen
+
+        The limit holds for the primary and the alternate screen each,
+        and counts the graphics of every protocol, not only Sixel.
 
         Returns:
-            Maximum number of in-memory Sixel graphics for this terminal
+            Maximum number of in-memory graphics per screen
         """
     def get_sixel_limits(self) -> Any:
         """Get Sixel resource limits (max width, height, repeat)
@@ -8766,13 +8774,15 @@ class Terminal:
             b: Blue component (0-255)
         """
     def set_sixel_graphics_limit(self, max_graphics: Any) -> Any:
-        """Set maximum number of Sixel graphics retained
+        """Set maximum number of graphics retained per screen
 
         Args:
-            max_graphics: Maximum number of in-memory Sixel graphics
+            max_graphics: Maximum number of in-memory graphics per screen
 
-        Oldest graphics are dropped if the new limit is lower than the
-        current number of graphics. The value is clamped to a safe range.
+        The limit holds for the primary and the alternate screen each,
+        and counts the graphics of every protocol, not only Sixel.
+        Lowering it drops the oldest graphics of a screen that holds more.
+        The value is clamped to a safe range.
         """
     def set_sixel_limits(self, max_width: Any, max_height: Any, max_repeat: Any) -> Any:
         """Set Sixel resource limits (max width, height, repeat)

@@ -740,8 +740,8 @@ Image IDs are strings. A programmatically added `InlineImage` keeps the `id` it 
 - `get_allow_file_media() -> str`: Get the current Kitty file-media mode (`"off"`, `"temp_only"`, or `"all"`)
 - `get_sixel_limits() -> tuple[int, int]`: Get Sixel size limits (width, height)
 - `set_sixel_limits(max_width: int, max_height: int, max_repeat: int)`: Set Sixel size limits and max attribute repeat count
-- `get_sixel_graphics_limit() -> int`: Get maximum Sixel graphics count
-- `set_sixel_graphics_limit(max_graphics: int)`: Set maximum Sixel graphics count
+- `get_sixel_graphics_limit() -> int`: Get the maximum number of graphics (every protocol, not only Sixel) retained per screen, primary and alternate each
+- `set_sixel_graphics_limit(max_graphics: int)`: Set the maximum number of graphics (every protocol) retained per screen; lowering it drops the oldest graphics of a screen that holds more
 - `get_sixel_stats() -> dict[str, int]`: Get Sixel statistics
 - `get_dropped_sixel_graphics() -> int`: Get count of graphics dropped due to limits (Sixel and Kitty share the store and this counter)
 
@@ -1919,7 +1919,7 @@ Difference between two screen snapshots. Obtain one from `diff_snapshots(old_sna
 Tmux control mode notification.
 
 **Properties:**
-- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
+- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
 - `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's own report) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
 - `workspace_id: str | None`: For `agent-state-changed`, the pane's owning workspace id (`+N`, the side panel's grouping key — the same value `list-agents`' `ws=` token reports). `None` when the daemon sent no `ws=` token
 - `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane)
@@ -1937,7 +1937,7 @@ Tmux control mode notification.
 - `flags: str | None`: Raw flags
 - `delay_ms: int | None`: Delay in milliseconds
 - `subscription_name: str | None`: Subscription name
-- `value: str | None`: Subscription value; for `agent-state-changed`, the agent's new state (`agent-released` and `agent-telemetry-changed` carry identity only — re-query `list-agents` for the payload); for `pane-border-color` (par-mux-fed), the pane's new own border color as `#rrggbb`, `None` when the color was cleared
+- `value: str | None`: Subscription value; for `agent-state-changed`, the agent's new state (`agent-released` and `agent-telemetry-changed` carry identity only — re-query `list-agents` for the payload); for `pane-border-color` (par-mux-fed), the pane's new own border color as `#rrggbb`, `None` when the color was cleared; for `cell-size` (par-mux-fed), the client cell size in pixels as `<W>x<H>`, for example `5x10`
 - `window_layout: str | None`: Window layout string; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
 - `window_visible_layout: str | None`: Visible window layout; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
 - `window_raw_flags: str | None`: Raw window flags string; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
