@@ -436,8 +436,8 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `graphics_count() -> int`: Get the count of graphics on the active screen
 - `graphics_at_row(row: int) -> list[Graphic]`: Get the active screen's graphics at a specific row
 - `clear_graphics()`: Clear all graphics
-- `export_graphics_json() -> str`: Export all graphics metadata as JSON for session persistence (includes placements, scrollback, animations with base64-encoded pixel data)
-- `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored). Raises `RuntimeError` for invalid data, such as a zero cell size
+- `export_graphics_json() -> str`: Export graphics as JSON for session persistence: placements, scrollback graphics, stored Kitty images (placed or not), virtual placements and animations, with base64-encoded pixel data. A pixel buffer that several of them share is written once
+- `import_graphics_json(json: str) -> int`: Import graphics from a JSON string, within the store's limits. It first clears the existing graphics, stored images, animations and virtual placements, and returns the number of placements and scrollback graphics in the store at the end. Raises `RuntimeError` for invalid data, such as a zero cell size, and then changes nothing
 
 **Supported Protocols:**
 - **Sixel** (DCS): VT340 bitmap graphics via `DCS Pq ... ST`
