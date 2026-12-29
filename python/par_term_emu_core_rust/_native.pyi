@@ -1966,6 +1966,11 @@ class PtyTerminal:
         If bracketed paste mode is enabled, wraps the content with ESC[200~ and ESC[201~
         Otherwise, writes the content directly to the PTY
 
+        Between the markers, every end marker in `content` (ESC[201~ and its
+        U+009B form) is removed, so the text cannot end the paste early and
+        have the rest read as typed input. Without bracketed paste the content
+        is written unchanged.
+
         The GIL is released while the underlying writes block, so other
         Python threads keep running.
 

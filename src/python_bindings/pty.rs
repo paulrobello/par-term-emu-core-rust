@@ -1082,6 +1082,11 @@ impl PyPtyTerminal {
     /// If bracketed paste mode is enabled, wraps the content with ESC[200~ and ESC[201~
     /// Otherwise, writes the content directly to the PTY
     ///
+    /// Between the markers, every end marker in `content` (ESC[201~ and its
+    /// U+009B form) is removed, so the text cannot end the paste early and
+    /// have the rest read as typed input. Without bracketed paste the content
+    /// is written unchanged.
+    ///
     /// The GIL is released while the underlying writes block, so other
     /// Python threads keep running.
     ///
@@ -1112,9 +1117,17 @@ impl PyPtyTerminal {
             )
         };
 
+        let body = if start.is_empty() {
+            std::borrow::Cow::Borrowed(content.as_bytes())
+        } else {
+            std::borrow::Cow::Owned(crate::terminal::Terminal::strip_paste_end(
+                content.as_bytes(),
+            ))
+        };
+
         // QA-224: the write can park on a full PTY buffer. One multi-part
         // write releases the GIL and keeps the brackets together.
-        let parts: Vec<&[u8]> = [&start[..], content.as_bytes(), &end[..]]
+        let parts: Vec<&[u8]> = [&start[..], &body[..], &end[..]]
             .into_iter()
             .enumerate()
             .filter(|(i, part)| *i == 1 || !part.is_empty())

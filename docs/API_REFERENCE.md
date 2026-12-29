@@ -393,7 +393,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 #### Paste Operations
 - `get_paste_start() -> bytes`: Get the bracketed paste start sequence (empty when bracketed paste is off)
 - `get_paste_end() -> bytes`: Get the bracketed paste end sequence (empty when bracketed paste is off)
-- `paste(content: str)`: Simulate bracketed paste
+- `paste(content: str)`: Simulate bracketed paste. This feeds the emulator, not a program, and leaves the content as it is (see `PtyTerminal.paste` under [I/O Operations](#io-operations))
 
 #### Focus Events
 - `get_focus_in_event() -> bytes`: Get focus-in event sequence
@@ -1205,6 +1205,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `write(data: bytes)`: Write bytes to the PTY. Ctrl-C interrupts a write that is waiting for the child to read, and the interrupted call queues nothing
 - Device-query replies are queued without blocking the reader thread. When the child does not read them, replies past 1 MiB of backlog are dropped and logged
 - `write_str(s: str)`: Write string to the PTY (convenience method)
+- `paste(content: str)`: Write text to the program, between the bracketed paste markers when it has bracketed paste on. Then every end marker in the text (`ESC[201~` and its U+009B form) is removed, so the text cannot end the paste early and have the rest read as typed input. Without bracketed paste the text is written unchanged
 
 #### Update Tracking
 - `update_generation() -> int`: Get current update generation counter

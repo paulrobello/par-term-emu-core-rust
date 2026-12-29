@@ -35,7 +35,6 @@
 //! bracketed paste.
 
 use par_term_emu_core::keyboard::{modifiers, TermKey, TermKeyEvent};
-#[cfg(test)]
 use par_term_emu_core::terminal::Terminal;
 
 /// One parsed unit of host stdin.
@@ -925,15 +924,10 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// `body` with every `ESC[201~` removed, repeated until none remains (a
-/// removal can splice a new terminator out of the surrounding bytes), so
-/// pasted text cannot close the pane's bracketed paste early.
+/// [`Terminal::strip_paste_end`], so pasted text cannot close the pane's
+/// bracketed paste early.
 pub(crate) fn strip_paste_end(body: &[u8]) -> Vec<u8> {
-    let mut out = body.to_vec();
-    while let Some(at) = find_subslice(&out, PASTE_END) {
-        out.drain(at..at + PASTE_END.len());
-    }
-    out
+    Terminal::strip_paste_end(body)
 }
 
 /// Re-encode one key event against the focused pane's tracked input state
@@ -1711,6 +1705,12 @@ mod tests {
             tokens[0],
             Token::Bytes(ref b) if b == b"x"
         ));
+    }
+
+    #[test]
+    fn strip_paste_end_removes_nested_and_c1_markers() {
+        let body = "a\x1b[20\x1b[201~1~b\u{9b}20\u{9b}201~1~c";
+        assert_eq!(strip_paste_end(body.as_bytes()), b"abc".to_vec());
     }
 
     #[test]
