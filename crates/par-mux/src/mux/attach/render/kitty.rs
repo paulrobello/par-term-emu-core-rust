@@ -20,7 +20,7 @@
 
 use super::{FlushSink, PaneRect, PaneRenderer, WindowSession};
 use base64::Engine as _;
-use par_term_emu_core::graphics::{GraphicProtocol, TerminalGraphic};
+use par_term_emu_core::graphics::{AnimationState, GraphicProtocol, TerminalGraphic};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
@@ -88,6 +88,8 @@ pub(crate) struct Placement {
     width: usize,
     height: usize,
     pixels: Arc<Vec<u8>>,
+    /// The buffers of every frame while the image is a running animation.
+    frames: Vec<usize>,
     pub(crate) geom: Geom,
 }
 
@@ -216,6 +218,15 @@ impl PaneRenderer {
         }
     }
 
+    /// Advance the shown panes' running animations to the frame now due.
+    fn update_animations(&mut self) {
+        for rect in &self.layout {
+            if let Some(emulator) = self.emulators.get_mut(&rect.pane) {
+                emulator.terminal_mut().update_animations();
+            }
+        }
+    }
+
     /// Every kitty placement visible in the current layout, in frame
     /// coordinates — the same rect, inset, and clamps
     /// [`PaneRenderer::paint_pane`] maps cells through. Placements the
@@ -285,12 +296,21 @@ impl PaneRenderer {
                     continue;
                 }
             }
+            let frames = graphic
+                .kitty_image_id
+                .and_then(|id| term.graphics_store().get_animation(id))
+                .filter(|animation| animation.state == AnimationState::Playing)
+                .map_or_else(Vec::new, |animation| {
+                    let frames = animation.frames.values();
+                    frames.map(|f| Arc::as_ptr(&f.pixels) as usize).collect()
+                });
             out.push(Placement {
                 key: (rect.pane, graphic.id),
                 sig: ImageSig::of(graphic),
                 width: graphic.width,
                 height: graphic.height,
                 pixels: Arc::clone(&graphic.pixels),
+                frames,
                 geom,
             });
         }
@@ -323,6 +343,9 @@ impl WindowSession {
     /// modal or popup covers the panes — z-ordered images would paint
     /// over them — and come back when it closes.
     pub(super) fn frame_graphics(&mut self, sink: &mut dyn FlushSink, covered: bool) -> bool {
+        if !covered && self.kitty.active() {
+            self.renderer.update_animations();
+        }
         let bytes = if !self.kitty.active() {
             if !self.kitty.holds_any() {
                 return false;
@@ -434,7 +457,7 @@ impl HostGraphics {
     /// The bytes that bring the host from what it holds to `desired`,
     /// whose geometry is in frame cells (`to_host` rebases them):
     /// placements that left are deleted, images nothing shows any more
-    /// are freed, new images upload, and new or moved placements place.
+    /// (a running animation's other frames apart) are freed, new images upload, and new or moved placements place.
     /// Empty when the host already matches.
     pub(crate) fn update(
         &mut self,
@@ -459,10 +482,16 @@ impl HostGraphics {
             delete_placement(&mut out, id, pid);
             self.placed.remove(&key);
         }
+        // A running animation comes back to its other frames, so they stay
+        // on the host.
+        let frames: HashSet<usize> = desired.iter().flat_map(|p| &p.frames).copied().collect();
         let mut freed: Vec<(ImageSig, u32)> = self
             .ids
             .iter()
-            .filter(|(sig, _)| !want_sigs.contains(*sig))
+            .filter(|(sig, (_, pixels))| {
+                !want_sigs.contains(*sig)
+                    && !(frames.contains(&sig.ptr) && pixels.strong_count() > 0)
+            })
             .map(|(sig, (id, _))| (*sig, *id))
             .collect();
         freed.sort_unstable_by_key(|(_, id)| *id);
