@@ -1108,12 +1108,12 @@ pub(super) fn redrawn(term: &Terminal, replay: &str) -> String {
 
 /// What a reset drops and a replay does not name, as the sequences that set it
 /// again on a terminal just reset.
-fn unreplayed_state(term: &Terminal) -> impl Fn(&Terminal) -> String {
+fn unreplayed_state(term: &Terminal) -> impl Fn() -> String {
     let title = term.title().to_string();
     let pointer = term.pointer_shape().map(str::to_string);
     let (keyboard, other_keys) = (term.keyboard_flags(), term.modify_other_keys_mode());
-    let palette: Vec<_> = (0..16).map(|i| term.get_ansi_color(i)).collect();
-    move |reset| {
+    let colors = term.program_color_sequences();
+    move || {
         let mut out = String::new();
         if !title.is_empty() {
             out += &format!("\x1b]2;{title}\x07");
@@ -1127,13 +1127,7 @@ fn unreplayed_state(term: &Terminal) -> impl Fn(&Terminal) -> String {
         if other_keys != 0 {
             out += &format!("\x1b[>4;{other_keys}m");
         }
-        for (index, color) in palette.iter().enumerate() {
-            if let Some(color) = color.filter(|c| reset.get_ansi_color(index) != Some(*c)) {
-                let (r, g, b) = color.to_rgb();
-                out += &format!("\x1b]4;{index};#{r:02x}{g:02x}{b:02x}\x07");
-            }
-        }
-        out
+        out + &colors
     }
 }
 
@@ -1242,7 +1236,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let kept = unreplayed_state(&term);
         term.reset();
         let cols = term.size().0;
-        let kept = kept(&term) + &state;
+        let kept = kept() + &state;
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
@@ -1673,7 +1667,11 @@ mod retarget_tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(shapes, Vec::from_iter(announced), "pane {next_pane} {state:?}");
+            assert_eq!(
+                shapes,
+                Vec::from_iter(announced),
+                "pane {next_pane} {state:?}"
+            );
         }
     }
 

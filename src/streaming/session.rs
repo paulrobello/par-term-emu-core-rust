@@ -128,6 +128,9 @@ fn history_cut(sequence: &str, limit: usize) -> usize {
 
 /// Shrink a screen restore sequence to `limit` bytes by dropping its oldest
 /// history. The visible screen always stays.
+/// OSC 104 and 110 to 112: a viewer's terminal returns to its own colors.
+pub(crate) const RESET_PROGRAM_COLORS: &str = "\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+
 pub(crate) fn trim_history(mut sequence: String, limit: usize) -> String {
     if sequence.len() > limit {
         let end = history_cut(&sequence, limit);
@@ -1302,15 +1305,18 @@ impl StreamSessionState {
         let screen = self
             .send_initial_screen
             .then(|| default_tab_stops(cols) + "\0" + &terminal.export_screen_restore_sequence());
+        let colors = screen
+            .as_ref()
+            .map_or_else(String::new, |_| terminal.program_color_sequences());
         let split = screen.as_deref().and_then(|s| s.split_once('\0'));
         let visible = split.map_or(0, |(tabs, restore)| {
-            tabs.len() + restore.len() - (history_cut(restore, 0) - 3)
+            tabs.len() + restore.len() + colors.len() - (history_cut(restore, 0) - 3)
         });
         let graphics = self.graphics_replay(&terminal, room.saturating_sub(visible));
         let image_bytes: usize = graphics.iter().map(|g| g.data.len() + 128).sum();
         let initial_screen = split.map(|(tabs, restore)| {
-            let limit = room.saturating_sub(image_bytes + tabs.len());
-            tabs.to_string() + &trim_history(restore.to_string(), limit)
+            let limit = room.saturating_sub(image_bytes + tabs.len() + colors.len());
+            tabs.to_string() + &trim_history(restore.to_string(), limit) + &colors
         });
 
         let badge = terminal.evaluate_badge();
@@ -1511,11 +1517,14 @@ impl StreamSessionState {
         // The restore describes a fresh terminal, so reset the stale one
         // first: modes turned off in the lost frames would otherwise stay.
         let tabs = default_tab_stops(terminal.size().0);
+        // A reset keeps a viewer's default colors.
+        let colors = terminal.program_color_sequences();
         let restore = trim_history(
             terminal.export_screen_restore_sequence(),
-            FRAME_BUDGET - tabs.len(),
+            FRAME_BUDGET - tabs.len() - RESET_PROGRAM_COLORS.len() - colors.len(),
         );
-        ServerMessage::output_with_damage(format!("\x1bc{tabs}{restore}"), None, Vec::new())
+        let data = format!("\x1bc{RESET_PROGRAM_COLORS}{tabs}{restore}{colors}");
+        ServerMessage::output_with_damage(data, None, Vec::new())
     }
 
     /// The whole-replacement frames a client that lagged the broadcast
@@ -3049,6 +3058,82 @@ mod tests {
             viewer.export_screen_restore_sequence(),
             term.export_screen_restore_sequence()
         );
+    }
+
+    /// The restore leaves colors out, so the frames add the ones a program
+    /// set, and a host's theme never.
+    #[test]
+    fn a_session_without_program_colors_sends_no_color_sequence_on_connect() {
+        let (session, terminal) = producing_session();
+        {
+            let mut term = terminal.write();
+            term.set_default_fg(crate::color::Color::Rgb(1, 2, 3));
+            term.set_default_bg(crate::color::Color::Rgb(4, 5, 6));
+            term.set_cursor_color(crate::color::Color::Rgb(7, 8, 9));
+            term.set_ansi_palette_color(1, crate::color::Color::Rgb(10, 11, 12))
+                .expect("index");
+        }
+        let (ServerMessage::Connected { initial_screen, .. }, ..) =
+            session.join_output("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let screen = initial_screen.expect("a screen");
+        for osc in ["]4;", "]10;", "]11;", "]12;"] {
+            assert!(!screen.contains(osc), "{screen:?}");
+        }
+    }
+
+    /// A join, a refresh and a lag resync show the program's colors, also on
+    /// a viewer that still holds colors the program has since reset.
+    #[test]
+    fn program_colors_reach_joining_refreshing_and_lagged_viewers() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(
+            b"\x1b]4;1;#102030\x07\x1b]10;#405060\x07\x1b]11;#708090\x07\x1b]12;#a0b0c0\x07",
+        );
+        let colors = |term: &Terminal| {
+            (
+                term.get_ansi_color(1),
+                term.get_ansi_color(2),
+                term.default_fg(),
+                term.default_bg(),
+                term.cursor_color(),
+            )
+        };
+        let want = colors(&terminal.read());
+
+        let (ServerMessage::Connected { initial_screen, .. }, ..) =
+            session.join_output("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let mut joined = Terminal::new(80, 24);
+        joined.process(initial_screen.expect("a screen").as_bytes());
+        assert_eq!(colors(&joined), want, "join");
+
+        let stale: &[u8] = b"\x1b]4;2;#ffffff\x07\x1b]10;#ffffff\x07";
+        let mut refreshed = Terminal::new(80, 24);
+        refreshed.process(stale);
+        let replies = crate::streaming::server::StreamingServer::build_refresh_replies(
+            &terminal.read(),
+            false,
+        );
+        let Some(ServerMessage::Refresh { screen_content, .. }) = replies.first() else {
+            panic!("refresh");
+        };
+        refreshed.process(b"\x1bc");
+        refreshed.process(screen_content.as_bytes());
+        assert_eq!(colors(&refreshed), want, "refresh");
+
+        let mut lagged = Terminal::new(80, 24);
+        lagged.process(stale);
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                lagged.process(data.as_bytes());
+            }
+        }
+        assert_eq!(colors(&lagged), want, "lag resync");
     }
 
     /// The pane's tab stops went back to default while the viewer lagged.

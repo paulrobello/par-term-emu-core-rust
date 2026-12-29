@@ -100,6 +100,42 @@ impl Terminal {
         }
     }
 
+    /// The OSC 4, 10, 11 and 12 sequences for the colours a program changed
+    /// from the host's: what a screen restore leaves out. Empty when none
+    /// were, so a host theme is never sent as a program's colour.
+    pub fn program_color_sequences(&self) -> String {
+        let theme = &self.theme;
+        let host = crate::terminal::ColorThemeState::default();
+        let mut out = String::new();
+        let mut set = |code: String, color: Color, base: Color| {
+            if color != base {
+                let (r, g, b) = color.to_rgb();
+                out += &format!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x07");
+            }
+        };
+        for (index, color) in theme.ansi_palette.iter().enumerate() {
+            set(
+                format!("4;{index}"),
+                *color,
+                theme.configured_palette[index],
+            );
+        }
+        let configured = [
+            ("10", theme.default_fg, theme.configured_fg, host.default_fg),
+            ("11", theme.default_bg, theme.configured_bg, host.default_bg),
+            (
+                "12",
+                theme.cursor_color,
+                theme.configured_cursor,
+                host.cursor_color,
+            ),
+        ];
+        for (code, color, configured, built_in) in configured {
+            set(code.to_string(), color, configured.unwrap_or(built_in));
+        }
+        out
+    }
+
     /// Get cursor color (OSC 12)
     pub fn cursor_color(&self) -> Color {
         self.theme.cursor_color

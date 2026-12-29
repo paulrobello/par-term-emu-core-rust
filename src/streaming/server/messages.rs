@@ -2,7 +2,9 @@
 //! subscribe, mouse, focus, paste, selection, clipboard.
 
 use super::*;
-use crate::streaming::session::{default_tab_stops, trim_history, OutputCut, UploadClaimed};
+use crate::streaming::session::{
+    default_tab_stops, trim_history, OutputCut, UploadClaimed, RESET_PROGRAM_COLORS,
+};
 use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
@@ -21,7 +23,7 @@ impl StreamingServer {
     /// borders, when the session holds any — the border snapshot that
     /// rebuilds its border state for the new screen, both read under one
     /// lock so they describe the same terminal.
-    pub(super) fn build_refresh_replies(
+    pub(crate) fn build_refresh_replies(
         terminal: &Terminal,
         with_borders: bool,
     ) -> Vec<ServerMessage> {
@@ -31,9 +33,12 @@ impl StreamingServer {
         // after the trim, which needs the restore sequence at the start.
         let (cols, rows) = terminal.size();
         let tabs = default_tab_stops(cols);
-        let history_limit = MAX_REFRESH_CONTENT_BYTES.saturating_sub(tabs.len());
-        let content =
-            tabs + &trim_history(terminal.export_screen_restore_sequence(), history_limit);
+        // The reset keeps the viewer's default colors.
+        let colors = terminal.program_color_sequences();
+        let history_limit = MAX_REFRESH_CONTENT_BYTES
+            .saturating_sub(RESET_PROGRAM_COLORS.len() + tabs.len() + colors.len());
+        let restore = trim_history(terminal.export_screen_restore_sequence(), history_limit);
+        let content = [RESET_PROGRAM_COLORS, &tabs, &restore, &colors].concat();
         let mut replies = vec![ServerMessage::refresh(cols as u16, rows as u16, content)];
         if with_borders {
             if let Some(borders) = StreamSessionState::border_snapshot_message_locked(terminal) {
