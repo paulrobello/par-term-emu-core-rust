@@ -1385,7 +1385,7 @@ Several keys change meaning with the action. Put `a=` before them in the control
 - `Q=<parent_placement>` - Parent placement ID for relative positioning
 - `H=`, `V=` - Offset from the parent in cells
 
-A relative placement moves with its parent and is deleted with it, and placing it never moves the cursor. It is refused with `ENOPARENT` (no such parent), `ECYCLE` (it would be its own ancestor) or `ETOODEEP` (more than 8 ancestors). A child of a virtual or scrolled-off parent is placed at the cursor. A negative column is held at 0, and a large `V=` can give a row below the screen.
+A relative placement moves with its parent and is deleted with it, and placing it never moves the cursor. It is refused with `ENOPARENT` (no such parent), `ECYCLE` (it would be its own ancestor) or `ETOODEEP` (more than 8 levels, counting the children the placement already has). A child of a virtual or scrolled-off parent is placed at the cursor. A negative column is held at 0, and a large `V=` can give a row below the screen.
 
 **Chunking:**
 - `m=1` - More chunks follow

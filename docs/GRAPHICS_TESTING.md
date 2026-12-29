@@ -349,7 +349,7 @@ EOF
 - Max width and height: 16,384 pixels (fixed)
 - Max pixels per image: 67,108,864 (64 Mi, fixed)
 - Max total memory: 256MB
-- Max graphics count: 1,000
+- Max graphics count: 1,000 per screen (primary and alternate)
 - Max scrollback graphics: 500
 
 ## Architecture Documentation

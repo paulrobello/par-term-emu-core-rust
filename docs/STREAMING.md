@@ -1904,7 +1904,7 @@ Deletion and disconnect are never reported as lifecycle transitions; the real-da
 
 Respawn detail: the daemon gives the pane a fresh terminal, so on `%pane-respawned` the mirror re-seeds in place over a short-lived daemon connection (the same shape the retarget uses) and pushes the fresh screen through a screen-restore frame, then publishes `running` — the exited state clears on the same stream, no reconnect.
 
-**A session that streams its own PTY** (not a mux pane, which re-seeds as above): when its program is respawned after exiting inside an escape sequence, the server first sends viewers `CAN` and `ESC \` to end it, and `CSI ? 2026 l` after an open synchronized update, so the new program's output is not read as part of the old one's. A character the exit cut in half is dropped, not sent as `U+FFFD`.
+**A session that streams its own PTY** (not a mux pane, which re-seeds as above): when its program is respawned after exiting inside an escape sequence or a synchronized update, the server first sends viewers `CAN` and `ESC \` if a sequence or held output is unfinished, and `CSI ? 2026 l` if the update is still open, so the new program's output is not read as part of the old one's. A character the exit cut in half is dropped, not sent as `U+FFFD`.
 
 #### Mux tree metadata
 
