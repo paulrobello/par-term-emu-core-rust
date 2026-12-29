@@ -707,3 +707,40 @@ fn a_damaged_main_font_is_not_shaped_on_a_flag_row() {
         .expect("the render did not finish")
         .expect("the screenshot renders");
 }
+
+#[test]
+fn overlapping_pixel_images_blend_in_z_order() {
+    // (colour, alpha, z, column, columns wide), added out of z order. All
+    // cover column 2; only the first covers column 0; the opaque one lies in
+    // the middle of the stack over columns 3 and 4.
+    type Layer = ([u8; 3], u8, i32, usize, usize);
+    let layers: [Layer; 4] = [
+        (BLUE, 128, 2, 1, 3),
+        (RED, 64, 0, 0, 3),
+        (GREEN, 255, 1, 2, 3),
+        (BLUE, 192, -1, 2, 3),
+    ];
+    let mut term = white_screen();
+    for ([r, g, b], a, z, col, wide) in layers {
+        add_image(&mut term, (col, 0), (wide, 1), z, move |_, _| [r, g, b, a]);
+    }
+    let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+    let mut stacked = layers;
+    stacked.sort_by_key(|&(_, _, z, _, _)| z);
+    for column in 0..COLS {
+        let mut want = WHITE;
+        for (colour, a, _, col, wide) in stacked {
+            if (col..col + wide).contains(&column) {
+                let a = f32::from(a) / 255.0;
+                want = std::array::from_fn(|i| {
+                    (f32::from(colour[i]) * a + f32::from(want[i]) * (1.0 - a)) as u8
+                });
+            }
+        }
+        let got = shot.top(column as u32, 0);
+        assert!(
+            (0..3).all(|i| got[i].abs_diff(want[i]) <= 2),
+            "column {column}: {got:?}, one blend per image gives {want:?}"
+        );
+    }
+}
