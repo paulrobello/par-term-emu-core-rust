@@ -374,6 +374,31 @@ pub fn evaluate_badge_format(format: &str, vars: &SessionVariables) -> String {
     result
 }
 
+/// The variable names a badge format refers to, in order and with repeats,
+/// each without its optional `session.` prefix. It reads the format as
+/// [`evaluate_badge_format`] does.
+pub fn badge_format_variables(format: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            continue;
+        }
+        match chars.peek() {
+            Some('(') => {
+                chars.next();
+                let name: String = chars.by_ref().take_while(|&c| c != ')').collect();
+                names.push(name.strip_prefix("session.").unwrap_or(&name).to_string());
+            }
+            Some('\\') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 /// Badge format change event
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadgeFormatChanged {
@@ -518,6 +543,13 @@ mod tests {
         let encoded = STANDARD.encode(r"\(user name)");
         let result = decode_badge_format(&encoded);
         assert!(matches!(result, Err(BadgeFormatError::UnsafeContent(_))));
+    }
+
+    #[test]
+    fn test_badge_format_variables() {
+        let format = r"a \(session.username)@\(host) \\(no) \n \(host)";
+        assert_eq!(badge_format_variables(format), ["username", "host", "host"]);
+        assert!(badge_format_variables("plain (text)").is_empty());
     }
 
     #[test]
