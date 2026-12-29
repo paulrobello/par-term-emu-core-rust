@@ -387,13 +387,15 @@ iTerm2/VSCode compatible shell integration markers:
   semicolons included, up to the parser's limit of 16 OSC parameters (the rest
   is lost). If the text is semantic-prompt options, only `cmdline_url=`
   (percent-encoded) and `cmdline=` name a command and the known options are
-  ignored. Empty text clears the stored command
+  ignored. Empty text clears the stored
+  command. A command longer than 4096 bytes is cut there, at a character
+  boundary, after any `cmdline_url=` decoding
 - `OSC 133;D;exit_code ST` - Command finished
 
 ### Color Operations
 
 **Palette (ANSI colors 0-15):**
-- `OSC 4;index;colorspec[;index;colorspec...] ST` - Set palette entries 0-255; any number of pairs, a bad one is skipped. Entries from 16 up are not rendered, only replayed to viewers (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
+- `OSC 4;index;colorspec[;index;colorspec...] ST` - Set palette entries 0-255; any number of pairs, a bad one is skipped. Entries from 16 up are not rendered by the core, only replayed to viewers; `par-mux attach` render mode paints the entries a program sets, from 16 up too (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
 - `OSC 104 ST` - Reset all palette colors to the host's configured ones
 - `OSC 104;index[;index...] ST` - Reset the named palette colors to the host's configured ones
 

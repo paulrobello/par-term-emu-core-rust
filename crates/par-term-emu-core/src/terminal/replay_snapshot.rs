@@ -295,8 +295,13 @@ impl TerminalSnapshot {
             + self.alt_grid.wrapped.len()
             + self.alt_grid.scrollback_wrapped.len();
 
-        let zone_size =
-            (self.grid.zones.len() + self.alt_grid.zones.len()) * std::mem::size_of::<Zone>();
+        let zone_size: usize = self
+            .grid
+            .zones
+            .iter()
+            .chain(&self.alt_grid.zones)
+            .map(|z| std::mem::size_of::<Zone>() + z.command.as_ref().map_or(0, String::len))
+            .sum();
 
         let tab_stops_size = self.tab_stops.len();
         let title_size = self.title.len();
