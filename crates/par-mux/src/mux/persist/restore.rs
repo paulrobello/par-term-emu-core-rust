@@ -26,10 +26,10 @@ impl MuxTree {
     /// overwritten by it. A pane persisted held-dead gets a processless pane
     /// (ARC-114), restored after it is built.
     ///
-    /// Held-dead entries are honored against the daemon's CURRENT
-    /// `remain-on-exit` setting (`crate::mux::config::daemon_remain_on_exit`):
-    /// a daemon with auto-remove on drops them, one with the hold on
-    /// restores them held-dead — `respawn-pane` available. The
+    /// Held-dead entries are honored against the CURRENT exit action
+    /// (the workspace's own, else `crate::mux::config::daemon_exit_action`):
+    /// `remove` drops them, `hold` and `shell` restore them held-dead —
+    /// `respawn-pane` available. The
     /// [`Self::from_persist_state_with_policy`] form pins the decision for
     /// tests.
     ///
@@ -42,7 +42,7 @@ impl MuxTree {
         Self::from_persist_state_with_policy(
             state,
             factory,
-            crate::mux::config::daemon_remain_on_exit(),
+            crate::mux::config::daemon_exit_action() != crate::mux::config::ExitAction::Remove,
             // Test/embedder form: the resume-append table pins blank here;
             // the daemon boots through `_with_policy` with the resolved
             // table, so no test inherits the host's config entries. The
@@ -52,16 +52,16 @@ impl MuxTree {
         )
     }
 
-    /// [`Self::from_persist_state`] with the held-dead policy pinned: with
-    /// `remain_on_exit` false (the product default) every persisted dead
-    /// entry is dropped — through the kill-pane cascade, so a window whose
-    /// last pane was dead closes and an emptied session (and workspace) go
-    /// with it; with it true the entry is restored held-dead exactly as
-    /// ARC-114 defined.
+    /// [`Self::from_persist_state`] with the daemon's default exit action
+    /// pinned as `default_keeps_dead`. A persisted dead entry whose
+    /// workspace's action (else that default) is `remove` is dropped through
+    /// the kill-pane cascade, so a window whose last pane was dead closes and
+    /// an emptied session (and workspace) go with it; any other entry is
+    /// restored held-dead exactly as ARC-114 defined.
     pub fn from_persist_state_with_policy(
         state: &PersistState,
         factory: Box<dyn PaneFactory>,
-        remain_on_exit: bool,
+        default_keeps_dead: bool,
         agent_append: &crate::mux::config::AgentAppend,
         agent_resume_prompt: &str,
     ) -> Result<MuxTree, PersistError> {
@@ -316,9 +316,12 @@ impl MuxTree {
         for window_id in tree.windows.keys().copied().collect::<Vec<_>>() {
             tree.sync_pane_sizes(window_id);
         }
-        if !remain_on_exit {
-            tree.drop_restored_dead_entries(state);
-        }
+        let default_exit_action = if default_keeps_dead {
+            crate::mux::config::ExitAction::Hold
+        } else {
+            crate::mux::config::ExitAction::Remove
+        };
+        tree.drop_restored_dead_entries(state, default_exit_action);
         // The tree is still owned here, behind no lock, so the notes' and
         // re-fits' observer events go out now rather than riding into the
         // server.
@@ -384,8 +387,8 @@ impl MuxTree {
         self.active_workspace = active_workspace.or_else(|| self.workspaces.keys().min().copied());
     }
 
-    /// Auto-remove (remain-on-exit = false): a persisted dead entry is
-    /// dropped, honoring the CURRENT setting at restore time. The
+    /// Auto-remove: a persisted dead entry is dropped where the CURRENT exit
+    /// action is `remove` at restore time. The
     /// kill-pane cascade does the pruning — window and session go with a
     /// pane that was their last — so the restored tree is exactly what a
     /// live daemon with the setting off would have held: the reaper's
@@ -394,7 +397,11 @@ impl MuxTree {
     /// held dead only when that workspace opted into keep-one-tab
     /// (`respawn_last`); every other last pane cascades closed. No PTY
     /// concern: a dead entry is processless.
-    fn drop_restored_dead_entries(&mut self, state: &PersistState) {
+    fn drop_restored_dead_entries(
+        &mut self,
+        state: &PersistState,
+        default: crate::mux::config::ExitAction,
+    ) {
         let dead_ids: Vec<PaneId> = state
             .sessions
             .iter()
@@ -404,7 +411,9 @@ impl MuxTree {
             .map(|pane| PaneId(pane.id))
             .collect();
         for pane_id in dead_ids {
-            if !self.respawns_as_workspace_last_pane(pane_id) {
+            let removes = self.workspace_exit_action_of(pane_id, default)
+                == crate::mux::config::ExitAction::Remove;
+            if removes && !self.respawns_as_workspace_last_pane(pane_id) {
                 let _ = self.kill_pane(pane_id);
             }
         }

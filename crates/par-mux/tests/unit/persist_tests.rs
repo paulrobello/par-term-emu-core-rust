@@ -6322,3 +6322,42 @@ fn a_v3_layout_loads_with_its_text_and_other_versions_are_refused() {
         assert!(file.exists());
     }
 }
+
+/// r3-daemon-02: a restart drops a dead pane only where the reaper would
+/// have removed it: the workspace's exit action, else the daemon's.
+#[test]
+fn a_restored_dead_pane_follows_its_workspace_exit_action() {
+    use crate::mux::config::ExitAction;
+    for (daemon_keeps, workspace, kept) in [
+        (false, Some(ExitAction::Hold), true),
+        (false, Some(ExitAction::Shell), true),
+        (true, Some(ExitAction::Remove), false),
+        (true, None, true),
+        (false, None, false),
+    ] {
+        let (mut tree, pane_id) = held_dead_tree(Some(3));
+        let ws = tree.workspace_of_pane(pane_id).unwrap();
+        tree.set_workspace_exit_action(ws, workspace).unwrap();
+        let state = tree.to_persist_state();
+        let factory = RecordingFactory::default();
+        let restored = MuxTree::from_persist_state_with_policy(
+            &state,
+            Box::new(factory.clone()),
+            daemon_keeps,
+            &crate::mux::config::AgentAppend::default(),
+            "",
+        )
+        .unwrap();
+        let case = format!("daemon_keeps={daemon_keeps} workspace={workspace:?}");
+        assert_eq!(restored.pane(pane_id).is_some(), kept, "{case}");
+        if let Some(pane) = restored.pane(pane_id) {
+            assert!(pane.dead(), "{case}");
+            assert_eq!(pane.exit_code(), Some(3), "{case}");
+            assert!(
+                history_and_screen(&restored, pane_id).contains("ALT-LINE"),
+                "{case}"
+            );
+        }
+        assert!(factory.command_for(pane_id).is_none(), "no process: {case}");
+    }
+}
