@@ -398,7 +398,14 @@ fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>) {
     }
     if let Some(issue) = issuer {
         for notification in &outcome.issuer_only {
-            issue(emit(notification));
+            // `session-changed` reports a change and goes to this client
+            // alone, so its plugin hooks run here. The other issuer-only
+            // line, a size report's `%layout-change`, reports no change.
+            if issue(emit(notification))
+                && matches!(notification, TmuxNotification::SessionChanged { .. })
+            {
+                crate::mux::plugins::dispatch_notification(notification);
+            }
         }
     }
 }
