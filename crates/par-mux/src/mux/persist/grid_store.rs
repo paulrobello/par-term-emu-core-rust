@@ -3,9 +3,9 @@
 //! file, never inside it. The state file is pane metadata only — a
 //! reader that wants cwd or session identity parses O(panes) bytes, not
 //! the 200 MB of grid mass one tree can carry — and a save rewrites only
-//! the panes whose content changed (the revision token IS the snapshot
-//! cache's validity key, so an unchanged pane's file already exists and
-//! the write is skipped).
+//! the panes whose content changed (the revision token is the pane
+//! instance plus the snapshot cache's validity key, so an unchanged pane's
+//! file already exists and the write is skipped).
 //!
 //! Layout beside `<target>`: `<stem>.panes/pane-<id>-<rev>.grid.json`.
 //! A revision file is written once per (daemon life, content key) and
