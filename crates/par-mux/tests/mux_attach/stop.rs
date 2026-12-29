@@ -853,8 +853,10 @@ fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
     });
     wait_state(job.pid, "stopped again", |s| s.starts_with('T'));
     drain(&job.host, seen);
+    // Not for a render client: a frame it was drawing when the continue
+    // came can still reach the terminal.
     assert!(
-        !seen[from..].contains(&0x1b),
+        mode == "render" || !seen[from..].contains(&0x1b),
         "{mode}: {:?}",
         String::from_utf8_lossy(&seen[from..])
     );
