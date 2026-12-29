@@ -403,7 +403,8 @@ Wide characters, Unicode combining characters, and graphics placeholders are pre
 Reconstruction time is proportional to the number of input bytes to replay from the snapshot. With default 30-second intervals:
 - **Seeking to recent snapshots**: Near-instant (restore snapshot only)
 - **Seeking between snapshots**: Milliseconds (replay up to 30s of input)
-- **Stepping forward/backward**: Sub-millisecond (incremental replay)
+- **Stepping forward inside an entry**: incremental, only the bytes stepped over are applied to the current frame
+- **Stepping backward, or across an entry boundary**: restores the snapshot and replays the entry up to the target, the same cost as a seek
 
 For long replays across many entries, binary search via `seek_to_timestamp()` is more efficient than sequential stepping.
 
