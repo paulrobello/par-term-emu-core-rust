@@ -197,6 +197,20 @@ impl Session {
         Some((cells(row.size.0)?, cells(row.size.1)?))
     }
 
+    /// A host resize: the pane's size follows, and its screen is drawn again
+    /// from the daemon's.
+    pub(super) fn follow_host_resize(&mut self, status_dirty: &mut StatusDirty) {
+        let signalled = super::lifecycle::take_resize();
+        let grid = conn::terminal_grid();
+        if self
+            .drawn_size
+            .is_some_and(|size| signalled || size != grid)
+        {
+            self.redraw_at_grid(grid, true);
+            status_dirty.mark();
+        }
+    }
+
     /// Draw the pane again when a layout change gave it another grid. A
     /// change that leaves the grid draws nothing.
     pub(super) fn follow_pane_size(&mut self) {
@@ -450,6 +464,8 @@ impl Session {
             ..Default::default()
         };
         let mut stdin = Stdin::new_with_primer(probe.primer);
+        // The attach has just drawn for the size it read.
+        super::lifecycle::take_resize();
         let outcome = self.pump_loop(&mut stdin, &mut filter, &mut features);
         // The status row's DECSTBM reservation must not outlive the
         // session: reset the scroll region and unhide whatever the pane
@@ -497,6 +513,8 @@ impl Session {
                 modes,
             });
         }
+        // This draw covers a resize made while stopped.
+        super::lifecycle::take_resize();
         self.redraw_at_grid(conn::terminal_grid(), false);
         if !title.is_empty() {
             write_host(&[b"\x1b]2;".as_slice(), &title, b"\x07"].concat());
@@ -617,15 +635,7 @@ impl Session {
             //    rides this path (route_bytes set it) and clears after
             //    about a second of polls, so the next normal redraw
             //    restores the plain status line.
-            // A host resize: the pane's size follows, and its screen is
-            // drawn again from the daemon's.
-            let resized = self
-                .drawn_size
-                .is_some_and(|size| size != conn::terminal_grid());
-            if resized {
-                self.redraw_at_grid(conn::terminal_grid(), true);
-                status_dirty.mark();
-            }
+            self.follow_host_resize(&mut status_dirty);
             self.follow_pane_size();
             if status_dirty.needs_redraw() || self.size_changed() || self.flash.is_some() {
                 self.age_flash();

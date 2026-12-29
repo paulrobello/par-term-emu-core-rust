@@ -826,3 +826,29 @@ fn the_host_state_record_follows_resets() {
     assert_eq!(restored(&[b"\x1b]22;wait\x07\x1b]22;\x07"]), "");
     assert_eq!(restored(&[b"\x1b]4;20;red\x07\x1b]22;wait\x07\x1bc"]), "");
 }
+
+/// r3-attach-10: a shrink undone within one poll leaves the size as drawn,
+/// and only the signal tells that the host cut its screen.
+#[test]
+fn a_resize_signal_with_an_unchanged_size_redraws_once() {
+    let _flag = lifecycle::RESIZE_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (rx, mut session) = scripted_passthrough("pt-winch", &[]);
+    lifecycle::take_resize();
+    let _ = host_bytes();
+    let mut dirty = StatusDirty(false);
+    session.follow_host_resize(&mut dirty);
+    assert_eq!(host_bytes(), "", "nothing moved");
+
+    lifecycle::raise_resize();
+    session.follow_host_resize(&mut dirty);
+    session.follow_host_resize(&mut dirty);
+    assert_eq!(host_bytes().matches("\x1b[2J").count(), 1, "one repaint");
+    assert!(dirty.needs_redraw(), "the status row follows");
+    let replays = rx
+        .try_iter()
+        .filter(|l| l == "refresh-client -t %0")
+        .count();
+    assert_eq!(replays, 1);
+}

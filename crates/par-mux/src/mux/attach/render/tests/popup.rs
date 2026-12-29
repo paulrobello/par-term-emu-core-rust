@@ -643,3 +643,64 @@ fn a_popup_write_edits_inline_spellings_in_place() {
         assert_eq!(session.modals.popups.len(), 2, "{}", file());
     }
 }
+
+/// Counts the screen clears and keeps the rows each frame flushed.
+#[derive(Default)]
+struct RepaintSink {
+    repaints: usize,
+    rows: std::collections::BTreeSet<u16>,
+    raw: Vec<u8>,
+}
+
+impl super::super::FlushSink for RepaintSink {
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, ratatui::buffer::Cell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
+    ) {
+        self.rows.extend(diff.iter().map(|(_, y, _)| *y));
+    }
+    fn write_raw(&mut self, bytes: &[u8]) {
+        self.raw.extend_from_slice(bytes);
+    }
+    fn repaint_all(&mut self) {
+        self.repaints += 1;
+        self.rows.clear();
+    }
+    fn anchor_hidden_cursor(&mut self, _x: u16, _y: u16) {}
+    fn place_cursor(
+        &mut self,
+        _cursor: Option<(u16, u16, par_term_emu_core::cursor::CursorStyle)>,
+    ) {
+    }
+}
+
+/// r3-attach-10: a shrink undone within one poll leaves the size on record,
+/// and only the signal tells that the host cut its screen.
+#[test]
+fn a_resize_signal_with_an_unchanged_size_repaints_once() {
+    use crate::mux::attach::lifecycle;
+    let _flag = lifecycle::RESIZE_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (_rx, mut conn, mut session) = two_pane_session("winch", FakeScript::default());
+    let mut sink = RepaintSink::default();
+    let mut size = (0, 0);
+    lifecycle::take_resize();
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 1, "the first tick paints");
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 1, "nothing moved");
+
+    lifecycle::raise_resize();
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 2, "one repaint");
+    let last = session.geometry.frame_size().1;
+    assert!(
+        sink.rows.len() >= usize::from(last),
+        "rows: {:?}",
+        sink.rows
+    );
+}
