@@ -898,7 +898,8 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_create`/`ptec_terminal_resize` refuse sizes above the
 /// documented maximum; adds `ptec_terminal_drain_responses` and the
 /// notification and clipboard-write observer events. Version 10 (additive):
-/// `ptec_terminal_encode_paste`.
+/// `ptec_terminal_encode_paste`, `ptec_terminal_mouse_encoding` and
+/// `ptec_terminal_focus_tracking`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1822,6 +1823,37 @@ pub unsafe extern "C" fn ptec_terminal_encode_paste(
     })
 }
 
+/// The `TERM_MOUSE_ENCODING_*` code of the encoding the application asked
+/// mouse reports in (DECSET 1005, 1006, 1015). Returns 0
+/// (`TERM_MOUSE_ENCODING_DEFAULT`) for a NULL `term`.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_mouse_encoding(term: *const Terminal) -> u8 {
+    if term.is_null() {
+        return 0;
+    }
+    // SAFETY: `term` is non-null (checked above) and, per this fn's contract,
+    // points to a live `Terminal` not mutably borrowed elsewhere.
+    ffi_guard(|| unsafe { &*term }.mouse_encoding() as u8)
+}
+
+/// Whether the application asked for focus reports (DECSET 1004), so the host
+/// should send ESC[I and ESC[O. Returns false for a NULL `term`.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_focus_tracking(term: *const Terminal) -> bool {
+    if term.is_null() {
+        return false;
+    }
+    // SAFETY: `term` is non-null (checked above) and, per this fn's contract,
+    // points to a live `Terminal` not mutably borrowed elsewhere.
+    ffi_guard(|| unsafe { &*term }.focus_tracking())
+}
+
 // ---------------------------------------------------------------------------
 // C API extern functions
 // ---------------------------------------------------------------------------
@@ -2368,6 +2400,31 @@ mod tests {
         unsafe { ptec_terminal_free(term) };
     }
 
+    #[test]
+    fn ffi_reports_mouse_encoding_and_focus_tracking() {
+        let term = unsafe { ptec_terminal_create(80, 24, 100) };
+        let feed =
+            |bytes: &[u8]| unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+        let state = || unsafe {
+            (
+                ptec_terminal_mouse_encoding(term),
+                ptec_terminal_focus_tracking(term),
+            )
+        };
+        assert_eq!(state(), (0, false));
+        feed(b"\x1b[?1005h");
+        assert_eq!(state(), (1, false));
+        feed(b"\x1b[?1006h\x1b[?1004h");
+        assert_eq!(state(), (2, true));
+        feed(b"\x1b[?1015h");
+        assert_eq!(state(), (3, true));
+        feed(b"\x1bc");
+        assert_eq!(state(), (0, false), "ESC c clears both");
+        assert_eq!(unsafe { ptec_terminal_mouse_encoding(std::ptr::null()) }, 0);
+        assert!(!unsafe { ptec_terminal_focus_tracking(std::ptr::null()) });
+        unsafe { ptec_terminal_free(term) };
+    }
+
     /// DECSET 2032 (drop-target reporting) roundtrips through
     /// `ptec_terminal_get_modes`: the FFI field reads the same as the core's
     /// `Terminal::drop_target_reporting()` on both the set and the reset.
@@ -2787,6 +2844,7 @@ mod tests {
         let cb = |f: CellBitflags| f.bits() as u32;
         let mm = |m: MouseMode| m as u32;
         let tk = |k: TermKey| k as u16 as u32;
+        let me = |e: crate::mouse::MouseEncoding| e as u32;
         let expected: Vec<(&str, u32)> = vec![
             ("TERM_CORE_ABI_VERSION", TERM_CORE_ABI_VERSION),
             ("TERM_SCROLL_FULL_REDRAW", TERM_SCROLL_FULL_REDRAW),
@@ -2810,6 +2868,22 @@ mod tests {
             ("TERM_MOUSE_MODE_NORMAL", mm(MouseMode::Normal)),
             ("TERM_MOUSE_MODE_BUTTON", mm(MouseMode::ButtonEvent)),
             ("TERM_MOUSE_MODE_ANY", mm(MouseMode::AnyEvent)),
+            (
+                "TERM_MOUSE_ENCODING_DEFAULT",
+                me(crate::mouse::MouseEncoding::Default),
+            ),
+            (
+                "TERM_MOUSE_ENCODING_UTF8",
+                me(crate::mouse::MouseEncoding::Utf8),
+            ),
+            (
+                "TERM_MOUSE_ENCODING_SGR",
+                me(crate::mouse::MouseEncoding::Sgr),
+            ),
+            (
+                "TERM_MOUSE_ENCODING_URXVT",
+                me(crate::mouse::MouseEncoding::Urxvt),
+            ),
             ("TERM_MOD_SHIFT", modifiers::SHIFT as u32),
             ("TERM_MOD_ALT", modifiers::ALT as u32),
             ("TERM_MOD_CTRL", modifiers::CTRL as u32),

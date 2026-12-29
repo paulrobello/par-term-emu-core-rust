@@ -894,6 +894,25 @@ uint32_t ptec_terminal_encode_paste(const Terminal *term,
                                     uint32_t cap);
 
 /**
+ * The `TERM_MOUSE_ENCODING_*` code of the encoding the application asked
+ * mouse reports in (DECSET 1005, 1006, 1015). Returns 0
+ * (`TERM_MOUSE_ENCODING_DEFAULT`) for a NULL `term`.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_mouse_encoding(const Terminal *term);
+
+/**
+ * Whether the application asked for focus reports (DECSET 1004), so the host
+ * should send ESC[I and ESC[O. Returns false for a NULL `term`.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+bool ptec_terminal_focus_tracking(const Terminal *term);
+
+/**
  * Create a snapshot of the terminal's current state.
  *
  * The caller owns the returned `SharedState` and must free it by calling

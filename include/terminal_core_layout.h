@@ -10,6 +10,7 @@
  * - TERM_CELL_* == crate::cell::CellBitflags bits
  * - TERM_ATTR_* == crate::ffi::attr_bits
  * - TERM_MOUSE_MODE_* == crate::mouse::MouseMode discriminants
+ * - TERM_MOUSE_ENCODING_* == crate::mouse::MouseEncoding discriminants
  * - TERM_MOD_* == crate::keyboard::modifiers
  * - TERM_KEY_* == crate::keyboard::TermKey discriminants (kitty codes)
  * - TERM_EVENT_* == the term_event_kinds! table in src/ffi.rs
@@ -39,7 +40,8 @@
  * (breaking): create and resize refuse sizes above the documented maximum;
  * adds ptec_terminal_drain_responses, TERM_EVENT_NOTIFICATION and
  * TERM_EVENT_CLIPBOARD_WRITE. Version 10 (additive):
- * ptec_terminal_encode_paste. */
+ * ptec_terminal_encode_paste, ptec_terminal_mouse_encoding and
+ * ptec_terminal_focus_tracking. */
 #define TERM_CORE_ABI_VERSION 10
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */
@@ -71,6 +73,13 @@
 #define TERM_MOUSE_MODE_NORMAL 2
 #define TERM_MOUSE_MODE_BUTTON 3
 #define TERM_MOUSE_MODE_ANY 4
+
+/* Mouse report encodings — ptec_terminal_mouse_encoding (MouseEncoding
+ * discriminants in mouse.rs). */
+#define TERM_MOUSE_ENCODING_DEFAULT 0
+#define TERM_MOUSE_ENCODING_UTF8 1
+#define TERM_MOUSE_ENCODING_SGR 2
+#define TERM_MOUSE_ENCODING_URXVT 3
 
 /* Key-event modifier bits (TermKeyEvent.modifiers) — kitty protocol order. */
 #define TERM_MOD_SHIFT 1u /* bit 0 */
