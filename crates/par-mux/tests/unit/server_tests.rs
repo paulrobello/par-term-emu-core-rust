@@ -6119,3 +6119,38 @@ fn an_unwritable_reply_does_not_hold_the_shutdown() {
         .expect("the server returns with the reply still unwritten");
     assert!(held.state_path.exists(), "the final save ran");
 }
+
+/// r3-mirror-08: `-H` bounds the history a replay carries.
+#[test]
+fn refresh_client_history_limit_keeps_the_newest_lines() {
+    let (tree, clients) = quiet_harness();
+    dispatch("new-session -s main", 1, &tree, &clients, None);
+    let session_id = tree.lock().sessions()[0];
+    let window_id = tree.lock().session(session_id).unwrap().windows[0];
+    let pane = tree.lock().window(window_id).unwrap().panes()[0];
+    let terminal = tree.lock().pane(pane).unwrap().terminal();
+    for line in 0..100 {
+        terminal
+            .write()
+            .process(format!("line{line:03}\r\n").as_bytes());
+    }
+    let replay = |flags: &str| {
+        dispatch(
+            &format!("refresh-client -t {pane}{flags}"),
+            2,
+            &tree,
+            &clients,
+            None,
+        )
+    };
+    let full = replay("");
+    assert!(full.contains("line000"), "{full}");
+    let limited = replay(" -H 5");
+    assert!(!limited.contains("%error"), "{limited}");
+    let oldest = terminal.read().grid().scrollback_len() - 5;
+    assert!(limited.contains(&format!("line{oldest:03}")), "{limited}");
+    assert!(
+        !limited.contains(&format!("line{:03}", oldest - 1)),
+        "{limited}"
+    );
+}

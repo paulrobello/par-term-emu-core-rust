@@ -108,7 +108,7 @@ pub(super) fn parse_kill_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_refresh_client(a: &Args<'_>) -> Result<MuxCommand, String> {
-    let a = a.with_value_flags(&["-t", "-C", "-p", "-I"]);
+    let a = a.with_value_flags(&["-t", "-C", "-p", "-I", "-H"]);
     // `--no-pane-output` acts only as a connection's first line; later it is
     // a no-op. tmux's `-S` redraws a status line par-mux does not own.
     reject_leftovers(&a, &["-G", "-T", "-S", "--no-pane-output"])?;
@@ -130,6 +130,13 @@ pub(super) fn parse_refresh_client(a: &Args<'_>) -> Result<MuxCommand, String> {
             Some(raw) => Some(
                 crate::mux::layout::PaneChrome::parse_wire(&raw)
                     .map_err(|err| format!("{}: {err}", a.name))?,
+            ),
+            None => None,
+        },
+        history: match a.valued_flag("-H")? {
+            Some(raw) => Some(
+                raw.parse()
+                    .map_err(|_| format!("{}: -H wants a line count: {raw}", a.name))?,
             ),
             None => None,
         },

@@ -382,6 +382,7 @@
       "features": [
         "cell-pixels",
         "chrome",
+        "history",
         "tui"
       ],
       "flags": [

@@ -84,15 +84,23 @@ if [[ -o interactive ]]; then
       }
     fi
 
+    # The host name for OSC 7, into REPLY
+    par_term_emu_lookup_hostname() {
+      emulate -L zsh
+      REPLY=$(hostname -f 2>/dev/null || hostname 2>/dev/null) || :
+      REPLY=${REPLY##*$'\n'}
+      REPLY=${REPLY:-${HOST-}}
+    }
+
     # Send current directory and custom user vars
     par_term_emu_print_state_data() {
-      local _hostname=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
-      _hostname=${_hostname:-${HOST-}}
+      local REPLY=${par_term_emu_hostname-}
+      [[ -n $REPLY ]] || par_term_emu_lookup_hostname
+      local host=${REPLY//[^a-zA-Z0-9._-]/}
 
       # OSC 7 - Set current directory
-      local REPLY
       par_term_emu_urlencode "$PWD"
-      printf "\033]7;file://%s%s\007" "${_hostname//[^a-zA-Z0-9._-]/}" "$REPLY"
+      printf "\033]7;file://%s%s\007" "$host" "$REPLY"
 
       # Custom user variables
       par_term_emu_print_user_vars
@@ -216,15 +224,14 @@ if [[ -o interactive ]]; then
       par_term_emu_before_cmd_executes "$1"
     }
 
-    # Cache hostname if not on macOS (where it can change with VPN)
-    if [ -z "${par_term_emu_hostname-}" ]; then
-      if [ "$(uname)" != "Darwin" ]; then
-        par_term_emu_hostname=$(hostname -f 2>/dev/null)
-        # Some BSDs don't have -f option
-        if [ $? -ne 0 ]; then
-          par_term_emu_hostname=$(hostname 2>/dev/null)
-        fi
-      fi
+    # A name lookup can be slow, so ask once. macOS asks at each prompt: its
+    # name can change and the call is fast.
+    if [[ -z "${par_term_emu_hostname-}" && "$(uname 2>/dev/null)" != Darwin ]]; then
+      () {
+        local REPLY
+        par_term_emu_lookup_hostname
+        typeset -g par_term_emu_hostname=$REPLY
+      }
     fi
 
     # Register our functions with zsh's hook arrays

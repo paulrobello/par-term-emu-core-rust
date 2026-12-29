@@ -45,6 +45,7 @@ if begin; status --is-interactive; and \
 
   # OSC 133 ; B - Mark prompt end (command input starts)
   function par_term_emu_prompt_end
+    set -g __par_term_emu_saw_end 1
     test $__par_term_emu_native_prompt_end = 1; and return
     printf "\033]133;B\007"
   end
@@ -61,8 +62,15 @@ if begin; status --is-interactive; and \
   function par_term_emu_preexec --on-event fish_preexec
     test $__par_term_emu_native_marks = 1; and return
     set -g __par_term_emu_ran 1
+    set -e __par_term_emu_exit
     set -l text (par_term_emu_strip_controls $argv[1])
     printf "\033]133;C;%s\007" "$text"
+  end
+
+  # The command has ended. read draws the mode prompt while its command still
+  # runs, so only this event tells a prompt that the command is over.
+  function par_term_emu_postexec --on-event fish_postexec
+    set -g __par_term_emu_exit $status
   end
 
   # Set a user-defined variable
@@ -78,8 +86,8 @@ if begin; status --is-interactive; and \
     printf "\033]1337;SetUserVar=%s=%s\007" "$key" (printf "%s" $argv[2] | base64 | tr -d "\n")
   end
 
-  # Send current directory and custom user vars
-  function par_term_emu_write_remotehost_currentdir_uservars
+  # The host name for OSC 7
+  function par_term_emu_lookup_hostname
     # Without the program, fish's own hostname function prints a trace
     set -l hostname_value
     if command -s hostname >/dev/null
@@ -87,6 +95,25 @@ if begin; status --is-interactive; and \
     end
     if test -z "$hostname_value"
       set hostname_value $hostname
+    end
+    echo $hostname_value[-1]
+  end
+
+  # A name lookup can be slow, so ask once. macOS asks at each prompt: its name
+  # can change and the call is fast.
+  if test -z "$par_term_emu_hostname"
+    set -l os
+    command -s uname >/dev/null; and set os (command uname 2>/dev/null)
+    if test "$os" != Darwin
+      set -g par_term_emu_hostname (par_term_emu_lookup_hostname)
+    end
+  end
+
+  # Send current directory and custom user vars
+  function par_term_emu_write_remotehost_currentdir_uservars
+    set -l hostname_value $par_term_emu_hostname
+    if test -z "$hostname_value"
+      set hostname_value (par_term_emu_lookup_hostname)
     end
 
     # OSC 7 - Set current directory (file:// URL format), percent-encoded so a
@@ -111,34 +138,39 @@ if begin; status --is-interactive; and \
     end
   end
 
-  # Save the original fish_prompt function
-  functions -c fish_prompt par_term_emu_fish_prompt
-
   # Common prompt logic that runs before displaying the prompt
-  # $argv[1]: the exit status. The callers run the user's prompt first, so that
-  # it sees $pipestatus, which this function would replace.
+  # The callers run the user's prompt first, so that it sees $pipestatus, which
+  # this function would replace.
   function par_term_emu_common_prompt
-    set -l last_status $argv[1]
+    set -g __par_term_emu_saw_common 1
+
+    # A command that has not ended is asking for input: this is no new prompt
+    if set -q __par_term_emu_ran; and not set -q __par_term_emu_exit
+      return
+    end
 
     # Report the exit status once per command: a repaint runs this again, and
     # a new shell has run no command to finish
     if set -q __par_term_emu_ran
       set -e __par_term_emu_ran
-      par_term_emu_status $last_status
+      par_term_emu_status $__par_term_emu_exit
+      set -e __par_term_emu_exit
     end
 
     # Send current directory and user vars
     par_term_emu_write_remotehost_currentdir_uservars
 
     # Add prompt mark if not already in the prompt function
-    if not functions par_term_emu_fish_prompt | string match -q "*par_term_emu_prompt_mark*"
+    if not functions $__par_term_emu_prompt_copy | string match -q "*par_term_emu_prompt_mark*"
       par_term_emu_prompt_mark
     end
   end
 
   # Add the end mark unless the prompt function already has it
   function par_term_emu_mark_prompt_end
-    if not functions par_term_emu_fish_prompt | string match -q "*par_term_emu_prompt_end*"
+    # Our wrapper ran, even when the prompt holds the mark and skips it
+    set -g __par_term_emu_saw_end 1
+    if not functions $__par_term_emu_prompt_copy | string match -q "*par_term_emu_prompt_end*"
       par_term_emu_prompt_end
     end
   end
@@ -157,41 +189,86 @@ if begin; status --is-interactive; and \
     test (functions $argv[1] | grep -cvE '^ *(#|function |end$|$)') != 0
   end
 
-  # Handle fish_mode_prompt (for vi mode indicator, etc.)
-  if par_term_emu_check_function fish_mode_prompt
+  # Each wrapper replaces the user's function and calls a copy of its own: a
+  # user's function can hold a copy of an earlier wrapper, which would call
+  # itself through a shared name. A wrapper that runs inside another one only
+  # passes the prompt on. switch and set leave $pipestatus for the user's prompt.
+  set -g __par_term_emu_wraps 0
+
+  function par_term_emu_wrap_mode_prompt
     # Only override if non-empty (workaround for starship and similar tools)
-    functions -c fish_mode_prompt par_term_emu_fish_mode_prompt
+    par_term_emu_check_function fish_mode_prompt; or return
+    set -g __par_term_emu_wraps (math $__par_term_emu_wraps + 1)
+    set -l copy par_term_emu_fish_mode_prompt
+    functions -q $copy; and set copy {$copy}_$__par_term_emu_wraps
+    functions -c fish_mode_prompt $copy
 
-    function fish_mode_prompt --description 'Write out the mode prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_mode_prompt instead.'
-      set -l last_status $status
-      set -l out (par_term_emu_fish_mode_prompt $argv)
-      par_term_emu_common_prompt $last_status
-      par_term_emu_print_lines $out
-    end
-
-    function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
-      # Print the prompt without its trailing newline, as data: prompt text can
-      # hold directory names, so no printf format may interpret it
-      par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
-
-      # Mark end of prompt
-      par_term_emu_mark_prompt_end
-    end
-  else
-    # fish_mode_prompt is empty or unset
-    function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
-      set -l last_status $status
-      set -l out (par_term_emu_fish_prompt $argv)
-      par_term_emu_common_prompt $last_status
-
-      # Print the prompt without its trailing newline, as data: prompt text can
-      # hold directory names, so no printf format may interpret it
-      par_term_emu_print_lines $out
-
-      # Mark end of prompt
-      par_term_emu_mark_prompt_end
+    function fish_mode_prompt --inherit-variable copy --description 'Write out the mode prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_mode_prompt instead.'
+      switch "$__par_term_emu_in_mode_prompt"
+        case 1
+          eval $copy '$argv'
+        case '*'
+          set -g __par_term_emu_in_mode_prompt 1
+          set -l out (eval $copy '$argv')
+          set -e __par_term_emu_in_mode_prompt
+          par_term_emu_common_prompt
+          set -g __par_term_emu_mode_marked 1
+          par_term_emu_print_lines $out
+      end
     end
   end
+
+  function par_term_emu_wrap_prompt
+    functions -q fish_prompt; or return
+    set -g __par_term_emu_wraps (math $__par_term_emu_wraps + 1)
+    set -l copy par_term_emu_fish_prompt
+    functions -q $copy; and set copy {$copy}_$__par_term_emu_wraps
+    functions -c fish_prompt $copy
+    set -g __par_term_emu_prompt_copy $copy
+
+    function fish_prompt --inherit-variable copy --description 'Write out the prompt; do not replace this. Instead, change fish_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
+      switch "$__par_term_emu_in_prompt"
+        case 1
+          eval $copy '$argv'
+        case '*'
+          set -g __par_term_emu_in_prompt 1
+          set -l out (eval $copy '$argv')
+          set -e __par_term_emu_in_prompt
+          # The mode prompt is drawn first and may have done this already
+          if set -q __par_term_emu_mode_marked
+            set -e __par_term_emu_mode_marked
+          else
+            par_term_emu_common_prompt
+          end
+
+          # Print the prompt without its trailing newline, as data: prompt text
+          # can hold directory names, so no printf format may interpret it
+          par_term_emu_print_lines $out
+
+          # Mark end of prompt
+          par_term_emu_mark_prompt_end
+      end
+    end
+  end
+
+  # Sourcing config.fish again, or a new prompt function, replaces a wrapper:
+  # one that did not run for the last prompt is put back. This event comes once
+  # for each new prompt, before it is drawn.
+  function par_term_emu_check_wrappers --on-event fish_prompt
+    if set -q __par_term_emu_drawn
+      set -q __par_term_emu_saw_common; or par_term_emu_wrap_mode_prompt
+      set -q __par_term_emu_saw_end; or par_term_emu_wrap_prompt
+    end
+    set -g __par_term_emu_drawn 1
+    set -e __par_term_emu_saw_common
+    set -e __par_term_emu_saw_end
+    set -e __par_term_emu_mode_marked
+    set -e __par_term_emu_in_prompt
+    set -e __par_term_emu_in_mode_prompt
+  end
+
+  par_term_emu_wrap_mode_prompt
+  par_term_emu_wrap_prompt
 
   # Send initial state
   par_term_emu_write_remotehost_currentdir_uservars

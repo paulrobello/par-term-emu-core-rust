@@ -534,11 +534,10 @@ impl OutputProducer {
         self.push_resize(&mut state, size);
     }
 
-    /// The output ended: a held partial sequence becomes U+FFFD.
+    /// The output ended: a character it cut off is dropped, as the terminal
+    /// drops it for the next program.
     pub fn finish(&self) {
-        let mut state = self.state.lock();
-        let tail = std::mem::take(&mut state.pending_utf8);
-        self.push_text(&mut state, String::from_utf8_lossy(&tail).into_owned());
+        self.state.lock().pending_utf8.clear();
     }
 
     fn push_resize(&self, state: &mut ProducerState, size: (usize, usize)) {
@@ -626,6 +625,28 @@ fn pending_input(terminal: &Terminal) -> String {
 /// number of queued resizes above the text bytes so one atomic read sees both.
 pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
 
+/// What opens a full-screen push to a client that may stand inside an
+/// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
+/// payload.
+pub(crate) const SCREEN_RESET: &str = "\x1b\\\x1bc";
+
+/// Whether `data` opens with a full reset.
+fn opens_with_reset(data: &str) -> bool {
+    data.starts_with(SCREEN_RESET) || data.starts_with("\x1bc")
+}
+
+/// The keyboard protocol state a screen restore leaves to its caller. The
+/// flags are pushed over a zero entry, so the program's own pop clears them.
+pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
+    let mut out = String::from("\x1b[=0u");
+    let flags = terminal.keyboard_flags();
+    if flags != 0 {
+        out.push_str(&format!("\x1b[>{flags}u"));
+    }
+    out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
+    out
+}
+
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
 /// [`OutputCut::apply`] drops it from the head of the stream so the first
@@ -654,7 +675,7 @@ impl OutputCut {
         let msg = self.images.restore(msg)?;
         // A full reset replaces the screen, and inside an unfinished APC it
         // would be read as payload.
-        if matches!(&msg, ServerMessage::Output { data, .. } if data.starts_with("\x1bc")) {
+        if matches!(&msg, ServerMessage::Output { data, .. } if opens_with_reset(data)) {
             self.prefix.clear();
         }
         match msg {
@@ -949,6 +970,16 @@ impl StreamSessionState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The daemon answered `client_id`'s begin.
+    /// The daemon's idle limit runs from that answer, so the claim's age does
+    /// too. A claim that is gone or another's stays as it is.
+    pub(crate) fn upload_opened(&self, client_id: uuid::Uuid) {
+        let mut claim = self.upload_owner.lock();
+        if claim.is_some_and(|held| held.owner == client_id) {
+            *claim = Some(UploadClaim::new(client_id));
         }
     }
 
@@ -1305,9 +1336,9 @@ impl StreamSessionState {
         let screen = self
             .send_initial_screen
             .then(|| default_tab_stops(cols) + "\0" + &terminal.export_screen_restore_sequence());
-        let colors = screen
-            .as_ref()
-            .map_or_else(String::new, |_| terminal.program_color_sequences());
+        let colors = screen.as_ref().map_or_else(String::new, |_| {
+            terminal.program_color_sequences() + &keyboard_state_sequences(&terminal)
+        });
         let split = screen.as_deref().and_then(|s| s.split_once('\0'));
         let visible = split.map_or(0, |(tabs, restore)| {
             tabs.len() + restore.len() + colors.len() - (history_cut(restore, 0) - 3)
@@ -1519,11 +1550,17 @@ impl StreamSessionState {
         let tabs = default_tab_stops(terminal.size().0);
         // A reset keeps a viewer's default colors.
         let colors = terminal.program_color_sequences();
+        let keys = keyboard_state_sequences(terminal);
         let restore = trim_history(
             terminal.export_screen_restore_sequence(),
-            FRAME_BUDGET - tabs.len() - RESET_PROGRAM_COLORS.len() - colors.len(),
+            FRAME_BUDGET
+                - SCREEN_RESET.len()
+                - tabs.len()
+                - RESET_PROGRAM_COLORS.len()
+                - colors.len()
+                - keys.len(),
         );
-        let data = format!("\x1bc{RESET_PROGRAM_COLORS}{tabs}{restore}{colors}");
+        let data = format!("{SCREEN_RESET}{RESET_PROGRAM_COLORS}{tabs}{restore}{colors}{keys}");
         ServerMessage::output_with_damage(data, None, Vec::new())
     }
 
@@ -2045,7 +2082,7 @@ impl StreamSessionState {
             return false;
         }
         #[cfg(feature = "mux")]
-        if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
+        if opens_with_reset(&chunk.data) && self.graphics_panes.read().is_some() {
             if batch.damage.is_some() {
                 self.flush_output_batch(batch);
             }
@@ -2867,7 +2904,7 @@ mod tests {
         };
         assert_eq!(
             received(&mut rx, "next").await,
-            ["before\u{2500}", "100x30", "cut\u{FFFD}next"]
+            ["before\u{2500}", "100x30", "cutnext"]
         );
         session.shutdown("done".into());
         broadcaster.await.expect("broadcaster");
@@ -2928,17 +2965,26 @@ mod tests {
     /// of the sequence the prefix left open.
     #[test]
     fn a_reset_drops_an_unused_prefix() {
-        let mut cut = OutputCut {
+        let cut = OutputCut {
             prefix: "\x1b_Ga=T;AAAA".to_string(),
             ..OutputCut::default()
         };
-        let restore = ServerMessage::output("\x1bcretargeted".to_string());
-        let Some(ServerMessage::Output { data, .. }) = cut.apply(restore) else {
-            panic!("delivered");
-        };
-        let mut viewer = Terminal::new(40, 5);
-        viewer.process(data.as_bytes());
-        assert!(viewer.content().starts_with("retargeted"), "{data:?}");
+        for reset in [SCREEN_RESET, "\x1bc"] {
+            let mut cut = OutputCut {
+                prefix: cut.prefix.clone(),
+                ..OutputCut::default()
+            };
+            let restore = ServerMessage::output(format!("{reset}retargeted"));
+            let Some(ServerMessage::Output { data, .. }) = cut.apply(restore) else {
+                panic!("delivered");
+            };
+            assert!(data.starts_with(reset), "{data:?}");
+            let mut viewer = Terminal::new(40, 5);
+            viewer.process(data.as_bytes());
+            if reset == SCREEN_RESET {
+                assert!(viewer.content().starts_with("retargeted"), "{data:?}");
+            }
+        }
     }
 
     /// A refresh's cut is the difference of two counts that wrap.
@@ -3092,6 +3138,8 @@ mod tests {
         terminal.write().process(
             b"\x1b]4;1;#102030\x07\x1b]10;#405060\x07\x1b]11;#708090\x07\x1b]12;#a0b0c0\x07",
         );
+        terminal.write().process(b"\x1b[>5u\x1b[>4;2m");
+        let keys = |term: &Terminal| (term.keyboard_flags(), term.modify_other_keys_mode());
         let colors = |term: &Terminal| {
             (
                 term.get_ansi_color(1),
@@ -3111,6 +3159,7 @@ mod tests {
         let mut joined = Terminal::new(80, 24);
         joined.process(initial_screen.expect("a screen").as_bytes());
         assert_eq!(colors(&joined), want, "join");
+        assert_eq!(keys(&joined), (5, 2), "join");
 
         let stale: &[u8] = b"\x1b]4;2;#ffffff\x07\x1b]10;#ffffff\x07";
         let mut refreshed = Terminal::new(80, 24);
@@ -3125,6 +3174,7 @@ mod tests {
         refreshed.process(b"\x1bc");
         refreshed.process(screen_content.as_bytes());
         assert_eq!(colors(&refreshed), want, "refresh");
+        assert_eq!(keys(&refreshed), (5, 2), "refresh");
 
         let mut lagged = Terminal::new(80, 24);
         lagged.process(stale);
@@ -3134,6 +3184,15 @@ mod tests {
             }
         }
         assert_eq!(colors(&lagged), want, "lag resync");
+        assert_eq!(keys(&lagged), (5, 2), "lag resync");
+
+        // The program's pop leaves no flags behind on any viewer.
+        for viewer in [&mut joined, &mut refreshed, &mut lagged] {
+            viewer.process(b"\x1b[<u");
+            assert_eq!(viewer.keyboard_flags(), 0);
+        }
+        terminal.write().process(b"\x1b[<u");
+        assert_eq!(terminal.read().keyboard_flags(), 0);
     }
 
     /// The pane's tab stops went back to default while the viewer lagged.
@@ -4638,6 +4697,39 @@ mod review_tests {
 mod upload_claim_tests {
     use super::*;
     use crate::streaming::protocol::{UPLOAD_CLAIM_IDLE_TIMEOUT, UPLOAD_CLAIM_TOTAL_TIMEOUT};
+
+    /// The daemon's idle limit starts at its answer to the begin, not at the
+    /// claim.
+    #[test]
+    fn an_opened_upload_restarts_the_claims_age() {
+        let server = crate::streaming::server::StreamingServer::new(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+        );
+        let session = server.get_session("default").expect("default session");
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let age = || {
+            let past = std::time::Instant::now()
+                .checked_sub(UPLOAD_CLAIM_TOTAL_TIMEOUT + Duration::from_secs(1))
+                .expect("clock");
+            let mut claim = session.upload_owner.lock();
+            let claim = claim.as_mut().expect("claimed");
+            (claim.began, claim.last_chunk) = (past, past);
+        };
+
+        assert_eq!(session.claim_upload(a), Some(UploadClaimed::Free));
+        age();
+        session.upload_opened(a);
+        assert_eq!(session.claim_upload(b), None);
+
+        // Only the owner's begin counts, and it brings no claim back.
+        age();
+        session.upload_opened(b);
+        assert_eq!(session.claim_upload(b), Some(UploadClaimed::TakenOver));
+        session.release_upload(b);
+        session.upload_opened(a);
+        assert_eq!(session.upload_owner(), None);
+    }
 
     /// A claim the daemon has dropped is taken over; a live one never is.
     #[test]

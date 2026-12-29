@@ -19,7 +19,7 @@ use super::paint::{map_color, map_flags, pane_fg};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::settings_write::{edit_popups, PopupEdit, PopupError};
-use crate::mux::pane_stream::StreamEvent;
+use crate::mux::pane_stream::{ReplayFlags, StreamEvent};
 use crate::mux::popup::{resolve_geometry, CellRect, Popup};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
 use ratatui::buffer::CellDiffOption;
@@ -38,14 +38,31 @@ pub(super) trait PopupControl {
 
 impl PopupControl for crate::mux::pane_stream::StreamWriter {
     fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
-        crate::mux::pane_stream::StreamWriter::resize(self, cols, rows)
+        crate::mux::pane_stream::StreamWriter::resize(self, cols, rows)?;
+        // The mirror reflowed on its own: take the pane's screen again.
+        self.replay()
+    }
+}
+
+/// One stream event, with what its reply said if it replays the pane.
+pub(super) struct PopupEvent {
+    pub(super) event: StreamEvent,
+    pub(super) replay: Option<ReplayFlags>,
+}
+
+impl From<StreamEvent> for PopupEvent {
+    fn from(event: StreamEvent) -> Self {
+        Self {
+            event,
+            replay: None,
+        }
     }
 }
 
 /// An open popup pane stream: its events in wire order and its size
 /// reports.
 pub(super) struct PopupLink {
-    pub(super) events: Receiver<StreamEvent>,
+    pub(super) events: Receiver<PopupEvent>,
     pub(super) control: Box<dyn PopupControl>,
 }
 
@@ -82,7 +99,11 @@ pub(super) fn open_stream(
                     seed.extend(format!("\x1b[>4;{level}m").into_bytes());
                 }
             }
-            if tx.send(event).is_err() {
+            let replay = match event {
+                StreamEvent::Reply { .. } => reader.replay_flags(),
+                _ => None,
+            };
+            if tx.send(PopupEvent { event, replay }).is_err() {
                 return;
             }
         }
@@ -419,7 +440,7 @@ impl WindowSession {
     /// popup.
     pub(super) fn drain_popup(&mut self, conn: &mut AttachConn) {
         loop {
-            let event = match self
+            let PopupEvent { event, replay } = match self
                 .modals
                 .popup
                 .as_ref()
@@ -442,7 +463,10 @@ impl WindowSession {
                         return;
                     }
                     let (cols, rows) = (size.0.max(1), size.1.max(1));
-                    let mut emulator = PaneEmulator::new(cols, rows);
+                    // An image without a stated cell size moves the cursor by
+                    // the cells its pixels cover.
+                    let cell_px = self.renderer.image_cell_px();
+                    let mut emulator = PaneEmulator::with_cell_px(cols, rows, cell_px);
                     emulator.feed(&seed);
                     if let Some(view) = self.renderer.popup_mut() {
                         view.emulator = Some(emulator);
@@ -460,7 +484,16 @@ impl WindowSession {
                     self.close_popup(conn);
                     return;
                 }
-                StreamEvent::Respawned | StreamEvent::Reply { .. } => {}
+                StreamEvent::Reply { body, .. } => {
+                    let emulator = self.renderer.popup_mut().and_then(|v| v.emulator.as_mut());
+                    if let (Some(emulator), Some(flags)) = (emulator, replay) {
+                        emulator.set_xterm_resize(flags.reflow);
+                        emulator.set_replay_keyboard(flags.keyboard);
+                        // The lines join back exactly, as for a tiled pane.
+                        emulator.replay(body.join("\n").as_bytes());
+                    }
+                }
+                StreamEvent::Respawned => {}
             }
         }
     }
@@ -497,6 +530,8 @@ impl WindowSession {
     /// Close the popup: kill its scratch window (the stream ends with
     /// it), clear the box, and hand input back to the panes.
     pub(super) fn close_popup(&mut self, conn: &mut AttachConn) {
+        // A tool often copies and exits at once: last chance before the drop.
+        self.bridge_popup_clipboard();
         let Some(open) = self.modals.popup.take() else {
             return;
         };
@@ -517,13 +552,37 @@ impl WindowSession {
     }
 
     /// The session is ending (detach, `%exit`, EOF): kill a popup's
-    /// scratch window, waiting briefly for the daemon to take it.
-    pub(super) fn popup_teardown(&mut self, conn: &mut AttachConn) {
+    /// scratch window, waiting briefly for the daemon to take it. The pump
+    /// has framed for the last time, so a pending clipboard write (and the
+    /// one `prefix d` bridged as it closed the popup) goes out here.
+    pub(super) fn popup_teardown(
+        &mut self,
+        conn: &mut AttachConn,
+        sink: &mut dyn super::FlushSink,
+    ) {
+        self.bridge_popup_clipboard();
+        if !self.notify.outbox.is_empty() && !crate::mux::attach::lifecycle::suspended() {
+            sink.write_raw(&std::mem::take(&mut self.notify.outbox));
+        }
         if let Some(window) = self.modals.popup.take().and_then(|o| o.window) {
             let _ = conn.send_checked_timeout(
                 &format!("kill-window -t {window}"),
                 std::time::Duration::from_millis(500),
             );
+        }
+    }
+
+    /// [`Self::bridge_pane_clipboard`] for the popup's own emulator.
+    pub(super) fn bridge_popup_clipboard(&mut self) {
+        if !self.relay_clipboard {
+            return;
+        }
+        if let Some(text) = self
+            .renderer
+            .popup_terminal()
+            .and_then(|term| term.get_clipboard())
+        {
+            self.send_osc52(&text);
         }
     }
 

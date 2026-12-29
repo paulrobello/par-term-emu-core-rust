@@ -469,6 +469,9 @@ impl AgentClaim {
 /// fires SessionEnd(reason=clear) → release → re-claim within moments).
 pub(crate) fn clear_agent_claim(pane: &mut MuxPane) {
     pane.clear_metadata(AGENT_CLAIM_KEYS);
+    // Not a claim key (it is absent from the typed claim), but it describes
+    // the departing agent's launch and must not reach the next one.
+    pane.clear_metadata(&["agent_launch_argv"]);
     pane.telemetry = None;
     pane.seq_by_source.clear();
     // The progress baselines belong to the claim's session and process

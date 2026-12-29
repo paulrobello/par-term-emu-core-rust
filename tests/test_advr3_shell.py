@@ -127,6 +127,53 @@ class Shell:
         os.waitpid(self.pid, 0)
 
 
+class _Fish:
+    """fish on a PTY, answering its terminal queries and reading until quiet."""
+
+    def __init__(self, home: Path) -> None:
+        import pty
+
+        assert FISH
+        env = {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / "data"),
+            "TERM": "xterm-256color",
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+        }
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(home)
+            os.execve(FISH, ["fish", "-i"], env)
+
+    def settle(self, quiet: float = 0.7) -> bytes:
+        out = b""
+        deadline = time.monotonic() + 15
+        last = time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - last < quiet:
+            if select.select([self.fd], [], [], 0.05)[0]:
+                data = os.read(self.fd, 65536)
+                if not data:
+                    break
+                if b"\x1b[6n" in data:
+                    os.write(self.fd, b"\x1b[1;1R")
+                if b"\x1b[c" in data or b"\x1b[0c" in data:
+                    os.write(self.fd, b"\x1b[?62;c")
+                out += data
+                last = time.monotonic()
+        return out
+
+    def send(self, data: bytes) -> bytes:
+        os.write(self.fd, data)
+        return self.settle()
+
+    def close(self) -> None:
+        os.kill(self.pid, 9)
+        os.close(self.fd)
+        os.waitpid(self.pid, 0)
+
+
 def _bash_rc(before: str = "", after: str = "") -> str:
     return f'PS1="$ "\n{before}\nsource "{SCRIPTS["bash"]}"\n{after}\n'
 
@@ -490,11 +537,28 @@ def test_readme_names_real_files_and_functions() -> None:
     assert "par_term_emu_shell_integration" not in readme
 
 
+# r3-embed-10
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_readme_fish_blocks_are_fish(tmp_path: Path) -> None:
+    assert FISH
+    readme = (SI / "README.md").read_text()
+    section = readme.split("#### Fish", 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"^```(\w*)\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+    # Every block of the manual installation section is one a fish user runs.
+    manual = re.findall(r"^```(\w+)$", section.split("\n## ")[0], re.MULTILINE)
+    assert manual and set(manual) == {"fish"}, manual
+    for i, (language, text) in enumerate(blocks):
+        if language == "fish":
+            script = tmp_path / f"{i}.fish"
+            script.write_text(text)
+            subprocess.run([FISH, "--no-config", "-n", str(script)], check=True)
+
+
 # R3-024
 @pytest.mark.skipif(FISH is None, reason="needs fish")
 def test_fish_marks_each_step_once(tmp_path: Path) -> None:
     assert FISH
-    calls = "par_term_emu_status 0; par_term_emu_prompt_mark; emit fish_preexec x"
+    calls = "par_term_emu_status 0; par_term_emu_prompt_mark; emit fish_preexec x; false; emit fish_postexec x"
     env = {"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
 
     def run(command: str) -> bytes:
@@ -528,7 +592,7 @@ def test_fish_repaint_reports_the_exit_status_once(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
     command = (
         f"function fish_mode_prompt; end; source '{SCRIPTS['fish']}'; fish_prompt; "
-        "emit fish_preexec x; false; fish_prompt; fish_prompt"
+        "emit fish_preexec x; false; emit fish_postexec x; fish_prompt; fish_prompt"
     )
 
     def run(command: str) -> bytes:
@@ -560,3 +624,109 @@ def test_bash_beside_an_existing_bash_preexec_calls_nothing_missing(
 
     assert b"not found" not in start + ran + empty, start + ran + empty
     assert b"\x1b]133;D;0\x07" in ran, ran
+
+
+# r3-embed-03: read draws the mode prompt while its command still runs.
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "",
+        "function fish_mode_prompt; echo -n M; end",
+        "set -g fish_key_bindings fish_vi_key_bindings",
+    ],
+    ids=["default", "mode-prompt", "vi"],
+)
+@pytest.mark.parametrize(
+    "command,answers,status",
+    [
+        ("read x; false", [b"v\n"], b"1"),
+        ("while read x; end; false", [b"v\n", b"\x04"], b"1"),
+        # The statuses fish itself has after Ctrl-C in each.
+        ("read x", [b"\x03"], b"1"),
+        ("read x; sleep 30", [b"v\n", b"\x03"], b"130"),
+    ],
+    ids=["read", "while-read", "interrupt-read", "interrupt-after"],
+)
+def test_fish_read_does_not_finish_the_command(
+    setup: str, command: str, answers: list[bytes], status: bytes, tmp_path: Path
+) -> None:
+    assert FISH
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(f"{setup}\nsource '{SCRIPTS['fish']}'\n")
+    sh = _Fish(tmp_path)
+    try:
+        sh.settle()
+        sh.send(b"true\r")
+        asked = sh.send(command.encode() + b"\r")
+        assert b"133;C;" in asked and b"133;D" not in asked, asked
+        seen = b"".join(sh.send(a) for a in answers)
+    finally:
+        sh.close()
+
+    assert re.findall(rb"133;D;(\d+)", seen) == [status], seen
+    after = seen.split(b"133;D", 1)[1]
+    assert b"\x1b]133;A\x07" in after and PROMPT_END in after, seen
+
+
+# r3-embed-09: a slow name lookup must not delay each prompt. macOS keeps asking:
+# its name can change and the call is fast.
+@pytest.mark.parametrize(
+    "shell", BASHES + ([ZSH] if ZSH else []) + ([FISH] if FISH else [])
+)
+@pytest.mark.parametrize(
+    "system,preset", [("Linux", ""), ("Darwin", ""), ("Linux", "mine")]
+)
+def test_hostname_is_looked_up_once_off_macos(
+    shell: str, system: str, preset: str, tmp_path: Path
+) -> None:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    calls = tmp_path / "calls"
+    for name, body in (
+        ("hostname", f"echo x >>'{calls}'; echo box"),
+        ("uname", f"echo {system}"),
+    ):
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+
+    def count() -> int:
+        return len(calls.read_text().split()) if calls.exists() else 0
+
+    if shell.endswith("fish"):
+        rc = tmp_path / ".config" / "fish" / "config.fish"
+        rc.parent.mkdir(parents=True)
+        user = f"set -g par_term_emu_hostname {preset}\n" if preset else ""
+        rc.write_text(
+            f"set -gx PATH '{tools}' $PATH\n{user}source '{SCRIPTS['fish']}'\n"
+        )
+        fish = _Fish(tmp_path)
+        try:
+            seen = fish.settle()
+            loaded = count()
+            seen += b"".join(fish.send(b"true\r") for _ in range(3))
+        finally:
+            fish.close()
+    else:
+        before = f'export PATH="{tools}:$PATH"\n'
+        before += f"par_term_emu_hostname={preset}" if preset else ""
+        rc_text = (_zsh_rc if shell.endswith("zsh") else _bash_rc)(before)
+        sh = Shell(shell, tmp_path, rc_text)
+        try:
+            seen = sh.read_until(PROMPT_END)
+            loaded = count()
+            seen += b"".join(sh.run("true") for _ in range(3))
+        finally:
+            sh.close()
+
+    names = set(re.findall(rb"\x1b\]7;file://([^/]*)/", seen))
+    assert names == {(preset or "box").encode()}, seen
+    if preset:
+        assert count() == 0, seen
+    elif system == "Darwin":
+        assert count() >= loaded + 3, seen
+    else:
+        assert count() == loaded == 1, seen

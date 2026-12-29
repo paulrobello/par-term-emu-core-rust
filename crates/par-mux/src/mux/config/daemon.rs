@@ -366,16 +366,22 @@ pub const AGENT_APPEND_KINDS: [&str; 14] = [
 /// The daemon's resolved `remain-on-exit` from the canonical config file
 /// (file tier only — the setting has no flag or env tier). `false` when
 /// the file is absent, unreadable, or silent: the auto-remove default.
-/// The restore path reads this — it runs before the server exists to
-/// publish an applied copy.
 #[must_use]
 pub fn daemon_remain_on_exit() -> bool {
     resolve(&load_canonical(), &Overrides::default()).remain_on_exit
 }
 
+/// The daemon's resolved `[daemon] exit-action`, `remain-on-exit` folded in,
+/// from the canonical config file. The restore path reads this — it runs
+/// before the server exists to publish an applied copy.
+#[must_use]
+pub fn daemon_exit_action() -> ExitAction {
+    resolve(&load_canonical(), &Overrides::default()).exit_action
+}
+
 /// The daemon's resolved `[daemon.agent-append]` from the canonical config
 /// file (file tier only — the setting has no flag or env tier). The boot
-/// restore path reads this alongside [`daemon_remain_on_exit`]: restore
+/// restore path reads this alongside [`daemon_exit_action`]: restore
 /// runs before the server exists to publish an applied copy.
 #[must_use]
 pub fn daemon_agent_append() -> AgentAppend {

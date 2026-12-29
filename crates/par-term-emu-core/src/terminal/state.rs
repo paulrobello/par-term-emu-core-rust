@@ -26,6 +26,7 @@ use crate::shell_integration::ShellIntegration;
 use crate::sixel;
 use crate::terminal::replay_snapshot::SavedDecState;
 use crate::terminal::sequences::dcs::DcsKind;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -784,7 +785,7 @@ impl MarginState {
 }
 
 /// Saved dynamic- and ANSI-palette colors for one XTPUSHCOLORS stack entry (ENH-003)
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct ColorPaletteSnapshot {
     /// Default foreground (OSC 10 target)
     pub(crate) default_fg: Color,
@@ -794,9 +795,12 @@ pub(crate) struct ColorPaletteSnapshot {
     pub(crate) cursor_color: Color,
     /// ANSI palette entries 0-15 (OSC 4 target)
     pub(crate) ansi_palette: [Color; 16],
+    /// The palette entries a program had set (OSC 4)
+    pub(crate) program_palette: BTreeMap<u8, (u8, u8, u8)>,
 }
 
 /// Color theme: OSC-queryable colors + iTerm2-style rendering color prefs (ARC-001 sub-struct)
+#[derive(Debug, Clone)]
 pub(crate) struct ColorThemeState {
     /// Default foreground color (for OSC 10 queries)
     pub(crate) default_fg: Color,
@@ -813,9 +817,14 @@ pub(crate) struct ColorThemeState {
     /// ANSI color palette (0-15) - modified by OSC 4/104
     pub(crate) ansi_palette: [Color; 16],
     /// Embedder-configured palette (written by `set_ansi_palette_color`).
-    /// RIS restores `ansi_palette` from this copy, so OSC 4 drift resets to
+    /// RIS and OSC 104 restore `ansi_palette` from this copy, so OSC 4 drift resets to
     /// the configured colors the way xterm restores its resource palette.
     pub(crate) configured_palette: [Color; 16],
+    /// The palette entries, 0-255, a program set with OSC 4: what
+    /// [`Terminal::program_color_sequences`] sends again. Kept apart from
+    /// the live palette, because a value may equal the host's and entries
+    /// from 16 up are not rendered.
+    pub(crate) program_palette: BTreeMap<u8, (u8, u8, u8)>,
     /// Color stack for XTPUSHCOLORS/XTPOPCOLORS (fg, bg, underline)
     pub(crate) color_stack: Vec<(Color, Color, Option<Color>)>,
     /// Palette stack for XTPUSHCOLORS/XTPOPCOLORS (dynamic + ANSI palette snapshots)
@@ -895,6 +904,7 @@ impl Default for ColorThemeState {
             configured_cursor: None,
             ansi_palette: Terminal::default_ansi_palette(),
             configured_palette: Terminal::default_ansi_palette(),
+            program_palette: BTreeMap::new(),
             color_stack: Vec::new(),
             palette_stack: Vec::new(),
             palette_stack_last: 0,
@@ -1529,8 +1539,9 @@ pub(crate) struct SecurityFlagsState {
     pub(crate) osc_in_osc: bool,
     /// SEC-003 incremental OSC guard: payload bytes fed for the in-flight OSC.
     pub(crate) osc_in_flight: usize,
-    /// How much of `133;C;` the in-flight OSC payload starts with.
-    pub(crate) osc_mark_prefix: u8,
+    /// The first bytes of the in-flight OSC payload, which name the commands
+    /// that may hold more than 16 parameters.
+    pub(crate) osc_prefix: [u8; 6],
     /// The `;` bytes of the in-flight OSC payload.
     pub(crate) osc_semicolons: usize,
     /// SEC-003 incremental OSC guard: set when the in-flight OSC exceeded
@@ -1547,7 +1558,7 @@ impl Default for SecurityFlagsState {
             osc_seen_esc: false,
             osc_in_osc: false,
             osc_in_flight: 0,
-            osc_mark_prefix: 0,
+            osc_prefix: [0; 6],
             osc_semicolons: 0,
             osc_discard_dispatch: false,
         }

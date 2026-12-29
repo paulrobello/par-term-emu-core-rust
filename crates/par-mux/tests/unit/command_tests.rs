@@ -1729,6 +1729,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             size: None,
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1740,6 +1741,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             size: Some((120, 40)),
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1753,6 +1755,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             size: Some((120, 40)),
             cell_pixels: Some((10, 20)),
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1764,6 +1767,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             size: None,
             cell_pixels: Some((9, 17)),
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1776,6 +1780,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             size: None,
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: true,
             tui: false,
         }
@@ -1798,6 +1803,7 @@ fn parses_refresh_client_chrome_declaration() {
                 gap: 0,
                 gutter: false,
             }),
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1807,7 +1813,7 @@ fn parses_refresh_client_chrome_declaration() {
     let body = list_commands_body();
     assert!(
         body.lines()
-            .any(|l| l == "refresh-client cell-pixels chrome tui"),
+            .any(|l| l == "refresh-client cell-pixels chrome history tui"),
         "{body}"
     );
 }
@@ -1823,6 +1829,7 @@ fn parses_refresh_client_tui_declaration() {
             size: Some((80, 24)),
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: true,
         }
@@ -1841,6 +1848,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             size: Some((120, 40)),
             cell_pixels: Some((10, 20)),
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1853,6 +1861,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             size: Some((100, 30)),
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1864,6 +1873,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             size: None,
             cell_pixels: Some((10, 20)),
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1881,6 +1891,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             size: None,
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -1920,6 +1931,7 @@ fn refresh_client_rejects_sizes_over_the_caps() {
             size: Some((MAX_CLIENT_COLS, MAX_CLIENT_ROWS)),
             cell_pixels: Some((MAX_CELL_PIXELS, MAX_CELL_PIXELS)),
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         }
@@ -2003,6 +2015,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             size: Some((80, 24)),
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         },
@@ -2076,6 +2089,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             size: None,
             cell_pixels: None,
             chrome: None,
+            history: None,
             graphics: false,
             tui: false,
         },

@@ -508,3 +508,35 @@ fn palette_layout_row_sends_select_layout() {
     settle(&mut session, &mut conn);
     assert_eq!(drained(&rx), vec!["select-layout tiled -t @0"]);
 }
+
+/// The lines `load-layout` sends: the shown panes are replayed, and the one
+/// loaded dead keeps its exit cue although its respawn line cleared it.
+#[test]
+fn a_layout_load_replays_the_shown_panes_and_keeps_a_dead_panes_cue() {
+    let (rx, mut conn, mut session) = two_pane_session("layout-load", FakeScript::default());
+    session.renderer.focus(1);
+    session.renderer.feed_output(1, b"OLD-SCREEN");
+    for pane_id in ["%1", "%2"] {
+        session.handle_event(TmuxNotification::PaneRespawned {
+            pane_id: pane_id.to_string(),
+        });
+    }
+    session.handle_event(TmuxNotification::PaneExited {
+        pane_id: "%1".to_string(),
+        exit_code: Some(3),
+    });
+    session
+        .apply_pending(&mut conn, &mut RecordingSink::default())
+        .expect("apply");
+    let sent = drained(&rx);
+    for pane in ["%1", "%2"] {
+        let replay = format!("refresh-client -t {pane}");
+        assert!(sent.iter().any(|l| l.starts_with(&replay)), "{sent:?}");
+    }
+    let text = session.renderer.pane_terminal(1).expect("pane 1").content();
+    assert!(!text.contains("OLD-SCREEN"), "{text:?}");
+    assert_eq!(
+        session.exit_cue().as_deref(),
+        Some("(exited 3 — C-b r respawns)")
+    );
+}

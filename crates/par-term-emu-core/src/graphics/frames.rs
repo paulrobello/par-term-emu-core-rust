@@ -376,7 +376,7 @@ impl GraphicsStore {
     /// time even when the image is edited or switches frames later (the
     /// animation tick path always behaved this way; the scrollback
     /// rewrite here was the divergence).
-    fn show_kitty_pixels(&mut self, image_id: u32, pixels: &Arc<Vec<u8>>) {
+    pub(super) fn show_kitty_pixels(&mut self, image_id: u32, pixels: &Arc<Vec<u8>>) {
         self.settle_ledger();
         for graphic in self.placements.recorded() {
             if graphic.kitty_image_id == Some(image_id) && !graphic.is_virtual {

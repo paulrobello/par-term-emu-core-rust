@@ -249,24 +249,81 @@ impl Applier {
     /// for the rest of the last child's sequence. On the reader thread,
     /// because `spawn()` must not wait for the terminal lock.
     fn end_inherited_input(&self) {
+        // As in `apply`: what is sent here keeps its place among the output.
+        let mut delivery = self.gate.delivery.lock();
         let current = self.gate.busy.lock();
-        let (shown, batch) = {
+        let (shown, batch, ending, damage_gen, rows) = {
             let mut term = self.terminal.write();
             if self.gate.retired.load(Ordering::SeqCst) {
                 return;
+            }
+            // Copies of this terminal hold the same unfinished input and are
+            // told to end it too. Looked at before it is cleared; an open
+            // sequence may also sit in the output an update holds.
+            let held = !term.synchronized_update_buffer().is_empty();
+            let mut ending = Vec::new();
+            if held || !term.unfinished_sequence().is_empty() {
+                // CAN ends a sequence, and ST a Kitty string, which CAN does
+                // not reach.
+                ending.extend_from_slice(b"\x18\x1b\\");
+            }
+            if term.synchronized_updates() {
+                ending.extend_from_slice(b"\x1b[?2026l");
             }
             // Held output is parsed here: as in `apply`, a panic must not
             // end this thread.
             let ended = super::isolate("terminal parser", || term.end_unfinished_input());
             self.geometry.publish(&term);
-            ended.unwrap_or_default()
+            if !ending.is_empty() {
+                // A replay holds the unfinished input too.
+                term.record_output(&ending);
+                super::notify_applied(&self.applied_output, Some(&ending), term.size());
+            }
+            let (shown, batch) = ended.unwrap_or_default();
+            (
+                shown,
+                batch,
+                ending,
+                term.damage_generation(),
+                term.size().1,
+            )
         };
         drop(current);
         if shown {
             self.update_generation.fetch_add(1, Ordering::SeqCst);
             wake_waiters(&self.update_signal);
         }
+        if !ending.is_empty() && !self.gate.retired.load(Ordering::SeqCst) {
+            // Now, not with the next output: the new program may print none.
+            let ranges = if damage_gen == delivery.damage_gen {
+                Vec::new()
+            } else {
+                vec![(0, rows.saturating_sub(1) as u32)]
+            };
+            delivery.damage_gen = damage_gen;
+            let stamp_gen = self.update_generation.load(Ordering::SeqCst);
+            self.send_output(&ending, damage_gen, stamp_gen, &ranges);
+        }
         batch.deliver();
+    }
+
+    /// Hand `bytes` to the output callback and listeners. The damage-aware
+    /// callback, when set, takes the plain one's place.
+    fn send_output(&self, bytes: &[u8], damage_gen: u64, stamp_gen: u64, ranges: &[(u32, u32)]) {
+        let damage_callback = self.output_damage_callback.lock().clone();
+        if let Some(ref callback) = damage_callback {
+            super::isolate("output callback", || {
+                callback(bytes, damage_gen, stamp_gen, ranges)
+            });
+        } else {
+            let callback_guard = self.output_callback.lock();
+            if let Some(ref callback) = *callback_guard {
+                super::isolate("output callback", || callback(bytes));
+            }
+        }
+        if !bytes.is_empty() {
+            super::notify_listeners(&self.output_listeners, bytes);
+        }
     }
 
     /// Apply `input`, then do everything that follows a change of the
@@ -569,21 +626,7 @@ impl Applier {
             return false;
         }
         if !forward.is_empty() || matches!(input, Input::Chunk(_)) {
-            let damage_callback_guard = self.output_damage_callback.lock().clone();
-            if let Some(ref callback) = damage_callback_guard {
-                super::isolate("output callback", || {
-                    callback(&forward, damage_gen, stamp_gen, &damage_ranges)
-                });
-            } else {
-                let callback_guard = self.output_callback.lock();
-                if let Some(ref callback) = *callback_guard {
-                    super::isolate("output callback", || callback(&forward));
-                }
-            }
-        }
-
-        if !forward.is_empty() {
-            super::notify_listeners(&self.output_listeners, &forward);
+            self.send_output(&forward, damage_gen, stamp_gen, &damage_ranges);
         }
 
         // ARC-001: deliver observer callbacks now that the write

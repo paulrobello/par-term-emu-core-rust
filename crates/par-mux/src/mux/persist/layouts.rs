@@ -1,6 +1,6 @@
 //! Named layouts: whole-tree captures saved under `<base>/par-mux/layouts`.
 
-use super::format::{PersistError, PersistState, FORMAT_VERSION};
+use super::format::{PersistError, PersistState, FORMAT_VERSION, RESTORABLE_FORMAT_VERSIONS};
 use super::save::{write_job, SaveOrigin};
 use super::state_file::platform_state_dir;
 use crate::mux::tree::MuxTree;
@@ -153,7 +153,7 @@ pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, Persis
     let _store = STORE.lock();
     let bytes = super::read::read_state_bytes(&target)?;
     let mut state: PersistState = super::read::parse_state_json(&bytes)?;
-    if state.format_version != FORMAT_VERSION {
+    if !RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) {
         return Err(PersistError::UnsupportedVersion {
             found: state.format_version,
             supported: FORMAT_VERSION,

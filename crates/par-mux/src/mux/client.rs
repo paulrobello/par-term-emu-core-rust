@@ -598,7 +598,7 @@ pub struct Reply {
 /// pane's resize reflow `reflow=1` (card 01a22d75) and keyboard state
 /// `kbd=<flags> mok=<level>`. Only the tokens after the fixed prefix read as
 /// flags.
-fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>) {
+pub(crate) fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>) {
     let mut generation = None;
     let mut reflow = false;
     let (mut keyboard, mut modify_other_keys) = (None, None);

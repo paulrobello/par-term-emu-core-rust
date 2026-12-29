@@ -14,8 +14,9 @@ pub(super) struct HostModes {
     /// Parameter bytes of the `CSI ?` sequence being read.
     params: Vec<u8>,
     state: Scan,
-    /// Pixel mouse (1016), in-band resize (2048), color scheme (2031).
-    on: [bool; 3],
+    /// Reverse video (5), pixel mouse (1016), in-band resize (2048), color
+    /// scheme (2031).
+    on: [bool; 4],
     /// The body of the OSC being read.
     osc: Vec<u8>,
     /// OSC 4 specs for indexes 16-255, as the pane spelled them.
@@ -36,7 +37,7 @@ const MAX_SAVED_TITLES: usize = 10;
 /// cap: Bytes of one OSC the record reads; a longer one is skipped.
 const MAX_HOST_OSC: usize = 4096;
 
-const MODES: [&[u8]; 3] = [b"1016", b"2048", b"2031"];
+const MODES: [&[u8]; 4] = [b"5", b"1016", b"2048", b"2031"];
 
 #[derive(Debug, Default, Clone, Copy)]
 enum Scan {

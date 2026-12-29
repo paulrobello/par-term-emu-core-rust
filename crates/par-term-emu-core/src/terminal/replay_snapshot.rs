@@ -88,7 +88,11 @@ impl SavedDecState {
     }
 }
 
-/// Complete snapshot of terminal state at a point in time.
+/// Snapshot of terminal state at a point in time.
+///
+/// Images (the graphics store) are not captured: a restored terminal shows
+/// only images printed after the snapshot, and a Kitty image sent before it
+/// cannot be placed. Host settings and colours are not captured either.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TerminalSnapshot {
@@ -306,7 +310,8 @@ impl TerminalSnapshot {
 }
 
 impl Terminal {
-    /// Capture a complete snapshot of the current terminal state.
+    /// Capture a snapshot of the current terminal state. Images are not
+    /// captured (see [`TerminalSnapshot`]).
     pub fn capture_snapshot(&self) -> TerminalSnapshot {
         self.snapshot_with_grids(
             self.grid.capture_snapshot(),

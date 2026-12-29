@@ -256,6 +256,10 @@ pub enum MuxCommand {
         /// `None` (an older client) declares no chrome — PTYs keep the
         /// full rect, exactly the pre-declaration sizing.
         chrome: Option<crate::mux::layout::PaneChrome>,
+        /// `-H <lines>` (feature token `history`): the replay carries at
+        /// most this many of the newest history lines. `None` carries all.
+        /// tmux's refresh-client has no `-H` for this.
+        history: Option<usize>,
         /// `-G`: append the pane's graphics placements to the seed reply,
         /// after the screen bytes, as a `%graphics-begin`/`%graphics-end`
         /// section the streaming mirror parses into its own store (so
@@ -1811,7 +1815,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     (
         "refresh-client",
         parse_refresh_client,
-        &["cell-pixels", "chrome", "tui"],
+        &["cell-pixels", "chrome", "history", "tui"],
     ),
     ("send-keys", parse_send_keys, &[]),
     ("new-window", parse_new_window, &["detached"]),

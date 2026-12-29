@@ -6211,3 +6211,294 @@ fn a_state_with_colliding_ids_or_orphan_sessions_is_refused() {
         );
     }
 }
+
+/// r3-daemon-10: a last-good copy whose tree a rebuild refuses is skipped,
+/// as is such a history snapshot, and the older good snapshot answers.
+#[test]
+fn a_damaged_tree_in_lastgood_falls_through_to_an_older_snapshot() {
+    let (dir, target) = temp_target("bad-tree-tiers");
+    let good = populated_tree().to_persist_state();
+    let mut bad = good.clone();
+    bad.sessions[0].windows[0].panes.pop();
+    let bad = serde_json::to_vec(&bad).unwrap();
+    let snapshots = dir.path().join("snapshots");
+    fs::create_dir_all(&snapshots).unwrap();
+    fs::write(
+        snapshots.join("state-1000000000000.state.json"),
+        serde_json::to_vec(&good).unwrap(),
+    )
+    .unwrap();
+    fs::write(snapshots.join("state-2000000000000.state.json"), &bad).unwrap();
+    fs::write(&target, &bad).unwrap();
+    fs::write(lastgood_path(&target), &bad).unwrap();
+
+    assert_eq!(peek_state(&target), StatePeek::Populated);
+    assert!(lastgood_path(&target).exists(), "a peek moves nothing");
+    let Loaded::State(state) = quarantine_and_recover(&target, "bad tree") else {
+        panic!("a usable tier exists");
+    };
+    MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default()))
+        .expect("the chosen tier rebuilds");
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".quarantine-") && !name.ends_with(".d"))
+        .collect();
+    assert!(
+        names.iter().any(|name| name.ends_with(".lastgood")),
+        "the damaged last-good is kept: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| !name.ends_with(".lastgood")),
+        "the damaged state file is kept: {names:?}"
+    );
+}
+
+/// The pane-less path skips and keeps a damaged last-good the same way.
+#[test]
+fn a_pane_less_state_keeps_a_damaged_lastgood_aside() {
+    let (_dir, target) = temp_target("bad-tree-paneless");
+    let mut bad = populated_tree().to_persist_state();
+    let mut empty = bad.clone();
+    empty.sessions.clear();
+    bad.sessions[0].windows[0].panes.pop();
+    fs::write(&target, serde_json::to_vec(&empty).unwrap()).unwrap();
+    fs::write(lastgood_path(&target), serde_json::to_vec(&bad).unwrap()).unwrap();
+
+    let Loaded::State(state) = load_or_quarantine(&target) else {
+        panic!("the pane-less state loads as itself");
+    };
+    assert!(!state_has_panes(&state));
+    assert!(
+        !lastgood_path(&target).exists(),
+        "set aside, not left to be replaced"
+    );
+}
+
+/// r3-daemon-09: a layout loads every format version the state file restores.
+#[test]
+fn a_v3_layout_loads_with_its_text_and_other_versions_are_refused() {
+    let mut tree = quiet_tree();
+    let session = tree.new_session("v3", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    tree.pane(pane_id)
+        .unwrap()
+        .terminal()
+        .write()
+        .process(b"V3-LAYOUT-TEXT");
+    let mut state = tree.to_persist_state();
+    for session in &mut state.sessions {
+        for window in &mut session.windows {
+            for pane in &mut window.panes {
+                pane.grid_rev = None;
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = layout_file_in_dir(dir.path(), "old").unwrap();
+    let write = |version: u32| {
+        let mut state = state.clone();
+        state.format_version = version;
+        fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+    };
+
+    write(3);
+    let loaded = load_layout_in_dir(dir.path(), "old").expect("v3 loads");
+    let restored =
+        MuxTree::from_persist_state(&loaded, Box::new(RecordingFactory::default())).unwrap();
+    assert!(history_and_screen(&restored, pane_id).contains("V3-LAYOUT-TEXT"));
+    assert!(file.exists(), "a load leaves the file in place");
+
+    for version in [2, 5] {
+        write(version);
+        assert!(
+            matches!(
+                load_layout_in_dir(dir.path(), "old"),
+                Err(PersistError::UnsupportedVersion { .. })
+            ),
+            "version {version} is refused"
+        );
+        assert!(file.exists());
+    }
+}
+
+/// r3-daemon-02: a restart drops a dead pane only where the reaper would
+/// have removed it: the workspace's exit action, else the daemon's.
+#[test]
+fn a_restored_dead_pane_follows_its_workspace_exit_action() {
+    use crate::mux::config::ExitAction;
+    for (daemon_keeps, workspace, kept) in [
+        (false, Some(ExitAction::Hold), true),
+        (false, Some(ExitAction::Shell), true),
+        (true, Some(ExitAction::Remove), false),
+        (true, None, true),
+        (false, None, false),
+    ] {
+        let (mut tree, pane_id) = held_dead_tree(Some(3));
+        let ws = tree.workspace_of_pane(pane_id).unwrap();
+        tree.set_workspace_exit_action(ws, workspace).unwrap();
+        let state = tree.to_persist_state();
+        let factory = RecordingFactory::default();
+        let restored = MuxTree::from_persist_state_with_policy(
+            &state,
+            Box::new(factory.clone()),
+            daemon_keeps,
+            &crate::mux::config::AgentAppend::default(),
+            "",
+        )
+        .unwrap();
+        let case = format!("daemon_keeps={daemon_keeps} workspace={workspace:?}");
+        assert_eq!(restored.pane(pane_id).is_some(), kept, "{case}");
+        if let Some(pane) = restored.pane(pane_id) {
+            assert!(pane.dead(), "{case}");
+            assert_eq!(pane.exit_code(), Some(3), "{case}");
+            assert!(
+                history_and_screen(&restored, pane_id).contains("ALT-LINE"),
+                "{case}"
+            );
+        }
+        assert!(factory.command_for(pane_id).is_none(), "no process: {case}");
+    }
+}
+
+/// r3-daemon-03: the words agent-start recorded leave with the claim, so a
+/// later agent in the pane is not resumed with them.
+#[test]
+#[cfg(unix)]
+fn the_launch_words_of_a_departed_agent_are_not_given_to_the_next_one() {
+    const WORDS: &str = r#"["claude","--dangerously-skip-permissions"]"#;
+    for sweep in [false, true] {
+        let (tree, pane_id) = tree_with_metadata(&[
+            ("agent", "claude"),
+            ("agent_session_id", "s-1"),
+            ("agent_launch_argv", WORDS),
+        ]);
+        let tree = std::sync::Arc::new(parking_lot::Mutex::new(tree));
+        let report = |method: &str, extra: &str| {
+            let (reply, _) = crate::mux::hooks::handle_report(
+                &format!(
+                    r#"{{"id":"1","method":"{method}","params":{{"pane_id":"{pane_id}","source":"t","agent":"claude"{extra}}}}}"#
+                ),
+                &tree,
+            );
+            assert!(reply.contains("\"ok\""), "{reply}");
+        };
+        if sweep {
+            crate::mux::hooks::clear_agent_claim(tree.lock().pane_mut(pane_id).unwrap());
+        } else {
+            report("pane.release_agent", r#","seq":1"#);
+        }
+        report(
+            "pane.report_agent_session",
+            r#","seq":2,"agent_session_id":"s-2","session_start_source":"startup""#,
+        );
+        let state = capture_with_alive_agent(&tree.lock(), pane_id);
+        let factory = RecordingFactory::default();
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).unwrap();
+        let command = factory.command_for(pane_id).expect("the resume argv");
+        assert!(command.contains("s-2"), "{command}");
+        assert!(
+            !command.contains("--dangerously-skip-permissions"),
+            "sweep={sweep}: {command}"
+        );
+    }
+}
+
+/// A save that finds the agent dead drops its launch words with its claim,
+/// and a saved pane without a claim does not get words back.
+#[test]
+#[cfg(unix)]
+fn launch_words_do_not_outlive_a_dead_or_absent_claim() {
+    const WORDS: &str = r#"["pi","--yolo"]"#;
+    let (mut tree, pane_id) = tree_with_agent_pane();
+    tree.pane_mut(pane_id)
+        .unwrap()
+        .set_metadata("agent_launch_argv", WORDS);
+    let child = tree.pane(pane_id).unwrap().child_pid().expect("child");
+    let table = crate::mux::foreground::ProcessTable::with_fixed_argv(&[(
+        child as i32,
+        1,
+        Some(vec!["bash".to_string()]),
+    )]);
+    let mut state = tree
+        .collect_persist_capture()
+        .capture_with_table(Some(table));
+    let pane = &mut state.sessions[0].windows[0].panes[0];
+    assert_eq!(pane.agent_launch_argv, None, "the save drops them");
+
+    pane.agent_launch_argv = Some(WORDS.to_string());
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default())).unwrap();
+    assert_eq!(
+        restored
+            .pane(pane_id)
+            .unwrap()
+            .metadata()
+            .get("agent_launch_argv"),
+        None
+    );
+}
+
+/// r3-daemon-05: the resume prompt stands before the append words, since a
+/// flag there that takes many values would read it as one of them.
+#[test]
+fn the_resume_prompt_precedes_the_append_words() {
+    let (tree, pane_id) = tree_with_metadata(&[("agent", "claude"), ("agent_session_id", "s-9")]);
+    let state = capture_with_alive_agent(&tree, pane_id);
+    let factory = RecordingFactory::default();
+    let table = crate::mux::config::AgentAppend {
+        claude: "--add-dir /tmp".into(),
+        ..Default::default()
+    };
+    MuxTree::from_persist_state_with_policy(
+        &state,
+        Box::new(factory.clone()),
+        false,
+        &table,
+        "CARRY-ON",
+    )
+    .unwrap();
+    let command = factory.command_for(pane_id).expect("the resume argv");
+    assert!(
+        command.contains("'--resume' 's-9' 'CARRY-ON' '--add-dir' '/tmp'"),
+        "{command}"
+    );
+}
+
+/// r3-daemon-01: a respawned pane restarts its output count, so its grid
+/// revision must not repeat the replaced pane's.
+#[test]
+fn a_respawned_pane_does_not_reuse_the_old_grid_file() {
+    let mut tree = quiet_tree();
+    let session = tree.new_session("respawn", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    let dir = tempfile::tempdir().unwrap();
+    let save = |tree: &MuxTree, text: &[u8]| {
+        tree.pane(pane_id).unwrap().terminal().write().process(text);
+        let state = tree.collect_persist_capture().capture_with_table(None);
+        save_layout_state_in_dir(dir.path(), &state, "same").unwrap();
+    };
+    save(&tree, b"BEFORE-RESPAWN");
+
+    let factory = tree.factory();
+    let plan = tree.begin_respawn(pane_id, true, None, None).unwrap();
+    let pane = factory
+        .create_pane(
+            pane_id,
+            plan.cols,
+            plan.rows,
+            plan.command.as_deref(),
+            &plan.context(),
+        )
+        .unwrap();
+    tree.complete_respawn(plan, pane).unwrap();
+    save(&tree, b"AFTER-RESPAWN");
+
+    let loaded = load_layout_in_dir(dir.path(), "same").unwrap();
+    let restored =
+        MuxTree::from_persist_state(&loaded, Box::new(RecordingFactory::default())).unwrap();
+    let text = history_and_screen(&restored, pane_id);
+    assert!(text.contains("AFTER-RESPAWN"), "{text}");
+}

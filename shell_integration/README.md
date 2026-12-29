@@ -81,8 +81,12 @@ end
 
 Then copy the integration script:
 
-```bash
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust"
+```fish
+if set -q XDG_CONFIG_HOME
+    set CONFIG_DIR $XDG_CONFIG_HOME/par-term-emu-core-rust
+else
+    set CONFIG_DIR $HOME/.config/par-term-emu-core-rust
+end
 mkdir -p "$CONFIG_DIR"
 cp par_term_emu_core_rust_shell_integration.fish "$CONFIG_DIR/shell_integration.fish"
 source "$CONFIG_DIR/shell_integration.fish"
@@ -295,6 +299,10 @@ If shell integration causes slowdown:
 
 1. **Optimize user vars**: Avoid expensive commands in `par_term_emu_print_user_vars`
 2. **Cache values**: Only update user vars when needed (e.g., on directory change)
+3. **Host name**: Off macOS it is looked up once, when the shell starts, so a
+   slow lookup delays the start only and a renamed host shows in a new shell.
+   Set `par_term_emu_hostname` before the script is sourced to skip the lookup.
+   macOS asks at each prompt, because its name can change and the call is fast.
 
 ## Uninstallation
 

@@ -730,3 +730,72 @@ fn settings_in_a_short_terminal_keeps_the_selection_painted() {
         assert!(written.contains("session-strip"), "{rows} rows: {written}");
     }
 }
+
+/// The settings dialog's on/off rows, by label, over the sections that have
+/// them.
+fn toggle_rows(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+) -> std::collections::BTreeMap<String, String> {
+    let mut rows = std::collections::BTreeMap::new();
+    session.enter_settings();
+    for _section in ["sidebar", "borders", "general", "notify"] {
+        // A long section scrolls with its selection.
+        for _row in 0..30 {
+            for row in &session.renderer.overlay.as_ref().expect("dialog up").1 {
+                let text = row.text.trim();
+                if let Some((label, value @ ("on" | "off"))) = text.rsplit_once(' ') {
+                    let label = label.trim_start_matches('\u{25B8}').trim();
+                    rows.insert(label.to_string(), value.to_string());
+                }
+            }
+            session.route_stdin_bytes(conn, b"j");
+        }
+        session.route_stdin_bytes(conn, b"\t");
+    }
+    session.leave_settings();
+    rows
+}
+
+/// r3-attach-08: every on/off row shows what the applied file says.
+#[test]
+fn every_toggle_row_shows_the_applied_file() {
+    let (_rx, mut conn) = fake_daemon("toggle-rows", FakeScript::default());
+    let mut session = WindowSession::new(120, 60);
+    let defaults = crate::mux::config::Chords::with_defaults();
+    session.apply_chords(&defaults, &crate::mux::config::ConfigFile::default());
+    let before = toggle_rows(&mut session, &mut conn);
+    assert!(before.len() >= 14, "{before:?}");
+
+    // Each of them at the opposite of its default.
+    let file: crate::mux::config::ConfigFile = toml::from_str(
+        "[client]\n\
+         sidebar-on-launch = false\n\
+         pane-borders = false\n\
+         show-label-in-border = false\n\
+         scrollbar-gutter = true\n\
+         change-cursor-shape = false\n\
+         copy-mode-auto-exit = false\n\
+         kitty-graphics = false\n\
+         agent-state-dots = \"on\"\n\
+         session-picker = true\n\
+         prefer-default-workspace = true\n\
+         git-status = false\n\
+         pane-clipboard = false\n\
+         pane-hyperlinks = false\n\
+         sound = true\n",
+    )
+    .expect("parses");
+    let chords = crate::mux::config::reload_client_chords(&file, &defaults).expect("resolves");
+    session.apply_chords(&chords, &file);
+    let after = toggle_rows(&mut session, &mut conn);
+    let unchanged: Vec<_> = before
+        .iter()
+        .filter(|(label, value)| after.get(*label) == Some(value))
+        .collect();
+    assert!(
+        unchanged.is_empty(),
+        "rows that ignore the file: {unchanged:?}"
+    );
+    assert_eq!(after.len(), before.len());
+}

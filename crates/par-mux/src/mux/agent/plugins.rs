@@ -42,10 +42,11 @@ pub const HOOK_EVENTS: &[&str] = &[
 /// The default and maximum hook timeout.
 const HOOK_TIMEOUT_MS: u64 = 3_000;
 
-/// At most this many hook processes run at once, and each loaded plugin holds
-/// at most an equal share of them (at least one); beyond either the event
-/// drops with a warning — a flooding plugin loses its own events, the daemon
-/// keeps serving. With more plugins than slots the total still limits.
+/// At most this many hook processes run at once, and each loaded plugin is
+/// guaranteed an equal share of them (at least one). A plugin goes beyond its
+/// share only into slots no other plugin's unused share claims; past that the
+/// event drops with a warning — a flooding plugin loses its own events, the
+/// daemon keeps serving. With more plugins than slots the total still limits.
 const MAX_RUNNING_HOOKS: usize = 8;
 
 /// `par-mux-plugin.toml`.
@@ -344,14 +345,20 @@ impl PluginEngine {
                 Ok(None) | Err(_) => true,
             });
             let share = (MAX_RUNNING_HOOKS / self.plugins.len().max(1)).max(1);
-            let own = running
+            let held = |name: &str| running.iter().filter(|hook| hook.plugin == name).count();
+            let own = held(&plugin.manifest.name);
+            let owed: usize = self
+                .plugins
                 .iter()
-                .filter(|running| running.plugin == plugin.manifest.name)
-                .count();
-            if running.len() >= MAX_RUNNING_HOOKS || own >= share {
+                .filter(|other| other.manifest.name != plugin.manifest.name)
+                .map(|other| share.saturating_sub(held(&other.manifest.name)))
+                .sum();
+            if running.len() >= MAX_RUNNING_HOOKS
+                || (own >= share && running.len() + owed >= MAX_RUNNING_HOOKS)
+            {
                 log::warn!(
-                    "par-mux: plugin {} dropped a {:?} event: {own} of its {share} hooks and \
-                     {} of {MAX_RUNNING_HOOKS} in all already running",
+                    "par-mux: plugin {} dropped a {:?} event: it runs {own} hooks (share {share}) \
+                     and {} of {MAX_RUNNING_HOOKS} run in all, {owed} of the rest held for others",
                     plugin.manifest.name,
                     hook.event,
                     running.len()
@@ -733,8 +740,9 @@ struct CopyBudget {
 }
 
 /// Copy a plugin source tree into the state tree with the owner-only
-/// posture (PM-028): directories 0700 whatever the umask, files 0600 —
-/// a plain `fs::copy` preserves the source's mode instead.
+/// posture (PM-028): directories 0700 whatever the umask, files 0600, or 0700
+/// when the source has the owner execute bit. No group, other, setuid or
+/// setgid bit is copied; a plain `fs::copy` preserves the source's mode.
 ///
 /// The source is third-party content, so only regular files and directories
 /// are copied, streamed, within the entry and byte limits. A symlink is
@@ -806,7 +814,9 @@ fn copy_file(from: &Path, to: &Path, budget: &mut CopyBudget) -> Result<(), Stri
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = source.metadata().map_err(|err| err.to_string())?;
+        options.mode(0o600 | (metadata.permissions().mode() & 0o100));
     }
     let mut target = options.open(to).map_err(|err| err.to_string())?;
     // One byte past the budget tells a file that fits from one that does not.
@@ -1147,6 +1157,38 @@ mod tests {
         assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS);
     }
 
+    /// r3-new-code-05: with more plugins than the share rounds to, a plugin
+    /// still runs both of its hooks while the others' slots stay free.
+    #[test]
+    #[cfg(unix)]
+    fn a_plugin_borrows_slots_the_others_are_not_promised() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let hook = |event: &str| format!("[[hook]]\nevent = \"{event}\"\ncommand = \"sleep 20\"\n");
+        for (name, hooks) in [
+            ("two", hook("pane-exited").repeat(10)),
+            ("idle0", hook("config-changed")),
+            ("idle1", hook("config-changed")),
+            ("idle2", hook("config-changed")),
+            ("idle3", hook("config-changed")),
+        ] {
+            let plugin_dir = dir.path().join(name);
+            std::fs::create_dir_all(&plugin_dir).unwrap();
+            std::fs::write(
+                plugin_dir.join(MANIFEST_NAME),
+                format!("name = \"{name}\"\nversion = \"1\"\n{hooks}"),
+            )
+            .unwrap();
+            trust(dir.path(), name, true);
+        }
+        let engine = PluginEngine::load(dir.path());
+        assert_eq!(engine.plugins().len(), 5);
+        engine.dispatch("pane-exited", "%pane-exited %1");
+        // Each of the four idle plugins keeps its one slot.
+        assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS - 4);
+        engine.dispatch("config-changed", "%config-changed");
+        assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS);
+    }
+
     #[cfg(unix)]
     fn fifo(path: &Path) {
         assert!(std::process::Command::new("mkfifo")
@@ -1435,6 +1477,33 @@ mod tests {
         let (result, target) = case("inside", &link("ok.txt"));
         result.expect("a link within the source copies");
         assert_eq!(std::fs::read(target.join("data")).unwrap(), b"ok");
+    }
+
+    /// r3-daemon-08: a script a hook runs keeps its owner execute bit, and
+    /// gains no group, other or special bit.
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_plugin_tree_keeps_the_owner_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source");
+        std::fs::create_dir_all(source.join("lib")).unwrap();
+        for (file, mode) in [("lib/run.sh", 0o6755), ("data.txt", 0o644)] {
+            std::fs::write(source.join(file), b"x").unwrap();
+            std::fs::set_permissions(source.join(file), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("lib/run.sh", source.join("run.sh")).unwrap();
+        let target = base.path().join("target");
+        copy_tree_private(&source, &target).unwrap();
+        for (file, mode) in [
+            ("lib/run.sh", 0o700),
+            ("run.sh", 0o700),
+            ("data.txt", 0o600),
+        ] {
+            let got = std::fs::metadata(target.join(file)).unwrap().permissions();
+            assert_eq!(got.mode() & 0o7777, mode, "{file}");
+        }
     }
 
     /// PM-028: a copied plugin tree lands owner-only whatever the umask —

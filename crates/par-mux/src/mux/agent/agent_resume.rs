@@ -155,7 +155,8 @@ pub(crate) fn argv_with_agent_append(
     argv
 }
 
-/// Agents whose verified resume CLI accepts a trailing positional prompt
+/// Agents whose verified resume CLI accepts a positional prompt after the
+/// session id
 /// (`claude --resume <id> "<prompt>"` begins the turn). The table above
 /// exists to not guess vendor CLI shapes; the same rule gates this
 /// injection, so an agent lands here only after its resume-prompt shape is
@@ -308,7 +309,6 @@ fn flag_takes(agent: &str, flag: &str) -> Option<Takes> {
                 "--chrome",
                 "--dangerously-skip-permissions",
                 "--disable-slash-commands",
-                "--fork-session",
                 "--ide",
                 "--include-partial-messages",
                 "--mcp-debug",
@@ -347,7 +347,6 @@ fn flag_takes(agent: &str, flag: &str) -> Option<Takes> {
                 "--permission-mode",
                 "--permission-prompt-tool",
                 "--plugin-dir",
-                "--session-id",
                 "--setting-sources",
                 "--settings",
                 "--system-prompt",
@@ -438,13 +437,33 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
             ("-r", true),
             ("--continue", false),
             ("-c", false),
+            ("--session-id", true),
+            ("--from-pr", true),
+            ("--fork-session", false),
         ],
         "grok" => &[("--resume", true), ("-r", true)],
         "agy" => &[("--conversation", true)],
-        "pi" => &[("--session", true)],
+        "pi" => &[
+            ("--session", true),
+            ("--session-id", true),
+            ("--fork", true),
+            ("--continue", false),
+            ("-c", false),
+            ("--resume", false),
+            ("-r", false),
+        ],
         // omp's verified shape is `=`-joined; the space form is stripped
         // anyway so a hand-written `omp --resume id` launch cannot leak it.
-        "omp" => &[("--resume", true)],
+        "omp" => &[
+            ("--resume", true),
+            ("-r", true),
+            ("--session", true),
+            ("--restore", true),
+            ("--fork", true),
+            ("--session-id", true),
+            ("--continue", false),
+            ("-c", false),
+        ],
         "cursor-agent" | "copilot" | "droid" => &[("--resume", true), ("-r", true)],
         _ => &[],
     };
@@ -928,6 +947,55 @@ mod tests {
                 "new-id"
             ])
         );
+    }
+
+    /// r3-daemon-04: a launch flag that chooses a session does not stay
+    /// beside the appended resume shape (pi, claude and omp refuse the pair).
+    #[test]
+    fn compose_strips_flags_that_choose_a_session() {
+        let cases: [(&str, &[&str], &[&str]); 3] = [
+            (
+                "claude",
+                &["--session-id", "--from-pr"],
+                &["--fork-session"],
+            ),
+            (
+                "pi",
+                &["--session-id", "--fork"],
+                &["--continue", "-c", "--resume", "-r"],
+            ),
+            (
+                "omp",
+                &["-r", "--session", "--restore", "--fork", "--session-id"],
+                &["--continue", "-c"],
+            ),
+        ];
+        for (agent, valued, bare) in cases {
+            let s = session(agent, Some("sid"), None);
+            let shape = resume_argv(agent, &s).expect("a table agent");
+            let mut want = launch(&[agent, "--model", "opus"]);
+            want.extend_from_slice(&shape[1..]);
+            let mut olds: Vec<Vec<String>> = Vec::new();
+            for flag in valued {
+                olds.push(launch(&[flag, "old"]));
+                if flag.starts_with("--") {
+                    olds.push(vec![format!("{flag}=old")]);
+                }
+            }
+            for flag in bare {
+                olds.push(launch(&[flag]));
+            }
+            for old in olds {
+                let mut before = launch(&[agent]);
+                before.extend_from_slice(&old);
+                before.extend(launch(&["--model", "opus"]));
+                assert_eq!(
+                    compose_restore_argv(&before, &s),
+                    Some(want.clone()),
+                    "{agent} {old:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -2870,3 +2870,110 @@ fn osc9_notification_text_keeps_its_semicolons() {
     assert!(term.take_notifications().is_empty());
     assert_eq!(term.progress_bar().progress, 50);
 }
+
+#[test]
+fn osc104_restores_the_hosts_palette() {
+    let configured = crate::color::Color::Rgb(0x12, 0x34, 0x56);
+    for reset in [&b"\x1b]104\x07"[..], b"\x1b]104;1\x07"] {
+        let mut term = Terminal::new(20, 5);
+        term.set_ansi_palette_color(1, configured).unwrap();
+        term.process(b"\x1b]4;1;#abcdef\x07");
+        term.process(reset);
+        assert_eq!(term.get_ansi_color(1), Some(configured), "{reset:?}");
+        assert_eq!(term.program_color_sequences(), "", "{reset:?}");
+    }
+}
+
+fn osc4(index: u16, spec: &str) -> String {
+    format!("\x1b]4;{index};{spec}\x07")
+}
+
+/// r3-new-code-03: a colour a program set counts as the program's even when
+/// it equals the built-in one, as on a mux mirror, which has no theme.
+#[test]
+fn a_palette_entry_set_to_the_built_in_value_is_the_programs() {
+    let mut term = Terminal::new(20, 5);
+    let red = osc4(1, "#b43c2a");
+    term.process(red.as_bytes());
+    assert_eq!(term.program_color_sequences(), red);
+    for undo in ["\x1b]104;1\x07", "\x1b]104\x07", "\x1bc"] {
+        term.process(red.as_bytes());
+        term.process(undo.as_bytes());
+        assert_eq!(term.program_color_sequences(), "", "{undo:?}");
+    }
+    term.process(red.as_bytes());
+    term.set_ansi_palette_color(1, crate::color::Color::Rgb(1, 2, 3))
+        .unwrap();
+    assert_eq!(term.program_color_sequences(), "");
+}
+
+#[test]
+fn xtpopcolors_restores_which_palette_entries_are_the_programs() {
+    let mut term = Terminal::new(20, 5);
+    let (one, two) = (osc4(1, "#010101"), osc4(200, "#020202"));
+    term.process(one.as_bytes());
+    term.process(b"\x1b[#P");
+    term.process(two.as_bytes());
+    term.process(b"\x1b]104;1\x07");
+    assert_eq!(term.program_color_sequences(), two);
+    term.process(b"\x1b[#Q");
+    assert_eq!(term.program_color_sequences(), one);
+}
+
+/// r3-new-code-04: entries from 16 up are sent again too.
+#[test]
+fn palette_entries_from_16_up_are_the_programs_until_reset() {
+    let mut term = Terminal::new(20, 5);
+    let palette = *term.get_ansi_palette();
+    let set = osc4(17, "#0a0b0c");
+    for undo in ["\x1b]104;17\x07", "\x1b]104\x07", "\x1bc"] {
+        term.process(set.as_bytes());
+        assert_eq!(term.program_color_sequences(), set);
+        assert_eq!(*term.get_ansi_palette(), palette);
+        term.process(undo.as_bytes());
+        assert_eq!(term.program_color_sequences(), "", "{undo:?}");
+    }
+    term.process(osc4(256, "#0a0b0c").as_bytes());
+    assert_eq!(term.program_color_sequences(), "");
+}
+
+/// r3-core-06: every pair of an OSC 4 and every index of an OSC 104 applies,
+/// also past the 16 parameters vte keeps and over several reads.
+#[test]
+fn osc4_and_osc104_apply_every_entry() {
+    let pairs: String = (0..16).map(|i| format!(";{i};#0000{i:02x}")).collect();
+    let set = format!("\x1b]4{pairs}\x07");
+    let reset = format!(
+        "\x1b]104{}\x1b\\",
+        (0..16).map(|i| format!(";{i}")).collect::<String>()
+    );
+    let entry = |i: usize| crate::color::Color::Rgb(0, 0, i as u8);
+    for chunk in [1, 7, usize::MAX] {
+        let mut term = Terminal::new(20, 5);
+        let defaults = *term.get_ansi_palette();
+        for part in set.as_bytes().chunks(chunk) {
+            term.process(part);
+        }
+        for i in 0..16 {
+            assert_eq!(term.get_ansi_palette()[i], entry(i), "{i}, chunk {chunk}");
+        }
+        for part in reset.as_bytes().chunks(chunk) {
+            term.process(part);
+        }
+        assert_eq!(*term.get_ansi_palette(), defaults, "chunk {chunk}");
+        assert_eq!(term.program_color_sequences(), "");
+    }
+}
+
+#[test]
+fn a_bad_entry_does_not_stop_the_others() {
+    let mut term = Terminal::new(20, 5);
+    term.process(b"\x1b]4;x;#010101;1;?;2;nonsense;3;#030303;200;#040404;5\x07");
+    assert_eq!(
+        term.program_color_sequences(),
+        "\x1b]4;3;#030303\x07\x1b]4;200;#040404\x07"
+    );
+    assert_eq!(term.drain_responses(), b"");
+    term.process(b"\x1b]104;x;3;;200\x07");
+    assert_eq!(term.program_color_sequences(), "");
+}

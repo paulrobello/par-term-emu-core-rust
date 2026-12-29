@@ -222,6 +222,10 @@ pub fn get_timestamp_us() -> u64 {
 /// The start of an OSC 133 command-executed mark that carries its command.
 const OSC133_C: &[u8] = b"133;C;";
 
+/// The starts of the palette commands, which take any number of operands.
+const OSC4: &[u8] = b"4;";
+const OSC104: &[u8] = b"104;";
+
 /// Stands for a `;` inside the last OSC parameter vte keeps: a byte UTF-8
 /// text never holds.
 pub(crate) const FOLDED_SEMICOLON: u8 = 0xFF;
@@ -1502,7 +1506,7 @@ impl Terminal {
                 if b == b']' {
                     s.osc_in_osc = true;
                     s.osc_in_flight = 0;
-                    s.osc_mark_prefix = 0;
+                    s.osc_prefix = [0; OSC133_C.len()];
                     s.osc_semicolons = 0;
                 }
             }
@@ -1523,8 +1527,8 @@ impl Terminal {
                     if s.osc_in_flight >= s.max_osc_data_length {
                         return false;
                     }
-                    if OSC133_C.get(s.osc_in_flight) == Some(&b) {
-                        s.osc_mark_prefix += 1;
+                    if let Some(slot) = s.osc_prefix.get_mut(s.osc_in_flight) {
+                        *slot = b;
                     }
                     if b == b';' {
                         s.osc_semicolons += 1;
@@ -1606,10 +1610,15 @@ impl Terminal {
     /// Whether the `;` the guard just passed has to reach vte as
     /// [`FOLDED_SEMICOLON`]. vte keeps 16 OSC parameters and drops the text
     /// after the last one; the command of a `133;C` mark may hold any number
-    /// of `;`, so from the 16th on they stay inside that parameter.
+    /// of `;`, and OSC 4 and 104 take any number of operands, so for these
+    /// the `;` from the 16th on stay inside that parameter.
     fn osc_folds_semicolon(&self) -> bool {
         let s = &self.security_state;
-        s.osc_in_osc && usize::from(s.osc_mark_prefix) == OSC133_C.len() && s.osc_semicolons >= 16
+        s.osc_in_osc
+            && s.osc_semicolons >= 16
+            && [OSC133_C, OSC4, OSC104]
+                .iter()
+                .any(|start| s.osc_prefix.starts_with(start))
     }
 
     /// Shared parsing/state-mutation body for [`Terminal::process`] and
@@ -1832,6 +1841,7 @@ impl Terminal {
         // clear.
         std::mem::swap(&mut fresh.theme, &mut self.theme);
         fresh.theme.ansi_palette = fresh.theme.configured_palette;
+        fresh.theme.program_palette.clear();
         fresh.theme.color_stack.clear();
         fresh.theme.palette_stack.clear();
         fresh.theme.palette_stack_last = 0;
@@ -1900,7 +1910,7 @@ impl Terminal {
             security.osc_seen_esc,
             security.osc_in_osc,
             security.osc_in_flight,
-            security.osc_mark_prefix,
+            security.osc_prefix,
             security.osc_semicolons,
             security.osc_discard_dispatch,
         );
@@ -1914,7 +1924,7 @@ impl Terminal {
             security.osc_seen_esc,
             security.osc_in_osc,
             security.osc_in_flight,
-            security.osc_mark_prefix,
+            security.osc_prefix,
             security.osc_semicolons,
             security.osc_discard_dispatch,
         ) = osc;

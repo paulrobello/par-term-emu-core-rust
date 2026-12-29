@@ -232,17 +232,30 @@ pub fn shell_quote(word: &str) -> String {
 /// Split a documented `host:port` target into the ssh host and an optional
 /// explicit port (PM-035): the help text documents `host:port`, but ssh
 /// takes the port through `-p` — passed verbatim, `localhost:2222` became
-/// a DNS name. Bracketed IPv6 (`[::1]:2222`) splits at `]:`; otherwise a
-/// LAST colon whose suffix is all digits splits only when the host part
-/// carries no other colon, so unbracketed IPv6 literals (`::1`), plain
-/// aliases, and `user@host` pass through untouched.
-fn split_target_port(target: &str) -> (&str, Option<&str>) {
+/// a DNS name. The rules apply to the host behind the last `@`, and the
+/// user part goes back in front of it. Bracketed IPv6 loses its brackets,
+/// with or without a `:port`; otherwise a LAST colon whose suffix is all
+/// digits splits only when the host part carries no other colon, so
+/// unbracketed IPv6 literals (`::1`) and plain aliases pass through
+/// untouched.
+fn split_target_port(target: &str) -> (String, Option<&str>) {
+    let at = target.rfind('@').map_or(0, |at| at + 1);
+    let (user, host) = target.split_at(at);
+    let (host, port) = split_host_port(host);
+    (format!("{user}{host}"), port)
+}
+
+fn split_host_port(target: &str) -> (&str, Option<&str>) {
     let is_port = |s: &str| !s.is_empty() && s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = target.strip_prefix('[') {
         if let Some(close) = rest.find(']') {
             // ssh's command line takes a bare address: unbracket the host.
             let host = &target[1..close + 1];
-            if let Some(port) = target[close + 2..].strip_prefix(':') {
+            let after = &target[close + 2..];
+            if after.is_empty() {
+                return (host, None);
+            }
+            if let Some(port) = after.strip_prefix(':') {
                 if is_port(port) {
                     return (host, Some(port));
                 }
@@ -257,6 +270,27 @@ fn split_target_port(target: &str) -> (&str, Option<&str>) {
         }
     }
     (target, None)
+}
+
+/// Refuse a target ssh would read as an option: one starting with `-`, as
+/// written or as the word [`ssh_relay_command`] passes once the brackets are
+/// gone. Whitespace and control characters are refused too, since they would
+/// break `machine list`'s one-line-per-machine contract (PM-036): a target
+/// is a single argv word (user@host, an alias, or the documented host:port
+/// shapes).
+pub fn refuse_option_target(target: &str) -> Result<(), String> {
+    if target.starts_with('-') || split_target_port(target).0.starts_with('-') {
+        return Err(format!(
+            "machine target {target:?} begins with '-', which ssh would read as an option"
+        ));
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!(
+            "machine targets are one word (user@host, an alias, or host:port); whitespace \
+             and control characters are refused: {target:?}"
+        ));
+    }
+    Ok(())
 }
 
 /// The ssh invocation a `--machine <label>` relay runs: `ssh` with
@@ -287,7 +321,7 @@ pub fn ssh_relay_command(target: &str, relayed_args: &[String], interactive: boo
     if let Some(port) = port {
         command.extend(["-p".to_string(), port.to_string()]);
     }
-    command.push(host.to_string());
+    command.push(host);
     let mut remote = String::from("par-mux");
     for arg in relayed_args {
         remote.push(' ');
@@ -430,10 +464,53 @@ mod tests {
         let pos = cmd.iter().position(|arg| arg == "-p").expect("port flag");
         assert_eq!(cmd[pos + 1], "2200");
         assert_eq!(cmd[pos + 2], "::1");
-        for target in ["::1", "myalias", "host:abc", "[::1]"] {
+        for target in ["::1", "myalias", "host:abc"] {
             let cmd = ssh_relay_command(target, &[], false);
             assert!(!cmd.contains(&"-p".to_string()), "{target} must not split");
             assert_eq!(cmd.iter().position(|arg| arg == target), Some(9));
+        }
+    }
+
+    /// r3-daemon-06: the bracket and port rules apply to the host behind
+    /// `user@`, and ssh never sees the brackets.
+    #[test]
+    fn bracketed_addresses_split_behind_a_user() {
+        for (target, host, port) in [
+            ("user@[::1]:2222", "user@::1", Some("2222")),
+            ("user@[::1]", "user@::1", None),
+            ("[::1]", "::1", None),
+            ("a@b@[::1]:22", "a@b@::1", Some("22")),
+        ] {
+            let cmd = ssh_relay_command(target, &[], false);
+            let mut tail = Vec::new();
+            if let Some(port) = port {
+                tail.extend(["-p", port]);
+            }
+            tail.extend([host, "par-mux"]);
+            assert_eq!(cmd[9..], tail, "{target}");
+        }
+    }
+
+    #[test]
+    fn add_refuses_a_target_ssh_would_read_as_an_option() {
+        let err = refuse_option_target("-oFoo=bar").unwrap_err();
+        assert!(err.contains("-oFoo=bar"), "{err}");
+        assert!(refuse_option_target("[-oFoo=bar]:22").is_err());
+        assert!(refuse_option_target("[-x]").is_err());
+        assert!(refuse_option_target("user@host").is_ok());
+    }
+
+    /// PM-036: whitespace and control characters break `machine list`'s
+    /// one-line-per-machine contract; the target is one argv word.
+    #[test]
+    fn add_refuses_targets_with_whitespace_or_control_characters() {
+        let err = refuse_option_target("a\nb").unwrap_err();
+        assert!(err.contains("one word"), "{err}");
+        assert!(refuse_option_target("x -oFoo=bar").is_err());
+        assert!(refuse_option_target("a\u{7}b").is_err());
+        // The documented shapes stay legal.
+        for target in ["user@host", "myalias", "host:2222", "[::1]:2200"] {
+            assert!(refuse_option_target(target).is_ok(), "{target}");
         }
     }
 

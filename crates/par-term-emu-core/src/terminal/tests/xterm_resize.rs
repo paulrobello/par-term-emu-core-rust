@@ -599,3 +599,67 @@ proptest! {
         }
     }
 }
+
+/// Every wide character on screen and in history has its right half.
+fn assert_pairs(grid: &Grid, context: &str) {
+    let history = (0..grid.scrollback_len()).map(|i| grid.scrollback_line(i).unwrap());
+    let screen = (0..grid.rows()).map(|row| grid.row(row).unwrap());
+    for (index, cells) in history.chain(screen).enumerate() {
+        for (col, cell) in cells.iter().enumerate() {
+            if cell.flags.wide_char() && grid.cols() > 1 {
+                let spacer = cells.get(col + 1);
+                assert!(
+                    spacer.is_some_and(|s| s.flags.wide_char_spacer() && s.border_id() == 0),
+                    "line {index} column {col} {context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_characters_come_back_from_one_column_whole() {
+    for text in [
+        "\u{65e5}",
+        "ab\u{65e5}",
+        "\u{65e5}\u{672c}\u{8a9e}",
+        "a \u{65e5}y",
+    ] {
+        let mut term = terminal(12, 8, 50);
+        term.process(format!("{text}\r\nend").as_bytes());
+        for cols in [1, 12, 1, 3, 1, 12] {
+            term.resize(cols, 8);
+            assert_pairs(term.grid(), &format!("of {text:?} at {cols}"));
+        }
+        assert_eq!(term.export_text().trim_end(), format!("{text}\nend"));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(600))]
+
+    /// Width changes through one column lose no text and no half of a pair.
+    #[test]
+    fn lines_survive_trips_through_one_column(
+        lines in proptest::collection::vec("[a \u{65e5}]{0,20}z", 1..5),
+        widths in proptest::collection::vec(
+            prop_oneof![Just(1usize), 2usize..24], 1..7),
+        rows in proptest::sample::select(vec![3usize, 200]),
+    ) {
+        // A history line does not say that a space in its last column was
+        // printed, at any width, so lines that reach history hold none.
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|line| if rows == 3 { line.replace(' ', "b") } else { line })
+            .collect();
+        let text = lines.join("\r\n");
+        let mut term = terminal(20, rows, 1000);
+        term.process(text.as_bytes());
+        for cols in widths.into_iter().chain([1, 20]) {
+            term.resize(cols, rows);
+            assert_pairs(term.grid(), &format!("at {cols}"));
+        }
+        let got = term.export_text();
+        prop_assert_eq!(got.trim_end(), lines.join("\n"));
+    }
+}

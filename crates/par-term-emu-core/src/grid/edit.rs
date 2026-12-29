@@ -239,11 +239,14 @@ impl Grid {
             }
         }
 
-        // Text only moves left; coloured or bordered blanks reach `cols`.
-        self.row_used[row] = if is_default_blank(bg, border_id) {
-            used
-        } else {
+        // Text only moves left, so a written part that ends inside the edit
+        // shrinks with it; coloured or bordered blanks reach `cols`.
+        self.row_used[row] = if !is_default_blank(bg, border_id) {
             used.max(cols)
+        } else if used > col && used <= cols {
+            col.max(used.saturating_sub(n))
+        } else {
+            used
         };
     }
 

@@ -390,3 +390,25 @@ fn the_panes_keyboard_reporting_survives_a_refit_replay() {
     assert_eq!(mirror.keyboard_flags(), 0);
     assert_eq!(mirror.modify_other_keys_mode(), 0);
 }
+
+/// r3-mirror-08: a daemon that takes a history limit is asked for no more
+/// lines than the pane's mirror keeps, on the size report and the re-seed.
+#[test]
+fn replay_requests_carry_the_mirrors_history_limit() {
+    for (features, limit) in [("", ""), (" history", " -H 10000")] {
+        let mut script = FakeScript::default();
+        script.replies.insert(
+            "list-commands".to_string(),
+            format!("refresh-client{features}\nfeatures replay-held-state\n"),
+        );
+        let (rx, mut conn, mut session) = two_pane_session("replay-limit", script);
+        session.replay_panes(&mut conn, &[1]);
+        assert_eq!(
+            wait_recorded(&rx, "refresh-client"),
+            format!("refresh-client -t %1{limit}")
+        );
+        let report = session.size_report(&conn, "%1");
+        assert!(report.ends_with(limit), "{report}");
+        assert_eq!(report.contains(" -H "), !limit.is_empty(), "{report}");
+    }
+}

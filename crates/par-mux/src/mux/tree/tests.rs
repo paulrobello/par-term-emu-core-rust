@@ -3629,3 +3629,36 @@ fn a_workspace_follow_keeps_the_size_of_a_viewer_that_stays() {
     assert_eq!(extent(&tree, w1), (80, 24));
     assert_eq!(extent(&tree, w2), (50, 10));
 }
+
+/// Two windows of one session, and a streaming mirror of the first one's
+/// pane sized to 50x10.
+fn mirror_on_first_window() -> (MuxTree, SessionId, WindowId, WindowId) {
+    let mut tree = tree();
+    let session = tree.new_session("sync", 80, 24).unwrap();
+    let w1 = tree.session(session).unwrap().windows[0];
+    let w2 = tree.new_window(session, "second", 80, 24).unwrap();
+    let pane = tree.window(w1).unwrap().active;
+    tree.streaming_mirrors.insert(1, pane);
+    tree.set_client_view(1, w1, 50, 10, Default::default());
+    (tree, session, w1, w2)
+}
+
+/// A mirror shows the pane it named, so a tab switch leaves its size there.
+#[test]
+fn a_window_follow_leaves_a_streaming_mirror_on_its_pane() {
+    let (mut tree, session, w1, w2) = mirror_on_first_window();
+    assert!(tree.follow_session_window(session, w2).is_empty());
+    assert_eq!(extent(&tree, w1), (50, 10));
+    assert_eq!(extent(&tree, w2), (80, 24));
+}
+
+#[test]
+fn a_workspace_follow_leaves_a_streaming_mirror_on_its_pane() {
+    let (mut tree, session, w1, _w2) = mirror_on_first_window();
+    let from = tree.workspace_of_session(session).unwrap();
+    let other = tree.new_session("two", 80, 24).unwrap();
+    let target = tree.session(other).unwrap().windows[0];
+    assert!(tree.follow_workspace_views(from, target).is_empty());
+    assert_eq!(extent(&tree, w1), (50, 10));
+    assert_eq!(extent(&tree, target), (80, 24));
+}

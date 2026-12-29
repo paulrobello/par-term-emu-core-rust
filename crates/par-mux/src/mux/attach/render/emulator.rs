@@ -2,6 +2,7 @@
 //! the client-side scroll view.
 
 use super::row_text::RowText;
+use super::selection::shift_line;
 use par_term_emu_core::cell::Cell;
 use par_term_emu_core::mouse::MouseMode;
 use par_term_emu_core::terminal::{Terminal, TerminalEvent};
@@ -12,6 +13,9 @@ struct Frozen {
     /// The absolute line of the first frozen row: the history's length at
     /// entry, moved down as the history evicts.
     base: usize,
+    /// The absolute line of the view's top row. Absolute, so that output
+    /// does not move the view.
+    top: usize,
     /// Taken on the alternate screen, which has no history.
     alt: bool,
     rows: Vec<(Vec<Cell>, RowText)>,
@@ -109,28 +113,41 @@ impl PaneEmulator {
     /// and is kept for the return to it.
     pub fn scroll_offset(&self) -> usize {
         match &self.frozen {
-            Some(frozen) if frozen.alt => 0,
-            Some(_) => self.scroll,
+            Some(frozen) => self.history_len().saturating_sub(frozen.top),
             None if self.term.is_alt_screen_active() => 0,
             None => self.scroll,
         }
     }
 
     /// The history lines the view counts from: the absolute line of the view's
-    /// top row is this less [`Self::scroll_offset`].
+    /// top row is this less [`Self::scroll_offset`]. While a screen is
+    /// frozen it is the furthest the top goes: in a pane shorter than that
+    /// screen, down to where its last row is the view's last.
     pub(super) fn history_len(&self) -> usize {
         match &self.frozen {
-            Some(frozen) if frozen.alt => 0,
-            Some(_) => self.term.grid().scrollback_len(),
+            Some(frozen) => frozen.base + frozen.rows.len().saturating_sub(self.term.size().1),
             None => self.term.active_grid().scrollback_len(),
+        }
+    }
+
+    /// The rows the live screen's images move down by to stay on their lines
+    /// in the view: images are not frozen. Negative when the view's top is
+    /// below the live screen's.
+    pub(super) fn image_offset(&self) -> isize {
+        match &self.frozen {
+            Some(frozen) if frozen.alt => -(frozen.top as isize),
+            Some(frozen) => self.term.grid().scrollback_len() as isize - frozen.top as isize,
+            None => self.scroll_offset() as isize,
         }
     }
 
     /// Freeze the screen for copy mode and hold the view against output.
     pub(super) fn freeze(&mut self) {
         let grid = self.term.active_grid();
+        let base = grid.scrollback_len();
         self.frozen = Some(Frozen {
-            base: grid.scrollback_len(),
+            base,
+            top: base.saturating_sub(self.scroll_offset()),
             alt: self.term.is_alt_screen_active(),
             rows: (0..grid.rows())
                 .map(|row| {
@@ -165,7 +182,7 @@ impl PaneEmulator {
     pub(super) fn drop_frozen_history(&mut self) {
         if let Some(frozen) = &mut self.frozen {
             frozen.base = 0;
-            self.scroll = self.history_len();
+            frozen.top = 0;
         }
     }
 
@@ -287,6 +304,7 @@ impl PaneEmulator {
         match &mut self.frozen {
             Some(frozen) if frozen.alt => 0,
             Some(frozen) => {
+                frozen.top = shift_line(frozen.top, frozen.base, evicted);
                 frozen.base = frozen.base.saturating_sub(evicted);
                 evicted
             }
@@ -371,12 +389,12 @@ impl PaneEmulator {
             return 0;
         }
         let max = self.history_len();
-        // A frozen screen is the bottom of what copy mode shows.
-        let min = self
-            .frozen_base()
-            .map_or(0, |base| max.saturating_sub(base));
-        let current = self.scroll as isize;
-        self.scroll = (current + delta).clamp(min as isize, max as isize) as usize;
+        let current = self.scroll_offset() as isize;
+        let offset = (current + delta).clamp(0, max as isize) as usize;
+        match &mut self.frozen {
+            Some(frozen) => frozen.top = max - offset,
+            None => self.scroll = offset,
+        }
         self.scroll_offset()
     }
 
@@ -400,6 +418,11 @@ impl PaneEmulator {
             let now = self.term.grid().scrollback_len();
             let pushed = now.saturating_sub(history);
             self.scroll = (self.scroll + pushed).min(now);
+        }
+        // A taller pane has less to scroll.
+        let max = self.history_len();
+        if let Some(frozen) = &mut self.frozen {
+            frozen.top = frozen.top.min(max);
         }
         self.resized = true;
     }

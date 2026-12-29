@@ -358,6 +358,7 @@ impl WindowSession {
         self.notify.sound = chords.sound.clone();
         self.sidebar_on_launch = chords.sidebar_on_launch;
         self.session_picker = chords.session_picker;
+        self.prefer_default_workspace = chords.prefer_default_workspace;
         self.git_status = chords.git_status;
         self.git_poll_secs = chords.git_poll_secs;
         self.modals.popups = chords.popups.clone();
@@ -605,11 +606,35 @@ impl WindowSession {
         let (cols, rows) = self.renderer.window_size();
         let (cols, rows) = (cols.max(1), rows.max(1));
         super::trace_input(format_args!("size report {cols}x{rows} (pane {pane})"));
+        let id = pane.strip_prefix('%').and_then(|id| id.parse().ok());
         format!(
-            "refresh-client -t {pane} -C {cols}x{rows}{}{}",
+            "refresh-client -t {pane} -C {cols}x{rows}{}{}{}",
             conn.chrome_declaration(self.renderer.chrome()),
-            conn.tui_declaration()
+            conn.tui_declaration(),
+            self.history_limit(conn, id)
         )
+    }
+
+    /// The `refresh-client` suffix asking a replay for no more history than
+    /// `pane`'s emulator keeps (` -H <lines>`); empty for a daemon without
+    /// the `history` feature.
+    fn history_limit(
+        &self,
+        conn: &crate::mux::attach::conn::AttachConn,
+        pane: Option<u32>,
+    ) -> String {
+        if !conn.has_command_feature("refresh-client", "history") {
+            return String::new();
+        }
+        let lines = match pane.and_then(|id| self.renderer.pane_terminal(id)) {
+            Some(term) => term.grid().max_scrollback(),
+            // No emulator yet: the one it gets has the default limit.
+            None => super::PaneEmulator::new(1, 1)
+                .terminal()
+                .grid()
+                .max_scrollback(),
+        };
+        format!(" -H {lines}")
     }
 
     /// Card 01a24c8b: the session strip's row belongs in a seed's size
@@ -1217,8 +1242,12 @@ impl WindowSession {
         let mut all_ok = true;
         for &id in panes {
             let mut replayed = false;
+            let request = format!(
+                "refresh-client -t %{id}{}",
+                self.history_limit(conn, Some(id))
+            );
             for attempt in 0..2 {
-                match conn.send_checked(&format!("refresh-client -t %{id}")) {
+                match conn.send_checked(&request) {
                     Ok(reply) if reply.ok => {
                         // The reply says which resize reflow the daemon's
                         // pane runs: from here on the emulator re-fits the
@@ -1263,6 +1292,11 @@ impl WindowSession {
                     "replay pane %{id}: still stale after retry — the pane shows its pre-replay state until its next full repaint"
                 ));
             }
+        }
+        // A resized or rebuilt pane may show another part of the frozen
+        // screen: bring the copy cursor back into view.
+        if self.modals.copy_pane().is_some_and(|p| panes.contains(&p)) {
+            self.after_copy_motion();
         }
         all_ok
     }

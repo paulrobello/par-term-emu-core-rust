@@ -80,10 +80,13 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     // Lock order: the config lock is taken and released on its own, then
     // the tree lock. The two are never held together here, so no ordering
     // against the other handlers can invert.
-    let (remain_on_exit, agent_append) = match ctx.config {
+    let (keeps_dead_panes, agent_append) = match ctx.config {
         Some(config) => {
             let config = config.lock();
-            (config.remain_on_exit, config.agent_append.clone())
+            (
+                config.exit_action != crate::mux::config::ExitAction::Remove,
+                config.agent_append.clone(),
+            )
         }
         None => (false, crate::mux::config::AgentAppend::default()),
     };
@@ -102,7 +105,7 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     let mut fresh = match MuxTree::from_persist_state_with_policy(
         &state,
         Box::new(SharedFactory(factory)),
-        remain_on_exit,
+        keeps_dead_panes,
         &agent_append,
         &crate::mux::config::daemon_agent_resume_prompt(),
     ) {
@@ -161,10 +164,47 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         }
         std::mem::replace(&mut *guard, fresh)
     };
+    let notifications =
+        crate::mux::tree::with_tree(ctx.tree, |new| replacement_notifications(&old, new));
     kill_replaced(&Arc::clone(&old.kills), old);
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
-    Outcome::ok(ctx, &format!("layout loaded: {name}")).notifying(TmuxNotification::SessionsChanged)
+    let reply = Outcome::ok(ctx, &format!("layout loaded: {name}"));
+    notifications.into_iter().fold(reply, Outcome::notifying)
+}
+
+/// What clients are told after `new` replaced `old`, in an order a viewer can
+/// follow. A pane id in both runs a new program, and its respawn line gives a
+/// mirror its new window before the old window's line arrives. The exits
+/// follow, since a respawn line clears a client's exit cue. A layout change
+/// queues here, not through `with_layout`, which would send it first.
+fn replacement_notifications(old: &MuxTree, new: &MuxTree) -> Vec<TmuxNotification> {
+    let mut panes: Vec<PaneId> = new.panes.keys().copied().collect();
+    panes.sort_unstable();
+    let mut notifications: Vec<_> = panes
+        .iter()
+        .filter(|id| old.panes.contains_key(id))
+        .map(|id| TmuxNotification::PaneRespawned {
+            pane_id: id.to_string(),
+        })
+        .collect();
+    notifications.extend(panes.iter().filter_map(|id| {
+        let pane = new.panes.get(id).filter(|pane| pane.dead())?;
+        Some(TmuxNotification::PaneExited {
+            pane_id: id.to_string(),
+            exit_code: pane.exit_code(),
+        })
+    }));
+    let mut windows: Vec<WindowId> = old.windows.keys().copied().collect();
+    windows.sort_unstable();
+    notifications.extend(windows.into_iter().map(|id| {
+        layout_change_notification(new, id).unwrap_or_else(|| TmuxNotification::WindowClose {
+            window_id: id.to_string(),
+        })
+    }));
+    notifications.push(TmuxNotification::SessionsChanged);
+    notifications.push(TmuxNotification::WorkspacesChanged);
+    notifications
 }
 
 /// Kill the panes of a tree the swap gave up, as `kill-pane` does: their

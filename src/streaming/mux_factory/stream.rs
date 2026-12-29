@@ -484,7 +484,7 @@ impl Drain {
         let pane = self.link.pane();
         let mut guard = self.link.writer.lock();
         let writer = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        writeln!(writer, "refresh-client -t %{pane} -G")?;
+        writeln!(writer, "refresh-client -t %{pane} -G{}", self.link.history)?;
         writer.flush()?;
         self.reseed.due = None;
         self.reseed.at_once = false;
@@ -1170,6 +1170,7 @@ pub(super) mod tests {
             daemon_stamp: "test".to_string(),
             cwd_polls: Default::default(),
             drop_commits: false,
+            history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
             pending_utf8: Mutex::new(Vec::new()),
@@ -1347,6 +1348,7 @@ pub(super) mod tests {
             daemon_stamp: "test".to_string(),
             cwd_polls: Default::default(),
             drop_commits: false,
+            history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
             alive: AtomicBool::new(true),

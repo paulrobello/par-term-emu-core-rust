@@ -1802,7 +1802,8 @@ impl DaemonLaunch {
                 match par_mux::mux::tree::MuxTree::from_persist_state_with_policy(
                     &state,
                     Box::new(factory()),
-                    par_mux::mux::config::daemon_remain_on_exit(),
+                    par_mux::mux::config::daemon_exit_action()
+                        != par_mux::mux::config::ExitAction::Remove,
                     &par_mux::mux::config::daemon_agent_append(),
                     &par_mux::mux::config::daemon_agent_resume_prompt(),
                 ) {
@@ -1823,7 +1824,8 @@ impl DaemonLaunch {
                                 match par_mux::mux::tree::MuxTree::from_persist_state_with_policy(
                                     &recovered,
                                     Box::new(factory()),
-                                    par_mux::mux::config::daemon_remain_on_exit(),
+                                    par_mux::mux::config::daemon_exit_action()
+                                        != par_mux::mux::config::ExitAction::Remove,
                                     &par_mux::mux::config::daemon_agent_append(),
                                     &par_mux::mux::config::daemon_agent_resume_prompt(),
                                 ) {
