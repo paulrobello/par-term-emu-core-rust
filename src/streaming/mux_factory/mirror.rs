@@ -14,8 +14,7 @@ use crate::streaming::protocol::{InlineImageFrame, ServerMessage, MAX_INLINE_IMA
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
     default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
-    SCREEN_RESET,
-    RESIZE_UNIT,
+    RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
 use crate::terminal::Terminal;
@@ -857,9 +856,6 @@ fn resolve_workspace_target(
     }))
 }
 
-/// OSC 110/111/112: each terminal returns to its own host's colors.
-const RESET_COLORS: &str = "\x1b]110\x07\x1b]111\x07\x1b]112\x07";
-
 /// Swap the mirror to the new pane: retarget, reset the terminal, replay
 /// the seed, refresh the viewer-status snapshot, then redraw the viewers
 /// in place with the same screen-restore sequence a fresh connect would
@@ -904,7 +900,8 @@ fn apply_workspace_target(
             batches.push(term.resize_deferred(target.cols, target.rows));
         }
         // After the resize, so the default stops cover the new width.
-        let seeded = default_tab_stops(target.cols) + RESET_COLORS + &target.screen + &target.state;
+        let seeded =
+            default_tab_stops(target.cols) + RESET_PROGRAM_COLORS + &target.screen + &target.state;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         term.set_title(target.title.clone());
@@ -1089,7 +1086,7 @@ fn apply_workspace_target(
     let state = &target.state;
     forward(
         link,
-        format!("{SCREEN_RESET}{tabs}{RESET_COLORS}{badge}{restore}{state}").as_bytes(),
+        format!("{SCREEN_RESET}{tabs}{RESET_PROGRAM_COLORS}{badge}{restore}{state}").as_bytes(),
         None,
     );
     for image in images.into_iter().rev() {
@@ -1912,7 +1909,7 @@ mod retarget_tests {
         *link.session.write() = Some(Arc::downgrade(&session));
         *link.sink.lock() = Sink::Live(session.get_output_sender());
         let pane: &[u8] = b"\x1b]1337;SetBadgeFormat=cGFuZQ==\x07\
-            \x1b]10;#010203\x07\x1b]11;#040506\x07\x1b]12;#070809\x07";
+            \x1b]10;#010203\x07\x1b]11;#040506\x07\x1b]12;#070809\x07\x1b]4;1;#0a0b0c\x07";
         link.terminal.write().process(pane);
         let mut viewer = Viewer::join(&session);
         viewer
@@ -1959,9 +1956,15 @@ mod retarget_tests {
             broadcaster.await.expect("broadcaster");
         });
         let mut told = false;
+        let mut pushed = String::new();
         while let Ok(msg) = messages.rx.try_recv() {
             told |= matches!(msg, ServerMessage::BadgeChanged { badge: None });
+            if let ServerMessage::Output { data, .. } = msg {
+                pushed += &data;
+            }
         }
+        // Not every viewer drops its palette on a reset (xterm.js keeps it).
+        assert!(pushed.contains("\x1b]104\x07"), "{pushed:?}");
         assert!(told, "a message viewer is told the badge is gone");
 
         let colors = |term: &Terminal| (term.default_fg(), term.default_bg(), term.cursor_color());
@@ -1972,6 +1975,9 @@ mod retarget_tests {
         assert_eq!(mirror.cell_dimensions(), (8, 16), "the new pane's cell");
         assert_eq!(colors(&mirror), plain, "mirror");
         assert_eq!(colors(&viewer.screen), plain, "viewer");
+        let red = Terminal::new(80, 24).get_ansi_color(1);
+        assert_eq!(mirror.get_ansi_color(1), red, "mirror palette");
+        assert_eq!(viewer.screen.get_ansi_color(1), red, "viewer palette");
         assert_eq!(viewer.screen.badge_format(), None, "viewer badge");
         let restore = mirror.export_screen_restore_sequence();
         assert!(!restore.contains("38;2;"), "{restore:?}");

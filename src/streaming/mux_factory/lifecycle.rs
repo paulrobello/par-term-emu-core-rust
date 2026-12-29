@@ -176,13 +176,12 @@ pub(super) fn query_active_workspace_pane(
     timeout: Duration,
 ) -> io::Result<(String, u32)> {
     let session = command(writer, reader, "switch-client", timeout)?;
-    let session = active_session_from_reply(&session)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "the daemon has no active workspace session",
-            )
-        })?;
+    let session = active_session_from_reply(&session).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the daemon has no active workspace session",
+        )
+    })?;
     let panes = command(writer, reader, &format!("list-panes -t {session}"), timeout)?;
     let pane = active_pane_from_listing(&panes).ok_or_else(|| {
         io::Error::other(format!("the active session {session} has no active pane"))

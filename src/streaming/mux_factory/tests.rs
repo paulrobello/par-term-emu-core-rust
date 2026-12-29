@@ -969,7 +969,11 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
     wait("the new pane's image behind the reset", || {
         while let Ok(msg) = updates.try_recv() {
             match msg {
-                ServerMessage::Output { data, .. } if data.starts_with(crate::streaming::session::SCREEN_RESET) => reset = true,
+                ServerMessage::Output { data, .. }
+                    if data.starts_with(crate::streaming::session::SCREEN_RESET) =>
+                {
+                    reset = true
+                }
                 ServerMessage::InlineImage { image_id, .. } => {
                     assert!(reset, "the image went out before the reset");
                     assert!(image_id >= SEED_GRAPHICS_ID_OFFSET);
