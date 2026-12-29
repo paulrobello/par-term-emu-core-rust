@@ -448,6 +448,20 @@ impl FontCache {
                     )
                 });
 
+        // White space has nothing to draw, so no fallback font can add to it.
+        // U+1680 OGHAM SPACE MARK is the white space with a visible mark.
+        if c.is_whitespace() && c != '\u{1680}' {
+            self.cache.put(
+                key,
+                CachedGlyph {
+                    metrics,
+                    bitmap: bitmap.into(),
+                    format,
+                },
+            );
+            return self.cache.get(&key).expect("just inserted");
+        }
+
         // Determine if we need to try fallback fonts:
         // 1. No metrics at all (advance_width == 0 AND width == 0)
         // 2. Character is emoji or CJK

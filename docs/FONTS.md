@@ -84,6 +84,7 @@ graph TD
     Start --> CheckType
     CheckType -->|Emoji| TrySystemEmoji
     CheckType -->|CJK| TryCJK
+    CheckType -->|White space| Blank[Main Font Glyph or Blank<br/>no fallback fonts read]
     CheckType -->|Other| TryMain
 
     TryMain --> CheckSuccess
@@ -101,9 +102,10 @@ graph TD
     CheckCJKGlyph -->|No| TrySystemEmoji
 
     FinalFallback --> Success
+    Blank --> Success
 
     class Start primary
-    class TryMain,Success active
+    class TryMain,Blank,Success active
     class TrySystemEmoji,TryCJK data
     class TryEmbeddedEmoji external
     class FinalFallback warning
@@ -120,6 +122,8 @@ graph TD
 ### Font Fallback Chain
 
 The main font renders all regular text. Emoji and CJK characters are always routed to their dedicated fallback fonts first; the main font's own emoji/CJK glyphs are used only when every fallback fails.
+
+**White space** (except U+1680, which has a visible mark) takes the main font's glyph, or stays blank when the main font has none. It never loads a fallback font.
 
 **For Emoji Characters** (automatic fallback chain):
 

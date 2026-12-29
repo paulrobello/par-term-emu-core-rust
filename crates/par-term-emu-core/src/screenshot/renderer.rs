@@ -2332,9 +2332,27 @@ mod tests {
         for (col, c) in "Hello".chars().enumerate() {
             grid.set(col, 0, Cell::new(c));
         }
-        r.render_grid(&grid, None, &[]).unwrap();
+        // White space, in the main font (U+00A0) or not, is just blank.
+        let blanks = ['\u{A0}', '\u{2002}', '\u{3000}'];
+        for (col, c) in blanks.into_iter().enumerate() {
+            let cell = Cell::with_colors(
+                c,
+                crate::color::Color::Rgb(255, 255, 255),
+                crate::color::Color::Rgb(0, 0, 200),
+            );
+            grid.set(col * 2, 1, cell);
+        }
+        let image = r.render_grid(&grid, None, &[]).unwrap();
         assert!(r.shaper.is_none(), "no row needs shaping");
         assert!(!r.font_cache.has_fallback_fonts());
+        for (col, c) in blanks.into_iter().enumerate() {
+            for dy in 0..r.cell_height as i32 {
+                for dx in 0..r.cell_width as i32 {
+                    let got = px(&image, &r, col * 2, 1, dx, dy);
+                    assert_eq!(got, (0, 0, 200), "{c:?} at ({dx}, {dy})");
+                }
+            }
+        }
     }
 
     fn pinned_config(padding_px: u32) -> ScreenshotConfig {
