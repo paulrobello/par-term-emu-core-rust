@@ -785,7 +785,7 @@ impl MarginState {
 }
 
 /// Saved dynamic- and ANSI-palette colors for one XTPUSHCOLORS stack entry (ENH-003)
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct ColorPaletteSnapshot {
     /// Default foreground (OSC 10 target)
     pub(crate) default_fg: Color,
@@ -800,6 +800,7 @@ pub(crate) struct ColorPaletteSnapshot {
 }
 
 /// Color theme: OSC-queryable colors + iTerm2-style rendering color prefs (ARC-001 sub-struct)
+#[derive(Debug, Clone)]
 pub(crate) struct ColorThemeState {
     /// Default foreground color (for OSC 10 queries)
     pub(crate) default_fg: Color,

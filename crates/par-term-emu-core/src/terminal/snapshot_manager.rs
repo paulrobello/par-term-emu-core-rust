@@ -44,6 +44,8 @@ struct HostSettings {
     normalization_form: crate::unicode_normalization_config::NormalizationForm,
     codepoint_widths: bool,
     cell_borders: bool,
+    /// Host colours, and the program's and their XTPUSHCOLORS stack.
+    theme: super::ColorThemeState,
 }
 
 impl HostSettings {
@@ -53,6 +55,7 @@ impl HostSettings {
             normalization_form: terminal.normalization_form(),
             codepoint_widths: terminal.codepoint_widths(),
             cell_borders: terminal.cell_borders_enabled(),
+            theme: terminal.theme.clone(),
         }
     }
 
@@ -61,6 +64,7 @@ impl HostSettings {
         terminal.set_normalization_form(self.normalization_form);
         terminal.set_codepoint_widths(self.codepoint_widths);
         terminal.set_cell_borders(self.cell_borders);
+        terminal.theme = self.theme.clone();
     }
 }
 
@@ -84,8 +88,11 @@ pub struct SnapshotManager {
     last_snapshot_time: Option<Instant>,
     /// Whether the manager is enabled.
     enabled: bool,
-    /// Settings of the terminal last passed to `take_snapshot`.
-    host_settings: Option<HostSettings>,
+    /// One per entry, in step with `entries`: the settings its terminal had.
+    entry_settings: VecDeque<Option<HostSettings>>,
+    /// Settings of the terminal last passed to `take_snapshot`, which an
+    /// entry from `push_entry` takes.
+    last_settings: Option<HostSettings>,
 }
 
 impl SnapshotManager {
@@ -98,7 +105,8 @@ impl SnapshotManager {
             snapshot_interval,
             last_snapshot_time: None,
             enabled: true,
-            host_settings: None,
+            entry_settings: VecDeque::new(),
+            last_settings: None,
         }
     }
 
@@ -130,11 +138,10 @@ impl SnapshotManager {
     /// if the memory budget is exceeded (always keeps at least one entry).
     ///
     /// Also notes the terminal's width, normalization and cell-border
-    /// settings, which [`reconstruct_at`](Self::reconstruct_at) applies to
-    /// every frame. The settings of the last call apply to the whole
-    /// timeline.
+    /// settings and its colours, which [`reconstruct_at`](Self::reconstruct_at)
+    /// applies to the frames of this entry.
     pub fn take_snapshot(&mut self, terminal: &Terminal) -> usize {
-        self.host_settings = Some(HostSettings::of(terminal));
+        self.last_settings = Some(HostSettings::of(terminal));
         let snapshot = terminal.capture_snapshot();
         let entry = SnapshotEntry {
             snapshot,
@@ -142,6 +149,7 @@ impl SnapshotManager {
         };
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
+        self.entry_settings.push_back(self.last_settings.clone());
         self.last_snapshot_time = Some(Instant::now());
         self.evict();
         self.entries.len() - 1
@@ -215,6 +223,7 @@ impl SnapshotManager {
     /// Clear all entries and reset memory tracking.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.entry_settings.clear();
         self.current_memory_bytes = 0;
         self.last_snapshot_time = None;
     }
@@ -229,9 +238,10 @@ impl SnapshotManager {
     }
 
     /// Take over another manager's host settings, which its entries do not
-    /// carry.
+    /// carry. Call after pushing a copy of each of its entries.
     pub(super) fn copy_host_settings(&mut self, from: &SnapshotManager) {
-        self.host_settings = from.host_settings.clone();
+        self.entry_settings = from.entry_settings.clone();
+        self.last_settings = from.last_settings.clone();
     }
 
     /// Push a pre-built entry into the buffer.
@@ -240,6 +250,7 @@ impl SnapshotManager {
     pub fn push_entry(&mut self, entry: SnapshotEntry) {
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
+        self.entry_settings.push_back(self.last_settings.clone());
         self.evict();
     }
 
@@ -257,7 +268,7 @@ impl SnapshotManager {
 
         let mut terminal =
             Terminal::with_scrollback(snap.cols, snap.rows, snap.grid.max_scrollback);
-        if let Some(settings) = &self.host_settings {
+        if let Some(Some(settings)) = self.entry_settings.get(entry_index) {
             settings.apply(&mut terminal);
         }
         terminal.restore_from_snapshot(snap.clone());
@@ -305,6 +316,7 @@ impl SnapshotManager {
     fn evict(&mut self) {
         while self.current_memory_bytes > self.max_memory_bytes && self.entries.len() > 1 {
             if let Some(removed) = self.entries.pop_front() {
+                self.entry_settings.pop_front();
                 self.current_memory_bytes = self
                     .current_memory_bytes
                     .saturating_sub(removed.size_bytes());
@@ -756,5 +768,50 @@ pub(crate) mod tests {
                 "{name}: session"
             );
         }
+    }
+
+    /// r3-core-04: each entry is rebuilt with the colours the terminal had
+    /// when the entry was taken.
+    #[test]
+    fn a_frame_has_the_colours_of_its_entry() {
+        let colours = |t: &Terminal| {
+            let cell = t.resolve_cell_colors(&t.grid().row(0).unwrap()[0]);
+            (cell.fg, cell.bg, t.program_color_sequences())
+        };
+        let mut live = Terminal::new(20, 5);
+        let mut mgr = SnapshotManager::with_defaults();
+        let mut expected = Vec::new();
+        let steps: [&[u8]; 3] = [
+            b"\x1b]4;1;#010203\x07\x1b]4;200;#040506\x07\x1b[31mR",
+            // Recorded bytes change them again, over a pushed copy.
+            b"\x1b[#P\x1b]4;1;#111213\x07\x1b]11;#f0f1f2\x07",
+            b"\x1b[#Q",
+        ];
+        live.process(b"\x1b]10;#101112\x07");
+        for bytes in steps {
+            mgr.take_snapshot(&live);
+            live.process(bytes);
+            mgr.record_input(bytes);
+            expected.push(colours(&live));
+        }
+        // A colour the host changes between two snapshots.
+        live.set_ansi_palette_color(1, crate::color::Color::Rgb(9, 9, 9))
+            .unwrap();
+        mgr.take_snapshot(&live);
+        expected.push(colours(&live));
+
+        let check = |mgr: &SnapshotManager, expected: &[_]| {
+            let mut session = crate::terminal::replay::ReplaySession::new(mgr).unwrap();
+            for (index, want) in expected.iter().enumerate() {
+                let len = mgr.get_entry(index).unwrap().input_bytes.len();
+                let frame = mgr.reconstruct_at(index, len).unwrap();
+                assert_eq!(&colours(&frame), want, "entry {index}");
+                session.seek_to(index, len);
+                assert_eq!(&colours(session.current_frame()), want, "session {index}");
+            }
+        };
+        check(&mgr, &expected);
+        mgr.set_max_memory(mgr.memory_usage() - 1);
+        check(&mgr, &expected[expected.len() - mgr.entry_count()..]);
     }
 }
