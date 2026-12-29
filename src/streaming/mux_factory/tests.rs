@@ -4451,17 +4451,23 @@ fn clear_history_reaches_the_mirror_and_its_viewers() {
         "i=0; while [ $i -lt 60 ]; do i=$((i+1)); echo HIST-$i; done"
     };
     type_first_line(&session, fill, "HIST-60");
-    assert!(session.terminal.read().grid().scrollback_len() > 0);
+    // The line may have been typed twice: this one runs behind the repeat.
+    type_line(&session, "echo FILLED");
+    wait_mirror(&session, "FILLED");
+    // The oldest line, not an empty history: a prompt drawn behind the clear
+    // scrolls lines off the screen again.
+    let oldest_kept = || {
+        let history = session.terminal.read().scrollback().join("\n");
+        has_line(&history, "HIST-1").then_some(history)
+    };
+    assert!(oldest_kept().is_some());
     let mut viewer = session.broadcast_tx.subscribe();
 
     control
         .send(&format!("clear-history -t {pane}"))
         .expect("clear-history");
 
-    wait("the mirror's history to go", || {
-        let lines = session.terminal.read().grid().scrollback_len();
-        (lines != 0).then(|| format!("{lines} lines of history"))
-    });
+    wait("the mirror's history to go", oldest_kept);
     wait("the viewer to be sent the clear", || {
         while let Ok(msg) = viewer.try_recv() {
             if matches!(&msg, ServerMessage::Output { data, .. } if data.contains("\x1b[3;")) {
