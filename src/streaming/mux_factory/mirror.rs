@@ -129,6 +129,9 @@ pub(super) struct MirrorLink {
     pub(super) cwd_polls: Mutex<CwdPolls>,
     /// The daemon's `upload-commit` takes a drop cell.
     pub(super) drop_commits: bool,
+    /// What the seed requests add to stay within the mirror's scrollback
+    /// ([`history_flag`]).
+    pub(super) history: String,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
     /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,
@@ -495,12 +498,13 @@ pub(super) fn seed_reply(
     writer: &mut LocalStream,
     reader: &MuxLines,
     pane: u32,
+    history: &str,
     timeout: Duration,
 ) -> io::Result<Seed> {
     let mut reply = command_with_closing(
         writer,
         reader,
-        &format!("refresh-client -t %{pane} -G"),
+        &format!("refresh-client -t %{pane} -G{history}"),
         timeout,
     )?;
     if reply
@@ -516,6 +520,16 @@ pub(super) fn seed_reply(
         )?;
     }
     Ok(Seed::parse(&reply.0, &reply.1))
+}
+
+/// The `refresh-client` flag that asks for no more history than `terminal`
+/// keeps, for a daemon that takes it.
+pub(super) fn history_flag(terminal: &Terminal, advertised: bool) -> String {
+    if advertised {
+        format!(" -H {}", terminal.grid().max_scrollback())
+    } else {
+        String::new()
+    }
 }
 
 /// A seed reply, taken apart.
@@ -953,7 +967,7 @@ fn resolve_workspace_target(
     }
     let status_line = info.first().cloned().unwrap_or_default();
     let title = pane_title(&mut writer, &reader, pane, timeout)?;
-    let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
+    let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
     Ok(Some(WorkspaceTarget {
         state: seed.pushed_state(),
         title,
@@ -1507,7 +1521,7 @@ pub(super) fn reseed_after_respawn(
             .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
         let status_line = info.first().cloned().unwrap_or_default();
         let title = pane_title(&mut writer, &reader, pane, timeout)?;
-        let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
+        let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
         Ok(WorkspaceTarget {
             title,
             session: String::new(),

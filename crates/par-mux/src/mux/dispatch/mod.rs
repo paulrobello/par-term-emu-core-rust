@@ -66,7 +66,9 @@ use client::*;
 // The ordered replay re-export (server/client.rs) rebuilds the seed reply
 // through the same body builder and flag space as the dispatch handler, so
 // the two export forms cannot drift (card 01a19947).
-pub(super) use client::{replay_reply_body, replay_reply_flags};
+#[cfg(test)]
+pub(super) use client::replay_reply_body;
+pub(super) use client::{replay_reply_body_with_history, replay_reply_flags};
 use layouts::*;
 use panes::*;
 use sessions::*;

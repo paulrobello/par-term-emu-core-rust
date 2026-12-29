@@ -13,6 +13,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             size,
             cell_pixels,
             chrome,
+            history,
             graphics,
             tui,
         } => cmd_refresh_client(
@@ -21,6 +22,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             size,
             cell_pixels,
             chrome.unwrap_or_default(),
+            history,
             graphics,
             tui,
         ),
@@ -48,6 +50,7 @@ pub(super) fn cmd_refresh_client(
     size: Option<(u16, u16)>,
     cell_pixels: Option<(u16, u16)>,
     chrome: PaneChrome,
+    history: Option<usize>,
     graphics: bool,
     tui: bool,
 ) -> Outcome {
@@ -84,7 +87,7 @@ pub(super) fn cmd_refresh_client(
             let resolved = ctx.tree.lock().resolve_pane_target(pane);
             match (resolved, size) {
                 (Ok(pane), Some(size)) => refresh_pane_window(ctx, pane, size, chrome),
-                (Ok(pane), None) => replay_pane_screen(ctx, pane, graphics),
+                (Ok(pane), None) => replay_pane_screen(ctx, pane, history, graphics),
                 (Err(err), _) => Outcome::err(ctx, &err.to_string()),
             }
         }
@@ -181,7 +184,12 @@ fn refresh_pane_window(
 /// cells (plain text trims them), and finally the cursor
 /// position/visibility/style and the input modes a full-screen app's next
 /// %output deltas assume.
-fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
+fn replay_pane_screen(
+    ctx: &Ctx<'_>,
+    pane: PaneId,
+    history: Option<usize>,
+    graphics: bool,
+) -> Outcome {
     let guard = ctx.tree.lock();
     match guard.pane(pane) {
         Some(target) => {
@@ -193,7 +201,7 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
             // an unapplied `%output` chunk's stamp will be higher.
             Outcome::ok_flags(
                 ctx,
-                &replay_reply_body(&terminal, graphics),
+                &replay_reply_body_with_history(&terminal, history, graphics),
                 &pane_replay_flags(&terminal, target.apply_generation(), target.dead()),
             )
         }
@@ -289,11 +297,12 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// <placement-id or -> <z>`, and after all placements each stored Kitty
 /// image is one `%gfximage <image-id> <width> <height> <base64-rgba>`,
 /// newest first, inside the same caps. Older streamers skip both.
-pub(crate) fn replay_reply_body(
+pub(crate) fn replay_reply_body_with_history(
     terminal: &par_term_emu_core::terminal::Terminal,
+    history: Option<usize>,
     graphics: bool,
 ) -> String {
-    let mut seed = terminal.export_screen_restore_sequence();
+    let mut seed = terminal.export_screen_restore_sequence_with_history(history);
     if graphics {
         if let Some(section) = graphics_seed_section(terminal) {
             seed.push('\n');
@@ -301,6 +310,15 @@ pub(crate) fn replay_reply_body(
         }
     }
     seed
+}
+
+/// [`replay_reply_body_with_history`] with the whole history.
+#[cfg(test)]
+pub(crate) fn replay_reply_body(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    graphics: bool,
+) -> String {
+    replay_reply_body_with_history(terminal, None, graphics)
 }
 
 fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {

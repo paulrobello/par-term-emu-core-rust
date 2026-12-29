@@ -431,6 +431,16 @@ impl Terminal {
     /// the text alone. Each saved cursor is planted with its border pen, and
     /// the sequence ends with the current pen, border pen included.
     pub fn export_screen_restore_sequence(&self) -> String {
+        self.export_screen_restore_sequence_with_history(None)
+    }
+
+    /// [`export_screen_restore_sequence`](Self::export_screen_restore_sequence)
+    /// carrying only the newest `max_history` scrollback rows (None = all),
+    /// at a cost that does not grow with the rows left out.
+    pub fn export_screen_restore_sequence_with_history(
+        &self,
+        max_history: Option<usize>,
+    ) -> String {
         let mut out = String::new();
 
         // Main-screen scrollback first, on the main screen, top-down from
@@ -442,12 +452,13 @@ impl Terminal {
         // below. A line kept from a wider screen fills more than one row. Each line starts with CR (line feed
         // does not return the carriage) — which also keeps a line's text
         // from starting a control-mode reply line with `%`.
-        let history = self.grid.scrollback_len();
+        let scrollback = self.grid.scrollback_len();
+        let history = max_history.map_or(scrollback, |max| max.min(scrollback));
         if history > 0 {
             let rows = self.grid.rows();
             out.push_str("\x1b[H");
             let mut filled = 0usize;
-            for index in 0..history {
+            for index in scrollback - history..scrollback {
                 out.push('\r');
                 let line = self.grid.scrollback_line(index);
                 filled =

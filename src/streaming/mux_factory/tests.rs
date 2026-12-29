@@ -4782,6 +4782,30 @@ fn the_seeds_keyboard_flags_leave_with_the_programs_pop() {
     assert_eq!(term.keyboard_flags(), 0, "after the pop");
 }
 
+/// r3-mirror-08: a daemon that advertises `history` is asked for no more
+/// history than the mirror keeps.
+#[test]
+fn seed_requests_carry_the_mirrors_history_limit() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("list-commands") {
+            reply("refresh-client history")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let lines = link.terminal.read().grid().max_scrollback();
+    let want = format!("refresh-client -t %1 -G -H {lines}");
+    assert!(log.lock().contains(&want), "{:?}", log.lock());
+}
+
 #[test]
 fn a_workspace_mirror_outlives_the_window_it_shows() {
     let rt = runtime();

@@ -560,7 +560,10 @@ fn a_replay_restores_the_saved_and_the_live_border_pen() {
         (format!("{pen}\x1b[?1049h\x1b[0m"), "\x1b[?1049lX"),
         (format!("{pen}\x1b7\x1b[0m\x1b[?47h"), "\x1b[?47l\x1b8X"),
         // Saved on a hidden or shown alternate screen.
-        (format!("\x1b[?47h{pen}\x1b7\x1b[0m\x1b[?47l"), "\x1b[?47h\x1b8X"),
+        (
+            format!("\x1b[?47h{pen}\x1b7\x1b[0m\x1b[?47l"),
+            "\x1b[?47h\x1b8X",
+        ),
         (format!("\x1b[?47h{pen}\x1b7\x1b[0m"), "\x1b8X"),
         // A save with a wrap pending.
         (format!("abcdefghij{pen}\x1b7\x1b[0m\x1b[3;1H"), "\x1b8X"),
@@ -573,5 +576,42 @@ fn a_replay_restores_the_saved_and_the_live_border_pen() {
         source.process(later.as_bytes());
         replayed.process(later.as_bytes());
         assert_same_screen_borders(&source, &replayed);
+    }
+}
+
+/// r3-mirror-08: a limited export replays the newest rows of the full one,
+/// under the same screen.
+#[test]
+fn a_history_limit_replays_only_the_newest_rows() {
+    let text = |t: &Terminal, line: usize| -> String {
+        let cells = t.grid().scrollback_line(line).expect("in scrollback");
+        let text: String = cells.iter().map(|cell| cell.base_char()).collect();
+        text.trim_end().to_string()
+    };
+    for alternate in ["", "\x1b[?1049happ"] {
+        let mut source = enabled(10, 3, 50);
+        for line in 0..20 {
+            source.process(format!("line{line}\r\n").as_bytes());
+        }
+        source.process(alternate.as_bytes());
+        let total = source.grid().scrollback_len();
+        for limit in [0, 2, 7, total, total + 5] {
+            let mut replayed = enabled(10, 3, 50);
+            replayed.process(
+                source
+                    .export_screen_restore_sequence_with_history(Some(limit))
+                    .as_bytes(),
+            );
+            let kept = limit.min(total);
+            assert_eq!(replayed.grid().scrollback_len(), kept, "{limit}");
+            for line in 0..kept {
+                assert_eq!(text(&replayed, line), text(&source, total - kept + line));
+            }
+            assert_eq!(replayed.content(), source.content(), "{limit}");
+        }
+        assert_eq!(
+            source.export_screen_restore_sequence_with_history(Some(total)),
+            source.export_screen_restore_sequence()
+        );
     }
 }

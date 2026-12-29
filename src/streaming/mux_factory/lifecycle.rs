@@ -7,8 +7,8 @@ use super::control::{
     parse_pane_info, parse_reflow_token, MuxLines,
 };
 use super::mirror::{
-    ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply, MirrorLink,
-    MirrorTarget, Sink,
+    history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
+    MirrorLink, MirrorTarget, Sink,
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
@@ -374,7 +374,8 @@ impl SessionFactory for MuxSessionFactory {
         // Asked before the seed: output that races a later query is lost.
         let title =
             pane_title(&mut writer, &reader, pane, timeout()).map_err(|e| fail("pane-title", e))?;
-        let seed = seed_reply(&mut writer, &reader, pane, timeout())
+        let history = history_flag(&terminal, advertises("refresh-client", "history"));
+        let seed = seed_reply(&mut writer, &reader, pane, &history, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
         terminal.process(seed.pushed_state().as_bytes());
@@ -402,6 +403,7 @@ impl SessionFactory for MuxSessionFactory {
             daemon_stamp: crate::mux::handshake::stamp_field(daemon_stamp.as_deref()).to_owned(),
             cwd_polls: Default::default(),
             drop_commits: advertises("upload-commit", "drop-cell"),
+            history,
             pane: Arc::new(Mutex::new(pane)),
             target: Mutex::new(MirrorTarget {
                 pane,
