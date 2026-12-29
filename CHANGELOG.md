@@ -253,7 +253,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running Kitty animations. A passthrough attach takes reverse video back from
   the host on a pane switch and on detach. A terminal resized and restored
   within one poll is repainted, and a resize while
-  attaching no longer cuts the host probe short. (`e564ccda`, `c347a242`, `03cce99b`, `ee5f3b97`,
+  attaching no longer cuts the host probe short. (`e564ccda`,
+  `c347a242`, `03cce99b`, `ee5f3b97`,
   `a4e636f7`)
 - par-mux attach: a popup relays its program's OSC 52 clipboard writes to the
   host and shows its pane's screen after a resize, also with
