@@ -24,6 +24,7 @@ from test_advr3_shell import (
     ZSH,
     Shell,
     _bash_rc,
+    _Fish,
     _major_minor,
     _zsh_rc,
 )
@@ -732,3 +733,113 @@ def test_bash_trap_at_the_prompt_is_not_a_command(
         sh.close()
 
     assert b"echo one" not in _marks(seen, b"C"), seen
+
+
+# r4-embed-04
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("cmdhist", ["-s", "-u"], ids=["cmdhist", "no-cmdhist"])
+def test_bash_return_trap_stays_out_of_names_and_prompt(
+    bash: str, cmdhist: str, tmp_path: Path
+) -> None:
+    before = f"shopt {cmdhist} cmdhist\nset -T\nmine() {{ :; }}\ntrap 'echo RT' RETURN"
+    _, (ran, sub, user, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["echo hi", "(echo sub)", "mine"]
+    )
+
+    assert _marks(ran, b"C") == [b"echo hi"], ran
+    # Below 4.4 there is no PS0 to name a ( ) command from.
+    if _major_minor(bash) >= (4, 4):
+        assert _marks(sub, b"C") == [b"(echo sub)"], sub
+    for out in (ran, sub, user):
+        assert b"RT" not in out.split(PROMPT_START)[-1], out
+    # The user's own functions still run it.
+    assert b"RT\r\n" in user.split(b"\x1b]133;D")[0], user
+
+
+# r4-embed-02
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("cmdhist", ["-s", "-u"], ids=["cmdhist", "no-cmdhist"])
+@pytest.mark.parametrize("fmt", ["%F %T  ", ""], ids=["timed", "empty"])
+def test_bash_readonly_histtimeformat(
+    bash: str, cmdhist: str, fmt: str, tmp_path: Path
+) -> None:
+    lines = ["echo one", "echo one", " echo spaced", "echo 'a\nb'", "(echo sub)", ""]
+    marks = {}
+    for attr in ("", "readonly HISTTIMEFORMAT"):
+        home = tmp_path / (attr[:1] or "plain")
+        home.mkdir()
+        before = (
+            f"HISTCONTROL=ignoreboth\nshopt {cmdhist} cmdhist\n"
+            f"HISTTIMEFORMAT='{fmt}'\n{attr}"
+        )
+        start, outs = _run(bash, home, _bash_rc(before), lines)
+        seen = start + b"".join(outs)
+        assert b"readonly variable" not in seen, seen
+        marks[attr] = [_marks(out, b"C") for out in outs]
+
+    assert marks["readonly HISTTIMEFORMAT"] == marks[""], marks
+    assert marks[""][0] == [b"echo one"], marks
+
+
+# r4-embed-01
+@pytest.mark.skipif(ZSH is None, reason="needs zsh")
+def test_zsh_prompt_set_by_a_widget_survives_enter(tmp_path: Path) -> None:
+    assert ZSH
+    widget = (
+        "retitle() { PS1='NEW> '; zle reset-prompt; }\n"
+        'prepend() { PS1="(v)$PS1"; zle reset-prompt; }\n'
+        "zle -N retitle\nzle -N prepend\n"
+        "bindkey '^T' retitle\nbindkey '^Y' prepend"
+    )
+    sh = Shell(ZSH, tmp_path, _zsh_rc("PS1='OLD> '", widget))
+    try:
+        sh.read_until(PROMPT_END)
+        os.write(sh.fd, b"\x14")
+        sh.read_until(b"NEW> ")
+        first = sh.run("true")
+        second = sh.run("print -r -- ${PS1%% *}")
+        os.write(sh.fd, b"\x19")
+        sh.read_until(b"(v)")
+        third = sh.run("true")
+    finally:
+        sh.close()
+
+    assert b"NEW> " in first.split(PROMPT_START)[-1], first
+    # Unchanged since the last prompt: the command reads the raw PS1.
+    assert b"NEW>\r\n" in second, second
+    assert b"(v)" + PROMPT_START + b"NEW> " in third, third
+    for out in (first, second, third):
+        _one_of_each_per_prompt(out)
+
+
+# r4-embed-05
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    "mode",
+    ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
+    ids=["no-mode-prompt", "mode-prompt"],
+)
+def test_fish_syntax_error_does_not_finish_a_command_again(
+    mode: str, tmp_path: Path
+) -> None:
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(f"{mode}\nsource '{SCRIPTS['fish']}'\n")
+    sh = _Fish(tmp_path)
+    try:
+        sh.settle()
+        failed = sh.send(b"false\r")
+        error = sh.send(b"echo )\r")
+        # Ctrl-U drops the refused line.
+        sh.send(b"\x15")
+        after = sh.send(b"true\r")
+    finally:
+        sh.close()
+
+    assert re.findall(rb"133;D;(\d+)", failed) == [b"1"], failed
+    assert failed.index(b"133;D") < failed.rindex(PROMPT_START), failed
+    assert b"133;D" not in error, error
+    assert re.findall(rb"133;D;(\d+)", after) == [b"0"], after
