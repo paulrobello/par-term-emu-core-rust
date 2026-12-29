@@ -75,6 +75,14 @@ impl GraphicsStore {
             }
         }
 
+        // Settling stops after as many levels, so what already hangs from
+        // this placement counts too.
+        if depth + self.family_height(own_image, own_placement) > MAX_PARENT_DEPTH {
+            return Err(GraphicsError::KittyParent(
+                "ETOODEEP",
+                "parent chain is too long".into(),
+            ));
+        }
         // The parent found now is the one to follow: by image alone, a later
         // lookup could find another placement, even one of this child's own.
         if child.parent_placement_id.unwrap_or(0) == 0 {
@@ -91,6 +99,50 @@ impl GraphicsStore {
             (child.position, child.scroll_offset_rows) = offset_from(parent, child);
         }
         Ok(())
+    }
+
+    /// Levels of children on screen that a placement put under these ids
+    /// would have, counted up to one past the limit.
+    fn family_height(&self, image: u32, placement: u32) -> usize {
+        if image == 0 {
+            return 0;
+        }
+        let placements = self.all_graphics();
+        // By image alone a child takes the first placement of it.
+        let first = placements
+            .iter()
+            .find(|g| g.kitty_image_id == Some(image))
+            .is_none_or(|g| g.kitty_placement_id.unwrap_or(0) == placement);
+        let takes_new = |g: &TerminalGraphic| {
+            parent_key(g).is_some_and(|(parent, pid)| {
+                parent == image && if pid == 0 { first } else { pid == placement }
+            })
+        };
+        let mut level: HashSet<u64> = placements
+            .iter()
+            .filter(|g| takes_new(g))
+            .map(|g| g.id)
+            .collect();
+        if level.is_empty() {
+            return 0;
+        }
+        let parents = index(placements.iter());
+        let mut height = 0;
+        while !level.is_empty() && height <= MAX_PARENT_DEPTH {
+            height += 1;
+            level = placements
+                .iter()
+                .filter(|g| {
+                    parent_key(g).is_some_and(|key| {
+                        parents
+                            .get(&(g.placement.buffer, key.0, key.1))
+                            .is_some_and(|(_, parent)| level.contains(&parent.id))
+                    })
+                })
+                .map(|g| g.id)
+                .collect();
+        }
+        height
     }
 
     /// Settle after placement `id` was added, when a child on its screen now
