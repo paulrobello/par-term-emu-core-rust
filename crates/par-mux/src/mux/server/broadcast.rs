@@ -261,6 +261,13 @@ impl OutputTally {
         self.mirrors.lock().insert(client, pane);
     }
 
+    /// [`Self::show_only`] for a client that is already a mirror.
+    pub(super) fn move_mirror(&self, client: u64, pane: PaneId) {
+        if let Some(own) = self.mirrors.lock().get_mut(&client) {
+            *own = pane;
+        }
+    }
+
     /// Whether `client` is sent `pane`'s output.
     fn sends(&self, client: u64, pane: PaneId) -> bool {
         self.mirrors

@@ -1588,6 +1588,20 @@ impl Connection {
             in_flight: self.in_flight.as_deref().map(|f| &f.dispatching),
             client_fd: self.client_fd,
         };
+        // A streamer from before the filter asks a mirror's new pane for its
+        // replay before `pane-info -M` names it: the filter moves here, ahead
+        // of the export, so the output in between is not dropped.
+        if let crate::mux::command::MuxCommand::RefreshClient {
+            pane: Some(target),
+            size: None,
+            graphics: true,
+            ..
+        } = &command
+        {
+            if let Ok(id) = self.tree.lock().resolve_pane_target(target.clone()) {
+                self.output_epoch.move_mirror(self.client_id, id);
+            }
+        }
         // The epoch baseline is sampled BEFORE the export (the observe-pane
         // seed's lesson: sampling after only covers the lock-acquisition
         // gap — a load-slowed export loses markers that raced it while the

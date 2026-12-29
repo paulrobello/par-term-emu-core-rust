@@ -247,6 +247,46 @@ fn several_observers_each_get_only_their_panes_output() {
     let _ = rest;
 }
 
+/// A streamer from before the filter asks for the new pane's replay before it
+/// names that pane with `pane-info -M`: the replay request moves the filter.
+#[test]
+fn a_mirrors_replay_request_moves_its_output_to_that_pane() {
+    let (fixture, _daemon, mut ctl, a, b) = two_panes("mirror-moves");
+    let mut mirror = Conn::connect(fixture.socket());
+    let mut plain = Conn::connect(fixture.socket());
+    mirror.command(&format!("pane-info -t {a} -M"));
+    for pane in [&a, &b] {
+        common::wait_daemon(
+            fixture.socket(),
+            &format!("capture-pane -t {pane}"),
+            |screen: &str| !screen.trim().is_empty(),
+            common::CEILING,
+            "the pane's first prompt",
+        );
+    }
+    let mut mirrored = mirror.command(&format!("refresh-client -t {b} -G"));
+    plain.command(&format!("refresh-client -t {b} -G"));
+
+    ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
+    ctl.command(&format!("send-keys -t {b} Enter"));
+    ctl.until_output(&b, "BMARKB");
+    // Queued behind the output for every client, filtered or not.
+    ctl.command("new-window");
+    mirrored.extend(mirror.until(|l| l.starts_with("%window-add"), "the new window"));
+    let replay_end = mirrored.iter().position(|l| l.starts_with("%end"));
+    let after = &mirrored[replay_end.expect("the replay reply") + 1..];
+    let text: String = after.iter().filter_map(|l| payload(l, &b)).collect();
+    assert!(
+        text.contains("BMARKB"),
+        "pane B's output was dropped: {after:?}"
+    );
+
+    // A client that never declared itself a mirror still gets every pane.
+    ctl.command(&format!("send-keys -t {a} -l 'echo AMARK''A'"));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+    plain.until_output(&a, "AMARKA");
+}
+
 /// A streaming mirror (`pane-info -M`) is sent its own pane's output only,
 /// so a flood elsewhere cannot fill its queue.
 #[test]
