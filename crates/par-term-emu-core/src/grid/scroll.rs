@@ -673,6 +673,13 @@ impl Grid {
         } else {
             col
         };
+        // A one-column row holds one cell, and a wide one counts two of the
+        // line's columns.
+        if self.cols == 1 {
+            let width = |row| self.row(row).map_or(1, |cells: &[Cell]| cells[0].width());
+            let above: usize = (line_start..row).map(width).sum();
+            return (line_index, above + col * width(row));
+        }
         let pads = (line_start..row)
             .filter(|&above| {
                 self.row_without_pad(above)
@@ -742,7 +749,8 @@ impl Grid {
         let text = text_len(line);
 
         for (index, lc) in line.iter().enumerate() {
-            let char_width = lc.cell.width();
+            // A wide cell takes all of a one-column row, without a spacer.
+            let char_width = lc.cell.width().min(width);
             if current_col + char_width > width {
                 if index >= text {
                     break;
@@ -789,15 +797,16 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
     let mut columns = 0;
     for lc in &line[..text_len(line)] {
         let char_width = lc.cell.width();
-        if col + char_width > width {
+        let taken = char_width.min(width);
+        if col + taken > width {
             row += 1;
             col = 0;
         }
         if logical_col < columns + char_width {
-            return (row, col + usize::from(logical_col > columns));
+            return (row, col + usize::from(logical_col > columns && taken > 1));
         }
         columns += char_width;
-        col += char_width;
+        col += taken;
     }
     (row, col + logical_col.saturating_sub(columns))
 }

@@ -378,3 +378,39 @@ fn a_narrowing_keeps_a_prompt_on_the_last_row() {
     assert_eq!(screen(term.grid()), ["aaaaaaaaaa", "b", "c", "$"]);
     assert_eq!(cursor(&term), (2, 3));
 }
+
+/// At one column a wide character takes one row, without a spacer.
+#[test]
+fn a_round_trip_through_one_column_keeps_wide_lines_whole() {
+    for text in ["a日b", "ab日cd", "日本語", "a 日"] {
+        for (cap, rows) in [(100, 20), (100, 2), (0, 20)] {
+            let case = format!("{text:?} cap {cap} rows {rows}");
+            let mut term = Terminal::with_scrollback(10, 20, cap);
+            term.process(text.as_bytes());
+            let end = cursor(&term);
+            term.resize(1, 20);
+            let narrow = everything(&term);
+            assert_eq!(narrow, text, "{case} at one column");
+            term.resize(10, rows);
+            assert_eq!(everything(&term), text, "{case}");
+            assert_eq!(cursor(&term), (end.0, 0), "{case}");
+        }
+    }
+}
+
+/// A cursor on a character behind wide ones comes back to it, and an image
+/// under a wide line stays under it.
+#[test]
+fn a_round_trip_through_one_column_keeps_cursor_and_image_places() {
+    let mut term = Terminal::with_scrollback(10, 20, 100);
+    term.process("日本語x\r\n".as_bytes());
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2,C=1;/wAA/w==\x1b\\");
+    term.process(b"\x1b[1;7H");
+    term.resize(1, 20);
+    assert_eq!(cursor(&term), (0, 3));
+    assert_eq!(term.all_graphics()[0].position, (0, 4));
+    term.resize(10, 20);
+    assert_eq!(screen(term.grid())[0], "日本語x");
+    assert_eq!(cursor(&term), (6, 0));
+    assert_eq!(term.all_graphics()[0].position, (0, 1));
+}
