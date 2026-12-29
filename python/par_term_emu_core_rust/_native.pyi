@@ -4460,8 +4460,9 @@ class StreamingServer:
             None on success
         Raises:
             OSError: If the address cannot be parsed or bound
-            RuntimeError: If the server has been stopped or the TLS
-                certificate and key cannot be used
+            RuntimeError: If the server has been stopped, the TLS
+                certificate and key cannot be used, or this process was forked
+                from the one that created the server
         """
 
 class Terminal:

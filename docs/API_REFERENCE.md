@@ -2197,7 +2197,7 @@ Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches t
 
 ### Server Lifecycle
 
-- `start()`: Start the server in a background thread (non-blocking)
+- `start()`: Start the server in a background thread (non-blocking). Raises `RuntimeError` in a process forked after the server was created: create the server in the process that starts it
 - `shutdown(reason: str)`: Shutdown the server and disconnect all clients
 - `client_count() -> int`: Get the number of connected clients
 - `max_clients() -> int`: Get the maximum allowed clients
