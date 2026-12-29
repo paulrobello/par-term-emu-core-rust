@@ -155,7 +155,8 @@ pub(crate) fn argv_with_agent_append(
     argv
 }
 
-/// Agents whose verified resume CLI accepts a trailing positional prompt
+/// Agents whose verified resume CLI accepts a positional prompt after the
+/// session id
 /// (`claude --resume <id> "<prompt>"` begins the turn). The table above
 /// exists to not guess vendor CLI shapes; the same rule gates this
 /// injection, so an agent lands here only after its resume-prompt shape is
