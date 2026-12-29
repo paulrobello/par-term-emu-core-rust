@@ -261,7 +261,13 @@ impl MuxTree {
                     name: crate::mux::strip_controls(&session.name).into_owned(),
                     windows: Vec::new(),
                     active: session.active_window_index,
-                    env: session.env.clone(),
+                    env: {
+                        let mut env = session.env.clone();
+                        env.retain(|name, value| {
+                            crate::mux::command::validate_env_size(name, value, "restore").is_ok()
+                        });
+                        env
+                    },
                 },
                 session_windows,
             ));
@@ -748,6 +754,12 @@ fn spawn_restored_pane(
     spawn_env.extend(session.env.clone());
     // A NUL cannot cross exec, and one bad value must not fail the spawn.
     spawn_env.retain(|name, value| !name.contains('\0') && !value.contains('\0'));
+    // Nor can one too long for it.
+    spawn_env.retain(|name, value| {
+        crate::mux::command::validate_env_size(name, value, "restore")
+            .inspect_err(|err| log::warn!("par-mux: pane %{}: {err}; it is dropped", pane.id))
+            .is_ok()
+    });
     let resume_env = if via_start_command {
         pane.agent_session
             .as_ref()

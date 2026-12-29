@@ -6604,3 +6604,25 @@ fn a_pane_that_keeps_failing_collects_one_notice() {
     }
 }
 
+/// r4-daemon-07: a state file holding a value no program can be started with
+/// still restores live panes.
+#[test]
+#[cfg(unix)]
+fn a_restore_drops_an_environment_value_too_long_to_exec() {
+    let mut original = quiet_tree();
+    original.new_session("s", 80, 24).unwrap();
+    let mut state = original.to_persist_state();
+    state.sessions[0]
+        .env
+        .insert("BIG".to_string(), "x".repeat(131_072));
+    let restored = MuxTree::from_persist_state(
+        &state,
+        Box::new(ShellPaneFactory {
+            default_command: Some("sleep 60".to_string()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(restored.restore_failures, 0);
+    assert!(restored.panes.values().all(|pane| !pane.dead()));
+}

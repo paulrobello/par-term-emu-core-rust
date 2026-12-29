@@ -1178,7 +1178,7 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 
 | Command | Arguments | Reply body | Broadcasts |
 |---------|-----------|------------|------------|
-| `new-session` | `[-d] [-s name] [-e NAME=VALUE]… [-t <workspace>] [-n window-name] [-c dir] [-x cols] [-y rows] [--restore start-command] [--] [command]` | The session id (`$N`). `-d` creates it without displaying it (see "Detached creates" below the table) | `%window-add` per window, `%sessions-changed`; `%session-changed` to the issuer, unless `-d` left the display alone |
+| `new-session` | `[-d] [-s name] [-e NAME=VALUE]… [-t <workspace>] [-n window-name] [-c dir] [-x cols] [-y rows] [--restore start-command] [--] [command]` | The session id (`$N`). `-d` creates it without displaying it (see "Detached creates" below the table). One `-e` assignment is limited to 131072 bytes (`NAME=VALUE` and its closing NUL, the largest Linux will exec); a longer one is refused | `%window-add` per window, `%sessions-changed`; `%session-changed` to the issuer, unless `-d` left the display alone |
 | `new-workspace` | `[-d] [-n name] [--session-name name]` | The workspace id (`+N`); the new workspace becomes the daemon's active one (not with `-d`) and spawns its FIRST session with a window named `1` (the default shell), so it is landable the moment it exists. The first session is named after the workspace by default, auto-disambiguated against the global session roster (tmux-style: `main`, `main-2`, `main-3`, …) when any live session holds it — a session clash anywhere in the daemon never fails the create; `--session-name` names it explicitly instead, and keeps the `duplicate session: <name>` refusal on a clash (a refused create leaves no workspace row behind) | `%workspaces-changed`, `%sessions-changed` |
 | `list-workspaces` | `[-F format]` | One `+N: name` line per workspace, id order; the daemon's active workspace ends with ` active`. A workspace name can end that way too, so a client that needs the active one reads `-F`: one expansion per workspace (`#{workspace_id}`, `#{workspace_name}`, `#{workspace_active}` — `1` for the active workspace, `0` otherwise). `list-commands` advertises it as `format` | — |
 | `select-workspace` | `-t <workspace>` | empty; the workspace's previously active session resumes as the active session | `%workspaces-changed`, and `%client-session-changed` when the displayed session moved |
@@ -1234,7 +1234,7 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 | `set-buffer` | `<content>` or `-H <hex bytes…>` (one byte per token, the `send-keys -H` form — the escape hatch for content a line-delimited wire cannot carry, newlines included) | empty | — |
 | `set-client-cell-borders` | `-t %PANE -f FEATURES` or `-c` | empty | — |
 | `set-client-colors` | `-f rrggbb` and/or `-b rrggbb` | empty | — |
-| `set-environment` | `-t <session> NAME VALUE` or `-t <session> -u NAME` | empty | — |
+| `set-environment` | `-t <session> NAME VALUE` or `-t <session> -u NAME` | empty. `NAME=VALUE` and its closing NUL are limited to 131072 bytes on every platform; a restore drops a longer saved value with a warning | — |
 | `show-buffer` | — | The buffer content | — |
 | `paste-buffer` | `-t <pane>` | empty | — |
 | `upload-begin` | `<filename> <total-bytes>` | The upload id (one decimal number) the other upload verbs key on; `%error` on a hostile name, an over-cap total, or the concurrent-upload cap | — |

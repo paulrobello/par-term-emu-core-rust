@@ -4701,3 +4701,17 @@ fn select_layout_reads_a_quoted_target_with_a_space() {
     assert!(parse_command("select-layout -t 'dev server' tiled extra").is_err());
     assert!(parse_command("select-layout -t 'dev server'").is_err());
 }
+
+/// r4-daemon-07: an assignment longer than Linux will exec is refused, and
+/// the refusal does not repeat the value.
+#[test]
+fn an_environment_assignment_is_limited_to_what_exec_accepts() {
+    // "BIG=" and the closing NUL leave this many bytes for the value.
+    let largest = "x".repeat(131_072 - 5);
+    for line in ["set-environment -t $0 BIG ", "new-session -e BIG="] {
+        parse_command(&format!("{line}{largest}")).expect("the largest size parses");
+        let err = parse_command(&format!("{line}{largest}x")).expect_err("one byte more");
+        assert!(err.contains("BIG") && err.contains("131073"), "{err}");
+        assert!(!err.contains("xxx"), "{err}");
+    }
+}
