@@ -217,16 +217,24 @@ fn pane_replay_flags(
     generation: u64,
     dead: bool,
 ) -> String {
-    let (colors, keyboard, modify_other_keys) = if dead {
-        (String::new(), 0, 0)
+    let (colors, stack, keyboard, modify_other_keys) = if dead {
+        (String::new(), String::new(), 0, 0)
     } else {
         (
             program_colors(terminal),
+            keyboard_stack_token(terminal),
             terminal.keyboard_flags(),
             terminal.modify_other_keys_mode(),
         )
     };
-    closing_line_flags(terminal, generation, &colors, keyboard, modify_other_keys)
+    closing_line_flags(
+        terminal,
+        generation,
+        &colors,
+        &stack,
+        keyboard,
+        modify_other_keys,
+    )
 }
 
 /// The closing line's flag space of a pane replay reply: the export-time
@@ -235,6 +243,7 @@ fn pane_replay_flags(
 /// the colours the program set, which the body leaves out (`colors=<base64>`,
 /// see [`program_colors`]); and the keyboard state the body does not carry, the
 /// pane's Kitty keyboard
+/// flag stack (`kbdstack=`, see [`keyboard_stack_token`]),
 /// flags (`kbd=<flags>`) and modifyOtherKeys level (`mok=<level>`). A client
 /// that mirrors the pane's bytes reads `reflow=1` to resize its own terminal
 /// the same way (card 01a22d75): a refit replays no pane that is already on
@@ -253,6 +262,7 @@ pub(crate) fn replay_reply_flags(
         terminal,
         generation,
         &program_colors(terminal),
+        &keyboard_stack_token(terminal),
         terminal.keyboard_flags(),
         terminal.modify_other_keys_mode(),
     )
@@ -266,10 +276,28 @@ pub(crate) fn program_colors(terminal: &par_term_emu_core::terminal::Terminal) -
     base64::engine::general_purpose::STANDARD.encode(terminal.program_color_sequences())
 }
 
+/// ` kbdstack=<n,n,...>`: the newest entries of the pane's keyboard flag
+/// stack, oldest first. Empty when the stack is empty or holds one 0, which
+/// `kbd=` alone rebuilds.
+fn keyboard_stack_token(terminal: &par_term_emu_core::terminal::Terminal) -> String {
+    let stack = terminal.keyboard_stack();
+    let newest = &stack[stack.len().saturating_sub(MAX_SEEDED_KEYBOARD_ENTRIES)..];
+    if matches!(newest, [] | [0]) {
+        return String::new();
+    }
+    let entries: Vec<String> = newest.iter().map(u16::to_string).collect();
+    format!(" kbdstack={}", entries.join(","))
+}
+
+/// The most keyboard stack entries a replay names.
+/// cap: Kitty keyboard stack entries a pane replay names.
+const MAX_SEEDED_KEYBOARD_ENTRIES: usize = 16;
+
 fn closing_line_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
     colors: &str,
+    stack: &str,
     keyboard: u16,
     modify_other_keys: u8,
 ) -> String {
@@ -278,7 +306,7 @@ fn closing_line_flags(
         flags.push_str(" reflow=1");
     }
     flags.push_str(&format!(
-        " colors={colors} kbd={keyboard} mok={modify_other_keys}"
+        " colors={colors}{stack} kbd={keyboard} mok={modify_other_keys}"
     ));
     // 1x2 is the placeholder of a terminal no client has told a size: a
     // mirror keeps its own then.
@@ -1195,6 +1223,28 @@ mod replay_flag_tests {
             pane_replay_flags(&terminal, 4, true),
             "1 gen=4 colors= kbd=0 mok=0"
         );
+    }
+
+    /// r4-mirror-05: a stack that says more than one push over nothing is
+    /// named, its newest entries only.
+    #[test]
+    fn replay_flags_name_a_deeper_keyboard_stack() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        terminal.process(b"\x1b[=1u\x1b[>5u");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            "1 gen=4 colors= kbdstack=1 kbd=5 mok=0"
+        );
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
+        for flags in 2..20 {
+            terminal.process(format!("\x1b[>{flags}u").as_bytes());
+        }
+        let flags = pane_replay_flags(&terminal, 4, false);
+        let want = " kbdstack=3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 kbd=19 ";
+        assert!(flags.contains(want), "{flags}");
     }
 
     /// The replay body leaves program colours out, so the closing line names

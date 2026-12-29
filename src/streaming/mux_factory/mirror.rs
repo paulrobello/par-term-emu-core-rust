@@ -17,7 +17,7 @@ use crate::streaming::session::{
     RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
-use crate::terminal::Terminal;
+use crate::terminal::{keyboard_push_sequences, Terminal};
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -541,6 +541,8 @@ pub(super) struct Seed {
     state: String,
     /// The kitty keyboard flags the closing line names.
     keyboard: Option<u16>,
+    /// The flag stack under them (`kbdstack=`), empty when not named.
+    stack: Vec<u16>,
     pub(super) graphics: Vec<SeedGraphicFrame>,
     /// The replay fence (card 01a20beb); `None` from a daemon without one.
     pub(super) generation: Option<u64>,
@@ -552,6 +554,7 @@ impl Seed {
         Self {
             state: seed_state(lines, closing),
             keyboard: closing_flag(closing, "kbd").and_then(|flags| flags.try_into().ok()),
+            stack: seed_keyboard_stack(closing),
             screen,
             graphics,
             generation: closing_flag(closing, "gen"),
@@ -563,11 +566,32 @@ impl Seed {
     /// The state for a terminal just reset. The flags are pushed, so the
     /// program's own pop clears them.
     pub(super) fn pushed_state(&self) -> String {
-        match self.keyboard {
-            Some(flags) if flags != 0 => format!("\x1b[>{flags}u{}", self.state),
-            _ => self.state.clone(),
-        }
+        let keys = self.keyboard.map(|flags| pushed_flags(&self.stack, flags));
+        keys.unwrap_or_default() + &self.state
     }
+}
+
+/// The sequences for `flags` over `stack` on a screen that holds no keyboard
+/// state. Without a named stack the flags are one push.
+fn pushed_flags(stack: &[u16], flags: u16) -> String {
+    match (stack, flags) {
+        ([], 0) => String::new(),
+        ([], flags) => format!("\x1b[>{flags}u"),
+        (stack, flags) => keyboard_push_sequences(stack, flags),
+    }
+}
+
+/// The entries `kbdstack=` names, at most 16; none when it is malformed.
+fn seed_keyboard_stack(closing: &str) -> Vec<u16> {
+    closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("kbdstack="))
+        .and_then(|list| {
+            let entries = list.split(',').take(17).map(|n| n.parse().ok());
+            entries.collect::<Option<Vec<u16>>>()
+        })
+        .filter(|stack| stack.len() <= 16)
+        .unwrap_or_default()
 }
 
 /// The longest badge and pointer shape a seed may name, as base64.
@@ -1443,14 +1467,14 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
         && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
-/// Keyboard flags, modifyOtherKeys level, badge text, pointer shape and the
+/// Keyboard flags and their stack, modifyOtherKeys level, badge text, pointer shape and the
 /// program's colours.
-type NamedState = (u16, u8, Option<String>, Option<String>, String);
+type NamedState = ((u16, Vec<u16>), u8, Option<String>, Option<String>, String);
 
 /// What a replay names beside the screen, as the mirror has it.
 fn named_state(term: &Terminal) -> NamedState {
     (
-        term.keyboard_flags(),
+        (term.keyboard_flags(), term.keyboard_stack().to_vec()),
         term.modify_other_keys_mode(),
         term.evaluate_badge(),
         term.pointer_shape().map(str::to_string),
@@ -1471,6 +1495,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         screen,
         mut state,
         keyboard,
+        stack,
         graphics,
         generation,
     } = Seed::parse(reply, closing);
@@ -1514,7 +1539,9 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
                 // program's pop clears them.
                 let none_held = term.keyboard_flags() == 0 && term.keyboard_stack().is_empty();
                 let sets = match keyboard {
-                    Some(flags) if flags != 0 && none_held => format!("\x1b[>{flags}u{state}"),
+                    Some(flags) if none_held && (flags != 0 || !stack.is_empty()) => {
+                        pushed_flags(&stack, flags) + &state
+                    }
                     Some(flags) => format!("\x1b[={flags}u{state}"),
                     None => state.clone(),
                 };
@@ -1538,9 +1565,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let kept = unreplayed_state(&term);
         // Pushed once, so one pop of the program's clears them.
         let flags = match keyboard.unwrap_or_else(|| term.keyboard_flags()) {
-            0 if keyboard.is_some() => "\x1b[=0u".to_string(),
-            0 => String::new(),
-            flags => format!("\x1b[>{flags}u"),
+            0 if keyboard.is_some() && stack.is_empty() => "\x1b[=0u".to_string(),
+            flags => pushed_flags(&stack, flags),
         };
         term.reset();
         let cols = term.size().0;
@@ -2368,6 +2394,55 @@ mod retarget_tests {
             assert_eq!(term.keyboard_flags(), 5, "{who}");
             term.process(b"\x1b[<u");
             assert_eq!(term.keyboard_flags(), 0, "{who} after the pop");
+        }
+    }
+
+    /// r4-mirror-05: a nested program's pop returns to the shell's flags on
+    /// the mirror and its viewers, whichever seed gave them.
+    #[test]
+    fn a_seeded_keyboard_stack_pops_to_the_outer_programs_flags() {
+        const CLOSING: &str = "%end 0 1 1 gen=2 kbdstack=1 kbd=5";
+        let retargeted = |link: &Arc<MirrorLink>| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: Seed::parse(&[], CLOSING).pushed_state(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        };
+        let redrawn_screen = |link: &Arc<MirrorLink>| {
+            apply_resize_seed(link, &["\x1b[Hseeded".to_string()], CLOSING)
+        };
+        let same = |link: &Arc<MirrorLink>| {
+            let reply = same_screen_reply(link, &[]);
+            apply_resize_seed(link, &reply, CLOSING)
+        };
+        for (apply, who) in [
+            (&retargeted as &dyn Fn(&Arc<MirrorLink>), "retarget"),
+            (&redrawn_screen, "resize"),
+            (&same, "same screen"),
+        ] {
+            let link = buffering_link();
+            apply(&link);
+            let (mut viewer, _) = viewer_after(&link, b"");
+            let mut mirror = link.terminal.write();
+            for (term, side) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+                assert_eq!(term.keyboard_flags(), 5, "{who} {side}");
+                term.process(b"\x1b[<u");
+                assert_eq!(term.keyboard_flags(), 1, "{who} {side} after the pop");
+            }
         }
     }
 
