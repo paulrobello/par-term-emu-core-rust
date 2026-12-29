@@ -2934,15 +2934,6 @@ mod detached_start_tests {
 mod signal_tests {
     use super::install_signal_handlers;
 
-    /// The detached daemon must survive the invoking terminal hanging up:
-    /// after [`install_signal_handlers`] every terminal-generated signal
-    /// is discarded (ignored or caught) — execution simply continues past the
-    /// raise — while SIGTERM reaches the clean-shutdown handler (which,
-    /// with the shutdown handle unset in tests, stores nothing and
-    /// returns). This is the SIGHUP half of the detached-start contract:
-    /// closing the ssh session that started the daemon must not kill it.
-    /// The user and alarm signals are discarded too: each used to
-    /// terminate the daemon outright, with no final save.
     /// r4-daemon-06: a hook can trap the terminal signals the daemon
     /// survives. A signal ignored at a shell's start cannot be trapped.
     #[test]
@@ -2972,6 +2963,15 @@ mod signal_tests {
         }
     }
 
+    /// The detached daemon must survive the invoking terminal hanging up:
+    /// after [`install_signal_handlers`] every terminal-generated signal
+    /// is discarded (ignored or caught) — execution simply continues past the
+    /// raise — while SIGTERM reaches the clean-shutdown handler (which,
+    /// with the shutdown handle unset in tests, stores nothing and
+    /// returns). This is the SIGHUP half of the detached-start contract:
+    /// closing the ssh session that started the daemon must not kill it.
+    /// The user and alarm signals are discarded too: each used to
+    /// terminate the daemon outright, with no final save.
     #[test]
     fn terminal_generated_signals_are_ignored_and_sigterm_shuts_down() {
         use nix::sys::signal;

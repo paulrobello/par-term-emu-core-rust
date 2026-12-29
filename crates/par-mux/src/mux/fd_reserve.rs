@@ -151,11 +151,6 @@ pub(crate) fn admit_pane() -> Result<(), crate::mux::pane::MuxError> {
 mod tests {
     use super::*;
 
-    /// One test because the pool is process-global: arming is a no-op the
-    /// second time, the reserve holds its target on a roomy table, and
-    /// admission probes real headroom without spending the reserve.
-    /// (A true-exhaustion refusal is proven by the ulimit integration
-    /// test in mux_daemon; this unit pins the accounting.)
     /// r4-daemon-09: no hook or helper process inherits the reserve.
     #[test]
     fn every_pool_descriptor_closes_on_exec() {
@@ -170,6 +165,11 @@ mod tests {
         }
     }
 
+    /// One test because the pool is process-global: arming is a no-op the
+    /// second time, the reserve holds its target on a roomy table, and
+    /// admission probes real headroom without spending the reserve.
+    /// (A true-exhaustion refusal is proven by the ulimit integration
+    /// test in mux_daemon; this unit pins the accounting.)
     #[test]
     fn the_reserve_arms_once_and_admission_probes_headroom() {
         arm();
