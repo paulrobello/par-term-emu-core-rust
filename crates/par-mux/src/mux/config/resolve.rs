@@ -149,6 +149,28 @@ impl Default for EffectiveConfig {
     }
 }
 
+/// The platform state directory the daemon resolved at its start. A process
+/// global because it is no setting: nothing sets, renders or reloads it.
+static STARTUP_PLATFORM_STATE_DIR: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+
+impl EffectiveConfig {
+    /// Resolve the platform state directory from this environment, once.
+    /// The daemon calls it before anything can swap the environment.
+    pub fn remember_platform_state_dir() {
+        STARTUP_PLATFORM_STATE_DIR.get_or_init(crate::mux::persist::platform_state_dir);
+    }
+
+    /// What [`Self::remember_platform_state_dir`] resolved; `None` in a
+    /// process that never called it (embedders).
+    #[must_use]
+    pub fn startup_platform_state_dir() -> Option<&'static std::path::Path> {
+        STARTUP_PLATFORM_STATE_DIR
+            .get()
+            .map(std::path::PathBuf::as_path)
+    }
+}
+
 /// The flag- and env-tier inputs to [`resolve`]. `None` = that tier did
 /// not speak for the setting, so the file (then the built-in default)
 /// decides. Bool flags are `Some(true)` only when the flag was passed —

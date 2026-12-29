@@ -815,10 +815,10 @@ pub(super) fn run_daemon(
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
     // A stop leaves a link to the socket dangling, where nothing can be bound,
     // and its name is not the daemon's state file or registry entry.
-    // The app wrapper's child gets the link again, after the stop removed the
-    // socket it names.
+    // A restart follows one that is already dangling too: after a stop, and
+    // in the app wrapper's child, which gets the link again.
     #[cfg(unix)]
-    let path = match linked_socket(&path, cli.restart && cli.par_mux_in_app_wrapper) {
+    let path = match linked_socket(&path, cli.restart) {
         Some(socket) if cli.stop || cli.restart => socket,
         _ => path,
     };
@@ -1070,6 +1070,7 @@ impl DaemonLaunch {
         // Now, from the caller's environment: a restart run in a pane swaps
         // the environment before it serves.
         eff.config_path = config::config_file_path();
+        config::EffectiveConfig::remember_platform_state_dir();
         let state_dir_pinned = !eff.state_dir.is_empty();
         let state_path = match eff.state_dir.as_str() {
             "" => par_mux::mux::persist::state_file_path(&path),
@@ -2672,13 +2673,13 @@ fn install_daemon_panic_hook() {
 /// ignored, because a daemon whose clients and panes outlive any one
 /// terminal must survive that terminal's hangup and stray Ctrl-C/Ctrl-Z —
 /// tmux installs the same ignore set on its server. SIGHUP: closing
-/// terminal; SIGINT/SIGQUIT: Ctrl-C / Ctrl-\; SIGTSTP: Ctrl-Z; SIGPIPE: a
-/// client socket closing mid-write. SIGUSR1, SIGUSR2 and SIGALRM are
-/// ignored as well: nothing in the daemon uses them, and with the default
-/// disposition a stray one terminated the process without the final save.
-/// SIGXFSZ is caught and dropped rather than ignored: a save past
-/// `RLIMIT_FSIZE` then fails with `EFBIG`, and exec returns a caught signal
-/// to its default, so pane and hook processes keep theirs.
+/// terminal; SIGINT/SIGQUIT: Ctrl-C / Ctrl-\; SIGPIPE: a client socket
+/// closing mid-write; SIGALRM: unused. portable-pty resets these for a pane.
+/// SIGTSTP (Ctrl-Z), SIGUSR1, SIGUSR2 and SIGXFSZ are caught and dropped
+/// rather than ignored: the daemon survives them (the default ended or
+/// stopped it, and a save past `RLIMIT_FSIZE` then fails with `EFBIG`), while
+/// exec returns a caught signal to its default, so pane and hook processes
+/// keep theirs. A signal ignored at a shell's start cannot be trapped.
 #[cfg(unix)]
 fn install_signal_handlers() -> std::io::Result<()> {
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler};
@@ -2700,23 +2701,27 @@ fn install_signal_handlers() -> std::io::Result<()> {
         signal::SIGINT,
         signal::SIGQUIT,
         signal::SIGPIPE,
-        signal::SIGTSTP,
-        signal::SIGUSR1,
-        signal::SIGUSR2,
         signal::SIGALRM,
     ] {
         // SAFETY: SIG_IGN runs no handler code, so no signal-safety
         // requirement applies.
         unsafe { signal::sigaction(discarded, &ignore) }.map_err(std::io::Error::other)?;
     }
-    extern "C" fn on_file_size_limit(_: libc::c_int) {}
+    extern "C" fn discard(_: libc::c_int) {}
     let caught = SigAction::new(
-        SigHandler::Handler(on_file_size_limit),
+        SigHandler::Handler(discard),
         SaFlags::SA_RESTART,
         signal::SigSet::empty(),
     );
-    // SAFETY: the handler does nothing, so it is async-signal-safe.
-    unsafe { signal::sigaction(signal::SIGXFSZ, &caught) }.map_err(std::io::Error::other)?;
+    for dropped in [
+        signal::SIGTSTP,
+        signal::SIGUSR1,
+        signal::SIGUSR2,
+        signal::SIGXFSZ,
+    ] {
+        // SAFETY: the handler does nothing, so it is async-signal-safe.
+        unsafe { signal::sigaction(dropped, &caught) }.map_err(std::io::Error::other)?;
+    }
     Ok(())
 }
 
@@ -2938,7 +2943,7 @@ mod signal_tests {
 
     /// The detached daemon must survive the invoking terminal hanging up:
     /// after [`install_signal_handlers`] every terminal-generated signal
-    /// is discarded (SIG_IGN) — execution simply continues past the
+    /// is discarded (ignored or caught) — execution simply continues past the
     /// raise — while SIGTERM reaches the clean-shutdown handler (which,
     /// with the shutdown handle unset in tests, stores nothing and
     /// returns). This is the SIGHUP half of the detached-start contract:

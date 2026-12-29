@@ -54,7 +54,7 @@ impl ScrapeEngine {
             if let Some(dir) = override_dir {
                 let path = dir.join(format!("{agent}.toml"));
                 if path.exists() {
-                    match std::fs::read_to_string(&path) {
+                    match crate::mux::config::read_config_text(&path) {
                         Ok(text) => match CompiledSet::compile(&text) {
                             Ok((mut shadow, shadow_id, shadow_aliases)) => {
                                 shadow.origin = path.display().to_string();
@@ -106,7 +106,7 @@ impl ScrapeEngine {
                 if engine.sets.contains_key(agent) {
                     continue;
                 }
-                if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(text) = crate::mux::config::read_config_text(&path) {
                     if let Ok((mut set, id, aliases)) = CompiledSet::compile(&text) {
                         set.origin = path.display().to_string();
                         log::warn!(
@@ -172,6 +172,29 @@ priority = 100
 region = "osc_title"
 contains = ["Override Idle"]
 "#;
+
+    /// r2-daemon-09: a FIFO as a pattern file neither blocks the load nor
+    /// costs the bundled set.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_pattern_file_does_not_block_the_load() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for name in ["claude.toml", "unbundled.toml"] {
+            assert!(std::process::Command::new("mkfifo")
+                .arg(dir.path().join(name))
+                .status()
+                .expect("mkfifo")
+                .success());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        std::thread::spawn(move || tx.send(ScrapeEngine::load(Some(&path))));
+        let engine = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the load blocked");
+        assert!(engine.set_for("claude").is_some());
+        assert!(engine.set_for("unbundled").is_none());
+    }
 
     #[test]
     fn bundled_sets_compile_with_aliases() {
