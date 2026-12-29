@@ -232,17 +232,30 @@ pub fn shell_quote(word: &str) -> String {
 /// Split a documented `host:port` target into the ssh host and an optional
 /// explicit port (PM-035): the help text documents `host:port`, but ssh
 /// takes the port through `-p` — passed verbatim, `localhost:2222` became
-/// a DNS name. Bracketed IPv6 (`[::1]:2222`) splits at `]:`; otherwise a
-/// LAST colon whose suffix is all digits splits only when the host part
-/// carries no other colon, so unbracketed IPv6 literals (`::1`), plain
-/// aliases, and `user@host` pass through untouched.
-fn split_target_port(target: &str) -> (&str, Option<&str>) {
+/// a DNS name. The rules apply to the host behind the last `@`, and the
+/// user part goes back in front of it. Bracketed IPv6 loses its brackets,
+/// with or without a `:port`; otherwise a LAST colon whose suffix is all
+/// digits splits only when the host part carries no other colon, so
+/// unbracketed IPv6 literals (`::1`) and plain aliases pass through
+/// untouched.
+fn split_target_port(target: &str) -> (String, Option<&str>) {
+    let at = target.rfind('@').map_or(0, |at| at + 1);
+    let (user, host) = target.split_at(at);
+    let (host, port) = split_host_port(host);
+    (format!("{user}{host}"), port)
+}
+
+fn split_host_port(target: &str) -> (&str, Option<&str>) {
     let is_port = |s: &str| !s.is_empty() && s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = target.strip_prefix('[') {
         if let Some(close) = rest.find(']') {
             // ssh's command line takes a bare address: unbracket the host.
             let host = &target[1..close + 1];
-            if let Some(port) = target[close + 2..].strip_prefix(':') {
+            let after = &target[close + 2..];
+            if after.is_empty() {
+                return (host, None);
+            }
+            if let Some(port) = after.strip_prefix(':') {
                 if is_port(port) {
                     return (host, Some(port));
                 }
@@ -287,7 +300,7 @@ pub fn ssh_relay_command(target: &str, relayed_args: &[String], interactive: boo
     if let Some(port) = port {
         command.extend(["-p".to_string(), port.to_string()]);
     }
-    command.push(host.to_string());
+    command.push(host);
     let mut remote = String::from("par-mux");
     for arg in relayed_args {
         remote.push(' ');
@@ -430,10 +443,30 @@ mod tests {
         let pos = cmd.iter().position(|arg| arg == "-p").expect("port flag");
         assert_eq!(cmd[pos + 1], "2200");
         assert_eq!(cmd[pos + 2], "::1");
-        for target in ["::1", "myalias", "host:abc", "[::1]"] {
+        for target in ["::1", "myalias", "host:abc"] {
             let cmd = ssh_relay_command(target, &[], false);
             assert!(!cmd.contains(&"-p".to_string()), "{target} must not split");
             assert_eq!(cmd.iter().position(|arg| arg == target), Some(9));
+        }
+    }
+
+    /// r3-daemon-06: the bracket and port rules apply to the host behind
+    /// `user@`, and ssh never sees the brackets.
+    #[test]
+    fn bracketed_addresses_split_behind_a_user() {
+        for (target, host, port) in [
+            ("user@[::1]:2222", "user@::1", Some("2222")),
+            ("user@[::1]", "user@::1", None),
+            ("[::1]", "::1", None),
+            ("a@b@[::1]:22", "a@b@::1", Some("22")),
+        ] {
+            let cmd = ssh_relay_command(target, &[], false);
+            let mut tail = Vec::new();
+            if let Some(port) = port {
+                tail.extend(["-p", port]);
+            }
+            tail.extend([host, "par-mux"]);
+            assert_eq!(cmd[9..], tail, "{target}");
         }
     }
 
