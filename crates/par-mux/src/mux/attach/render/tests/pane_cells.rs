@@ -106,3 +106,101 @@ fn a_replay_applies_the_named_colours_or_keeps_the_old() {
     emulator.replay(b"text");
     assert!(emulator.terminal().program_palette().is_empty());
 }
+
+fn encoded(renderer: &mut PaneRenderer) -> String {
+    let diff = renderer.render_frame();
+    let borders = renderer.frame_borders(&diff);
+    let links = renderer.frame_links(&diff);
+    super::super::cell_borders::encode_frame(&diff, &borders, &links)
+}
+
+const UNDERLINES: [(&str, &str); 7] = [
+    ("\x1b[4:2m", "\x1b[4m\x1b[4:2m"),
+    ("\x1b[4:3m", "\x1b[4m\x1b[4:3m"),
+    ("\x1b[4:4m", "\x1b[4m\x1b[4:4m"),
+    ("\x1b[4:5m", "\x1b[4m\x1b[4:5m"),
+    ("\x1b[4;58;2;255;0;0m", "\x1b[4m\x1b[58:2::255:0:0m"),
+    ("\x1b[4;58;5;9m", "\x1b[4m\x1b[58:5:9m"),
+    ("\x1b[4:3;58;2;1;2;3m", "\x1b[4m\x1b[4:3m\x1b[58:2::1:2:3m"),
+];
+
+/// r4-attach-01: each style and colour reaches the host, and the plain cell
+/// after it starts from SGR 0.
+#[test]
+fn underline_styles_and_colours_reach_the_host() {
+    for (sgr, want) in UNDERLINES {
+        let mut renderer = one_pane();
+        renderer.feed_output(1, format!("{sgr}u\x1b[0mp").as_bytes());
+        let out = encoded(&mut renderer);
+        assert!(out.contains(&format!("{want}u\x1b[0mp")), "{sgr:?}: {out:?}");
+        let mut popup = popup_with(format!("{sgr}u\x1b[0mp").as_bytes());
+        let out = encoded(&mut popup);
+        assert!(out.contains(&format!("{want}u\x1b[0mp")), "popup {sgr:?}: {out:?}");
+    }
+}
+
+/// A plain underline is written as before; a change of only the style or
+/// the colour re-emits the cell; chrome over it carries none.
+#[test]
+fn a_change_of_underline_alone_re_emits_the_cell() {
+    let mut renderer = one_pane();
+    renderer.feed_output(1, b"\x1b[4mu");
+    let out = encoded(&mut renderer);
+    assert!(out.contains("\x1b[4mu"), "{out:?}");
+    assert!(!out.contains("4:") && !out.contains("58:"), "{out:?}");
+    for (sgr, want) in [
+        ("\x1b[4:3m", "\x1b[4:3mu"),
+        ("\x1b[4:3;58;5;9m", "\x1b[58:5:9mu"),
+        ("\x1b[4m", "\x1b[4mu"),
+    ] {
+        renderer.feed_output(1, format!("\x1b[0m\r{sgr}u").as_bytes());
+        let out = encoded(&mut renderer);
+        assert!(out.contains(want), "{sgr:?}: {out:?}");
+    }
+    let mut popup = popup_with(b"");
+    popup.feed_output(1, b"\x1b[3;1H\x1b[4:3mcurly-under-the-popup");
+    let out = encoded(&mut popup);
+    assert_eq!(out.matches("\x1b[4:3m").count(), 2, "left and right of the box: {out:?}");
+}
+
+fn reversed(renderer: &PaneRenderer, x: u16) -> bool {
+    renderer.frames.buffer[(x, 0)]
+        .modifier
+        .contains(RtModifier::REVERSED)
+}
+
+/// r4-attach-07: copy mode's cursor on either half of a wide character
+/// reverses it.
+#[test]
+fn the_copy_cursor_shows_on_both_halves_of_a_wide_character() {
+    for col in [1, 2] {
+        let mut renderer = one_pane();
+        renderer.feed_output(1, "a漢b".as_bytes());
+        renderer.set_copy_cursor(Some((1, 0, col)));
+        renderer.render_frame();
+        let got: Vec<bool> = [0, 1, 3].iter().map(|x| reversed(&renderer, *x)).collect();
+        assert_eq!(got, [false, true, false], "cursor on column {col}");
+    }
+}
+
+/// r4-attach-07: a selection that starts or ends on a right half highlights
+/// the characters it copies.
+#[test]
+fn a_selection_on_a_right_half_highlights_what_it_copies() {
+    for (anchor, head, want) in [
+        (2, 3, [false, true, true]),
+        (0, 2, [true, true, false]),
+        (2, 2, [false, true, false]),
+    ] {
+        let mut renderer = one_pane();
+        renderer.feed_output(1, "a漢b".as_bytes());
+        renderer.set_selection(Some(Selection::Chars {
+            pane: 1,
+            anchor: (0, anchor),
+            head: (0, head),
+        }));
+        renderer.render_frame();
+        let got: Vec<bool> = [0, 1, 3].iter().map(|x| reversed(&renderer, *x)).collect();
+        assert_eq!(got, want, "{anchor}..{head}");
+    }
+}
