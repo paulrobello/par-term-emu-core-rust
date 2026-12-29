@@ -210,25 +210,31 @@ fn replay_pane_screen(
     }
 }
 
-/// [`replay_reply_flags`], with no keyboard state for a finished process: it
-/// asked for nothing.
+/// [`replay_reply_flags`], with no keyboard state or colours for a finished
+/// process: it asked for nothing.
 fn pane_replay_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
     dead: bool,
 ) -> String {
-    let (keyboard, modify_other_keys) = if dead {
-        (0, 0)
+    let (colors, keyboard, modify_other_keys) = if dead {
+        (String::new(), 0, 0)
     } else {
-        (terminal.keyboard_flags(), terminal.modify_other_keys_mode())
+        (
+            program_colors(terminal),
+            terminal.keyboard_flags(),
+            terminal.modify_other_keys_mode(),
+        )
     };
-    closing_line_flags(terminal, generation, keyboard, modify_other_keys)
+    closing_line_flags(terminal, generation, &colors, keyboard, modify_other_keys)
 }
 
 /// The closing line's flag space of a pane replay reply: the export-time
 /// apply stamp `gen=<N>`, the client's replay fence (card 01a205ba);
 /// `reflow=1` when the pane's terminal resizes the xterm.js way (ENH-045);
-/// and the keyboard state the body does not carry, the pane's Kitty keyboard
+/// the colours the program set, which the body leaves out (`colors=<base64>`,
+/// see [`program_colors`]); and the keyboard state the body does not carry, the
+/// pane's Kitty keyboard
 /// flags (`kbd=<flags>`) and modifyOtherKeys level (`mok=<level>`). A client
 /// that mirrors the pane's bytes reads `reflow=1` to resize its own terminal
 /// the same way (card 01a22d75): a refit replays no pane that is already on
@@ -246,14 +252,24 @@ pub(crate) fn replay_reply_flags(
     closing_line_flags(
         terminal,
         generation,
+        &program_colors(terminal),
         terminal.keyboard_flags(),
         terminal.modify_other_keys_mode(),
     )
 }
 
+/// The `colors=` value of a replay: the base64 of
+/// [`Terminal::program_color_sequences`](par_term_emu_core::terminal::Terminal::program_color_sequences),
+/// empty when the program set no colour.
+pub(crate) fn program_colors(terminal: &par_term_emu_core::terminal::Terminal) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(terminal.program_color_sequences())
+}
+
 fn closing_line_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
+    colors: &str,
     keyboard: u16,
     modify_other_keys: u8,
 ) -> String {
@@ -261,7 +277,9 @@ fn closing_line_flags(
     if terminal.xterm_resize() {
         flags.push_str(" reflow=1");
     }
-    flags.push_str(&format!(" kbd={keyboard} mok={modify_other_keys}"));
+    flags.push_str(&format!(
+        " colors={colors} kbd={keyboard} mok={modify_other_keys}"
+    ));
     // 1x2 is the placeholder of a terminal no client has told a size: a
     // mirror keeps its own then.
     let (width, height) = terminal.cell_dimensions();
@@ -994,13 +1012,34 @@ mod replay_flag_tests {
         let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
         assert_eq!(
             pane_replay_flags(&terminal, 4, false),
-            "1 gen=4 kbd=0 mok=0"
+            "1 gen=4 colors= kbd=0 mok=0"
         );
         terminal.process(b"\x1b[>5u\x1b[>4;2m");
         assert_eq!(
             pane_replay_flags(&terminal, 4, false),
-            "1 gen=4 kbd=5 mok=2"
+            "1 gen=4 colors= kbd=5 mok=2"
         );
-        assert_eq!(pane_replay_flags(&terminal, 4, true), "1 gen=4 kbd=0 mok=0");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
+    }
+
+    /// The replay body leaves program colours out, so the closing line names
+    /// them, and names none for a finished process.
+    #[test]
+    fn replay_flags_carry_the_programs_colors() {
+        use base64::Engine as _;
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        terminal.process(b"\x1b]11;#102030\x07");
+        let named = base64::engine::general_purpose::STANDARD.encode("\x1b]11;#102030\x07");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            format!("1 gen=4 colors={named} kbd=0 mok=0")
+        );
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
     }
 }
