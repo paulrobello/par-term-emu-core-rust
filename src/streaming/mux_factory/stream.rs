@@ -5,8 +5,8 @@
 use super::control::{block_number, closing_flag, InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink,
-    PaneMetrics, Sink,
+    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, Follow,
+    MirrorLink, PaneMetrics, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -658,9 +658,8 @@ impl Drain {
         }
     }
 
-    /// Move a `workspace-active` mirror to the active pane; `true` when it
-    /// moved.
-    fn follow(&mut self) -> bool {
+    /// Move a `workspace-active` mirror to the active pane.
+    fn follow(&mut self) -> Follow {
         let moved = follow_active_workspace(
             &self.link,
             &self.session_id,
@@ -668,16 +667,17 @@ impl Drain {
             MUX_REPLY_TIMEOUT,
             &self.server,
         );
-        if moved {
+        if matches!(moved, Follow::Moved) {
             self.replaced();
         }
         moved
     }
 
-    /// The shown pane left its window. A `workspace-active` mirror ends only
-    /// when there is no other pane to show; any other mirror ends.
+    /// The shown pane left its window, or a line from before a retarget says
+    /// so. A `workspace-active` mirror ends only when there is no pane to
+    /// show; any other mirror ends.
     fn follow_or_end(&mut self) {
-        if !(self.link.follows_active && self.follow()) {
+        if !self.link.follows_active || matches!(self.follow(), Follow::Lost) {
             self.end();
         }
     }
@@ -1564,8 +1564,43 @@ pub(super) mod tests {
         _dir: tempfile::TempDir,
     }
 
+    /// Answer the connection a re-resolution opens. The daemon's active pane
+    /// is `active`, or it has no session at all.
+    fn answer_resolution(stream: crate::mux::LocalStream, active: Option<(u32, &str)>) {
+        use std::io::BufRead;
+        let mut writer = interprocess::TryClone::try_clone(&stream).expect("clone");
+        for line in std::io::BufReader::new(stream).lines() {
+            let Ok(line) = line else { break };
+            let body = match (line.split(' ').next(), active) {
+                (Some("switch-client"), Some(_)) => "$0\n".to_string(),
+                (Some("list-panes"), Some((pane, _))) => format!("%{pane} 1 *\n"),
+                (Some("pane-info"), Some((pane, window))) => {
+                    format!("%{pane} {window} 80x24\n")
+                }
+                _ => String::new(),
+            };
+            if write!(writer, "%begin 0 1 1\n{body}%end 0 1 1\n").is_err() {
+                break;
+            }
+        }
+    }
+
     impl DrainHarness {
         fn start() -> Self {
+            Self::start_with(buffering_link(), None)
+        }
+
+        /// A `workspace-active` mirror of pane 1 in `@0`.
+        fn following(active: Option<(u32, &'static str)>) -> Self {
+            let mut link = buffering_link();
+            Arc::get_mut(&mut link).expect("sole owner").follows_active = true;
+            Self::start_with(link, Some(active))
+        }
+
+        fn start_with(
+            link: Arc<MirrorLink>,
+            resolver: Option<Option<(u32, &'static str)>>,
+        ) -> Self {
             let dir = tempfile::Builder::new()
                 .prefix("par-drain-")
                 .tempdir()
@@ -1576,7 +1611,6 @@ pub(super) mod tests {
             let (daemon, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
             let writer_end = crate::mux::connect_local_stream(&socket).expect("connect writer");
             let (status_peer, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
-            let link = buffering_link();
             *link.writer.lock() = Some(writer_end);
             let lines = MuxLines::spawn(reader_end).expect("reader");
             spawn_drain(
@@ -1587,6 +1621,13 @@ pub(super) mod tests {
                 None,
                 false,
             );
+            if let Some(active) = resolver {
+                std::thread::spawn(move || {
+                    while let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) {
+                        answer_resolution(stream, active);
+                    }
+                });
+            }
             Self {
                 link,
                 daemon,
@@ -2086,6 +2127,28 @@ pub(super) mod tests {
         assert!(h.link.alive.load(Ordering::Relaxed));
         h.send(&["%window-close @0"]);
         h.wait_dead();
+    }
+
+    /// A layout from before a retarget does not hold the newer pane, which is
+    /// still the active one.
+    #[test]
+    fn a_stale_layout_after_a_retarget_keeps_a_following_mirror() {
+        let mut h = DrainHarness::following(Some((1, "@0")));
+        h.send(&[
+            "%layout-change @0 abc,80x24,0,0,7 abc,80x24,0,0,7 *",
+            "%output %1 still-here",
+        ]);
+        h.wait_for("the output", |h| !h.chunks().is_empty());
+        assert!(h.link.alive.load(Ordering::Relaxed), "the session ended");
+    }
+
+    #[test]
+    fn a_following_mirror_with_no_pane_left_ends() {
+        for line in ["%layout-change @0 abc,80x24,0,0,7 x *", "%window-close @0"] {
+            let mut h = DrainHarness::following(None);
+            h.send(&[line]);
+            h.wait_dead();
+        }
     }
 
     #[test]

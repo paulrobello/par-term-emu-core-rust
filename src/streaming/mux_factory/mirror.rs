@@ -746,6 +746,16 @@ pub(super) fn ingest_graphics_seed(
     ingested
 }
 
+/// What re-resolving the active workspace's pane found.
+pub(super) enum Follow {
+    /// The mirror was swapped to another pane or window.
+    Moved,
+    /// The mirrored pane is the active one.
+    Current,
+    /// There is no pane to show, or it could not be asked for.
+    Lost,
+}
+
 /// Re-resolve the daemon's active workspace pane and, when it moved (the
 /// answer), re-seed the mirror IN PLACE — same streaming session, no reconnect
 /// (card 01a16ab7): reset the mirror terminal, replay the new pane's
@@ -765,19 +775,19 @@ pub(super) fn follow_active_workspace(
     socket: &std::path::Path,
     timeout: Duration,
     server: &Option<std::sync::Weak<StreamingServer>>,
-) -> bool {
+) -> Follow {
     if link.closed.load(Ordering::Relaxed) {
-        return false;
+        return Follow::Lost;
     }
     match resolve_workspace_target(socket, link, timeout) {
         Ok(Some(target)) => {
             apply_workspace_target(link, session_id, server, target);
-            true
+            Follow::Moved
         }
-        Ok(None) => false,
+        Ok(None) => Follow::Current,
         Err(err) => {
             crate::debug_error!("STREAMING", "workspace-active re-resolution failed: {err}");
-            false
+            Follow::Lost
         }
     }
 }
