@@ -6274,3 +6274,51 @@ fn a_pane_less_state_keeps_a_damaged_lastgood_aside() {
         "set aside, not left to be replaced"
     );
 }
+
+/// r3-daemon-09: a layout loads every format version the state file restores.
+#[test]
+fn a_v3_layout_loads_with_its_text_and_other_versions_are_refused() {
+    let mut tree = quiet_tree();
+    let session = tree.new_session("v3", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    tree.pane(pane_id)
+        .unwrap()
+        .terminal()
+        .write()
+        .process(b"V3-LAYOUT-TEXT");
+    let mut state = tree.to_persist_state();
+    for session in &mut state.sessions {
+        for window in &mut session.windows {
+            for pane in &mut window.panes {
+                pane.grid_rev = None;
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = layout_file_in_dir(dir.path(), "old").unwrap();
+    let write = |version: u32| {
+        let mut state = state.clone();
+        state.format_version = version;
+        fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+    };
+
+    write(3);
+    let loaded = load_layout_in_dir(dir.path(), "old").expect("v3 loads");
+    let restored =
+        MuxTree::from_persist_state(&loaded, Box::new(RecordingFactory::default())).unwrap();
+    assert!(history_and_screen(&restored, pane_id).contains("V3-LAYOUT-TEXT"));
+    assert!(file.exists(), "a load leaves the file in place");
+
+    for version in [2, 5] {
+        write(version);
+        assert!(
+            matches!(
+                load_layout_in_dir(dir.path(), "old"),
+                Err(PersistError::UnsupportedVersion { .. })
+            ),
+            "version {version} is refused"
+        );
+        assert!(file.exists());
+    }
+}
