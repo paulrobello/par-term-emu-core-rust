@@ -166,7 +166,8 @@ impl WindowSession {
     }
     /// Commit the prompt: the pane spelling sets the sticky user title
     /// (`select-pane -T`), the window and workspace spellings rename
-    /// their target (`rename-window`/`rename-workspace`, quoted), the
+    /// their target (`rename-window`, quoted only when the daemon would
+    /// change the raw name, and `rename-workspace`, always quoted), the
     /// create flows make the window/workspace and land the view on it,
     /// and the promote flow breaks the pane into a named tab the same
     /// way; an empty input cancels (an empty name is not expressible on
@@ -215,30 +216,35 @@ impl WindowSession {
                     self.focused_pane(),
                     wire_quote(&text)
                 );
-                let _ = conn.send_forget(&command);
+                self.send_naming(conn, &command);
                 self.leave_prompt();
                 self.status_inflight.dirty = true;
             }
             PromptTarget::Window(id) => {
-                // rename-window takes the REST OF THE LINE verbatim (the
-                // daemon grammar's documented exception) — quoting would
-                // become part of the name (the manual-pass round-8
-                // report: renamed tabs wore literal quotes). Only a name
-                // whose first word is `--` gets a guarding `--`: a daemon
-                // older than the client (a stamp mismatch only warns)
-                // would keep an unconditional `--` in every name.
-                let guard = if text.split_whitespace().next() == Some("--") {
-                    "-- "
+                // rename-window unquotes a lone quoted word and joins
+                // the words with one blank, so a name that would change
+                // is quoted. Any other rides raw: a daemon from before
+                // the unquoting keeps quotes in the name. A first word of
+                // `--` gets a guarding `--`, again only then.
+                let quote = text.contains(['\'', '"', '\\'])
+                    || text
+                        .chars()
+                        .zip(text.chars().skip(1))
+                        .any(|(a, b)| a.is_whitespace() && b.is_whitespace());
+                let name = if quote {
+                    wire_quote(&text)
+                } else if text.split_whitespace().next() == Some("--") {
+                    format!("-- {text}")
                 } else {
-                    ""
+                    text
                 };
-                let _ = conn.send_forget(&format!("rename-window -t {id} {guard}{text}"));
+                self.send_naming(conn, &format!("rename-window -t {id} {name}"));
                 self.leave_prompt();
                 self.status_inflight.dirty = true;
             }
             PromptTarget::Workspace(id) => {
-                let _ =
-                    conn.send_forget(&format!("rename-workspace -t {id} {}", wire_quote(&text)));
+                let command = format!("rename-workspace -t {id} {}", wire_quote(&text));
+                self.send_naming(conn, &command);
                 self.leave_prompt();
                 self.status_inflight.dirty = true;
             }
@@ -251,7 +257,7 @@ impl WindowSession {
                     conn,
                     &format!("new-window -t {session} -n {}", wire_quote(&text)),
                     |s, c, reply| {
-                        if !reply.ok {
+                        if s.flash_refusal(&reply) {
                             return;
                         }
                         if let Some(window) = reply.body.first().map(|w| w.trim().to_string()) {
@@ -270,7 +276,7 @@ impl WindowSession {
                     conn,
                     &format!("new-workspace -n {}", wire_quote(&text)),
                     |s, c, reply| {
-                        if !reply.ok {
+                        if s.flash_refusal(&reply) {
                             return;
                         }
                         if let Some(workspace) = reply.body.first().map(|w| w.trim().to_string()) {
@@ -288,6 +294,21 @@ impl WindowSession {
                 self.leave_prompt();
             }
         }
+    }
+
+    /// Send a rename whose reply matters only when it is a refusal.
+    fn send_naming(&mut self, conn: &mut crate::mux::attach::conn::AttachConn, command: &str) {
+        self.send_then(conn, command, |s, _c, reply| {
+            s.flash_refusal(&reply);
+        });
+    }
+
+    /// Flash the daemon's error when it refused a command; true then.
+    pub(super) fn flash_refusal(&mut self, reply: &crate::mux::client::Reply) -> bool {
+        if !reply.ok {
+            self.chrome.flash(reply.body.join(" "));
+        }
+        !reply.ok
     }
 
     /// Whether a tab-naming prompt's commit would give a tab a name
