@@ -481,6 +481,11 @@ struct Session {
     /// ConPTY geometry settling late) changes it, and the status row must
     /// follow.
     drawn_size: Option<(u16, u16)>,
+    /// The shown pane's size as the daemon last gave it for a redraw:
+    /// smaller than the host's while another viewer holds the window small.
+    pane_size: Option<(u16, u16)>,
+    /// The shown pane's window was laid out again since its size was read.
+    layout_changed: bool,
     /// A startup repaint flood (the daemon's re-fit repaint after the
     /// handshake's size report lands, amplified by ConPTY) can wipe the
     /// one-shot startup status draw. Redraw once after the first `%output`
@@ -628,6 +633,8 @@ impl Session {
             agents: 0,
             exited: None,
             drawn_size: None,
+            pane_size: None,
+            layout_changed: false,
             settling: true,
             prefix,
             prefix_pending: false,
@@ -654,6 +661,10 @@ impl Session {
     /// One daemon push. Returns false only on `%exit`.
     fn handle_event(&mut self, event: &TmuxNotification, status_dirty: &mut StatusDirty) -> bool {
         match event {
+            TmuxNotification::LayoutChange { window_id, .. } if *window_id == self.window => {
+                self.layout_changed = true;
+                status_dirty.mark();
+            }
             TmuxNotification::Output {
                 pane_id,
                 data,

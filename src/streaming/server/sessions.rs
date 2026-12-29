@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 /// returns, so the bound only matters when it fails in between.
 const SESSION_JOIN_WAIT: Duration = Duration::from_secs(2);
 
+/// The same wait for a viewer-only factory, which is asked again after it:
+/// the session may have come and gone, and would never be seen.
+const SESSION_JOIN_SLICE: Duration = Duration::from_millis(50);
+
 /// How often that dial looks at the registry while it waits.
 const SESSION_JOIN_POLL: Duration = Duration::from_millis(2);
 
@@ -194,13 +198,25 @@ impl StreamingServer {
         self: &Arc<Self>,
         params: &ConnectionParams,
     ) -> Result<Arc<StreamSessionState>> {
+        self.resolve_unless_missed(params, SESSION_JOIN_WAIT)?
+            .ok_or_else(|| StreamingError::SessionNotFound(params.session_id.clone()))
+    }
+
+    /// [`resolve_session`](Self::resolve_session), with `None` for a session
+    /// another dial was to register and that was not seen within `join_wait`
+    /// of the factory's answer.
+    fn resolve_unless_missed(
+        self: &Arc<Self>,
+        params: &ConnectionParams,
+        join_wait: Duration,
+    ) -> Result<Option<Arc<StreamSessionState>>> {
         let session_id = &params.session_id;
         self.check_preset(params)?;
         Self::check_reserved_id(params)?;
 
         // Check if session already exists
         if let Some(session) = self.sessions.get(session_id) {
-            return Ok(session);
+            return Ok(Some(session));
         }
 
         // Try to create via factory
@@ -209,7 +225,7 @@ impl StreamingServer {
             // have done so while this one waited.
             let _turn = self.busy_ids.wait_to_create(session_id)?;
             if let Some(session) = self.sessions.get(session_id) {
-                return Ok(session);
+                return Ok(Some(session));
             }
 
             // Resolve shell command from preset if specified
@@ -244,7 +260,7 @@ impl StreamingServer {
                     // this handshake waited on the factory's handshake
                     // lock (ARC-003): join the session it registers, which
                     // happens right after that handshake.
-                    return self.join_registered(session_id, Instant::now() + SESSION_JOIN_WAIT);
+                    return Ok(self.join_registered(session_id, Instant::now() + join_wait));
                 }
                 other => other?,
             };
@@ -302,7 +318,7 @@ impl StreamingServer {
             // Setup session (spawn background tasks, etc.)
             factory.setup_session(session_id, &session)?;
 
-            return Ok(session);
+            return Ok(Some(session));
         }
 
         Err(StreamingError::SessionNotFound(session_id.clone()))
@@ -344,23 +360,23 @@ impl StreamingServer {
     /// A factory answers `SessionExists` once the other dial's handshake is
     /// done, but that dial registers the session only afterwards, and it
     /// needs the admission lock for that: so each look takes the lock only
-    /// for the registry read. It answers `SessionNotFound` when the session
-    /// is still not registered at `deadline`, which means the other dial
-    /// failed in between.
+    /// for the registry read. `None` when the session is not registered by
+    /// `deadline`: the other dial failed in between, or its session has
+    /// already closed again.
     fn join_registered(
         self: &Arc<Self>,
         session_id: &str,
         deadline: Instant,
-    ) -> Result<Arc<StreamSessionState>> {
+    ) -> Option<Arc<StreamSessionState>> {
         loop {
             {
                 let _lifecycle = self.session_lifecycle.lock();
                 if let Some(session) = self.sessions.get(session_id) {
-                    return Ok(session);
+                    return Some(session);
                 }
             }
             if Instant::now() >= deadline {
-                return Err(StreamingError::SessionNotFound(session_id.to_string()));
+                return None;
             }
             std::thread::sleep(SESSION_JOIN_POLL);
         }
@@ -380,36 +396,57 @@ impl StreamingServer {
         tokio::task::spawn_blocking(move || {
             this.check_preset(&params)?;
             Self::check_reserved_id(&params)?;
-            // Fast path under the narrow lock (ARC-003): an existing
-            // session admits with just the viewer-slot claim — no daemon
-            // contact, so a stalled daemon's handshake can no longer
-            // queue these behind it.
-            {
-                let _lifecycle = this.session_lifecycle.lock();
-                if let Some(session) = this.sessions.get(&params.session_id) {
-                    if !session.try_add_client(this.config.max_clients_per_session) {
-                        return Err(StreamingError::MaxClientsReached);
+            // A viewer-only session closes with its last viewer, which can
+            // happen between resolving it and claiming a slot. Only such a
+            // factory is asked again: another one would restart a shell
+            // that exited.
+            let reopens = this
+                .session_factory
+                .as_ref()
+                .is_some_and(|f| f.close_on_last_disconnect());
+            let join_wait = if reopens {
+                SESSION_JOIN_SLICE
+            } else {
+                SESSION_JOIN_WAIT
+            };
+            let mut retry_until = None;
+            loop {
+                // Fast path under the narrow lock (ARC-003): an existing
+                // session admits with just the viewer-slot claim — no daemon
+                // contact, so a stalled daemon's handshake can no longer
+                // queue these behind it.
+                {
+                    let _lifecycle = this.session_lifecycle.lock();
+                    if let Some(session) = this.sessions.get(&params.session_id) {
+                        if !session.try_add_client(this.config.max_clients_per_session) {
+                            return Err(StreamingError::MaxClientsReached);
+                        }
+                        return Ok(session);
                     }
-                    return Ok(session);
+                }
+                // The daemon handshake runs WITHOUT the admission lock
+                // (ARC-003): resolve_session's own narrow section takes the
+                // lock only for the registry insert and the factory
+                // bookkeeping.
+                if let Some(session) = this.resolve_unless_missed(&params, join_wait)? {
+                    // Narrow section: the viewer-slot claim, plus a re-check
+                    // — the session may have been closed while the handshake
+                    // ran.
+                    let _lifecycle = this.session_lifecycle.lock();
+                    let registered = this.sessions.get(&params.session_id);
+                    if registered.is_some_and(|s| Arc::ptr_eq(&s, &session)) {
+                        if !session.try_add_client(this.config.max_clients_per_session) {
+                            return Err(StreamingError::MaxClientsReached);
+                        }
+                        return Ok(session);
+                    }
+                }
+                let deadline =
+                    *retry_until.get_or_insert_with(|| Instant::now() + SESSION_JOIN_WAIT);
+                if !reopens || Instant::now() >= deadline {
+                    return Err(StreamingError::SessionNotFound(params.session_id.clone()));
                 }
             }
-            // The daemon handshake runs WITHOUT the admission lock
-            // (ARC-003): resolve_session's own narrow section takes the
-            // lock only for the registry insert and the factory
-            // bookkeeping.
-            let session = this.resolve_session(&params)?;
-            // Narrow section: the viewer-slot claim, plus a re-check — the
-            // session may have been closed while the handshake ran.
-            let _lifecycle = this.session_lifecycle.lock();
-            let registered = this.sessions.get(&params.session_id);
-            match registered {
-                Some(s) if Arc::ptr_eq(&s, &session) => {}
-                _ => return Err(StreamingError::SessionNotFound(params.session_id.clone())),
-            }
-            if !session.try_add_client(this.config.max_clients_per_session) {
-                return Err(StreamingError::MaxClientsReached);
-            }
-            Ok(session)
         })
         .await
         .map_err(|e| StreamingError::ServerError(format!("session admission failed: {e}")))?
