@@ -320,9 +320,10 @@
         "-c",
         "-d",
         "-n",
-        "-t"
+        "-t",
+        "--transient"
       ],
-      "synopsis": "[-d] [-t <session|window|pane>] [-n name] [-c dir] [--] [command]"
+      "synopsis": "[-d] [--transient] [-t <session|window|pane>] [-n name] [-c dir] [--] [command]"
     },
     {
       "name": "new-workspace",
