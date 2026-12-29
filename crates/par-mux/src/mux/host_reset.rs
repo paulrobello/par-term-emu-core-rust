@@ -21,7 +21,10 @@ fn process_modes_off() -> Vec<u8> {
     // underline.
     let mut out = b"\x1b[?2026l".to_vec();
     out.extend_from_slice(KEYBOARD_OFF);
-    out.extend_from_slice(b"\x1b[>4m\x1b[?1016l\x1b[?2048l\x1b[?2031l");
+    // Reverse video (?5) is off by default on every host. Reverse wraparound
+    // (?45) and backarrow (?67) are left alone, as alternate scroll is: each
+    // default is the user's own terminal setting.
+    out.extend_from_slice(b"\x1b[>4m\x1b[?5l\x1b[?1016l\x1b[?2048l\x1b[?2031l");
     out
 }
 
