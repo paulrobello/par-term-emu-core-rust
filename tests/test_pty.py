@@ -1116,3 +1116,36 @@ def test_debug_info_and_resizes_from_two_threads_do_not_deadlock():
             assert not resizer.is_alive()
     finally:
         faulthandler.cancel_dump_traceback_later()
+
+
+# Writes "ready", then records every byte of its input up to the end of a paste.
+RECORD_PASTE = """
+import os, sys, tty
+tty.setraw(0)
+os.write(1, (b"\\x1b[?2004h" if sys.argv[2] == "on" else b"") + b"ready")
+data = b""
+while b"END" not in data or (sys.argv[2] == "on" and not data.endswith(b"END\\x1b[201~")):
+    data += os.read(0, 4096)
+open(sys.argv[1] + ".tmp", "wb").write(data)
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a raw tty")
+@pytest.mark.parametrize("bracketed", ["on", "off"])
+def test_paste_removes_end_markers_only_when_bracketed(tmp_path, bracketed):
+    out = tmp_path / "got"
+    term = PtyTerminal(80, 24)
+    term.spawn(sys.executable, args=["-c", RECORD_PASTE, str(out), bracketed])
+    # A nested marker (one removal would build a new one) and the U+009B form.
+    text = "a\x1b[20\x1b[201~1~b\x9b201~cEND"
+    try:
+        assert wait_for(lambda: "ready" in term.content(), timeout=10)
+        term.paste(text)
+        assert wait_for(out.exists, timeout=10)
+    finally:
+        term.kill()
+    if bracketed == "on":
+        assert out.read_bytes() == b"\x1b[200~abcEND\x1b[201~"
+    else:
+        assert out.read_bytes() == text.encode()

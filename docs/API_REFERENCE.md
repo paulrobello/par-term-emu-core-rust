@@ -393,7 +393,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 #### Paste Operations
 - `get_paste_start() -> bytes`: Get the bracketed paste start sequence (empty when bracketed paste is off)
 - `get_paste_end() -> bytes`: Get the bracketed paste end sequence (empty when bracketed paste is off)
-- `paste(content: str)`: Simulate bracketed paste
+- `paste(content: str)`: Simulate bracketed paste. This feeds the emulator, not a program, and leaves the content as it is (see `PtyTerminal.paste` under [I/O Operations](#io-operations))
 
 #### Focus Events
 - `get_focus_in_event() -> bytes`: Get focus-in event sequence
@@ -436,8 +436,8 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `graphics_count() -> int`: Get the count of graphics on the active screen
 - `graphics_at_row(row: int) -> list[Graphic]`: Get the active screen's graphics at a specific row
 - `clear_graphics()`: Clear all graphics
-- `export_graphics_json() -> str`: Export all graphics metadata as JSON for session persistence (includes placements, scrollback, animations with base64-encoded pixel data)
-- `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored). Raises `RuntimeError` for invalid data, such as a zero cell size
+- `export_graphics_json() -> str`: Export graphics as JSON for session persistence: placements, scrollback graphics, stored Kitty images (placed or not), virtual placements and animations, with base64-encoded pixel data. A pixel buffer that several of them share is written once
+- `import_graphics_json(json: str) -> int`: Import graphics from a JSON string, within the store's limits. It first clears the existing graphics, stored images, animations and virtual placements, and returns the number of placements and scrollback graphics in the store at the end. Raises `RuntimeError` for invalid data, such as a zero cell size, and then changes nothing
 
 **Supported Protocols:**
 - **Sixel** (DCS): VT340 bitmap graphics via `DCS Pq ... ST`
@@ -1034,10 +1034,10 @@ The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one li
 - `select_word_at(col: int, row: int)`: Select word at position
 - `select_line(row: int)`: Select entire line
 
-#### Rectangle Operations (DECCRA/DECERA)
+#### Rectangle Operations (DECFRA/DECERA)
 - `get_rectangle(top: int, left: int, bottom: int, right: int) -> list[list[dict]]`: Get the cells of a rectangle (inclusive bounds) as rows of `{"char", "width"}` dicts, both values strings
-- `fill_rectangle(top: int, left: int, bottom: int, right: int, ch: str)`: Fill rectangular region with character (DECERA)
-- `erase_rectangle(top: int, left: int, bottom: int, right: int)`: Erase rectangular region (DECERA with space)
+- `fill_rectangle(top: int, left: int, bottom: int, right: int, ch: str)`: Fill rectangular region with character, as DECFRA does: wide characters cut by the edges and the soft wraps of the replaced text end. A control character, or a character that is not one column wide under the terminal's width settings, changes nothing
+- `erase_rectangle(top: int, left: int, bottom: int, right: int)`: Erase rectangular region, as DECERA does: the cells become default blanks, without the current background color
 
 ### Content Search
 
@@ -1205,6 +1205,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `write(data: bytes)`: Write bytes to the PTY. Ctrl-C interrupts a write that is waiting for the child to read, and the interrupted call queues nothing
 - Device-query replies are queued without blocking the reader thread. When the child does not read them, replies past 1 MiB of backlog are dropped and logged
 - `write_str(s: str)`: Write string to the PTY (convenience method)
+- `paste(content: str)`: Write text to the program, between the bracketed paste markers when it has bracketed paste on. Then every end marker in the text (`ESC[201~` and its U+009B form) is removed, so the text cannot end the paste early and have the rest read as typed input. Without bracketed paste the text is written unchanged
 
 #### Update Tracking
 - `update_generation() -> int`: Get current update generation counter

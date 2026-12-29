@@ -2618,6 +2618,46 @@ mod tests {
         }
     }
 
+    /// FFI guide, "Window sync": a colour change moves no scrollback counter,
+    /// and the full-redraw flag is what reports it.
+    #[test]
+    fn scroll_delta_reports_full_redraw_after_a_colour_change() {
+        unsafe {
+            let term = ptec_terminal_create(20, 3, 100);
+            let feed = |s: &str| ptec_terminal_feed(term, s.as_ptr(), s.len() as u32);
+            let full_redraw = |s: &str| {
+                let gen = ptec_terminal_damage_generation(term);
+                feed(s);
+                let mut delta = TermScrollDelta {
+                    delta: 0,
+                    top: 0,
+                    bottom: 0,
+                    flags: 0,
+                };
+                assert!(ptec_terminal_scroll_delta_since(term, gen, &mut delta));
+                delta.flags & TERM_SCROLL_FULL_REDRAW != 0
+            };
+            feed("\x1b[31mred\x1b[0m\r\n\r\n\r\n\r\n");
+            let total = ptec_terminal_scrollback_total_scrolled(term);
+            for change in [
+                "\x1b]4;1;#00ff00\x1b\\",
+                "\x1b]10;#00ff00\x1b\\",
+                "\x1b]11;#00ff00\x1b\\",
+                "\x1b]104\x1b\\",
+                "\x1b]110\x1b\\",
+                "\x1b]111\x1b\\",
+                "\x1b[#P\x1b]4;1;#0000ff\x1b\\\x1b[#Q",
+            ] {
+                assert!(full_redraw(change), "{change:?}");
+            }
+            assert!(full_redraw("\x1b[#P\x1b]4;2;#123456\x1b\\"));
+            assert!(full_redraw("\x1b[#Q"), "XTPOPCOLORS");
+            assert!(!full_redraw("plain"));
+            assert_eq!(ptec_terminal_scrollback_total_scrolled(term), total);
+            ptec_terminal_free(term);
+        }
+    }
+
     /// ENH-027: every `#define` in terminal_core_layout.h — the hand-written
     /// companion to the cbindgen-generated terminal_core.h — must equal its
     /// Rust source of truth. cbindgen cannot emit these constants, so this

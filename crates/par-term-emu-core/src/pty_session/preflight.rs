@@ -78,8 +78,9 @@ fn start_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
     }
 }
 
-/// Arguments and environment over the kernel's limit. Counted without the
-/// pointer table, so never more than the kernel counts.
+/// Arguments and environment over the kernel's limit. The total takes a
+/// pointer for each entry, as the kernel does (Linux and XNU). The program
+/// path and the `NULL` ends are left out, so never more than it counts.
 fn too_long(cmd: &CommandBuilder) -> Option<String> {
     let args = cmd.get_argv().iter().map(|arg| arg.len() + 1);
     let env = cmd
@@ -87,7 +88,9 @@ fn too_long(cmd: &CommandBuilder) -> Option<String> {
         .map(|(key, value)| key.len() + value.len() + 2);
     let sizes: Vec<usize> = args.chain(env).collect();
     let (total, one) = limits()?;
-    let over = sizes.iter().any(|&size| size > one) || sizes.iter().sum::<usize>() > total;
+    let pointers = sizes.len() * std::mem::size_of::<usize>();
+    let over =
+        sizes.iter().any(|&size| size > one) || sizes.iter().sum::<usize>() + pointers > total;
     over.then(|| std::io::Error::from_raw_os_error(libc::E2BIG).to_string())
 }
 
@@ -167,4 +170,48 @@ fn interpreter_of(program: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(name)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pty_session::PtySession;
+
+    const TRUE: &str = if cfg!(target_os = "macos") {
+        "/usr/bin/true"
+    } else {
+        "/bin/true"
+    };
+    /// What the kernel counts for a one-byte argument: the string, its NUL
+    /// and its pointer.
+    const SHORT: usize = 2 + std::mem::size_of::<usize>();
+
+    fn command(args: &[&str]) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(TRUE);
+        cmd.args(args);
+        cmd
+    }
+
+    #[test]
+    fn many_short_arguments_over_the_limit_are_refused() {
+        let (total, _) = limits().unwrap();
+        // The strings alone are a fifth of the limit.
+        let args = vec!["x"; total / SHORT + 1];
+        assert!(too_long(&command(&args)).is_some());
+    }
+
+    #[test]
+    fn a_list_just_under_the_limit_still_runs() {
+        let (total, _) = limits().unwrap();
+        let env: usize = command(&[])
+            .iter_full_env_as_str()
+            .map(|(k, v)| k.len() + v.len() + 2 + std::mem::size_of::<usize>())
+            .sum();
+        // Room for what the session adds to the environment.
+        let args = vec!["x"; (total - env - 4096) / SHORT];
+        assert_eq!(too_long(&command(&args)), None);
+        let mut session = PtySession::new(80, 24, 0);
+        session.spawn(TRUE, &args).unwrap();
+        assert_eq!(session.wait().unwrap(), 0);
+    }
 }

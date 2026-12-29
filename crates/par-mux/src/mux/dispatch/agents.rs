@@ -817,6 +817,24 @@ impl PromptScrape {
     }
 }
 
+/// The bytes of an `agent-prompt` paste: `focus`, then `text`, framed when
+/// `paste` is set.
+fn prompt_body(paste: bool, focus: &[u8], text: &str) -> Vec<u8> {
+    let mut body = focus.to_vec();
+    if paste {
+        // The paste end marker inside the text would end the paste early
+        // and let the rest arrive as typed keys.
+        body.extend_from_slice(b"\x1b[200~");
+        body.extend_from_slice(&par_term_emu_core::terminal::Terminal::strip_paste_end(
+            text.as_bytes(),
+        ));
+        body.extend_from_slice(b"\x1b[201~");
+    } else {
+        body.extend_from_slice(text.as_bytes());
+    }
+    body
+}
+
 /// Phase 2 of `agent-prompt`, PTY delivery: a bracketed paste (when the
 /// agent enabled it) with the end marker stripped from the text, then the
 /// Enter that submits it after [`PROMPT_SUBMIT_DELAY`].
@@ -827,16 +845,7 @@ fn pty_deliver(
     text: &str,
     scrape: Option<&mut PromptScrape>,
 ) -> Result<(), String> {
-    let mut body = focus.to_vec();
-    if paste {
-        // The paste end marker inside the text would end the paste early
-        // and let the rest arrive as typed keys.
-        body.extend_from_slice(b"\x1b[200~");
-        body.extend_from_slice(text.replace("\x1b[201~", "").as_bytes());
-        body.extend_from_slice(b"\x1b[201~");
-    } else {
-        body.extend_from_slice(text.as_bytes());
-    }
+    let body = prompt_body(paste, focus, text);
     input
         .write(&body)
         .and_then(|()| {

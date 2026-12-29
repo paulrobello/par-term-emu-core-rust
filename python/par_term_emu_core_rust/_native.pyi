@@ -1966,6 +1966,11 @@ class PtyTerminal:
         If bracketed paste mode is enabled, wraps the content with ESC[200~ and ESC[201~
         Otherwise, writes the content directly to the PTY
 
+        Between the markers, every end marker in `content` (ESC[201~ and its
+        U+009B form) is removed, so the text cannot end the paste early and
+        have the rest read as typed input. Without bracketed paste the content
+        is written unchanged.
+
         The GIL is released while the underlying writes block, so other
         Python threads keep running.
 
@@ -5464,7 +5469,9 @@ class Terminal:
             ```
         """
     def erase_rectangle(self, top: Any, left: Any, bottom: Any, right: Any) -> Any:
-        """Erase a rectangle
+        """Erase a rectangle, as DECERA does
+
+        The cells become default blanks, without the current background color.
 
         Args:
             top: First row (0-indexed, inclusive)
@@ -5505,10 +5512,12 @@ class Terminal:
             Asciicast v3 format string
         """
     def export_graphics_json(self) -> Any:
-        """Export all graphics metadata as a JSON string for session persistence
+        """Export graphics as a JSON string for session persistence
 
-        Serializes all active placements, scrollback graphics, and animation state
-        into a JSON string. Image pixel data is base64-encoded inline.
+        The string holds the placements, scrollback graphics, stored Kitty
+        images (placed or not), virtual placements and animations, with
+        base64-encoded pixel data. A pixel buffer that several of them share is
+        written once.
 
         Returns:
             JSON string containing the serialized graphics snapshot
@@ -5588,7 +5597,11 @@ class Terminal:
     def fill_rectangle(
         self, top: Any, left: Any, bottom: Any, right: Any, ch: Any
     ) -> Any:
-        """Fill a rectangle with a character
+        """Fill a rectangle with a character, as DECFRA does
+
+        Wide characters cut by the edges and the soft wraps of the replaced
+        text end. A control character, or a character that is not one column
+        wide under the terminal's width settings, changes nothing.
 
         Args:
             top: First row (0-indexed, inclusive)
@@ -6915,14 +6928,17 @@ class Terminal:
     def import_graphics_json(self, json: Any) -> Any:
         """Import graphics metadata from a JSON string to restore session state
 
-        Deserializes graphics from JSON and restores active placements, scrollback
-        graphics, and animation state. Existing graphics are cleared first.
+        Replaces the existing graphics, stored images, animations and virtual
+        placements with those of the JSON string, within the store's limits.
 
         Args:
             json: JSON string from a previous export_graphics_json() call
 
         Returns:
-            Number of graphics restored
+            Number of placements and scrollback graphics in the store afterwards
+
+        Raises:
+            RuntimeError: The data is invalid. Nothing is changed.
 
         Example:
             >>> json_str = terminal.export_graphics_json()

@@ -58,6 +58,24 @@ impl Terminal {
         }
     }
 
+    /// `body` with every paste end marker removed, in both its `ESC [201~`
+    /// and U+009B `201~` forms, until none is left: a removal can join a new
+    /// marker out of the bytes around it. Text pasted into a program between
+    /// the bracketed paste markers must go through this, or it can end the
+    /// paste early and have the rest read as typed input.
+    pub fn strip_paste_end(body: &[u8]) -> Vec<u8> {
+        // Both markers are dropped as soon as their last byte arrives, so
+        // `out` never holds one and one pass is enough.
+        let mut out = Vec::with_capacity(body.len());
+        for &byte in body {
+            out.push(byte);
+            if byte == b'~' && (out.ends_with(b"\x1b[201~") || out.ends_with(b"\xc2\x9b201~")) {
+                out.truncate(out.len() - 6);
+            }
+        }
+        out
+    }
+
     /// Process pasted content with proper bracketing if enabled
     ///
     /// If bracketed paste mode is enabled, wraps the content with ESC[200~ and ESC[201~

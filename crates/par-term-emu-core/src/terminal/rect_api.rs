@@ -3,6 +3,7 @@
 
 use super::Terminal;
 use crate::cell::Cell;
+use crate::unicode_width_config::char_width;
 
 impl Terminal {
     /// Calculate a checksum for a rectangular region of cells
@@ -61,7 +62,11 @@ impl Terminal {
         rows
     }
 
-    /// Fill a rectangular region with a character
+    /// Fill a rectangular region with a character, as DECFRA does: the wide
+    /// characters the edges cut and the soft wraps of the replaced text end.
+    ///
+    /// Does nothing for a control character, or for a character that is not
+    /// one column wide under the terminal's width settings.
     pub fn fill_rectangle(
         &mut self,
         top: usize,
@@ -70,25 +75,34 @@ impl Terminal {
         right: usize,
         ch: char,
     ) {
+        if ch.is_control() || char_width(ch, &self.unicode_state.width_config) != 1 {
+            return;
+        }
         let cell = Cell::with_colors(ch, self.attrs.fg, self.attrs.bg);
         let cell = Cell {
             border_id: self.attrs.border_id,
             ..cell
         };
 
-        let (cols, rows) = self.size();
-        let right = right.min(cols.saturating_sub(1));
-        for row in top..=bottom.min(rows.saturating_sub(1)) {
-            for col in left..=right {
-                self.active_grid_mut().set(col, row, cell.clone());
-            }
-            self.mark_row_dirty(row);
-        }
+        self.active_grid_mut()
+            .fill_rectangle(cell, top, left, bottom, right);
+        self.mark_rectangle_rows_dirty(top, bottom);
     }
 
-    /// Erase a rectangular region (fill with spaces)
+    /// Erase a rectangular region, as DECERA does: the cells become default
+    /// blanks, without the pen's colors.
     pub fn erase_rectangle(&mut self, top: usize, left: usize, bottom: usize, right: usize) {
-        self.fill_rectangle(top, left, bottom, right, ' ');
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .erase_rectangle_unconditional_with_pen(top, left, bottom, right, border_id);
+        self.mark_rectangle_rows_dirty(top, bottom);
+    }
+
+    fn mark_rectangle_rows_dirty(&mut self, top: usize, bottom: usize) {
+        let (_, rows) = self.size();
+        for row in top..=bottom.min(rows.saturating_sub(1)) {
+            self.mark_row_dirty(row);
+        }
     }
 
     /// Get the visible region bounds

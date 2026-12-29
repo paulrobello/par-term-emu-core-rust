@@ -4,6 +4,7 @@
 //! ever launched — `-x` substitutes a harmless program.
 
 use super::super::{dispatch_command, Ctx};
+use super::prompt_body;
 use crate::mux::command::parse_command;
 use crate::mux::ids::PaneId;
 use crate::mux::pane::ShellPaneFactory;
@@ -2025,4 +2026,14 @@ fn the_roster_row_marks_a_superseded_claim() {
         !b_row.contains("superseded"),
         "the owner's row stays unmarked: {b_row}"
     );
+}
+
+#[test]
+fn a_paste_end_marker_nested_in_another_cannot_end_the_prompt_paste() {
+    let text = "a\x1b[20\x1b[201~1~b\u{9b}201~c";
+    assert_eq!(
+        prompt_body(true, b"F", text),
+        b"F\x1b[200~abc\x1b[201~".to_vec()
+    );
+    assert_eq!(prompt_body(false, b"", text), text.as_bytes().to_vec());
 }

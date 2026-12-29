@@ -131,7 +131,9 @@ fn paste_body(path: &str, bracketed: bool, drop_cell: Option<(usize, usize)>) ->
     if bracketed {
         body.extend_from_slice(b"\x1b[200~");
     }
-    body.extend_from_slice(path.replace("\x1b[201~", "").as_bytes());
+    body.extend_from_slice(&par_term_emu_core::terminal::Terminal::strip_paste_end(
+        path.as_bytes(),
+    ));
     if bracketed {
         body.extend_from_slice(b"\x1b[201~");
     }
@@ -160,6 +162,11 @@ mod tests {
         assert_eq!(
             paste_body("/tmp/a\x1b[201~b", true, None),
             b"\x1b[200~/tmp/ab\x1b[201~".to_vec(),
+        );
+        assert_eq!(
+            paste_body("/tmp/a\x1b[20\x1b[201~1~b\u{9b}201~c", true, None),
+            b"\x1b[200~/tmp/abc\x1b[201~".to_vec(),
+            "a marker nested in a marker, and the U+009B form"
         );
         assert_eq!(
             paste_body("/tmp/a", true, Some((3, 4))),
