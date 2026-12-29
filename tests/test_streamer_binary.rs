@@ -338,9 +338,11 @@ async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
     let home = tempfile::tempdir().expect("home");
     let server = serve(home.path(), &["--read-write"]);
     let (mut socket, _) = join(&server.1).await;
+    // The cut byte must be the child's last output: bash prints `exit` when an
+    // interactive shell leaves, and after it U+FFFD is the right decoding.
     send(
         &mut socket,
-        ClientMessage::input("printf 'C''UT\\342'; exit\n".into()),
+        ClientMessage::input("exec printf 'C''UT\\342'\n".into()),
     )
     .await;
     let mut streamed = String::new();
