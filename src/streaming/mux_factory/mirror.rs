@@ -521,9 +521,11 @@ pub(super) fn seed_reply(
 /// A seed reply, taken apart.
 pub(super) struct Seed {
     pub(super) screen: String,
-    /// The sequences for what the screen does not carry: keyboard state,
+    /// The sequences for what the screen does not carry: modifyOtherKeys,
     /// pointer shape and badge. Empty when the pane has none of them.
-    pub(super) state: String,
+    state: String,
+    /// The kitty keyboard flags the closing line names.
+    keyboard: Option<u16>,
     pub(super) graphics: Vec<SeedGraphicFrame>,
     /// The replay fence (card 01a20beb); `None` from a daemon without one.
     pub(super) generation: Option<u64>,
@@ -534,9 +536,21 @@ impl Seed {
         let (screen, graphics) = split_graphics_seed(lines);
         Self {
             state: seed_state(lines, closing),
+            keyboard: closing_flag(closing, "kbd").and_then(|flags| flags.try_into().ok()),
             screen,
             graphics,
             generation: closing_flag(closing, "gen"),
+        }
+    }
+}
+
+impl Seed {
+    /// The state for a terminal just reset. The flags are pushed, so the
+    /// program's own pop clears them.
+    pub(super) fn pushed_state(&self) -> String {
+        match self.keyboard {
+            Some(flags) if flags != 0 => format!("\x1b[>{flags}u{}", self.state),
+            _ => self.state.clone(),
         }
     }
 }
@@ -545,15 +559,12 @@ impl Seed {
 const MAX_SEED_BADGE_BYTES: usize = 8 * 1024;
 const MAX_SEED_POINTER_BYTES: usize = 88;
 
-/// The sequences that set what `closing` (`kbd=`, `mok=`) and the graphics
+/// The sequences that set what `closing` (`mok=`) and the graphics
 /// section (`%badge`, `%pointer`, base64) name. A program chooses the two
 /// section values, so one that could end its sequence early is dropped.
 fn seed_state(lines: &[String], closing: &str) -> String {
     use base64::Engine as _;
     let mut state = String::new();
-    if let Some(flags @ 1..=0xffff) = closing_flag(closing, "kbd") {
-        state += &format!("\x1b[={flags}u");
-    }
     if let Some(mode @ 1..=2) = closing_flag(closing, "mok") {
         state += &format!("\x1b[>4;{mode}m");
     }
@@ -842,6 +853,7 @@ fn resolve_workspace_target(
     let title = pane_title(&mut writer, &reader, pane, timeout)?;
     let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
     Ok(Some(WorkspaceTarget {
+        state: seed.pushed_state(),
         title,
         session,
         pane,
@@ -850,7 +862,6 @@ fn resolve_workspace_target(
         rows,
         status_line,
         screen: seed.screen,
-        state: seed.state,
         graphics: seed.graphics,
         generation: seed.generation,
     }))
@@ -1134,11 +1145,11 @@ pub(super) fn redrawn(term: &Terminal, replay: &str) -> String {
 }
 
 /// What a reset drops and a replay does not name, as the sequences that set it
-/// again on a terminal just reset.
+/// again on a terminal just reset. The caller sets the keyboard flags.
 fn unreplayed_state(term: &Terminal) -> impl Fn() -> String {
     let title = term.title().to_string();
     let pointer = term.pointer_shape().map(str::to_string);
-    let (keyboard, other_keys) = (term.keyboard_flags(), term.modify_other_keys_mode());
+    let other_keys = term.modify_other_keys_mode();
     let colors = term.program_color_sequences();
     move || {
         let mut out = String::new();
@@ -1147,9 +1158,6 @@ fn unreplayed_state(term: &Terminal) -> impl Fn() -> String {
         }
         if let Some(shape) = &pointer {
             out += &format!("\x1b]22;{shape}\x07");
-        }
-        if keyboard != 0 {
-            out += &format!("\x1b[={keyboard}u");
         }
         if other_keys != 0 {
             out += &format!("\x1b[>4;{other_keys}m");
@@ -1235,18 +1243,21 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
     }
     let Seed {
         screen,
-        state,
+        mut state,
+        keyboard,
         graphics,
         generation,
     } = Seed::parse(reply, closing);
     // An off keyboard mode is named by the closing line only, and a reset
     // viewer may keep it.
-    let mut sets = state;
-    for (name, off) in [("kbd", "\x1b[=0u"), ("mok", "\x1b[>4;0m")] {
-        if closing_flag(closing, name) == Some(0) {
-            sets += off;
-        }
+    if closing_flag(closing, "mok") == Some(0) {
+        state += "\x1b[>4;0m";
     }
+    // For the screen that stays: `=` changes the flags in place.
+    let sets = match keyboard {
+        Some(flags) => format!("\x1b[={flags}u{state}"),
+        None => state.clone(),
+    };
     let mut batches = Vec::new();
     // Taken before the terminal is locked.
     let pane = link.pane();
@@ -1295,9 +1306,15 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             }
         }
         let kept = unreplayed_state(&term);
+        // Pushed once, so one pop of the program's clears them.
+        let flags = match keyboard.unwrap_or_else(|| term.keyboard_flags()) {
+            0 if keyboard.is_some() => "\x1b[=0u".to_string(),
+            0 => String::new(),
+            flags => format!("\x1b[>{flags}u"),
+        };
         term.reset();
         let cols = term.size().0;
-        let kept = kept() + &sets;
+        let kept = kept() + &flags + &state;
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
@@ -2056,6 +2073,58 @@ mod retarget_tests {
             viewer.process(b"old\x1b_Ga=T,f=32,s=9,v=9;AAAA");
             viewer.process(push.as_bytes());
             assert_eq!(viewer.content().trim_end(), "seeded", "{who}");
+        }
+    }
+
+    /// r3-mirror-06: replayed keyboard flags are pushed, so the program's own
+    /// pop (`CSI < u`) clears them on the mirror and its viewers.
+    #[test]
+    fn replayed_keyboard_flags_leave_with_the_programs_pop() {
+        let retargeted = |link: &Arc<MirrorLink>| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: Seed::parse(&[], "%end 0 1 1 gen=2 kbd=5").pushed_state(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        };
+        let resized = |link: &Arc<MirrorLink>| {
+            apply_resize_seed(
+                link,
+                &["\x1b[Hseeded".to_string()],
+                "%end 0 1 1 gen=2 kbd=5",
+            )
+        };
+        let kept = |link: &Arc<MirrorLink>| {
+            link.terminal.write().process(b"\x1b[=5u");
+            apply_resize_seed(link, &["\x1b[Hseeded".to_string()], "%end 0 1 1 gen=2")
+        };
+        for (apply, who) in [
+            (&retargeted as &dyn Fn(&Arc<MirrorLink>), "retarget"),
+            (&resized, "resize"),
+            (&kept, "kept"),
+        ] {
+            let link = buffering_link();
+            apply(&link);
+            let (mut viewer, _) = viewer_after(&link, b"");
+            let mut mirror = link.terminal.write();
+            for (term, side) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+                assert_eq!(term.keyboard_flags(), 5, "{who} {side}");
+                term.process(b"\x1b[<u");
+                assert_eq!(term.keyboard_flags(), 0, "{who} {side} after the pop");
+            }
         }
     }
 

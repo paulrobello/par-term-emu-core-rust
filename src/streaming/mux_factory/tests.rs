@@ -4761,6 +4761,27 @@ fn a_workspace_mirror_resolves_again_when_the_pane_dies_under_it() {
     assert!(server.get_session(ACTIVE_WORKSPACE_SESSION_ID).is_some());
 }
 
+/// r3-mirror-06: the connect seed pushes the pane's keyboard flags.
+#[test]
+fn the_seeds_keyboard_flags_leave_with_the_programs_pop() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            crate::mux::emit_block_flags(7, "seeded", true, "1 gen=1 kbd=5")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let mut term = link.terminal.write();
+    assert_eq!(term.keyboard_flags(), 5);
+    term.process(b"\x1b[<u");
+    assert_eq!(term.keyboard_flags(), 0, "after the pop");
+}
+
 #[test]
 fn a_workspace_mirror_outlives_the_window_it_shows() {
     let rt = runtime();

@@ -377,7 +377,7 @@ impl SessionFactory for MuxSessionFactory {
         let seed = seed_reply(&mut writer, &reader, pane, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
-        terminal.process(seed.state.as_bytes());
+        terminal.process(seed.pushed_state().as_bytes());
         terminal.set_title(title);
         // The daemon's pane answers terminal queries itself; the mirror's
         // copies would double every reply.
