@@ -1276,9 +1276,31 @@ impl Renderer {
             .filter_map(|&(base_row, graphic, skip)| {
                 let source = graphic.source_rect()?;
                 let column = i64::try_from(graphic.position.0).unwrap_or(i64::MAX);
-                let left = pad.saturating_add(column.saturating_mul(cell_w));
-                let mut top = pad.saturating_add(base_row.saturating_mul(cell_h));
+                // Kitty X=/Y=: the start within the first cell, in the
+                // terminal's pixels. A clipped top has no vertical offset.
+                // A terminal never told its cell size holds the 1x2
+                // half-block one, which is no size in pixels.
+                let (term_w, term_h) = graphic
+                    .cell_dimensions
+                    .filter(|&size| size != (1, 2))
+                    .unwrap_or((self.cell_width, self.cell_height));
+                let scale = |offset: u32, term: u32, cell: i64| {
+                    let term = i64::from(term.max(1));
+                    i64::from(offset).min(term - 1) * cell / term
+                };
                 let placement = &graphic.placement;
+                let dx = scale(placement.x_offset, term_w, cell_w);
+                let dy = if skip > 0 {
+                    0
+                } else {
+                    scale(placement.y_offset, term_h, cell_h)
+                };
+                let left = pad
+                    .saturating_add(column.saturating_mul(cell_w))
+                    .saturating_add(dx);
+                let mut top = pad
+                    .saturating_add(base_row.saturating_mul(cell_h))
+                    .saturating_add(dy);
                 let scaled = [placement.columns, placement.rows]
                     .iter()
                     .any(|size| size.is_some_and(|cells| cells > 0));
@@ -1286,8 +1308,20 @@ impl Renderer {
                 // top, belong to skipped cell rows.
                 let (size, cut) = if scaled {
                     let (cols, rows) = graphic.cell_span(self.cell_width, self.cell_height);
+                    // An axis the placement sizes still ends at the edge
+                    // of its cells.
+                    let less = |asked: Option<u32>, offset: i64| {
+                        if asked.is_some_and(|cells| cells > 0) {
+                            offset
+                        } else {
+                            0
+                        }
+                    };
                     (
-                        (cols as i64 * cell_w, rows as i64 * cell_h),
+                        (
+                            cols as i64 * cell_w - less(placement.columns, dx),
+                            rows as i64 * cell_h - less(placement.rows, dy),
+                        ),
                         (skip as i64).saturating_mul(cell_h),
                     )
                 } else {

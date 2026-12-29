@@ -512,7 +512,7 @@ The terminal core provides programmatic screenshot capabilities via Python and R
 
 **Sixel Render Modes:**
 - `disabled` - Don't render Sixel graphics
-- `pixels` - Render as actual pixels (shows real image data). An image that asks for a size in cells (Kitty `c=`/`r=`, iTerm2 `width=`/`height=`) is scaled to it
+- `pixels` - Render as actual pixels (shows real image data). An image that asks for a size in cells (Kitty `c=`/`r=`, iTerm2 `width=`/`height=`) is scaled to it. Only this mode applies the Kitty pixel offsets `X=`/`Y=`: each is held within the first cell and scaled from the terminal's cell size to the screenshot's, or used as is when the terminal was never given one
 - `halfblocks` - Render using half-block characters (matches TUI appearance)
 
 #### Theme Settings

@@ -940,3 +940,43 @@ fn a_character_no_font_has_draws_the_box_and_invisible_ones_load_nothing() {
     assert!(first.iter().any(|&b| b != 0), "no box");
     assert_eq!(first, box_of(&mut fonts, '\u{379}'));
 }
+
+#[test]
+fn pixels_mode_starts_an_image_at_its_offset_in_the_cell() {
+    let (cw, ch) = cell();
+    // The bounds of what is drawn, relative to the first cell.
+    let bounds = |offsets: (u32, u32), size: (Option<u32>, Option<u32>)| {
+        let mut term = Terminal::new(COLS, ROWS);
+        add_pixels(&mut term, (8, 8), [255, 0, 0, 255], size);
+        let mut placed = term.graphics_store().all_graphics()[0].clone();
+        (placed.placement.x_offset, placed.placement.y_offset) = offsets;
+        // A terminal cell twice the screenshot's: offsets are halved.
+        placed.set_cell_dimensions(2 * cw as u32, 2 * ch as u32);
+        term.graphics_store_mut().clear();
+        term.graphics_store_mut().add_graphic(placed);
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+        let red: Vec<(usize, usize)> = shot
+            .image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0[..3] == RED)
+            .map(|(x, y, _)| (x as usize - 10, y as usize - 10))
+            .collect();
+        (
+            red.iter().map(|p| p.0).min().unwrap(),
+            red.iter().map(|p| p.1).min().unwrap(),
+            red.iter().map(|p| p.0).max().unwrap() + 1,
+            red.iter().map(|p| p.1).max().unwrap() + 1,
+        )
+    };
+    assert_eq!(bounds((6, 10), (None, None)), (3, 5, 11, 13));
+    let (x, y, ..) = bounds((u32::MAX, u32::MAX), (None, None));
+    assert!(x < cw && y < ch, "({x}, {y}) is past the first cell");
+    assert_eq!(bounds((6, 10), (Some(2), Some(1))), (3, 5, 2 * cw, ch));
+    // Without a cell size from the host the offsets are image pixels.
+    let shot = {
+        let term = term_with("\x1b_Ga=T,i=1,s=1,v=1,f=32,X=3,Y=5,q=2;/wAA/w==\x1b\\");
+        Shot::take(&term, mode_config(SixelRenderMode::Pixels))
+    };
+    assert_eq!(shot.at(0, 0, 3, 5), RED);
+    assert_eq!(drawn(&shot), 1);
+}
