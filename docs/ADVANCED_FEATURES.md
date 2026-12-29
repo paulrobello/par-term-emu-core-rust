@@ -1249,7 +1249,7 @@ term.process_str("\x1b_Ga=a,i=100,s=1\x1b\\")  # Stop
 | Control | Parameter | Description |
 |---------|-----------|-------------|
 | Stop | `s=1` | Stop animation and reset loop counter. The current frame stays shown |
-| Loading Mode | `s=2` | Pause and wait for more frames |
+| Loading Mode | `s=2` | Run, and wait at the last frame for more frames instead of looping |
 | Enable Looping | `s=3` | Start/resume normal looping playback |
 | Loop Count | `v=N` | `v=0`: ignored, `v=1`: infinite, `v=N` (N > 1): N total plays |
 

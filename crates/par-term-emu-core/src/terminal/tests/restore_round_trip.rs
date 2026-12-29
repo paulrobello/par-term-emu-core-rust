@@ -262,3 +262,31 @@ fn history_wider_than_the_screen_leaves_the_visible_screen() {
         }
     }
 }
+
+#[test]
+fn protected_cells_stay_protected() {
+    let erase = b"\x1b[?2J";
+    round_trip("\x1b[1\"qKE\u{4e16}P\x1b[0\"q gone".as_bytes(), erase);
+    round_trip(
+        b"\x1b[1\"qKEEP\x1b[0\"q gone\x1b[2;1Hab\x1b[1\"qcd",
+        b"\x1b[?2K\x1b[?2J",
+    );
+    // Both screens.
+    round_trip(
+        b"\x1b[1\"qMAIN\x1b[0\"q x\x1b[?1049h\x1b[1\"qALT\x1b[0\"q y",
+        b"\x1b[?2J\x1b[?1049l\x1b[?2J",
+    );
+    // A wrap left pending on a protected cell.
+    round_trip(b"\x1b[1;17H\x1b[1\"qLAST\x1b[0\"q", b"\x1b[?2J+");
+
+    let mut live = Terminal::with_scrollback(20, 6, 50);
+    live.process(b"\x1b[1\"qKEEP\x1b[0\"q gone");
+    live.process(&b"\r\n".repeat(8));
+    let mut joiner = Terminal::with_scrollback(20, 6, 50);
+    joiner.process(live.export_screen_restore_sequence().as_bytes());
+    let guarded = |term: &Terminal| -> Vec<bool> {
+        let line = term.active_grid().scrollback_line(0).unwrap();
+        line.iter().take(9).map(|c| c.flags().guarded()).collect()
+    };
+    assert_eq!(guarded(&joiner), guarded(&live));
+}

@@ -43,3 +43,19 @@ fn resizing_there_and_back_keeps_the_pixel_size() {
     term.resize(60, 24);
     assert_eq!(term.pixel_size(), (601, 601));
 }
+
+#[test]
+fn test_resize_to_the_same_size_keeps_the_scroll_region() {
+    for xterm in [false, true] {
+        let mut term = Terminal::new(80, 24);
+        term.set_xterm_resize(xterm);
+        term.process(b"\x1b[3;10r");
+        term.resize(80, 24);
+        assert_eq!(term.scroll_region(), (2, 9), "xterm resize {xterm}");
+        term.resize(80, 25);
+        assert_eq!(term.scroll_region(), (0, 24), "xterm resize {xterm}");
+        term.process(b"\x1b[3;10r");
+        term.resize(81, 25);
+        assert_eq!(term.scroll_region(), (0, 24), "xterm resize {xterm}");
+    }
+}

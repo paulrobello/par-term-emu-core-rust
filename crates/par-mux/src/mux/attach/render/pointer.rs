@@ -46,6 +46,9 @@ pub(super) struct PointerState {
     /// nothing shaped"): the guard that keeps a quiet frame from
     /// re-emitting the escape.
     sent: Option<&'static str>,
+    /// The pane a button press was forwarded to, until the release: its
+    /// drag and release reach it from outside any pane's content.
+    pub(super) pressed: Option<u32>,
 }
 
 impl PointerState {

@@ -391,9 +391,17 @@ impl SixelParser {
     /// Handle repeat sequence: !Pn character
     pub fn parse_repeat(&mut self, count: usize, ch: char) {
         let repeat = count.min(self.limits.max_repeat);
-        for _ in 0..repeat {
+        // `parse_sixel` ignores the character without moving the cursor.
+        if !(0x3F..=0x7E).contains(&(ch as u8)) {
+            return;
+        }
+        // Columns at and past the width limit hold no pixels, so the cursor
+        // crosses them in one step.
+        let drawn = repeat.min(self.limits.max_width.saturating_sub(self.cursor.0));
+        for _ in 0..drawn {
             self.parse_sixel(ch);
         }
+        self.cursor.0 = self.cursor.0.saturating_add(repeat - drawn);
     }
 
     /// Handle graphics carriage return ($)
@@ -579,6 +587,25 @@ mod tests {
         parser.parse_repeat(5, '~');
 
         assert_eq!(parser.cursor.0, 5);
+    }
+
+    #[test]
+    fn a_repeat_draws_and_moves_as_single_characters_do() {
+        for start in [0, 1000, 1024, 5000] {
+            for ch in ['~', '?', ' '] {
+                let (mut repeated, mut single) = (SixelParser::new(), SixelParser::new());
+                for parser in [&mut repeated, &mut single] {
+                    parser.cursor.0 = start;
+                }
+                repeated.parse_repeat(10_000, ch);
+                for _ in 0..10_000 {
+                    single.parse_sixel(ch);
+                }
+                assert_eq!(repeated.cursor, single.cursor, "{start} {ch:?}");
+                assert_eq!(repeated.max_width, single.max_width, "{start} {ch:?}");
+                assert_eq!(repeated.image_data, single.image_data, "{start} {ch:?}");
+            }
+        }
     }
 
     #[test]

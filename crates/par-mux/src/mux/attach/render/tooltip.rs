@@ -4,10 +4,9 @@
 //! state rides on the renderer like the toast's, so the frame diff
 //! paints it on show and erases it on hide.
 
-use super::super::text_input::{cluster_width, display_width, truncate_to_width};
+use super::super::text_input::{display_width, truncate_to_width};
 use super::PaneRenderer;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
-use unicode_segmentation::UnicodeSegmentation as _;
 
 /// One shown tooltip: the host column it anchors at (the hovered tab's
 /// left pad) and the tab's full chrome-safe label.
@@ -73,19 +72,54 @@ impl PaneRenderer {
             cell.reset();
             cell.set_style(style);
         }
-        let mut cx = x + 1;
-        for cluster in text.graphemes(true) {
-            let cw = cluster_width(cluster) as u16;
-            if cw == 0 {
-                continue;
-            }
-            if cx + cw > x + box_w as u16 {
-                break;
-            }
-            let cell = self.frames.chrome_cell(cx, 0);
-            cell.set_symbol(cluster);
-            cell.set_style(style);
-            cx += cw;
+        let end = x + box_w as u16;
+        self.frames
+            .chrome_text(x + 1, 0, end, &text, |cell, _, symbol| {
+                cell.set_symbol(symbol);
+                cell.set_style(style);
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::attach::render::Glyphs;
+
+    /// The tooltip leaves an emoji's second column alone, and hiding it
+    /// repaints that column.
+    #[test]
+    fn a_variation_selector_emoji_keeps_its_second_column() {
+        let mut renderer = PaneRenderer::new(40, 10, Glyphs::Boxes);
+        renderer.render_frame();
+        let tip = |text: &str| {
+            Some(TabTooltip {
+                x: 0,
+                text: text.to_string(),
+            })
+        };
+        // A narrow name first: the diff looks at an emoji's second
+        // column only when its symbol changed.
+        renderer.set_tab_tooltip(tip("ab"));
+        renderer.render_frame();
+        renderer.set_tab_tooltip(tip("\u{2601}\u{fe0f}"));
+        let diff = renderer.render_frame();
+        let emoji = diff
+            .iter()
+            .find(|(_, _, cell)| cell.symbol() == "\u{2601}\u{fe0f}")
+            .map(|(x, _, _)| *x)
+            .expect("the emoji is painted");
+        assert!(
+            diff.iter().all(|(x, y, _)| (*x, *y) != (emoji + 1, 0)),
+            "a cell is written over the emoji: {diff:?}"
+        );
+        renderer.set_tab_tooltip(None);
+        let diff = renderer.render_frame();
+        for column in [emoji, emoji + 1] {
+            assert!(
+                diff.iter().any(|(x, y, _)| (*x, *y) == (column, 0)),
+                "column {column} is repainted: {diff:?}"
+            );
         }
     }
 }

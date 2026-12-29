@@ -4,9 +4,9 @@
 
 use super::control::{block_number, closing_flag, InputConn, MuxLines};
 use super::mirror::{
-    apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, Follow,
-    MirrorLink, PaneMetrics, Sink,
+    apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
+    follow_active_workspace, publish_process_state, query_viewer_status, record_cwd,
+    reseed_after_respawn, Follow, MirrorLink, PaneMetrics, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -638,6 +638,11 @@ impl Drain {
             {
                 publish_process_state(&self.link, &pane_id, true, exit_code);
             }
+            TmuxNotification::PaneTitleChanged { pane_id, title }
+                if pane_id == format!("%{}", self.link.pane()) =>
+            {
+                apply_user_title(&self.link, title, &self.socket, MUX_REPLY_TIMEOUT);
+            }
             // respawn-pane: same pane id, fresh terminal. The
             // re-seed clears the frozen screen AND the exited
             // state on this same stream, no reconnect.
@@ -753,7 +758,14 @@ impl Drain {
                 _ => Vec::new(),
             };
             let left_alt = was_alt && !term.is_alt_screen_active();
-            (batch, term.poll_events(), chunk, images, left_alt)
+            let mut events = term.poll_events();
+            // A user title stays: the program's own is put back under the
+            // same lock, and not announced.
+            if let Some(label) = self.link.label.lock().clone() {
+                term.set_title(label);
+                events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
+            }
+            (batch, events, chunk, images, left_alt)
         };
         dispatch_batch.deliver();
         send_chunk(&self.link, chunk);
@@ -984,7 +996,26 @@ fn forward_pane_events(
             TerminalEvent::GraphicsAdded { image_id, row } => {
                 forward_graphics_added(link, image_id, row);
             }
-            // Mirrors stream text via %output itself.
+            // Mirror terminals raise no directory of their own: see above.
+            TerminalEvent::EnvironmentChanged { ref key, .. } if key == "cwd" => {}
+            TerminalEvent::UserVarChanged { .. }
+            | TerminalEvent::HyperlinkAdded { .. }
+            | TerminalEvent::ProgressBarChanged { .. }
+            | TerminalEvent::ScreenCleared { .. }
+            | TerminalEvent::ShellIntegrationEvent { .. }
+            | TerminalEvent::ZoneOpened { .. }
+            | TerminalEvent::ZoneClosed { .. }
+            | TerminalEvent::ZoneScrolledOut { .. }
+            | TerminalEvent::SubShellDetected { .. }
+            | TerminalEvent::RemoteHostTransition { .. }
+            | TerminalEvent::EnvironmentChanged { .. } => {
+                if let Some(msg) = terminal_event_to_server_message(event) {
+                    send_chunk(link, OutputChunk::event(msg));
+                }
+            }
+            // Mirrors stream text via %output itself. File transfers, upload
+            // requests, sizes and triggers are the daemon's, or are reported
+            // by the bridge.
             _ => {}
         }
     }
@@ -1182,6 +1213,7 @@ pub(super) mod tests {
             session: RwLock::new(None),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            label: Default::default(),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(false),
         })
@@ -1274,6 +1306,51 @@ pub(super) mod tests {
         assert!(checks >= 1_000, "the reader made real progress: {checks}");
     }
 
+    /// r4-mirror-12: what a pane's output raises reaches the viewers as the
+    /// same messages a shell session sends.
+    #[test]
+    fn a_panes_events_are_forwarded() {
+        let link = buffering_link();
+        let mut source = crate::terminal::Terminal::new(40, 5);
+        source.process(
+            b"\x1b]1337;SetUserVar=a=dg==\x07\x1b]934;set;id=b;state=normal;percent=40\x07\
+              \x1b]8;;http://x.test/\x07L\x1b]8;;\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07\
+              out\r\n\x1b]133;D;3\x07\x1b[2J",
+        );
+        let mut events = source.poll_events();
+        events.push(TerminalEvent::EnvironmentChanged {
+            key: "cwd".to_string(),
+            value: "/elsewhere".to_string(),
+            old_value: None,
+        });
+        events.push(TerminalEvent::UploadRequested {
+            format: "tgz".to_string(),
+        });
+        forward_pane_events(&link, &None, "s", events);
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let sent: Vec<String> = chunks
+            .iter()
+            .filter_map(|chunk| chunk.event.as_deref())
+            .map(|message| format!("{message:?}"))
+            .collect();
+        for want in [
+            "UserVarChanged",
+            "ProgressBarChanged",
+            "HyperlinkAdded",
+            "ShellIntegrationEvent",
+            "ZoneOpened",
+            "ZoneClosed",
+            "ScreenCleared",
+        ] {
+            assert!(sent.iter().any(|m| m.starts_with(want)), "{want}: {sent:?}");
+        }
+        for unwanted in ["/elsewhere", "UploadRequested"] {
+            assert!(!sent.iter().any(|m| m.contains(unwanted)), "{sent:?}");
+        }
+    }
+
     /// A glyph severed at a relay chunk seam must survive: the first chunk
     /// ends mid-sequence, the second opens with its continuation bytes.
     /// Pre-fix, `from_utf8_lossy` ran per chunk and stamped U+FFFD on both
@@ -1359,6 +1436,7 @@ pub(super) mod tests {
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            label: Default::default(),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(false),
             session: RwLock::new(None),

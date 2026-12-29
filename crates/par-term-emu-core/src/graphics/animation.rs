@@ -136,7 +136,7 @@ pub enum AnimationState {
 pub enum AnimationControl {
     /// Stop the animation (s=1)
     Stop,
-    /// Loading mode - wait for more frames instead of looping (s=2)
+    /// Loading mode - play, and wait at the last frame for more (s=2)
     LoadingMode,
     /// Enable normal looping after reaching final frame (s=3)
     EnableLooping,
@@ -146,7 +146,7 @@ impl AnimationControl {
     /// Parse animation control from Kitty protocol s= value
     /// According to spec:
     /// - s=1: stop animation
-    /// - s=2: loading mode (wait for frames, don't loop)
+    /// - s=2: loading mode (run, wait at the last frame for more, don't loop)
     /// - s=3: enable looping
     pub fn from_value(value: &str) -> Option<Self> {
         match value {
@@ -175,6 +175,9 @@ pub struct Animation {
     pub loop_count: u32,
     /// Loops completed
     pub loops_completed: u32,
+    /// Loading mode (s=2): playback waits at the last frame instead of
+    /// wrapping to the first.
+    pub loading: bool,
     /// Time when current frame started (for timing)
     pub frame_start_time: Option<std::time::Instant>,
 }
@@ -190,6 +193,7 @@ impl Animation {
             current_frame: 1,
             loop_count: 0,
             loops_completed: 0,
+            loading: false,
             frame_start_time: None,
         }
     }
@@ -263,6 +267,7 @@ impl Animation {
     pub fn stop(&mut self) {
         self.state = AnimationState::Stopped;
         self.loops_completed = 0;
+        self.loading = false;
         self.frame_start_time = None;
     }
 
@@ -358,6 +363,10 @@ impl Animation {
 
             // Check if we've completed all frames
             if next > count {
+                // Stay here, so a frame added later is the next one shown.
+                if self.loading {
+                    return false;
+                }
                 next = 1;
                 loops += 1;
 
@@ -401,7 +410,8 @@ impl Animation {
     /// Apply animation control command
     /// Per Kitty spec:
     /// - Stop: stops animation and resets loop counter
-    /// - LoadingMode: waits for more frames, doesn't loop
+    /// - LoadingMode: starts/resumes playback that waits at the last frame
+    ///   for more frames and doesn't loop
     /// - EnableLooping: starts/resumes normal looping playback
     pub fn apply_control(&mut self, control: AnimationControl) {
         debug_info!(
@@ -420,11 +430,12 @@ impl Animation {
                 self.loops_completed = 0;
             }
             AnimationControl::LoadingMode => {
-                // Pause and wait for more frames
-                self.pause();
+                self.loading = true;
+                self.play();
             }
             AnimationControl::EnableLooping => {
                 // Start/resume normal looping playback
+                self.loading = false;
                 self.play();
             }
         }
@@ -613,12 +624,38 @@ mod tests {
         );
     }
 
+    /// One update with the current frame's gap already over.
+    fn tick(anim: &mut Animation) -> u32 {
+        anim.frame_start_time = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+        anim.update();
+        anim.current_frame
+    }
+
     #[test]
-    fn test_animation_apply_control_loading_mode_pauses() {
+    fn loading_mode_waits_at_the_last_frame_for_more() {
         let mut anim = Animation::new(1, 100);
-        anim.play();
+        anim.add_frame(AnimationFrame::new(1, vec![0u8; 4], 1, 1));
+        anim.add_frame(AnimationFrame::new(2, vec![0u8; 4], 1, 1));
+        anim.set_loops(1);
         anim.apply_control(AnimationControl::LoadingMode);
-        assert_eq!(anim.state, AnimationState::Paused);
+        assert_eq!(anim.state, AnimationState::Playing);
+        assert_eq!(
+            [tick(&mut anim), tick(&mut anim), tick(&mut anim)],
+            [2, 2, 2]
+        );
+        // A trailing gapless frame is not a new one to wrap over.
+        let mut gapless = AnimationFrame::new(3, vec![0u8; 4], 1, 1);
+        gapless.gapless = true;
+        anim.add_frame(gapless);
+        assert_eq!(tick(&mut anim), 2);
+        anim.add_frame(AnimationFrame::new(4, vec![0u8; 4], 1, 1));
+        assert_eq!(
+            [tick(&mut anim), tick(&mut anim), tick(&mut anim)],
+            [4, 4, 4]
+        );
+        assert_eq!(anim.loops_completed, 0, "waiting uses up no loop");
+        anim.apply_control(AnimationControl::EnableLooping);
+        assert_eq!([tick(&mut anim), tick(&mut anim)], [1, 2]);
     }
 
     #[test]

@@ -643,7 +643,11 @@ mod tests {
             KeyParser::encode_key("ctrl+c", &term),
             b"\x1b[99;5u".to_vec()
         );
-        assert_eq!(KeyParser::encode_key("enter", &term), b"\x1b[13u".to_vec());
+        assert_eq!(KeyParser::encode_key("enter", &term), b"\r".to_vec());
+        assert_eq!(
+            KeyParser::encode_key("shift+enter", &term),
+            b"\x1b[13;2u".to_vec()
+        );
         // Plain text keys stay text under kitty level 1.
         assert_eq!(KeyParser::encode_key("a", &term), b"a".to_vec());
     }

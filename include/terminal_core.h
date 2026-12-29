@@ -206,7 +206,11 @@ typedef struct {
    */
   bool alt_screen;
   /**
-   * Bracketed paste mode (paste input should be wrapped in ESC[200~…201~)
+   * Bracketed paste mode. Encode pasted text with
+   * `ptec_terminal_encode_paste`: text wrapped in ESC[200~ and ESC[201~ by
+   * hand can end the frame itself and have the rest read as typed input. A
+   * host that frames the text itself must first remove both the ESC[201~
+   * and the U+009B 201~ form until none is left.
    */
   bool bracketed_paste;
   /**
@@ -868,6 +872,45 @@ uint32_t ptec_terminal_encode_key_ex(const Terminal *term,
                                      const TermKeyOptions *opts,
                                      uint8_t *out,
                                      uint32_t cap);
+
+/**
+ * Encode pasted text against the terminal's bracketed paste mode. With the
+ * mode on, the result is ESC[200~, `text` with every paste end marker
+ * removed (`Terminal::strip_paste_end`), then ESC[201~; with it off, `text`
+ * unchanged. Writes up to `cap` bytes into `out` (caller-owned) and returns
+ * the total encoded length. If the return exceeds `cap`, call again with a
+ * larger buffer: a cut paste has no end marker. Returns 0 for a NULL `term`,
+ * or a NULL `text` with `len` above 0.
+ *
+ * # Safety
+ * `text` must be valid for reads of `len` bytes, or NULL with `len` 0; `out`
+ * must be valid for writes of `cap` bytes, or NULL with `cap` 0 to fetch the
+ * total encoded length. The two buffers may not overlap.
+ */
+uint32_t ptec_terminal_encode_paste(const Terminal *term,
+                                    const uint8_t *text,
+                                    uint32_t len,
+                                    uint8_t *out,
+                                    uint32_t cap);
+
+/**
+ * The `TERM_MOUSE_ENCODING_*` code of the encoding the application asked
+ * mouse reports in (DECSET 1005, 1006, 1015). Returns 0
+ * (`TERM_MOUSE_ENCODING_DEFAULT`) for a NULL `term`.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_mouse_encoding(const Terminal *term);
+
+/**
+ * Whether the application asked for focus reports (DECSET 1004), so the host
+ * should send ESC[I and ESC[O. Returns false for a NULL `term`.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+bool ptec_terminal_focus_tracking(const Terminal *term);
 
 /**
  * Create a snapshot of the terminal's current state.

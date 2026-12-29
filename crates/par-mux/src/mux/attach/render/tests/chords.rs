@@ -1301,8 +1301,8 @@ fn workspace_picker_opens_on_the_active_row_and_lands_on_enter() {
 
 /// Each rename target's commit spelling: the pane title and the
 /// workspace name ride `wire_quote` (their parsers take one quoted
-/// word), the window name rides UNQUOTED (rename-window takes the
-/// rest of the line verbatim). Every commit closes the prompt and
+/// word), a plain window name rides UNQUOTED (a daemon from before
+/// rename-window unquoted would keep the quotes). Every commit closes the prompt and
 /// marks the status stale.
 #[test]
 fn prompt_commits_send_each_targets_wire_spelling() {
@@ -4203,4 +4203,134 @@ fn help_and_palette_list_the_layout_chords() {
         chords,
         ["C-b M-1", "C-b M-2", "C-b M-3", "C-b M-4", "C-b M-5"]
     );
+}
+
+/// The bytes forwarded to panes among the recorded lines.
+fn forwarded(rx: &std::sync::mpsc::Receiver<(String, String)>) -> Vec<String> {
+    let mut lines = drained(rx);
+    lines.retain(|line| line.starts_with("send-keys"));
+    lines
+}
+
+/// Route one report and return what it forwarded.
+fn report(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    rx: &std::sync::mpsc::Receiver<(String, String)>,
+    mouse: SgrMouse,
+) -> Vec<String> {
+    session.route_mouse(conn, mouse);
+    settle(session, conn);
+    forwarded(rx)
+}
+
+/// A pane's border ring, gap band and scrollbar gutter are not its
+/// content: a click or wheel step there reaches no program.
+#[test]
+fn clicks_and_wheels_outside_the_content_are_not_forwarded() {
+    type Setup = fn(&mut WindowSession);
+    // SGR cells (1-based; the tab strip takes host row 1) on pane %2,
+    // whose rect starts at content column 40.
+    let cases: [(&str, Setup, u16, u16); 4] = [
+        ("top border", |s| s.renderer.set_pane_borders(true), 61, 2),
+        ("right border", |s| s.renderer.set_pane_borders(true), 80, 6),
+        ("gap", |s| s.renderer.set_pane_gaps(1), 80, 6),
+        ("gutter", |s| s.renderer.set_scrollbar_gutter(true), 80, 6),
+    ];
+    for (i, (name, setup, col, row)) in cases.into_iter().enumerate() {
+        let (rx, mut conn, mut session) =
+            two_pane_session(&format!("m-edge{i}"), FakeScript::default());
+        setup(&mut session);
+        session.renderer.feed_output(2, b"\x1b[?1003h\x1b[?1006h");
+        session.route_mouse(&mut conn, sgr(0, col, row, false));
+        settle(&mut session, &mut conn);
+        let lines = drained(&rx);
+        assert_eq!(lines, vec!["select-pane -t %2".to_string()], "{name} press");
+        for (what, cb, release) in [
+            ("release", 0, true),
+            ("wheel", 64, false),
+            ("hover", 35, false),
+        ] {
+            let sent = report(&mut session, &mut conn, &rx, sgr(cb, col, row, release));
+            assert_eq!(sent, Vec::<String>::new(), "{name} {what}");
+        }
+    }
+}
+
+/// A drag that started in the content keeps reaching its program when
+/// it leaves: the release on the border is sent, clamped.
+#[test]
+fn a_drag_released_on_the_border_still_reaches_the_pressed_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("m-edge-drag", FakeScript::default());
+    session.renderer.set_pane_borders(true);
+    session.renderer.feed_output(2, b"\x1b[?1002h\x1b[?1006h");
+    let mut send = |session: &mut WindowSession, mouse| report(session, &mut conn, &rx, mouse);
+    assert_eq!(send(&mut session, sgr(0, 61, 6, false)).len(), 1, "press");
+    assert_eq!(send(&mut session, sgr(32, 80, 6, false)).len(), 1, "drag");
+    assert_eq!(send(&mut session, sgr(0, 80, 6, true)).len(), 1, "release");
+    // The release ended the press: a later one there is nobody's.
+    assert!(send(&mut session, sgr(0, 80, 6, true)).is_empty());
+}
+
+/// The rename prompt's text arrives as typed: what the daemon's
+/// unquoting or blank-joining would change is sent quoted.
+#[test]
+fn rename_prompt_quotes_only_what_the_daemon_would_change() {
+    let (rx, mut conn, mut session) = two_pane_session("prompt-quote", FakeScript::default());
+    for (typed, wire) in [
+        ("\"draft\"", "rename-window -t @0 '\"draft\"'"),
+        ("q\"x", "rename-window -t @0 'q\"x'"),
+        ("q'x", "rename-window -t @0 'q'\\''x'"),
+        ("a\\b", "rename-window -t @0 'a\\b'"),
+        ("two  blanks", "rename-window -t @0 'two  blanks'"),
+        ("my notes", "rename-window -t @0 my notes"),
+        ("-- x", "rename-window -t @0 -- -- x"),
+    ] {
+        session.enter_prompt(PromptTarget::Window("@0".to_string()));
+        type_and_commit(&mut session, &mut conn, typed);
+        assert_eq!(drained(&rx), vec![wire.to_string()], "{typed:?}");
+        // The daemon's parser reads the typed name back.
+        match crate::mux::parse_command(wire) {
+            Ok(crate::mux::MuxCommand::RenameWindow { name, .. }) => assert_eq!(name, typed),
+            other => panic!("{wire:?}: {other:?}"),
+        }
+    }
+}
+
+/// A name the daemon refuses flashes its error, whichever prompt sent it.
+#[test]
+fn a_refused_name_flashes_in_every_naming_prompt() {
+    let failing = [
+        "select-pane *",
+        "rename-window *",
+        "rename-workspace *",
+        "new-window *",
+        "new-workspace *",
+        "break-pane *",
+    ];
+    let why = "invalid name: it looks like an id";
+    let (_rx, mut conn, mut session) = two_pane_session(
+        "prompt-refused",
+        FakeScript {
+            replies: failing
+                .iter()
+                .map(|line| (line.to_string(), why.to_string()))
+                .collect(),
+            failing: failing.iter().map(|line| line.to_string()).collect(),
+            ..FakeScript::default()
+        },
+    );
+    for target in [
+        PromptTarget::Pane,
+        PromptTarget::Window("@0".to_string()),
+        PromptTarget::Workspace("+2".to_string()),
+        PromptTarget::NewWindow,
+        PromptTarget::NewWorkspace,
+        PromptTarget::PromotePane(1),
+    ] {
+        session.chrome.flash(String::new());
+        session.enter_prompt(target.clone());
+        type_and_commit(&mut session, &mut conn, "@7");
+        assert_eq!(session.chrome.flash_text(), Some(why), "{target:?}");
+    }
 }
