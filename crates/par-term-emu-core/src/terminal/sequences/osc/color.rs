@@ -42,15 +42,10 @@ impl Terminal {
     }
 }
 
-/// Parse an OSC 4/104 palette index operand. Only the 16 ANSI slots are
-/// addressable, so anything non-UTF-8, non-numeric, or >= 16 is `None`.
-fn parse_palette_index(param: &[u8]) -> Option<usize> {
-    let index = std::str::from_utf8(param)
-        .ok()?
-        .trim()
-        .parse::<usize>()
-        .ok()?;
-    (index < 16).then_some(index)
+/// Parse an OSC 4/104 palette index operand, 0-255. Only the entries below
+/// 16 change the rendered palette.
+fn parse_palette_index(param: &[u8]) -> Option<u8> {
+    std::str::from_utf8(param).ok()?.trim().parse().ok()
 }
 
 /// The theme slot an OSC 10/11/12 dynamic-color command addresses.
@@ -115,20 +110,28 @@ fn handle_palette_set(theme: &mut ColorThemeState, params: &[&[u8]]) {
         return;
     };
     if let Some((r, g, b)) = Terminal::parse_color_spec(colorspec) {
-        theme.ansi_palette[index] = Color::Rgb(r, g, b);
+        theme.program_palette.insert(index, (r, g, b));
+        if let Some(entry) = theme.ansi_palette.get_mut(usize::from(index)) {
+            *entry = Color::Rgb(r, g, b);
+        }
     }
 }
 
-/// OSC 104 (reset ANSI palette): no operand or an empty one resets all 16
+/// OSC 104 (reset ANSI palette): no operand or an empty one resets all
 /// entries, otherwise only the named index. Each goes back to the host's
 /// configured colour.
 fn handle_palette_reset(theme: &mut ColorThemeState, params: &[&[u8]]) {
     if params.len() == 1 || (params.len() >= 2 && params[1].is_empty()) {
         theme.ansi_palette = theme.configured_palette;
+        theme.program_palette.clear();
         return;
     }
     if let Some(index) = params.get(1).and_then(|p| parse_palette_index(p)) {
-        theme.ansi_palette[index] = theme.configured_palette[index];
+        theme.program_palette.remove(&index);
+        let index = usize::from(index);
+        if let Some(entry) = theme.ansi_palette.get_mut(index) {
+            *entry = theme.configured_palette[index];
+        }
     }
 }
 

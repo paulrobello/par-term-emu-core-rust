@@ -100,26 +100,24 @@ impl Terminal {
         }
     }
 
-    /// The OSC 4, 10, 11 and 12 sequences for the colours a program changed
-    /// from the host's: what a screen restore leaves out. Empty when none
-    /// were, so a host theme is never sent as a program's colour.
+    /// The OSC 4, 10, 11 and 12 sequences for the colours a program set:
+    /// what a screen restore leaves out. OSC 4 covers every entry a program
+    /// set, also one that equals the host's colour; OSC 10 to 12 cover a
+    /// colour that differs from the host's. Empty when there are none, so a
+    /// host theme is never sent as a program's colour.
     pub fn program_color_sequences(&self) -> String {
         let theme = &self.theme;
         let host = crate::terminal::ColorThemeState::default();
         let mut out = String::new();
-        let mut set = |code: String, color: Color, base: Color| {
+        for (index, (r, g, b)) in &theme.program_palette {
+            out += &format!("\x1b]4;{index};#{r:02x}{g:02x}{b:02x}\x07");
+        }
+        let mut set = |code: &str, color: Color, base: Color| {
             if color != base {
                 let (r, g, b) = color.to_rgb();
                 out += &format!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x07");
             }
         };
-        for (index, color) in theme.ansi_palette.iter().enumerate() {
-            set(
-                format!("4;{index}"),
-                *color,
-                theme.configured_palette[index],
-            );
-        }
         let configured = [
             ("10", theme.default_fg, theme.configured_fg, host.default_fg),
             ("11", theme.default_bg, theme.configured_bg, host.default_bg),
@@ -131,7 +129,7 @@ impl Terminal {
             ),
         ];
         for (code, color, configured, built_in) in configured {
-            set(code.to_string(), color, configured.unwrap_or(built_in));
+            set(code, color, configured.unwrap_or(built_in));
         }
         out
     }
@@ -281,6 +279,8 @@ impl Terminal {
         }
         self.theme.ansi_palette[index] = color;
         self.theme.configured_palette[index] = color;
+        // The live entry is the host's now.
+        self.theme.program_palette.remove(&(index as u8));
         Ok(())
     }
 

@@ -2883,3 +2883,56 @@ fn osc104_restores_the_hosts_palette() {
         assert_eq!(term.program_color_sequences(), "", "{reset:?}");
     }
 }
+
+fn osc4(index: u16, spec: &str) -> String {
+    format!("\x1b]4;{index};{spec}\x07")
+}
+
+/// r3-new-code-03: a colour a program set counts as the program's even when
+/// it equals the built-in one, as on a mux mirror, which has no theme.
+#[test]
+fn a_palette_entry_set_to_the_built_in_value_is_the_programs() {
+    let mut term = Terminal::new(20, 5);
+    let red = osc4(1, "#b43c2a");
+    term.process(red.as_bytes());
+    assert_eq!(term.program_color_sequences(), red);
+    for undo in ["\x1b]104;1\x07", "\x1b]104\x07", "\x1bc"] {
+        term.process(red.as_bytes());
+        term.process(undo.as_bytes());
+        assert_eq!(term.program_color_sequences(), "", "{undo:?}");
+    }
+    term.process(red.as_bytes());
+    term.set_ansi_palette_color(1, crate::color::Color::Rgb(1, 2, 3))
+        .unwrap();
+    assert_eq!(term.program_color_sequences(), "");
+}
+
+#[test]
+fn xtpopcolors_restores_which_palette_entries_are_the_programs() {
+    let mut term = Terminal::new(20, 5);
+    let (one, two) = (osc4(1, "#010101"), osc4(200, "#020202"));
+    term.process(one.as_bytes());
+    term.process(b"\x1b[#P");
+    term.process(two.as_bytes());
+    term.process(b"\x1b]104;1\x07");
+    assert_eq!(term.program_color_sequences(), two);
+    term.process(b"\x1b[#Q");
+    assert_eq!(term.program_color_sequences(), one);
+}
+
+/// r3-new-code-04: entries from 16 up are sent again too.
+#[test]
+fn palette_entries_from_16_up_are_the_programs_until_reset() {
+    let mut term = Terminal::new(20, 5);
+    let palette = *term.get_ansi_palette();
+    let set = osc4(17, "#0a0b0c");
+    for undo in ["\x1b]104;17\x07", "\x1b]104\x07", "\x1bc"] {
+        term.process(set.as_bytes());
+        assert_eq!(term.program_color_sequences(), set);
+        assert_eq!(*term.get_ansi_palette(), palette);
+        term.process(undo.as_bytes());
+        assert_eq!(term.program_color_sequences(), "", "{undo:?}");
+    }
+    term.process(osc4(256, "#0a0b0c").as_bytes());
+    assert_eq!(term.program_color_sequences(), "");
+}

@@ -1832,6 +1832,7 @@ impl Terminal {
         // clear.
         std::mem::swap(&mut fresh.theme, &mut self.theme);
         fresh.theme.ansi_palette = fresh.theme.configured_palette;
+        fresh.theme.program_palette.clear();
         fresh.theme.color_stack.clear();
         fresh.theme.palette_stack.clear();
         fresh.theme.palette_stack_last = 0;

@@ -5,6 +5,7 @@
 //! re-exported from `terminal/mod.rs` at its historical `crate::terminal::*`
 //! path.
 
+use std::collections::BTreeMap;
 use super::apc_filter::ApcFilterState;
 use super::notification;
 use super::{Bookmark, DamageRegion};
@@ -794,6 +795,8 @@ pub(crate) struct ColorPaletteSnapshot {
     pub(crate) cursor_color: Color,
     /// ANSI palette entries 0-15 (OSC 4 target)
     pub(crate) ansi_palette: [Color; 16],
+    /// The palette entries a program had set (OSC 4)
+    pub(crate) program_palette: BTreeMap<u8, (u8, u8, u8)>,
 }
 
 /// Color theme: OSC-queryable colors + iTerm2-style rendering color prefs (ARC-001 sub-struct)
@@ -816,6 +819,11 @@ pub(crate) struct ColorThemeState {
     /// RIS restores `ansi_palette` from this copy, so OSC 4 drift resets to
     /// the configured colors the way xterm restores its resource palette.
     pub(crate) configured_palette: [Color; 16],
+    /// The palette entries, 0-255, a program set with OSC 4: what
+    /// [`Terminal::program_color_sequences`] sends again. Kept apart from
+    /// the live palette, because a value may equal the host's and entries
+    /// from 16 up are not rendered.
+    pub(crate) program_palette: BTreeMap<u8, (u8, u8, u8)>,
     /// Color stack for XTPUSHCOLORS/XTPOPCOLORS (fg, bg, underline)
     pub(crate) color_stack: Vec<(Color, Color, Option<Color>)>,
     /// Palette stack for XTPUSHCOLORS/XTPOPCOLORS (dynamic + ANSI palette snapshots)
@@ -895,6 +903,7 @@ impl Default for ColorThemeState {
             configured_cursor: None,
             ansi_palette: Terminal::default_ansi_palette(),
             configured_palette: Terminal::default_ansi_palette(),
+            program_palette: BTreeMap::new(),
             color_stack: Vec::new(),
             palette_stack: Vec::new(),
             palette_stack_last: 0,
