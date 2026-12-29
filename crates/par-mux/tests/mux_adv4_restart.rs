@@ -1262,3 +1262,104 @@ fn a_shell_that_is_not_posix_does_not_run_the_resume_text() {
     agents.stop();
 }
 
+/// r4-daemon-03: a resume whose agent never came up keeps the conversation
+/// over further restarts.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_resume_that_could_not_run_is_retried_at_later_restarts() {
+    let mut agents = Agents::new("missing");
+    agents.launch("");
+    agents.stop();
+    let program = agents.path("bin").join("claude");
+    let aside = agents.path("claude.off");
+    std::fs::rename(&program, &aside).unwrap();
+    for mark in ["missing1", "missing2"] {
+        agents.start();
+        wait_until_true("the resume failed", || {
+            agents.screen().contains("agent resume failed")
+        });
+        agents.saved(mark);
+        agents.stop();
+    }
+    std::fs::rename(&aside, &program).unwrap();
+    agents.start();
+    let argv = agents.ran();
+    assert!(argv.contains("[--resume] [SID]"), "{argv}");
+    assert!(!argv.contains(PROMPT), "{argv}");
+    agents.stop();
+}
+
+/// r4-daemon-14: an agent that ran after a restart and then ended is neither
+/// resumed nor launched again; `respawn-pane` still runs the pane's command.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_whose_resumed_agent_ended_comes_back_as_a_shell() {
+    let mut agents = Agents::new("ended");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.saved("seen");
+    agents.quit();
+    for round in ["first", "second"] {
+        agents.restart();
+        agents.assert_shell(round);
+    }
+    agents.cmd("respawn-pane -k -t %0");
+    assert!(agents.ran().contains(PROMPT));
+    agents.stop();
+}
+
+/// The same when the agent's hook releases the claim.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_released_resumed_agent_is_not_launched_again() {
+    let mut agents = Agents::new("released");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.report("pane.release_agent", "", 2);
+    agents.quit();
+    for round in ["first", "second"] {
+        agents.restart();
+        agents.assert_shell(round);
+    }
+    agents.stop();
+}
+
+/// A new conversation in the pane of an ended one is the one resumed, and a
+/// shell again once it ends too.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_new_agent_in_a_resumed_pane_is_the_one_resumed() {
+    let mut agents = Agents::new("newagent");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.saved("seen");
+    agents.quit();
+    std::fs::write(agents.path("argv"), "").unwrap();
+    type_line(&mut connect(&agents.fixture), "%0", "claude");
+    agents.ran();
+    agents.claim("SID2", 5);
+    for _ in 0..2 {
+        agents.restart();
+        let argv = agents.ran();
+        assert!(argv.contains("[--resume] [SID2]"), "{argv}");
+        agents.saved("seen2");
+    }
+    agents.stop();
+}
+
+/// The start-command choice still re-runs the command after the agent ended.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_start_command_pane_reruns_its_command_after_the_agent_ended() {
+    let mut agents = Agents::new("startcmd");
+    agents.launch("--restore start-command");
+    for _ in 0..2 {
+        agents.restart();
+        assert!(agents.ran().contains(PROMPT));
+    }
+    agents.stop();
+}
+

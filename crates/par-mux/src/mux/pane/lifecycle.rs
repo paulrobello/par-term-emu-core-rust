@@ -643,6 +643,8 @@ impl ShellPaneFactory {
             id,
             instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             unrestored: None,
+            resumed_agent: false,
+            kept_resume: Default::default(),
             #[cfg(windows)]
             exit_wait,
             session,

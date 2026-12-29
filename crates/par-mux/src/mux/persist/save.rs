@@ -49,6 +49,52 @@ fn agent_session_from_metadata(metadata: &HashMap<String, String>) -> Option<Per
     .then_some(session)
 }
 
+/// The conversation a claim names: its agent and session id or path.
+fn conversation_of(session: &PersistAgentSession) -> Option<(String, String)> {
+    let id = session
+        .session_id
+        .as_deref()
+        .or(session.session_path.as_deref())?;
+    Some((session.agent.clone(), id.to_string()))
+}
+
+/// The kept resume identity to save for `pane`: its agent never came up, so
+/// the claim is gone although nothing ended the conversation. Dropped for
+/// good once the agent is seen or another pane claims the conversation.
+fn settle_kept(
+    pane: &mut PaneCapture,
+    table: &Option<ProcessTable>,
+    claimants: &HashMap<(String, String), Vec<PaneId>>,
+) -> Option<crate::mux::pane::KeptResume> {
+    let mut slot = pane.kept_resume.lock();
+    let kept = slot.as_ref()?;
+    let seen = table
+        .as_ref()
+        .zip(pane.child_pid)
+        .is_some_and(|(table, root)| {
+            [
+                Some(kept.session.agent.as_str()),
+                pane.agent_label.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|agent| {
+                table.agent_alive(root, agent) == crate::mux::foreground::Liveness::Matches
+            })
+        });
+    let taken = conversation_of(&kept.session)
+        .and_then(|key| claimants.get(&key))
+        .is_some_and(|ids| ids.iter().any(|id| *id != pane.id));
+    if seen || taken {
+        *slot = None;
+        return None;
+    }
+    if pane.dead || pane.agent_session.is_some() {
+        return None;
+    }
+    slot.clone()
+}
+
 /// Fill `agent.env` for one captured pane — the OFF-LOCK half of the save
 /// (ARC-032): the process-table snapshot and the per-agent exec-env read
 /// (macOS `KERN_PROCARGS2`, Linux `/proc/<pid>/environ`) run here, after
@@ -166,6 +212,10 @@ struct PaneCapture {
     exit_code: Option<i32>,
     restore_start_command: bool,
     unrestored: Option<std::sync::Arc<PersistPane>>,
+    resumed_agent: bool,
+    kept_resume: crate::mux::pane::KeptResumeSlot,
+    /// The pane's claimed agent label.
+    agent_label: Option<String>,
 }
 
 impl PersistCapture {
@@ -228,6 +278,19 @@ impl PersistCapture {
         table: Option<ProcessTable>,
     ) -> Result<PersistState, PersistError> {
         let nonce = self.nonce;
+        // The panes claiming each conversation, so a kept identity is not
+        // written beside the claim of the pane that holds it now.
+        let mut claimants: HashMap<(String, String), Vec<PaneId>> = HashMap::new();
+        for pane in self
+            .sessions
+            .iter()
+            .flat_map(|session| &session.windows)
+            .flat_map(|window| &window.panes)
+        {
+            if let Some(key) = pane.agent_session.as_ref().and_then(conversation_of) {
+                claimants.entry(key).or_default().push(pane.id);
+            }
+        }
         let mut workspaces: Vec<PersistWorkspace> = self
             .workspaces
             .into_iter()
@@ -330,6 +393,12 @@ impl PersistCapture {
                                                 &pane.agent_env,
                                             );
                                         }
+                                        if let Some(record) =
+                                            settle_kept(&mut pane, &table, &claimants)
+                                        {
+                                            pane.agent_session = Some(record.session);
+                                            pane.agent_launch_argv = record.launch_argv;
+                                        }
                                         // The scrollback is NOT copied here any more
                                         // (PM-014): the pane's capture handle rides
                                         // the in-memory state and the write
@@ -345,7 +414,10 @@ impl PersistCapture {
                                             .cwd()
                                             .map(|dir| dir.to_string_lossy().into_owned());
                                         let cwd_host = pane.parts.cwd_host();
+                                        let resumed_agent =
+                                            pane.resumed_agent && pane.agent_session.is_none();
                                         let mut saved = PersistPane {
+                                            resumed_agent,
                                             id: pane.id.0,
                                             // The grid revision is filled by the
                                             // write from the same snapshot key the
@@ -371,6 +443,7 @@ impl PersistCapture {
                                         // process, so the next start retries it.
                                         if let Some(record) = pane.unrestored {
                                             saved.dead = record.dead;
+                                            saved.resumed_agent = record.resumed_agent;
                                             saved.exit_code = record.exit_code;
                                             saved.spawn_command = record.spawn_command.clone();
                                             saved.agent_session = record.agent_session.clone();
@@ -521,6 +594,9 @@ impl MuxTree {
                         exit_code: pane.exit_code(),
                         restore_start_command: pane.restore_start_command(),
                         unrestored: pane.unrestored.clone(),
+                        resumed_agent: pane.resumed_agent,
+                        kept_resume: std::sync::Arc::clone(&pane.kept_resume),
+                        agent_label: pane.metadata().get("agent").cloned(),
                     })
                 })
                 .collect(),

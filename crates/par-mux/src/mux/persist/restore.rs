@@ -749,6 +749,11 @@ fn spawn_restored_pane(
         output: None,
         seed: Some(TerminalSeed(&seed)),
     };
+    // The pane's resumed agent had ended: it comes back as a shell.
+    let shell_after_resume =
+        !pane.dead && pane.resumed_agent && pane.agent_session.is_none() && !via_start_command;
+    let resume_built = resume_argv.is_some();
+    let mut resume_started = false;
     let mut restore_error = None;
     let mut created = if pane.dead {
         factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, pane.exit_code)?
@@ -767,7 +772,18 @@ fn spawn_restored_pane(
                     created
                 })
         });
-        let original = || factory.create_pane(PaneId(pane.id), cols, rows, spawn_command, &context);
+        resume_started = matches!(resumed, Some(Ok(_)));
+        let original = || {
+            let command = spawn_command.filter(|_| !shell_after_resume);
+            factory
+                .create_pane(PaneId(pane.id), cols, rows, command, &context)
+                .map(|mut created| {
+                    if shell_after_resume {
+                        created.set_spawn_command(spawn_command.map(str::to_string));
+                    }
+                    created
+                })
+        };
         let spawned = match resumed {
             None => original(),
             Some(Err(err)) if !is_resource_shortage(&err) => {
@@ -794,7 +810,7 @@ fn spawn_restored_pane(
     let held = pane.dead || restore_error.is_some();
     if let Some(agent_session) = &pane.agent_session {
         restore_agent_claim(&mut created, agent_session);
-    } else if !pane.dead {
+    } else if !pane.dead && !shell_after_resume {
         // A scrape-tier claim (adopt-pane, or an agent-start whose agent
         // never reported identity) saves no agent_session, so nothing
         // above restored its label. Re-derive it from what the pane
@@ -805,6 +821,17 @@ fn spawn_restored_pane(
             agent_of_invocation(&crate::mux::scrape::ScrapeEngine::bundled(), spawn_command)
         {
             created.set_metadata("agent", &kind);
+        }
+    }
+    // No Windows resume leaves a shell behind, so none is marked there.
+    created.resumed_agent =
+        shell_after_resume || (pane.dead && pane.resumed_agent) || (cfg!(unix) && resume_started);
+    if resume_built && !held {
+        if let Some(session) = &pane.agent_session {
+            *created.kept_resume.lock() = Some(crate::mux::pane::KeptResume {
+                session: session.clone(),
+                launch_argv: pane.agent_launch_argv.clone(),
+            });
         }
     }
     if let Some(title) = &pane.user_title {

@@ -33,6 +33,16 @@ pub(crate) use state::{now_epoch_ms, AgentEnvSnapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// See [`MuxPane::kept_resume`].
+#[derive(Clone)]
+pub(crate) struct KeptResume {
+    pub session: crate::mux::persist::PersistAgentSession,
+    pub launch_argv: Option<String>,
+}
+
+/// Shared with a save, which finishes off the tree lock.
+pub(crate) type KeptResumeSlot = Arc<Mutex<Option<KeptResume>>>;
+
 /// One pane: a PTY, its terminal emulator, and its metadata.
 ///
 /// `metadata` is extension seam S2 — empty in the base server, and the place an
@@ -46,6 +56,14 @@ pub struct MuxPane {
     /// The saved record of a pane a restore could not spawn. The pane is
     /// held dead, and saves write this record back so a later start retries.
     pub(crate) unrestored: Option<std::sync::Arc<crate::mux::persist::PersistPane>>,
+    /// The pane was started through a resume invocation, or as the shell
+    /// that replaces one. Saved while the pane holds no session, so a
+    /// restart gives it a shell and not the launch command again.
+    pub(crate) resumed_agent: bool,
+    /// The identity a restore resumed, until the agent is seen running.
+    /// Saves write it when the claim is gone, so a resume that could not
+    /// run is retried at the next start.
+    pub(crate) kept_resume: KeptResumeSlot,
     /// Windows: the threadpool wait that reports the session's exit, which
     /// the ConPTY reader never does. Declared before `session` so it is
     /// released first: the wait needs its handle of the process open until
