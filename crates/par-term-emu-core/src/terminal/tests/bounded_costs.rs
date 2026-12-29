@@ -117,6 +117,18 @@ fn a_clear_leaves_default_cells_behind_any_text() {
 }
 
 #[test]
+fn a_sixel_repeat_past_the_image_width_costs_what_it_draws() {
+    let time = |repeat: &[u8]| {
+        let data = [&b"\x1bPq#1"[..], &repeat.repeat(2_000), b"\x1b\\"].concat();
+        let mut term = Terminal::new(80, 24);
+        let start = Instant::now();
+        term.process(&data);
+        start.elapsed()
+    };
+    assert_within(3, || time(b"!1024~$"), || time(b"!10000~$"));
+}
+
+#[test]
 fn a_reset_leaves_the_grids_as_new() {
     let mut term = Terminal::with_scrollback(30, 6, 20);
     term.process(&b"\x1b[41mtext that wraps around the thirty columns\r\n".repeat(20));
