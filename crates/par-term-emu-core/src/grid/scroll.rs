@@ -493,12 +493,16 @@ impl Grid {
                 }
             }
 
+            // Old rows start and end in ascending columns of their line.
+            let mut starts = LinePlacer::new(logical_line, new_cols);
+            let mut ends = LinePlacer::new(logical_line, new_cols);
+
             // Old rows are in line order, so theirs come next.
             while let Some(&(index, column)) = row_starts.get(moved_rows.len()) {
                 if index != line_index {
                     break;
                 }
-                let row_in_line = place_in_line(logical_line, new_cols, column).0;
+                let row_in_line = starts.place(column).0;
                 moved_rows.push((all_wrapped.len() + row_in_line) as isize);
             }
 
@@ -511,7 +515,7 @@ impl Grid {
                 let end = match row_starts.get(old + 1) {
                     Some(&(index, column)) if index == line_index => {
                         let last = column.saturating_sub(1).max(row_starts[old].1);
-                        all_wrapped.len() + place_in_line(logical_line, new_cols, last).0
+                        all_wrapped.len() + ends.place(last).0
                     }
                     _ => all_wrapped.len() + rows.len().saturating_sub(1),
                 };
@@ -790,25 +794,54 @@ pub struct ScreenPositions {
 /// line's cells the position stays on the line's last row, as far past its text
 /// as it was; the column may be past the row, for the caller to clamp.
 fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize) {
-    let mut row = 0;
-    let mut col = 0;
-    // The columns before the cell at `col`; a wide cell that does not fit
-    // leaves `col` short of them at the row's end.
-    let mut columns = 0;
-    for lc in &line[..text_len(line)] {
-        let char_width = lc.cell.width();
-        let taken = char_width.min(width);
-        if col + taken > width {
-            row += 1;
-            col = 0;
+    LinePlacer::new(line, width).place(logical_col)
+}
+
+/// [`place_in_line`] for columns asked in ascending order: each call goes on
+/// from where the last one stopped, so a line is walked once.
+struct LinePlacer<'a> {
+    text: &'a [LogicalCell],
+    width: usize,
+    index: usize,
+    row: usize,
+    col: usize,
+    /// The line's columns before cell `index`; a wide cell that does not fit
+    /// leaves `col` short of them at the row's end.
+    columns: usize,
+}
+
+impl<'a> LinePlacer<'a> {
+    fn new(line: &'a Line, width: usize) -> Self {
+        Self {
+            text: &line[..text_len(line)],
+            width,
+            index: 0,
+            row: 0,
+            col: 0,
+            columns: 0,
         }
-        if logical_col < columns + char_width {
-            return (row, col + usize::from(logical_col > columns && taken > 1));
-        }
-        columns += char_width;
-        col += taken;
     }
-    (row, col + logical_col.saturating_sub(columns))
+
+    /// `logical_col` must not be below that of an earlier call.
+    fn place(&mut self, logical_col: usize) -> (usize, usize) {
+        while let Some(lc) = self.text.get(self.index) {
+            let char_width = lc.cell.width();
+            let taken = char_width.min(self.width);
+            if self.col + taken > self.width {
+                self.row += 1;
+                self.col = 0;
+            }
+            if logical_col < self.columns + char_width {
+                let into_wide = logical_col > self.columns && taken > 1;
+                return (self.row, self.col + usize::from(into_wide));
+            }
+            self.columns += char_width;
+            self.col += taken;
+            self.index += 1;
+        }
+        let past = logical_col.saturating_sub(self.columns);
+        (self.row, self.col + past)
+    }
 }
 
 /// The column behind the last character of a screen row, by the rule of
