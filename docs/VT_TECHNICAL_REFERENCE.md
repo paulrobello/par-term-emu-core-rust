@@ -555,8 +555,8 @@ All other mode numbers return state `0` (not recognized).
 | `CSI < count u` | Pop flags (count times, default 1) |
 
 **Notes:**
-- Separate stacks for primary and alternate screens
-- Stack grows dynamically as needed
+- Each screen has its own flags and stack. The alternate screen starts with flags 0 and an empty stack; leaving it drops them and brings back the main screen's
+- A stack holds 4096 entries; a further push drops the oldest
 - Flags control event reporting and key disambiguation
 - Pop with no saved state leaves flags unchanged
 
