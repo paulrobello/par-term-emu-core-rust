@@ -7,6 +7,7 @@
 
 use super::replay_snapshot::TerminalSnapshot;
 use super::Terminal;
+use crate::graphics::kitty::FileMediaMode;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,12 @@ struct HostSettings {
     cell_borders: bool,
     /// Host colours, and the program's and their XTPUSHCOLORS stack.
     theme: super::ColorThemeState,
+    pixels: super::PixelSizeState,
+    cell_dimensions: (u32, u32),
+    sixel_limits: crate::sixel::SixelLimits,
+    disable_insecure_sequences: bool,
+    max_osc_data_length: usize,
+    file_media_off: bool,
 }
 
 impl HostSettings {
@@ -56,6 +63,12 @@ impl HostSettings {
             codepoint_widths: terminal.codepoint_widths(),
             cell_borders: terminal.cell_borders_enabled(),
             theme: terminal.theme.clone(),
+            pixels: terminal.pixels,
+            cell_dimensions: terminal.graphics.cell_dimensions,
+            sixel_limits: terminal.graphics.sixel_limits,
+            disable_insecure_sequences: terminal.disable_insecure_sequences(),
+            max_osc_data_length: terminal.max_osc_data_length(),
+            file_media_off: terminal.allow_file_media() == FileMediaMode::Off,
         }
     }
 
@@ -65,6 +78,18 @@ impl HostSettings {
         terminal.set_codepoint_widths(self.codepoint_widths);
         terminal.set_cell_borders(self.cell_borders);
         terminal.theme = self.theme.clone();
+        // Both as recorded: a host may set the cell size apart from the
+        // text-area size.
+        terminal.pixels = self.pixels;
+        terminal.graphics.cell_dimensions = self.cell_dimensions;
+        terminal.graphics.sixel_limits = self.sixel_limits;
+        terminal.set_disable_insecure_sequences(self.disable_insecure_sequences);
+        terminal.set_max_osc_data_length(self.max_osc_data_length);
+        // Only `Off` is passed on, so a replay reads no more files than a
+        // default terminal.
+        if self.file_media_off {
+            terminal.set_allow_file_media(FileMediaMode::Off);
+        }
     }
 }
 
@@ -137,9 +162,11 @@ impl SnapshotManager {
     /// Returns the index of the newly added entry. Evicts oldest entries
     /// if the memory budget is exceeded (always keeps at least one entry).
     ///
-    /// Also notes the terminal's width, normalization and cell-border
-    /// settings and its colours, which [`reconstruct_at`](Self::reconstruct_at)
-    /// applies to the frames of this entry.
+    /// Also notes the terminal's host settings (width, normalization, cell
+    /// borders, colours, pixel and cell size, sixel limits, the insecure
+    /// sequence and OSC length limits, and Kitty file media set to `Off`),
+    /// which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
+    /// of this entry.
     pub fn take_snapshot(&mut self, terminal: &Terminal) -> usize {
         self.last_settings = Some(HostSettings::of(terminal));
         let snapshot = terminal.capture_snapshot();
@@ -718,7 +745,21 @@ pub(crate) mod tests {
         use crate::unicode_width_config::AmbiguousWidth;
 
         type Configure = fn(&mut Terminal);
-        let cases: [(&str, Configure, &[u8]); 4] = [
+        let sixel = b"\x1bPq#0;2;0;0;0!20~-!20~-!20~-!20~-!20~-!20~-!20~-!20~\x1b\\X";
+        let cases: [(&str, Configure, &[u8]); 9] = [
+            ("pixel size", |t| t.set_pixel_size(800, 800), sixel),
+            ("cell dimensions", |t| t.set_cell_dimensions(8, 40), sixel),
+            (
+                "insecure sequences",
+                |t| t.set_disable_insecure_sequences(true),
+                sixel,
+            ),
+            (
+                "OSC data length",
+                |t| t.set_max_osc_data_length(8),
+                b"\x1b]4;1;#010203\x07x",
+            ),
+            ("sixel limits", |t| t.set_sixel_limits(4, 6, 10), sixel),
             (
                 "code point widths",
                 |t| t.set_codepoint_widths(true),
@@ -748,7 +789,13 @@ pub(crate) mod tests {
                 .iter()
                 .map(|c| (c.get_grapheme(), c.border_id() != 0))
                 .collect();
-            (t.cursor().col, cells)
+            let images: Vec<_> = t
+                .all_graphics()
+                .iter()
+                .map(|g| (g.width, g.height))
+                .collect();
+            let cursor = (t.cursor().col, t.cursor().row);
+            (cursor, cells, images, t.program_color_sequences())
         };
 
         for (name, configure, bytes) in cases {
@@ -813,5 +860,30 @@ pub(crate) mod tests {
         check(&mgr, &expected);
         mgr.set_max_memory(mgr.memory_usage() - 1);
         check(&mgr, &expected[expected.len() - mgr.entry_count()..]);
+    }
+
+    /// r3-core-09: a frame opens no temp file that the live terminal refused.
+    #[test]
+    fn a_frame_leaves_kitty_file_media_off() {
+        use base64::Engine;
+        let file = tempfile::Builder::new()
+            .prefix("tty-graphics-protocol-")
+            .tempfile()
+            .unwrap();
+        std::fs::write(file.path(), [0u8; 3]).unwrap();
+        let path = base64::engine::general_purpose::STANDARD
+            .encode(file.path().to_str().unwrap().as_bytes());
+        let bytes = format!("\x1b_Ga=T,t=t,f=24,s=1,v=1;{path}\x1b\\");
+
+        let mut live = Terminal::new(20, 5);
+        live.set_allow_file_media(crate::graphics::kitty::FileMediaMode::Off);
+        let mut mgr = SnapshotManager::with_defaults();
+        mgr.take_snapshot(&live);
+        live.process(bytes.as_bytes());
+        mgr.record_input(bytes.as_bytes());
+
+        let frame = mgr.reconstruct_at(0, bytes.len()).unwrap();
+        assert!(file.path().exists(), "the replay deleted the temp file");
+        assert!(frame.all_graphics().is_empty());
     }
 }
