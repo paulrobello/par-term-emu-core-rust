@@ -14,6 +14,7 @@ use crate::streaming::protocol::{InlineImageFrame, ServerMessage, MAX_INLINE_IMA
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
     default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
+    SCREEN_RESET,
     RESIZE_UNIT,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
@@ -1088,7 +1089,7 @@ fn apply_workspace_target(
     let state = &target.state;
     forward(
         link,
-        format!("\x1bc{tabs}{RESET_COLORS}{badge}{restore}{state}").as_bytes(),
+        format!("{SCREEN_RESET}{tabs}{RESET_COLORS}{badge}{restore}{state}").as_bytes(),
         None,
     );
     for image in images.into_iter().rev() {
@@ -1311,7 +1312,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
         let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
-        let push = format!("\x1bc{tabs}{restore}{kept}");
+        let push = format!("{SCREEN_RESET}{tabs}{restore}{kept}");
         {
             // Before the replay, which reads each frame's pane from it.
             let mut map = link.graphics_panes.lock();
@@ -1995,7 +1996,7 @@ mod retarget_tests {
             panic!("buffering sink");
         };
         let push = &chunks.last().expect("push").data;
-        assert!(push.starts_with("\x1bc"));
+        assert!(push.starts_with(SCREEN_RESET));
         viewer.process(push.as_bytes());
         for (term, who) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
             assert_eq!(term.title(), "mine", "{who}");
@@ -2006,6 +2007,49 @@ mod retarget_tests {
             assert_eq!(term.default_fg(), Color::Rgb(4, 5, 6), "{who}");
             assert_eq!(term.default_bg(), Color::Rgb(7, 8, 9), "{who}");
             assert_eq!(term.cursor_color(), Color::Rgb(10, 11, 12), "{who}");
+        }
+    }
+
+    /// r3-mirror-01: a viewer left inside a Kitty image command by the old
+    /// pane still reads the push that replaces its screen.
+    #[test]
+    fn a_push_that_replaces_the_screen_ends_an_open_image_command() {
+        let pushed = |apply: fn(&Arc<MirrorLink>)| {
+            let link = buffering_link();
+            apply(&link);
+            let Sink::Buffering(chunks) = &*link.sink.lock() else {
+                panic!("buffering sink");
+            };
+            chunks.iter().map(|c| c.data.clone()).collect::<String>()
+        };
+        let retarget = pushed(|link| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: String::new(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        });
+        let resize = pushed(|link| {
+            apply_resize_seed(link, &["\x1b[Hseeded".to_string()], "%end 0 1 1 gen=2")
+        });
+        for (push, who) in [(retarget, "retarget"), (resize, "resize")] {
+            let mut viewer = Terminal::new(80, 24);
+            viewer.process(b"old\x1b_Ga=T,f=32,s=9,v=9;AAAA");
+            viewer.process(push.as_bytes());
+            assert_eq!(viewer.content().trim_end(), "seeded", "{who}");
         }
     }
 
@@ -2114,7 +2158,7 @@ mod retarget_tests {
         };
         let after_reset: Vec<_> = chunks
             .iter()
-            .skip_while(|chunk| !chunk.data.starts_with("\x1bc"))
+            .skip_while(|chunk| !chunk.data.starts_with(SCREEN_RESET))
             .filter_map(|chunk| chunk.event.as_deref())
             .collect();
         let [ServerMessage::InlineImage { image_id, pane, .. }] = after_reset[..] else {

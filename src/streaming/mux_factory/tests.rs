@@ -969,7 +969,7 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
     wait("the new pane's image behind the reset", || {
         while let Ok(msg) = updates.try_recv() {
             match msg {
-                ServerMessage::Output { data, .. } if data.starts_with("\x1bc") => reset = true,
+                ServerMessage::Output { data, .. } if data.starts_with(crate::streaming::session::SCREEN_RESET) => reset = true,
                 ServerMessage::InlineImage { image_id, .. } => {
                     assert!(reset, "the image went out before the reset");
                     assert!(image_id >= SEED_GRAPHICS_ID_OFFSET);
@@ -1336,7 +1336,7 @@ fn a_pane_resize_leaves_the_mirror_on_the_daemons_screen() {
     let mut resets = 0;
     while let Ok(msg) = rx.try_recv() {
         resets += usize::from(
-            matches!(msg, ServerMessage::Output { ref data, .. } if data.starts_with("\x1bc")),
+            matches!(msg, ServerMessage::Output { ref data, .. } if data.starts_with(crate::streaming::session::SCREEN_RESET)),
         );
     }
     assert_eq!(resets, 0, "an idle resize must not reset viewers");
