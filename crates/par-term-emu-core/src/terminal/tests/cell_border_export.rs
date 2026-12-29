@@ -555,7 +555,7 @@ fn a_replay_restores_the_saved_and_the_live_border_pen() {
     let cases = [
         // (before the replay, after it)
         (format!("{pen}\x1b7\x1b[0m"), "\x1b8X"),
-        (format!("{pen}"), "X"),
+        (pen.clone(), "X"),
         // Saved on the main screen, restored after leaving the alternate.
         (format!("{pen}\x1b[?1049h\x1b[0m"), "\x1b[?1049lX"),
         (format!("{pen}\x1b7\x1b[0m\x1b[?47h"), "\x1b[?47l\x1b8X"),

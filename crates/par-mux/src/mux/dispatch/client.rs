@@ -44,6 +44,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one per command flag
 pub(super) fn cmd_refresh_client(
     ctx: &Ctx<'_>,
     pane: Option<Target<PaneId>>,
