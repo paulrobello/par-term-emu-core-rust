@@ -315,7 +315,10 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// A Kitty placement is also followed by `%gfxkitty <id> <image-id>
 /// <placement-id or -> <z>`, and after all placements each stored Kitty
 /// image is one `%gfximage <image-id> <width> <height> <base64-rgba>`,
-/// newest first, inside the same caps. Older streamers skip both.
+/// newest first, inside the same caps. A placement relative to another one of
+/// the section has `%gfxchild <id> <image-id> <placement-id or -> <z>
+/// <parent-image> <parent-placement or -> <dx> <dy>` in place of `%gfxkitty`.
+/// Older streamers skip all three.
 pub(crate) fn replay_reply_body_with_history(
     terminal: &par_term_emu_core::terminal::Terminal,
     history: Option<usize>,
@@ -357,6 +360,10 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     }
     let mut images = 0usize;
     let mut aggregate = 0usize;
+    // The relative placements sent, each with the line its own goes after.
+    let mut children = Vec::new();
+    // The sent placements a child can follow: the mirror knows them by id.
+    let mut named = std::collections::HashSet::new();
     for graphic in store.iter().rev() {
         // The line has no field for a source crop or for rows above the
         // screen: send only the pixels the pane shows.
@@ -381,20 +388,55 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         if let Some((cols, rows)) = sized_span(graphic, terminal.cell_dimensions()) {
             lines.push(format!("%gfxcells {} {cols} {rows}", graphic.id));
         }
-        // A relative placement is not carried as one.
-        if let (GraphicProtocol::Kitty, Some(image), None) = (
-            graphic.protocol,
-            graphic.kitty_image_id,
-            graphic.parent_image_id,
-        ) {
-            let placement = graphic
-                .kitty_placement_id
-                .map_or_else(|| "-".to_string(), |id| id.to_string());
-            lines.push(format!(
-                "%gfxkitty {} {image} {placement} {}",
-                graphic.id, graphic.placement.z_index
-            ));
+        if let (GraphicProtocol::Kitty, Some(image)) = (graphic.protocol, graphic.kitty_image_id) {
+            if graphic.parent_image_id.is_some() {
+                children.push((lines.len(), graphic));
+            } else {
+                named.insert(graphic.id);
+                lines.push(format!(
+                    "%gfxkitty {} {image} {} {}",
+                    graphic.id,
+                    id_or_dash(graphic.kitty_placement_id),
+                    graphic.placement.z_index
+                ));
+            }
         }
+    }
+    // A child is sent as one only when the placement it follows is sent with
+    // its ids: a mirror deletes a child without a parent. Whole passes, since
+    // a parent can itself be a child.
+    let mut child_lines = Vec::new();
+    let mut found = true;
+    while std::mem::take(&mut found) {
+        children.retain(|&(at, child)| {
+            let Some(parent) = parent_of(store, child).filter(|p| named.contains(&p.id)) else {
+                return true;
+            };
+            // Between the positions sent: rows scrolled off are cut already.
+            let offset = |from: usize, to: usize| to as i64 - from as i64;
+            child_lines.push((
+                at,
+                format!(
+                    "%gfxchild {} {} {} {} {} {} {} {}",
+                    child.id,
+                    child.kitty_image_id.unwrap_or_default(),
+                    id_or_dash(child.kitty_placement_id),
+                    child.placement.z_index,
+                    child.parent_image_id.unwrap_or_default(),
+                    id_or_dash(child.parent_placement_id.filter(|&p| p != 0)),
+                    offset(parent.position.0, child.position.0),
+                    offset(parent.position.1, child.position.1),
+                ),
+            ));
+            named.insert(child.id);
+            found = true;
+            false
+        });
+    }
+    // From the back, so that the earlier places stay right.
+    child_lines.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
+    for (at, line) in child_lines {
+        lines.insert(at, line);
     }
     for (id, width, height, pixels) in terminal.graphics_store().kitty_images() {
         if images >= SEED_GRAPHICS_MAX_FRAMES || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
@@ -419,6 +461,24 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     section.push('\n');
     section.push_str(GRAPHICS_SEED_END);
     Some(section)
+}
+
+fn id_or_dash(id: Option<u32>) -> String {
+    id.map_or_else(|| "-".to_string(), |id| id.to_string())
+}
+
+/// The placement `child` follows: the first of its screen that the `P=`/`Q=`
+/// pair names, `Q=0` naming any placement of the image.
+fn parent_of<'a>(
+    store: &'a [par_term_emu_core::graphics::TerminalGraphic],
+    child: &par_term_emu_core::graphics::TerminalGraphic,
+) -> Option<&'a par_term_emu_core::graphics::TerminalGraphic> {
+    let placement = child.parent_placement_id.unwrap_or(0);
+    store.iter().find(|g| {
+        g.placement.buffer == child.placement.buffer
+            && g.kitty_image_id == child.parent_image_id
+            && (placement == 0 || g.kitty_placement_id == Some(placement))
+    })
 }
 
 /// The cells a placement with a display size still shows, as `(cols, rows)`.
@@ -905,6 +965,37 @@ mod graphics_seed_tests {
             .decode(line[6])
             .expect("base64");
         assert_eq!(sent, &pixels[20 * 40..]);
+    }
+
+    /// r4-mirror-11: a relative placement names its parent and the offset
+    /// between the positions sent, unless the frame cap left the parent out.
+    #[test]
+    fn a_relative_placement_is_seeded_with_its_parent() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 8);
+        terminal.process(
+            b"\x1b_Ga=T,f=24,s=1,v=1,i=5,p=1,C=1;AAAA\x1b\\\
+              \x1b_Ga=t,f=24,s=1,v=1,i=6;AAAA\x1b\\\
+              \x1b_Ga=p,i=6,p=2,P=5,Q=1,H=4,V=1\x1b\\\
+              \x1b_Ga=p,i=6,p=3,P=6,Q=2,H=-1,V=2\x1b\\",
+        );
+        let children = |section: &str| -> Vec<String> {
+            let lines = section.lines().filter(|l| l.starts_with("%gfxchild "));
+            lines
+                .map(|l| l.splitn(3, ' ').nth(2).unwrap().to_string())
+                .collect()
+        };
+        let section = graphics_seed_section(&terminal).expect("images");
+        assert_eq!(
+            children(&section),
+            ["6 3 0 6 2 -1 2", "6 2 0 5 1 4 1"],
+            "{section}"
+        );
+        for _ in 0..SEED_GRAPHICS_MAX_FRAMES - 1 {
+            terminal.process(b"\x1b_Ga=T,f=24,s=1,v=1,C=1;AAAA\x1b\\");
+        }
+        // The newest frames fill the cap: one child is in, its parent is not.
+        let section = graphics_seed_section(&terminal).expect("images");
+        assert_eq!(children(&section), Vec::<String>::new(), "{section}");
     }
 
     /// R3-038: a placement's source crop is what the pane shows.

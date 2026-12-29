@@ -663,9 +663,20 @@ enum SeedKitty {
         image: u32,
         placement: Option<u32>,
         z: i32,
+        /// Set by a `%gfxchild` line.
+        parent: Option<SeedParent>,
     },
     /// A `%gfximage` line: stored data, shown nowhere.
     Stored { image: u32 },
+}
+
+/// The placement a relative one follows, and its offset from it in cells.
+#[derive(Clone, Copy)]
+struct SeedParent {
+    image: u32,
+    placement: Option<u32>,
+    dx: i32,
+    dy: i32,
 }
 
 /// Daemon placement ids plus this offset keep seed graphics out of the
@@ -743,20 +754,33 @@ fn parse_seed_graphic(line: &str) -> Option<SeedGraphicFrame> {
     })
 }
 
-/// Parse one `%gfxkitty <id> <image-id> <placement-id or -> <z>` line.
+/// Parse one `%gfxkitty <id> <image-id> <placement-id or -> <z>` line, or a
+/// `%gfxchild` line: the same four, then `<parent-image>
+/// <parent-placement or -> <dx> <dy>`.
 fn parse_seed_kitty(line: &str) -> Option<(u64, SeedKitty)> {
     let fields: Vec<&str> = line.split_whitespace().collect();
-    let ["%gfxkitty", id, image, placement, z] = fields[..] else {
-        return None;
+    let optional = |field: &str| match field {
+        "-" => Some(None),
+        id => id.parse().ok().map(Some),
     };
-    let placement = match placement {
-        "-" => None,
-        id => Some(id.parse().ok()?),
+    let (id, image, placement, z, parent) = match fields[..] {
+        ["%gfxkitty", id, image, placement, z] => (id, image, placement, z, None),
+        ["%gfxchild", id, image, placement, z, parent, pid, dx, dy] => {
+            let parent = SeedParent {
+                image: parent.parse().ok()?,
+                placement: optional(pid)?,
+                dx: dx.parse().ok()?,
+                dy: dy.parse().ok()?,
+            };
+            (id, image, placement, z, Some(parent))
+        }
+        _ => return None,
     };
     let kitty = SeedKitty::Placement {
         image: image.parse().ok()?,
-        placement,
+        placement: optional(placement)?,
         z: z.parse().ok()?,
+        parent,
     };
     Some((id.parse().ok()?, kitty))
 }
@@ -853,6 +877,7 @@ pub(super) fn ingest_graphics_seed(
             image,
             placement,
             z,
+            ..
         } = frame.kitty
         {
             // So that the program's later `a=d` and `a=p` by id find it.
@@ -869,6 +894,33 @@ pub(super) fn ingest_graphics_seed(
             }
         }
         ingested.push(SEED_GRAPHICS_ID_OFFSET + frame.id);
+    }
+    // Once every placement has its ids. A child whose parent was left out is
+    // not made one: the store deletes a child without a parent.
+    for frame in frames {
+        let SeedKitty::Placement {
+            parent: Some(parent),
+            ..
+        } = frame.kitty
+        else {
+            continue;
+        };
+        let graphics = terminal.graphics_store_mut().all_graphics_mut();
+        let present = graphics.iter().any(|g| {
+            g.kitty_image_id == Some(parent.image)
+                && parent
+                    .placement
+                    .is_none_or(|p| g.kitty_placement_id == Some(p))
+        });
+        if let Some(graphic) = graphics
+            .iter_mut()
+            .find(|g| present && g.id == SEED_GRAPHICS_ID_OFFSET + frame.id)
+        {
+            graphic.parent_image_id = Some(parent.image);
+            graphic.parent_placement_id = parent.placement;
+            graphic.relative_x_offset = parent.dx;
+            graphic.relative_y_offset = parent.dy;
+        }
     }
     ingested
 }
@@ -2313,6 +2365,46 @@ mod retarget_tests {
             }
             assert_eq!(shown(&seeded), shown(&source), "{command}");
         }
+    }
+
+    /// r4-mirror-11: a seeded relative placement goes and moves with its
+    /// parent, and stays when the parent was not seeded.
+    #[test]
+    fn a_seeded_child_follows_its_parent() {
+        let parent = [
+            "%gfx 1 0 1 1 1 /wAA/w==".to_string(),
+            "%gfxkitty 1 5 1 0".to_string(),
+        ];
+        let child = [
+            "%gfx 2 4 2 1 1 /wAA/w==".to_string(),
+            "%gfxchild 2 6 2 0 5 1 4 1".to_string(),
+        ];
+        let seeded = |lines: &[&[String]]| {
+            let mut section = vec![GRAPHICS_SEED_BEGIN.to_string()];
+            lines.iter().for_each(|l| section.extend_from_slice(l));
+            section.push(GRAPHICS_SEED_END.to_string());
+            let mut term = Terminal::new(80, 24);
+            ingest_graphics_seed(&mut term, &split_graphics_seed(&section).1);
+            term
+        };
+        let shown = |term: &Terminal| {
+            let mut all: Vec<_> = term
+                .all_graphics()
+                .iter()
+                .map(|g| (g.kitty_image_id, g.position))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let mut term = seeded(&[&child, &parent]);
+        assert_eq!(shown(&term), [(Some(5), (0, 1)), (Some(6), (4, 2))]);
+        term.process(b"\x1b[24;1H\n");
+        assert_eq!(shown(&term), [(Some(5), (0, 0)), (Some(6), (4, 1))]);
+        term.process(b"\x1b_Ga=d,d=I,i=5\x1b\\");
+        assert_eq!(shown(&term), []);
+        let mut alone = seeded(&[&child]);
+        alone.process(b"\x1b_Ga=T,f=24,s=1,v=1,i=9,C=1;AAAA\x1b\\\x1b_Ga=d,d=I,i=9\x1b\\");
+        assert_eq!(shown(&alone), [(Some(6), (4, 2))]);
     }
 
     /// The replay of `link`'s own screen, so only `flags` differs.
