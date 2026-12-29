@@ -201,3 +201,26 @@ fn ed3_redraws_and_restores() {
     assert_eq!(restored.content(), t.content());
     assert_eq!(zone_texts(&restored, 0), zone_texts(&t, 0));
 }
+
+#[test]
+fn ed3_reports_cleared_history_only_on_the_primary_screen() {
+    let cleared = |t: &mut Terminal| {
+        t.poll_events().iter().any(|event| {
+            matches!(
+                event,
+                crate::terminal::TerminalEvent::ScreenCleared {
+                    include_scrollback: true
+                }
+            )
+        })
+    };
+    let mut t = Terminal::with_scrollback(40, 6, 100);
+    for erase in [&b"\x1b[3J"[..], b"\x1b[?3J"] {
+        t.process(erase);
+        assert!(cleared(&mut t), "{erase:?} on the primary screen");
+        t.process(b"\x1b[?1049h");
+        t.process(erase);
+        assert!(!cleared(&mut t), "{erase:?} on the alternate screen");
+        t.process(b"\x1b[?1049l");
+    }
+}

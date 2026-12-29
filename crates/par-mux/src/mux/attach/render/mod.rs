@@ -298,6 +298,9 @@ pub struct PaneRenderer {
     /// image cell-span math uses it, so an image advances the mirror's
     /// cursor by the same rows the daemon's pane advanced.
     cell_px: (u32, u32),
+    /// The daemon's cell size, which its panes lay images out with. `None`
+    /// from a daemon that does not say.
+    daemon_cell_px: Option<(u32, u32)>,
     /// Whether frames carry the panes' cell borders (config
     /// `cell-borders` and the host's capability answer, decided by the
     /// session): the diff then includes border-only changes and the
@@ -1265,6 +1268,10 @@ impl WindowSession {
         }
         // Joined to the layout's replays, so a pane is asked for once.
         for pane in std::mem::take(&mut self.pending.respawned) {
+            // A respawned pane holds nothing copy mode pointed at.
+            if self.modals.copy_pane() == Some(pane) {
+                self.leave_copy_mode();
+            }
             self.renderer.reset_pane(pane);
             if !replay.contains(&pane) {
                 replay.push(pane);
@@ -1576,6 +1583,11 @@ impl WindowSession {
         match event {
             TmuxNotification::Output { pane_id, data, generation } => {
                 self.feed_pane(&pane_id, &data, generation);
+                EventOutcome::Continue
+            }
+            TmuxNotification::CellSize { width, height } => {
+                self.renderer
+                    .set_daemon_cell_px(Some((width.into(), height.into())));
                 EventOutcome::Continue
             }
             TmuxNotification::ExtendedOutput { pane_id, data, .. } => {

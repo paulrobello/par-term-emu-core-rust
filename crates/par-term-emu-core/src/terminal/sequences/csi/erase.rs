@@ -64,10 +64,10 @@ pub(crate) fn handle_csi_erase(
                     grid.clear_scrollback();
                     if graphics_store.active_buffer() == PlacementBuffer::Primary {
                         graphics_store.clear_scrollback_graphics();
+                        events.push(crate::terminal::TerminalEvent::ScreenCleared {
+                            include_scrollback: true,
+                        });
                     }
-                    events.push(crate::terminal::TerminalEvent::ScreenCleared {
-                        include_scrollback: true,
-                    });
                     debug::log(
                         debug::DebugLevel::Debug,
                         "CLEAR",

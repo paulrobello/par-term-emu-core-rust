@@ -124,6 +124,14 @@ pub(super) fn parse_pane_border_color(args: &str) -> Option<TmuxNotification> {
     })
 }
 
+pub(super) fn parse_cell_size(args: &str) -> Option<TmuxNotification> {
+    let (width, height) = args.split_once(' ')?;
+    Some(TmuxNotification::CellSize {
+        width: width.parse().ok().filter(|w| *w > 0)?,
+        height: height.trim().parse().ok().filter(|h| *h > 0)?,
+    })
+}
+
 pub(super) fn parse_pane_exited(args: &str) -> Option<TmuxNotification> {
     // pane_id [exit_code] — a missing code token means the daemon had
     // no exit status to read as it observed the death.

@@ -459,6 +459,85 @@ fn refresh_client_seed_with_graphics_carries_a_placement_manifest() {
     );
 }
 
+/// The raced re-export builds its closing line with `replay_reply_flags`
+/// alone, so that names the keyboard state too, and the `-G` section carries
+/// the badge and pointer shape of a pane, images or not.
+#[test]
+fn replay_reply_names_keyboard_badge_and_pointer() {
+    use crate::mux::dispatch::{replay_reply_body, replay_reply_flags};
+    use base64::Engine as _;
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    assert!(
+        !replay_reply_body(&terminal, true).contains("%graphics-begin"),
+        "a pane with none of them stays as it was"
+    );
+    terminal.process(b"\x1b[>5u\x1b[>4;2m\x1b]22;wait\x1b\\");
+    terminal.set_badge_format(Some("hello".to_string()));
+    let flags = replay_reply_flags(&terminal, 3);
+    assert!(flags.ends_with(" kbd=5 mok=2"), "{flags}");
+    let encode = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let section = format!(
+        "%graphics-begin\n%badge {}\n%pointer {}\n%graphics-end",
+        encode("hello"),
+        encode("wait")
+    );
+    let body = replay_reply_body(&terminal, true);
+    assert!(body.ends_with(&section), "{body:?}");
+    assert!(!replay_reply_body(&terminal, false).contains("%badge"));
+}
+
+/// Image geometry follows the daemon's one cell size: the replay reply names
+/// it, and a report that changes it is broadcast, a repeat is not.
+#[test]
+fn the_daemon_cell_size_is_named_and_broadcast_on_change() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        ShellPaneFactory::default(),
+    ))));
+    let (sink_tx, sink) = crate::mux::server::client_channel();
+    let clients: crate::mux::server::Clients = Arc::new(Mutex::new(vec![(
+        u64::MAX,
+        sink_tx,
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+        crate::mux::ipc::ConnectionAbort::none(),
+        true,
+    )]));
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &__output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+    run("new-session -s main");
+    let pane = {
+        let guard = tree.lock();
+        let session = guard.sessions()[0];
+        let window = guard.session(session).unwrap().windows[0];
+        guard.window(window).unwrap().panes()[0]
+    };
+    let told = || {
+        std::iter::from_fn(|| sink.try_recv().ok())
+            .map(|line| line.to_string())
+            .filter(|line| line.contains("%cell-size"))
+            .count()
+    };
+    run("refresh-client -p 5x10");
+    assert_eq!(told(), 1, "a new size is told");
+    run("refresh-client -p 5x10");
+    assert_eq!(told(), 0, "a repeat is not");
+    let reply = run(&format!("refresh-client -t %{}", pane.0));
+    let closing = reply.lines().last().expect("a closing line");
+    assert!(closing.contains(" cell=5x10"), "{closing}");
+}
+
 /// The replay reply's closing flags advertise the pane's resize reflow
 /// (ENH-045 lockstep, card 01a22d75): a pane whose terminal reflows the
 /// xterm.js way carries `reflow=1`, so the attach TUI's mirror can resize

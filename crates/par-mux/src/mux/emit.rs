@@ -295,6 +295,9 @@ pub fn emit(notification: &TmuxNotification) -> String {
             let tail = exit_code.map(|c| format!(" {c}")).unwrap_or_default();
             format!("%pane-exited {pane_id}{tail}\n")
         }
+        TmuxNotification::CellSize { width, height } => {
+            format!("%cell-size {width} {height}\n")
+        }
         TmuxNotification::PaneRespawned { pane_id } => {
             format!("%pane-respawned {pane_id}\n")
         }

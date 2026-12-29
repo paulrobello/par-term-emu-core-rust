@@ -77,6 +77,7 @@ pub(super) fn parse_line(line: &str) -> Option<TmuxNotification> {
         "pane-exited" => window::parse_pane_exited(args),
         "pane-respawned" => window::parse_pane_id_only(args),
         "notification" => misc::parse_notification(args),
+        "cell-size" => window::parse_cell_size(args),
         _ => Some(TmuxNotification::Unknown {
             line: line.to_string(),
         }),

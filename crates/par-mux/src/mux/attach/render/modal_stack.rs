@@ -97,6 +97,14 @@ impl ModalStack {
         Some(out)
     }
 
+    /// The pane copy mode is on, while it is up.
+    pub(super) fn copy_pane(&self) -> Option<u32> {
+        match &self.current {
+            Modal::Copy(state) => Some(state.pane),
+            _ => None,
+        }
+    }
+
     /// Copy mode's status-row badge: the mode word plus the cursor's
     /// `absolute-line:column`, beside the scroll cue. `None` outside
     /// copy mode.

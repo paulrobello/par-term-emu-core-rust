@@ -44,6 +44,8 @@ impl WindowSession {
         };
         self.report_colors(&mut fresh, false);
         *conn = fresh;
+        // The new daemon says its own, or nothing.
+        self.renderer.set_daemon_cell_px(None);
         let (cols, rows) = crate::mux::attach::conn::terminal_grid();
         let (cw, ch) = self.renderer.cell_px();
         let _ = conn.send_checked(&format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"));
