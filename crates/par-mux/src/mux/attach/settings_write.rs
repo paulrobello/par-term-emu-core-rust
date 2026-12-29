@@ -302,17 +302,10 @@ fn set_popup_fields(table: &mut dyn TableLike, old: &PopupEntry, new: &PopupEntr
     reshaped
 }
 
-/// Replace the file at `path` with `edit` of its text (empty when absent),
-/// atomically, keeping its mode and writing through a symlink. An `Err`
-/// writes nothing.
+/// Every write here goes through this: `edit` of the file's text, under
+/// the config lock. An `Err` writes nothing.
 fn rewrite(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
-    let text = read_or_empty(path)?;
-    let updated = edit(&text)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-    }
-    crate::mux::integrations::save_config_atomic(path, &updated)
-        .map_err(|err| format!("{}: {err}", path.display()))
+    crate::mux::config::edit_config_file(path, edit)
 }
 
 fn read_or_empty(path: &Path) -> Result<String, String> {
@@ -717,6 +710,41 @@ mod tests {
         )
         .unwrap();
         kept("[themes.mine]");
+    }
+
+    /// r2-new-code-03: the dialog's and the theme editor's writes wait for
+    /// the config lock, and write nothing when it stays held.
+    #[test]
+    fn a_held_config_lock_refuses_every_dialog_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let start = "[client]\nresize-step = 2\n";
+        std::fs::write(&path, start).unwrap();
+        let popup = PopupEntry {
+            key: "t".to_string(),
+            command: "top".to_string(),
+            ..PopupEntry::default()
+        };
+        let step = SettingValue::Int(3);
+        // The other writer: the lock is held while its closure runs.
+        let held = crate::mux::config::edit_config_file(&path, |_| {
+            let err = write_client_key(&path, "resize-step", &step).unwrap_err();
+            assert!(err.contains("another par-mux"), "{err}");
+            match edit_popups(&path, PopupEdit::Add(&popup)) {
+                Err(PopupError::Write(err)) => assert!(err.contains("another par-mux"), "{err}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), start);
+            Err("released".to_string())
+        });
+        assert_eq!(held.unwrap_err(), "released");
+        write_client_key(&path, "resize-step", &step).unwrap();
+        edit_popups(&path, PopupEdit::Add(&popup)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("resize-step = 3") && text.contains("[[client.popup]]"),
+            "{text}"
+        );
     }
 
     /// r1-restart-07: an inline `client` table loads, so it is writable.
