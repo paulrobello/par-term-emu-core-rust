@@ -3,7 +3,7 @@ name: par-mux
 description: Use when managing par-mux (the terminal multiplexer bundled with par-term) from a script or agent — starting/stopping/restarting the par-mux daemon, creating workspaces, sessions, windows, and panes, spawning panes for dev servers or long-running commands, sending keys or text to a pane, capturing pane output, reading the agent roster (list-agents), reporting agent state via hook reports, resizing/renaming/titling panes, or debugging "no daemon running" and stale-daemon errors. Covers the `par-mux` CLI (client mode) and the pane env contract.
 ---
 
-<!-- PAR_MUX_INTEGRATION_VERSION=12 -->
+<!-- PAR_MUX_INTEGRATION_VERSION=13 -->
 
 # par-mux
 
@@ -42,7 +42,8 @@ par-mux --restart               # stop + start detached on the same socket — t
                                 #   routine fix after rebuilding par-mux (an old
                                 #   daemon keeps serving old code until restarted)
 par-mux --stop                  # stop cleanly and wait
-par-mux --list-servers          # every live server this user can reach
+par-mux --list-servers          # every live server this user can reach; one that
+                                #   does not answer is listed (not responding)
 par-mux <name> --cmd version    # build stamp — compare against the client build
                                 #   to detect a stale daemon
 # Verb forms exist alongside the flags (same handlers):
@@ -126,7 +127,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
 | Split a pane | `split-window [-d] -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N`; the new pane takes the focus unless `-d` |
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
-| Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `M-x`, `C-Up`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
+| Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `M-x`, `C-Up`, `C-2`…`C-8`, `C-/`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
 | Type a command | `send-keys -t %N -l "make test" --enter` — the `--enter` flag appends Enter (one call); the two-step `… "make test" Enter` also works |
 | Capture screen | `capture-pane -t %N` — visible screen, escape-free text; `-S -200` adds 200 history lines |
 | Capture styled | `capture-pane -t %N -e` — one line per grid row with SGR escapes inline. SGR is the ONLY escape it carries: OSC (clipboard, hyperlink, title), DCS, APC and 8-bit C1 are stripped, so neither form can deliver a terminal-control payload to you and the output is safe to print to your own terminal |
@@ -264,7 +265,8 @@ apply the following `%output` bytes to stay live. `observe` is for scripts
 and embedders running their own terminal model (piping a pane into a logger
 or an emulator); `control` adds input for driving a program that must see
 raw bytes. Both exit 0 on the daemon's `%exit`, 1 when refused (a usage
-error or a `--size` over 1000x500 included), 2 on a mid-stream drop. For interactive single-pane use, run `par-mux attach -t %N`.
+error or a `--size` over 1000x500 included), 2 when the daemon takes no
+connection or the stream drops midway. For interactive single-pane use, run `par-mux attach -t %N`.
 
 Agent panes spawn with an env contract a script inside the pane can use.
 This example assumes the default full-control pane socket:

@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`8c569f75`)
 - Streaming: a mux session whose daemon connection is lost ends with the
   `shutdown` reason "mux connection lost", not "mux pane closed". (`377ea276`)
+- Streaming: `selection_changed` reports an unknown requested mode as `chars`
+  instead of repeating the client's string. (`1ad2dc80`)
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337
@@ -159,9 +161,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming: viewers of a par-mux pane get the program's colors, keyboard mode,
   badge and pointer shape when they join and when the pane changes. The colors
   include every palette entry the program set, 0 to 255, also one equal to the
-  host's. A pane change or respawn resets the old program's palette, and a
-  program's own pop clears replayed Kitty keyboard flags. (`e63ff69b`,
-  `6ac88f4a`, `2eb99450`, `c1c5a382`, `e000ba11`, `251e61a2`, `21f45a70`)
+  host's. A program's own pop clears replayed Kitty keyboard flags.
+  (`e63ff69b`, `6ac88f4a`, `2eb99450`, `c1c5a382`, `e000ba11`, `251e61a2`,
+  `21f45a70`)
 - Streaming: a dial no longer waits for dials of other sessions while the
   daemon does not answer, and a dial to a live pane is not refused when the
   viewer that opened it leaves at the same moment. (`1ce8624f`, `16257a5d`)
@@ -309,8 +311,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell integration, bash and fish: off macOS the host name is looked up once at
   shell start, not at every prompt, as zsh did already, so a renamed host shows
   in a new shell. `par_term_emu_hostname` overrides it. (`f90387e5`)
-- Streaming: `selection_changed` reports an unknown requested mode as `chars`
-  instead of repeating the client's string. (`1ad2dc80`)
 - par-mux: window, session and workspace switches no longer move a streaming
   mirror's size report. It stays with the pane the mirror names. (`c8355452`)
 
