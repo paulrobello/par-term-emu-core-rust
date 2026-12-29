@@ -513,8 +513,6 @@ impl Session {
                 modes,
             });
         }
-        // This draw covers a resize made while stopped.
-        super::lifecycle::take_resize();
         self.redraw_at_grid(conn::terminal_grid(), false);
         if !title.is_empty() {
             write_host(&[b"\x1b]2;".as_slice(), &title, b"\x07"].concat());
@@ -573,6 +571,8 @@ impl Session {
                 match super::lifecycle::stop(super::TerminalGuard::give_back_host) {
                     Stopped::SetUp => {
                         super::TerminalGuard::resume();
+                        // The redraw covers a resize made while stopped.
+                        super::lifecycle::take_resize();
                         self.resume_after_stop();
                         self.report_border_features(*features);
                         status_dirty.mark();
