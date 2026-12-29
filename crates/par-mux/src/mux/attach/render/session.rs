@@ -1209,6 +1209,10 @@ impl WindowSession {
             if dropped || evicted > 0 {
                 self.sync_copy_view(n);
             }
+            // The badge named a selection the history took with it.
+            if dropped && self.modals.copy_pane() == Some(n) {
+                self.draw_status_row();
+            }
         }
     }
 
