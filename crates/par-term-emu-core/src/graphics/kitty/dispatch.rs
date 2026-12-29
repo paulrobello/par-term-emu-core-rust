@@ -27,7 +27,7 @@ fn delete_on_screen(
     matches: impl Fn(&TerminalGraphic) -> bool,
 ) {
     let screen = store.active_buffer();
-    store.placements.retain(|g| {
+    store.retain_placements(|g| {
         let deleted =
             g.placement.buffer == screen && g.protocol == GraphicProtocol::Kitty && matches(g);
         if deleted {
@@ -35,6 +35,22 @@ fn delete_on_screen(
         }
         !deleted
     });
+}
+
+/// Store a virtual placement, reporting one the store's cap refuses.
+fn add_virtual(store: &mut GraphicsStore, graphic: TerminalGraphic) -> Result<(), GraphicsError> {
+    let key = (
+        graphic.kitty_image_id.unwrap_or(0),
+        graphic.kitty_placement_id.unwrap_or(0),
+    );
+    store.add_virtual_placement(graphic);
+    match store.get_virtual_placement(key.0, key.1) {
+        Some(_) => Ok(()),
+        None => Err(GraphicsError::KittyParent(
+            "ENOSPC",
+            "too many virtual placements".into(),
+        )),
+    }
 }
 
 impl KittyParser {
@@ -60,7 +76,7 @@ impl KittyParser {
         // images visible on screen"). A `d=` that failed to resolve from
         // its identifying parameters is malformed, not a bare delete.
         let Some(delete_target) = self.delete_target else {
-            if self.params.contains_key("d") {
+            if self.delete_spec.is_some() {
                 return Err(GraphicsError::KittyError(
                     "delete target could not be resolved from its identifying parameters"
                         .to_string(),
@@ -129,7 +145,7 @@ impl KittyParser {
                         .filter(|id| in_range(*id)),
                 );
                 affected.extend(store.animations.keys().copied().filter(|id| in_range(*id)));
-                store.placements.retain(|g| {
+                store.retain_placements(|g| {
                     g.protocol != GraphicProtocol::Kitty || !g.kitty_image_id.is_some_and(in_range)
                 });
                 store
@@ -168,7 +184,7 @@ impl KittyParser {
                         })
                         .filter_map(|g| g.kitty_image_id),
                 );
-                store.placements.retain(|g| {
+                store.retain_placements(|g| {
                     g.placement.buffer != screen
                         || g.protocol != GraphicProtocol::Kitty
                         || g.placement.z_index != z
@@ -179,15 +195,16 @@ impl KittyParser {
         if free_data {
             affected.sort_unstable();
             affected.dedup();
+            // Collected once: a scan per id is quadratic in the image count.
+            let held: std::collections::HashSet<u32> = store
+                .placements
+                .iter()
+                .filter_map(|g| g.kitty_image_id)
+                .chain(store.virtual_placements.keys().map(|(iid, _)| *iid))
+                .collect();
             let orphans: Vec<u32> = affected
                 .into_iter()
-                .filter(|id| {
-                    !store
-                        .placements
-                        .iter()
-                        .any(|g| g.kitty_image_id == Some(*id))
-                        && !store.virtual_placements.keys().any(|(iid, _)| iid == id)
-                })
+                .filter(|id| !held.contains(id))
                 .collect();
             store.free_kitty_data(orphans);
         }
@@ -244,6 +261,9 @@ impl KittyParser {
             let rows = self.rows.unwrap_or(1) as usize;
             let placement_id = self.placement_id.unwrap_or(0);
             self.reject_relative_virtual()?;
+            if store.get_kitty_image(image_id).is_none() {
+                return Err(GraphicsError::KittyNotFound("Image not found".to_string()));
+            }
 
             // Create virtual placement without image data
             let mut graphic = TerminalGraphic::new(
@@ -257,7 +277,7 @@ impl KittyParser {
             graphic.kitty_image_id = Some(image_id);
             graphic.kitty_placement_id = Some(placement_id);
             graphic.is_virtual = true;
-            store.add_virtual_placement(graphic);
+            add_virtual(store, graphic)?;
 
             // Nothing is written to the grid: the program prints the cells
             return Ok(KittyGraphicResult::VirtualPlacement {
@@ -359,7 +379,7 @@ impl KittyParser {
                 graphic.kitty_placement_id = Some(placement_id);
                 graphic.is_virtual = true;
                 graphic.was_compressed = compressed;
-                store.add_virtual_placement(graphic);
+                add_virtual(store, graphic)?;
 
                 // Nothing is written to the grid: the program prints the cells
                 Ok(KittyGraphicResult::VirtualPlacement {
@@ -464,6 +484,17 @@ impl KittyParser {
             )));
         }
 
+        // `r=` with `z=` sets that frame's gap, `c=` shows a frame. z= is
+        // signed per the spec: 0 is ignored, negative makes the frame
+        // gapless (a 0 ms gap), positive sets the gap in ms.
+        if let (Some(number), Some(gap)) = (self.frame_number, self.frame_gap_ms) {
+            if gap != 0 {
+                store.set_kitty_frame_gap(image_id, number, gap);
+            }
+        }
+        if self.num_plays.is_some_and(|plays| plays > 0) || self.animation_control.is_some() {
+            store.ensure_kitty_animation(image_id, 40);
+        }
         // Handle num_plays (v= parameter) for setting loop count
         // Per Kitty spec: v=0 ignored, v=1 infinite, v=N means play N times total
         // We store loop_count as (N-1) so animation stops after (N-1) additional loops
@@ -485,14 +516,6 @@ impl KittyParser {
             }
         }
 
-        // `r=` with `z=` sets that frame's gap, `c=` shows a frame. z= is
-        // signed per the spec: 0 is ignored, negative makes the frame
-        // gapless (a 0 ms gap), positive sets the gap in ms.
-        if let (Some(number), Some(gap)) = (self.frame_number, self.frame_gap_ms) {
-            if gap != 0 {
-                store.set_kitty_frame_gap(image_id, number, gap);
-            }
-        }
         if let Some(number) = self.current_frame.filter(|number| *number > 0) {
             store.set_kitty_current_frame(image_id, number);
         }
