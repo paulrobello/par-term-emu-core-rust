@@ -870,7 +870,7 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
 - `render_grid(..)` / `save_grid(..)` - the lower-level form over a bare `Grid`, optional cursor, and graphics slice; draws no cell borders
 - `render_grid_with_borders(grid, cursor, graphics, borders, default_fg, config)` - the border-aware lower-level form: `borders` is the `BorderStore` the cells' border ids index and `default_fg` is the color a stroke's `fg` color resolves to. A screen with no bordered cell renders exactly what `render_grid` renders
 
-`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the text only, without the cursor, borders or graphics.
+`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the cell backgrounds and text, without the cursor, borders or graphics.
 
 #### Components
 
