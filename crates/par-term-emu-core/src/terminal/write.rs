@@ -993,12 +993,7 @@ impl Terminal {
         else {
             return false;
         };
-        let mut blank = first.clone();
-        blank.c = ' ';
-        // The vacated column must not stay underlined or clickable.
-        blank.flags = CellFlags::default();
-        blank.underline_color = PackedOptionColor::pack(None);
-        self.active_grid_mut().set(col, row, blank);
+        self.active_grid_mut().vacate(col, row);
         self.triggers.mark_written(row);
         self.resolve_pending_wrap();
 

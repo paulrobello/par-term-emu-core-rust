@@ -1094,15 +1094,40 @@ pub(crate) struct PixelSizeState {
     pub(crate) width: usize,
     /// Pixel height of the text area
     pub(crate) height: usize,
+    /// The size last set or derived, and the grid it was for. A resize scales
+    /// from these, so that rounding does not add up.
+    pub(crate) base_width: usize,
+    pub(crate) base_height: usize,
+    pub(crate) base_cols: usize,
+    pub(crate) base_rows: usize,
 }
 
 impl PixelSizeState {
+    /// A `width`×`height` pixel size set for a `cols`×`rows` text area.
+    pub(crate) fn new(width: usize, height: usize, cols: usize, rows: usize) -> Self {
+        Self {
+            width,
+            height,
+            base_width: width,
+            base_height: height,
+            base_cols: cols.max(1),
+            base_rows: rows.max(1),
+        }
+    }
+
+    /// Scale the text area to `cols`×`rows`.
+    pub(crate) fn resize(&mut self, cols: usize, rows: usize) {
+        if self.base_width == 0 || self.base_height == 0 {
+            *self = Self::derived(cols, rows);
+        } else {
+            self.width = self.base_width.saturating_mul(cols) / self.base_cols;
+            self.height = self.base_height.saturating_mul(rows) / self.base_rows;
+        }
+    }
+
     /// The size a `cols`×`rows` text area starts with: 10×20 pixels per cell.
     pub(crate) fn derived(cols: usize, rows: usize) -> Self {
-        Self {
-            width: cols * 10,
-            height: rows * 20,
-        }
+        Self::new(cols * 10, rows * 20, cols, rows)
     }
 }
 

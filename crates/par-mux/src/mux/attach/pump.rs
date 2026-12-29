@@ -55,6 +55,8 @@ impl Session {
                 pane_rows,
                 self.conn.tui_declaration()
             ));
+            // Another viewer can hold the window smaller than asked.
+            self.pane_size = self.read_pane_size();
         }
         let reply = match self
             .conn
@@ -85,7 +87,7 @@ impl Session {
         let reset_tabs =
             self.reporting.take_left_tabs() || has_custom_tab_stops(self.emulator.terminal());
         let (shadow_cols, shadow_rows) = if rows >= 2 && cols >= 2 {
-            super::status_row::pane_grid(cols, rows)
+            self.pane_grid(cols, rows)
         } else {
             let (cols, rows) = self.emulator.terminal().size();
             (cols as u16, rows as u16)
@@ -182,6 +184,34 @@ impl Session {
             self.emulator.feed(link.as_bytes());
         }
         write_host(&replay);
+    }
+
+    fn read_pane_size(&mut self) -> Option<(u16, u16)> {
+        let reply = self
+            .conn
+            .send_checked(&format!("pane-info -t {}", self.pane))
+            .ok()
+            .filter(|reply| reply.ok)?;
+        let row = crate::mux::ipc::PaneInfoRow::parse(reply.body.first()?)?;
+        let cells = |n: usize| u16::try_from(n).ok().filter(|&n| n > 0);
+        Some((cells(row.size.0)?, cells(row.size.1)?))
+    }
+
+    /// Draw the pane again when a layout change gave it another grid. A
+    /// change that leaves the grid draws nothing.
+    pub(super) fn follow_pane_size(&mut self) {
+        if !std::mem::take(&mut self.layout_changed) {
+            return;
+        }
+        let Some(size) = self.read_pane_size() else {
+            return;
+        };
+        let (cols, rows) = conn::terminal_grid();
+        let before = self.pane_grid(cols, rows);
+        self.pane_size = Some(size);
+        if self.pane_grid(cols, rows) != before {
+            self.redraw_at_grid((cols, rows), true);
+        }
     }
 
     /// Record that a pane moved the host's tab stops.
@@ -596,6 +626,7 @@ impl Session {
                 self.redraw_at_grid(conn::terminal_grid(), true);
                 status_dirty.mark();
             }
+            self.follow_pane_size();
             if status_dirty.needs_redraw() || self.size_changed() || self.flash.is_some() {
                 self.age_flash();
                 status_dirty.clear();

@@ -860,6 +860,8 @@ fn malformed_known_notifications_are_dropped_and_parsing_continues() {
         "%pane-title-changed  title",
         "%pane-exited",
         "%pane-respawned",
+        "%cell-size 5",
+        "%cell-size 0 10",
         "%notification",
         "%notification not*base64",
         "%notification  body=Ym9keQ==",
@@ -872,6 +874,17 @@ fn malformed_known_notifications_are_dropped_and_parsing_continues() {
             "`{line}` must be dropped and the next line still parse"
         );
     }
+}
+
+#[test]
+fn cell_size_decodes() {
+    assert_eq!(
+        parse_one("%cell-size 5 10"),
+        vec![TmuxNotification::CellSize {
+            width: 5,
+            height: 10
+        }]
+    );
 }
 
 /// The parse-only notifications (the daemon never emits them, real

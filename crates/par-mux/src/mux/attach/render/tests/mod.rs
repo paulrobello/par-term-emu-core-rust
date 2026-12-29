@@ -1629,7 +1629,9 @@ fn opening_a_modal_replaces_the_open_one() {
             .feed_output(1, format!("line{i}\r\n").as_bytes());
     }
     assert!(session.renderer.enter_copy_mode(1));
-    session.open_modal(Modal::Copy(Default::default()));
+    let mut state = copy_mode::CopyModeState::new();
+    state.pane = 1;
+    session.open_modal(Modal::Copy(state));
     session.enter_help();
     assert!(session.is_help());
     assert!(

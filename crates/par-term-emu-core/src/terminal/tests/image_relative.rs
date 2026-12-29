@@ -265,3 +265,76 @@ fn a_scroll_leaves_every_child_beside_its_parent() {
         }
     }
 }
+
+#[test]
+fn a_child_named_by_image_alone_leaves_with_the_parent_it_got() {
+    // The parent with a placement id, then without one.
+    for (parent, delete) in [(",p=1", "a=d,d=i,i=1,p=1"), ("", "a=d,d=p,x=5,y=5")] {
+        let mut term = Terminal::with_scrollback(80, 24, 50);
+        for i in 1..=3 {
+            command(&mut term, &format!("a=t,f=32,s=1,v=1,i={i},q=2;/wAA/w=="));
+        }
+        term.process(b"\x1b[5;5H");
+        command(&mut term, &format!("a=p,i=1{parent},C=1,q=2"));
+        term.process(b"\x1b[6;6H");
+        command(&mut term, "a=p,i=2,p=9,C=1,q=2");
+        // A child of placement 9, which then hangs from image 1 by itself.
+        command(&mut term, "a=p,i=1,p=2,P=2,Q=9,H=1,q=2");
+        command(&mut term, "a=p,i=2,p=9,P=1,H=1,q=2");
+        assert_eq!(placed(&term).len(), 3, "{delete}");
+        command(&mut term, delete);
+        assert_eq!(placed(&term), [], "{delete}");
+        term.process(b"\x1b[1;1H");
+        command(&mut term, "a=p,i=3,p=7,C=1,q=2");
+        command(&mut term, "a=d,d=i,i=3,p=7");
+        assert_eq!(placed(&term), [], "{delete}");
+    }
+}
+
+/// `count` placements of image 1 in cells of their own, then each `p=j` made
+/// the child of `p=j+1` in the order of `links`. Returns the replies.
+fn chain(term: &mut Terminal, count: u32, links: impl Iterator<Item = u32>) -> String {
+    command(term, "a=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==");
+    term.process(b"\x1b[2;2H");
+    for p in 1..=count {
+        command(term, &format!("a=p,i=1,p={p},C=1,q=2"));
+    }
+    links
+        .map(|j| command(term, &format!("a=p,i=1,p={j},P=1,Q={},H=1", j + 1)))
+        .collect()
+}
+
+#[test]
+fn a_chain_keeps_the_depth_limit_in_either_order() {
+    for child_first in [true, false] {
+        let mut term = Terminal::with_scrollback(80, 24, 50);
+        let replies = if child_first {
+            chain(&mut term, 9, 1..9)
+        } else {
+            chain(&mut term, 9, (1..9).rev())
+        };
+        assert!(!replies.contains(";E"), "{child_first}: {replies:?}");
+        term.process(b"\x1b[10;20H");
+        command(&mut term, "a=p,i=1,p=9,C=1,q=2");
+        let mut cols: Vec<_> = placed(&term).iter().map(|p| (p.1, p.2, p.3)).collect();
+        cols.sort_unstable();
+        let expected: Vec<_> = (1..=9).map(|p| (p, 28 - p as usize, 9)).collect();
+        assert_eq!(cols, expected, "{child_first}");
+    }
+
+    let mut term = Terminal::with_scrollback(80, 24, 50);
+    let replies = chain(&mut term, 30, 1..30);
+    assert!(replies.contains("ETOODEEP"), "{replies:?}");
+    let store = term.graphics_store();
+    let parent = |p: u32| {
+        store
+            .all_graphics()
+            .iter()
+            .find(|g| g.kitty_placement_id == Some(p))
+            .and_then(|g| g.parent_placement_id)
+    };
+    for start in 1..=30 {
+        let depth = std::iter::successors(parent(start), |&p| parent(p)).count();
+        assert!(depth <= 8, "{start} has {depth} ancestors");
+    }
+}

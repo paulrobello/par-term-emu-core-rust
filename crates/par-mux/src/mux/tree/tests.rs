@@ -3592,3 +3592,40 @@ fn new_window_target_resolves_a_window_name() {
         Err(MuxError::AmbiguousWindowTarget(..))
     ));
 }
+
+/// A workspace switch re-fits the windows its viewers leave (IMP-005).
+#[test]
+fn a_workspace_follow_restores_the_window_left_behind() {
+    let mut tree = tree();
+    let first = tree.new_session("one", 80, 24).unwrap();
+    let w1 = tree.session(first).unwrap().windows[0];
+    let from = tree.workspace_of_session(first).unwrap();
+    let second = tree.new_session("two", 80, 24).unwrap();
+    let w2 = tree.session(second).unwrap().windows[0];
+    tree.set_client_view(1, w1, 50, 10, Default::default());
+    assert_eq!(extent(&tree, w1), (50, 10));
+    let resized = tree.follow_workspace_views(from, w2);
+    assert!(
+        resized.contains(&w1) && resized.contains(&w2),
+        "{resized:?}"
+    );
+    assert_eq!(extent(&tree, w1), (80, 24), "nobody views it anymore");
+    assert_eq!(extent(&tree, w2), (50, 10));
+}
+
+/// A viewer already on the target stays, and keeps sizing it with the
+/// viewers that arrive; the window they left is restored.
+#[test]
+fn a_workspace_follow_keeps_the_size_of_a_viewer_that_stays() {
+    let mut tree = tree();
+    let first = tree.new_session("one", 80, 24).unwrap();
+    let w1 = tree.session(first).unwrap().windows[0];
+    let from = tree.workspace_of_session(first).unwrap();
+    let second = tree.new_session("two", 80, 24).unwrap();
+    let w2 = tree.session(second).unwrap().windows[0];
+    tree.set_client_view(1, w1, 50, 20, Default::default());
+    tree.set_client_view(2, w2, 70, 10, Default::default());
+    tree.follow_workspace_views(from, w2);
+    assert_eq!(extent(&tree, w1), (80, 24));
+    assert_eq!(extent(&tree, w2), (50, 10));
+}

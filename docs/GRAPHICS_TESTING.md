@@ -198,7 +198,7 @@ uv run par-term-emu-tui-rust
 ### Graphics not appearing
 
 1. **Check protocol support**: Verify the terminal reports correct features
-2. **Check image size**: Ensure within limits (default: 10000x10000, 25MP max)
+2. **Check image size**: Ensure within limits (16384x16384, 64 Mi pixels max)
 3. **Check debug logs**: Look for parsing errors or resource limit rejections
 4. **Verify cell dimensions**: Graphics renderer needs correct cell size
 
@@ -346,9 +346,8 @@ EOF
 ```
 
 **Graphics Limits** (configurable via `GraphicsLimits`):
-- Max width: 10,000 pixels
-- Max height: 10,000 pixels
-- Max pixels per image: 25,000,000 (25MP)
+- Max width and height: 16,384 pixels (fixed)
+- Max pixels per image: 67,108,864 (64 Mi, fixed)
 - Max total memory: 256MB
 - Max graphics count: 1,000
 - Max scrollback graphics: 500

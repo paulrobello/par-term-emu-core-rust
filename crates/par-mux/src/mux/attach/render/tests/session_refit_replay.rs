@@ -229,16 +229,15 @@ fn copy_mode_stays_on_its_line_across_a_shrink() {
             .expect("copy mode")
     };
     assert_eq!(line(&mut session), (history + before, history));
+    let under = session.copy_line_text(history + before);
     session.handle_event(layout_event(80, 20));
     session
         .apply_pending(&mut conn, &mut RecordingSink::default())
         .expect("apply");
     let pushed = daemon.active_grid().scrollback_len() - history;
     assert!(pushed > 0);
-    assert_eq!(
-        line(&mut session),
-        (history + before + pushed, history + pushed)
-    );
+    assert_eq!(line(&mut session), (history + before, history));
+    assert_eq!(session.copy_line_text(history + before), under);
 }
 
 /// A replay carries no images; the pane keeps the ones it was showing,

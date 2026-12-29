@@ -122,3 +122,57 @@ fn insert_and_delete_line_move_the_cursor_to_the_line_start() {
         assert_eq!(after("\x1b[3;5r\x1b[6;5H"), (4, 5, false), "{op}");
     }
 }
+
+/// Cells an insert or a delete leaves in the free column of a wrapped row are
+/// not printed spaces.
+#[test]
+fn an_insert_or_delete_leaves_the_wrap_column_free() {
+    let text = format!("{}\u{65e5}end", "x".repeat(19));
+    let read = |term: &Terminal| term.export_text().trim_end().to_string();
+
+    let mut term = Terminal::new(20, 5);
+    term.process(format!("\x1b[4h{text}").as_bytes());
+    assert_eq!(read(&term), text, "insert mode");
+
+    for edit in ["\x1b[@", "\x1b[P"] {
+        let mut term = Terminal::new(20, 5);
+        term.process(format!("xxx\x1b[1;1H{edit}\x1b[1;1H{text}").as_bytes());
+        assert_eq!(read(&term), text, "{edit:?}");
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(500))]
+
+    #[test]
+    fn inserts_and_deletes_keep_cells_past_the_written_part_blank(
+        edits in proptest::collection::vec(
+            (0usize..4, 0usize..12, 0usize..14, 0usize..14, proptest::prelude::any::<bool>(), 0u32..2),
+            1..24,
+        ),
+    ) {
+        use crate::color::{Color, NamedColor};
+        let mut grid = crate::grid::Grid::new(12, 1, 0);
+        for (op, col, n, end, coloured, border) in edits {
+            let bg = Color::Named(if coloured { NamedColor::Red } else { NamedColor::Black });
+            let printed = crate::cell::Cell { c: 'a', ..Default::default() };
+            match op {
+                0 => grid.set(col, 0, printed),
+                1 => {
+                    let mut wide = printed;
+                    wide.c = '\u{65e5}';
+                    wide.flags.set_wide_char(true);
+                    let mut spacer = crate::cell::Cell::default();
+                    spacer.flags.set_wide_char_spacer(true);
+                    if col + 1 < 12 {
+                        grid.set(col, 0, wide);
+                        grid.set(col + 1, 0, spacer);
+                    }
+                }
+                2 => grid.insert_chars_before(col, 0, n, end, bg, border),
+                _ => grid.delete_chars_before(col, 0, n, end, bg, border),
+            }
+            proptest::prop_assert!(grid.blank_past_written_part());
+        }
+    }
+}

@@ -275,6 +275,11 @@ impl Animation {
     ///
     /// Returns true if the frame changed
     pub fn update(&mut self) -> bool {
+        // One frame has nothing to advance to, and must not use up the loops.
+        if self.frames.len() < 2 {
+            return false;
+        }
+
         if self.state != AnimationState::Playing {
             debug_trace!(
                 "ANIMATION",

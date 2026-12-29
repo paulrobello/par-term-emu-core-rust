@@ -107,8 +107,10 @@ impl Terminal {
                     self.host.max_cwd_history,
                 );
                 handle_current_dir(&mut cwd, accept_osc7, path);
-            } else {
+            } else if is_file_command(&data) {
                 self.handle_iterm_image(&data);
+            } else {
+                crate::debug_log!("OSC1337", "Ignored unknown command");
             }
         }
     }

@@ -259,7 +259,10 @@ impl WindowSession {
                 self.open_menu(MenuTarget::Workspace(id));
             }
             Hit::SidebarWorkspace { id, menu: false } => self.land_on_workspace(conn, &id),
-            Hit::SidebarPane { pane } => self.focus_pane(conn, pane),
+            Hit::SidebarPane { pane } => {
+                self.leave_copy_mode_for(Some(pane));
+                self.focus_pane(conn, pane);
+            }
             Hit::SidebarResize => self.start_sidebar_width_drag(mouse.col - 1),
             Hit::SidebarSplitDrag => self.start_sidebar_split_drag(mouse.row - 1),
             Hit::SidebarWheel { area, delta } => self.scroll_sidebar(area, delta),
@@ -334,6 +337,7 @@ impl WindowSession {
         self.notify.toast_until = None;
         self.renderer.set_toast(None);
         if let Some(pane) = pane {
+            self.leave_copy_mode_for(Some(pane));
             self.focus_pane(conn, pane);
         }
     }
@@ -420,6 +424,7 @@ impl WindowSession {
             "PanePress pane=%{} changed={}",
             rect.pane, changed
         ));
+        self.leave_copy_mode_for(Some(rect.pane));
         self.renderer.focus(rect.pane);
         if changed {
             let _ = conn.send_forget(&format!("select-pane -t %{}", rect.pane));
@@ -474,6 +479,7 @@ impl WindowSession {
         trace_input(format_args!(
             "DropReport col={col} row={row} pane=%{pane} changed={changed}"
         ));
+        self.leave_copy_mode_for(Some(pane));
         self.renderer.focus(pane);
         if changed {
             let _ = conn.send_forget(&format!("select-pane -t %{}", pane));

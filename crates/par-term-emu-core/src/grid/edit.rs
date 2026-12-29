@@ -16,6 +16,13 @@ fn blank_with_pen(cell: &mut Cell, bg: Color, border_id: u32) {
     cell.border_id = border_id;
 }
 
+/// Whether [`blank_with_pen`] leaves a `Cell::default()`.
+fn is_default_blank(bg: Color, border_id: u32) -> bool {
+    let mut cell = Cell::default();
+    blank_with_pen(&mut cell, bg, border_id);
+    cell == Cell::default()
+}
+
 /// Rotate the cells of `columns` up `rows` by `n` (at most `rows.len()`),
 /// leaving the other columns where they are. Three reversals, so nothing is
 /// allocated or cloned.
@@ -145,6 +152,8 @@ impl Grid {
             return;
         }
         let n = n.min(cols - col);
+        // Read before `row_mut`, which raises it to the full width.
+        let used = self.row_used[row];
         self.cut_wide_pair(row, cols, bg, border_id);
 
         if let Some(row_cells) = self.row_mut(row) {
@@ -165,6 +174,16 @@ impl Grid {
                 blank_with_pen(&mut row_cells[cols - 1], bg, border_id);
             }
         }
+
+        // Text moves right by `n`, and coloured or bordered blanks count.
+        let mut now_used = used;
+        if used > col {
+            now_used = used.max((used + n).min(cols));
+        }
+        if !is_default_blank(bg, border_id) {
+            now_used = now_used.max(col + n);
+        }
+        self.row_used[row] = now_used;
     }
 
     /// Delete n characters at position
@@ -200,6 +219,8 @@ impl Grid {
             return;
         }
         let n = n.min(cols - col);
+        // Read before `row_mut`, which raises it to the full width.
+        let used = self.row_used[row];
         self.cut_wide_pair(row, cols, bg, border_id);
 
         if let Some(row_cells) = self.row_mut(row) {
@@ -217,6 +238,13 @@ impl Grid {
                 blank_with_pen(&mut row_cells[col], bg, border_id);
             }
         }
+
+        // Text only moves left; coloured or bordered blanks reach `cols`.
+        self.row_used[row] = if is_default_blank(bg, border_id) {
+            used
+        } else {
+            used.max(cols)
+        };
     }
 
     /// Blank both halves of a wide pair that straddles the boundary before

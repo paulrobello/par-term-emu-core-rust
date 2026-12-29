@@ -3,7 +3,7 @@
 //! config-driven display setters.
 
 use super::{
-    trace_input, DragState, FlushSink, Glyphs, Modal, PaneRect, RenderOptions, SessionStripMode,
+    trace_input, DragState, FlushSink, Glyphs, PaneRect, RenderOptions, SessionStripMode,
     SnapshotFlight, WindowSession, RESTART_TOAST_WINDOW_SECS,
 };
 use crate::mux::attach::status::{Segment, StatusRow};
@@ -276,6 +276,12 @@ impl WindowSession {
         let before: std::collections::HashSet<u32> =
             self.renderer.layout().iter().map(|r| r.pane).collect();
         self.renderer.apply_layout(layout);
+        // Copy mode goes with its pane.
+        if let Some(pane) = self.modals.copy_pane() {
+            if self.renderer.pane_terminal(pane).is_none() {
+                self.leave_copy_mode();
+            }
+        }
         let resized = self.renderer.resized_panes();
         self.renderer
             .layout()
@@ -1166,15 +1172,16 @@ impl WindowSession {
                 }
             }
             super::trace_input(format_args!("feed pane %{n} {} bytes", data.len()));
-            let pushed = self.renderer.feed_output(n, data);
+            let base = self.renderer.frozen_base(n).unwrap_or(usize::MAX);
+            let evicted = self.renderer.feed_output(n, data);
             let dropped = self.renderer.take_history_dropped(n);
             if dropped {
                 self.drop_copy_history(n);
             }
-            if pushed > 0 {
-                self.rebase_copy_state(n, pushed);
+            if evicted > 0 {
+                self.shift_copy_state(n, base, evicted);
             }
-            if dropped {
+            if dropped || evicted > 0 {
                 self.sync_copy_view(n);
             }
         }
@@ -1220,10 +1227,7 @@ impl WindowSession {
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
                         self.renderer.set_pane_replay_keyboard(id, reply.keyboard);
                         let bytes = reply.body.join("\n").into_bytes();
-                        let grew = self.renderer.feed_replay(id, &bytes);
-                        if grew > 0 {
-                            self.rebase_copy_state(id, grew);
-                        }
+                        self.renderer.feed_replay(id, &bytes);
                         // The reply's export-time generation fences this
                         // pane's feed (card 01a205ba); a reply without one
                         // (a pre-fence daemon) proves no coverage, so the
@@ -1330,13 +1334,10 @@ impl WindowSession {
         if !self.chrome.status_bar_on {
             return;
         }
-        let scroll = if matches!(self.modals.current, Modal::Copy(_)) {
-            self.renderer
-                .focused()
-                .map(|id| self.renderer.scroll_offset_of(id))
-        } else {
-            None
-        };
+        let scroll = self
+            .modals
+            .copy_pane()
+            .map(|id| self.renderer.scroll_offset_of(id));
         let copy_badge = self.modals.copy_mode_badge();
         // The flash cue, the prefix-armed cue, and the zoom marker lead
         // the line and the Help chip RIGHT-ALIGNS at the row's end: all

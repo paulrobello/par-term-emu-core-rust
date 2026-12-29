@@ -5,7 +5,6 @@
 //!
 //! Reference: <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -289,8 +288,8 @@ pub struct KittyParser {
     pub compression: KittyCompression,
     /// More chunks expected
     pub more_chunks: bool,
-    /// Accumulated data chunks
-    data_chunks: Vec<Vec<u8>>,
+    /// The decoded chunks, end to end
+    data: Vec<u8>,
     /// Decoded bytes accumulated by this transmission (SEC-116). The live
     /// and parked counts share one [`MAX_KITTY_PAYLOAD_BYTES`] budget.
     data_bytes: usize,
@@ -356,8 +355,8 @@ pub struct KittyParser {
     /// list with it, and a parked parser's own list is empty. Preserved by
     /// [`Self::reset`], which ends this transmission alone.
     parked: Vec<KittyParser>,
-    /// Raw parameters for debugging
-    params: HashMap<String, String>,
+    /// The `d=` value, kept as sent: it may precede the keys it needs
+    delete_spec: Option<String>,
 }
 
 impl KittyParser {

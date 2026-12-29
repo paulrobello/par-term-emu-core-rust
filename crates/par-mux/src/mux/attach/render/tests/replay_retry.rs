@@ -328,9 +328,11 @@ fn a_replay_that_adds_history_keeps_copy_mode_on_its_line() {
             .expect("copy mode is open")
     };
     let at = line_of(&mut session);
+    let under = session.copy_line_text(at);
 
     replay(&mut session, "replay-copy-same", 40);
     assert_eq!(line_of(&mut session), at, "nothing new, nothing moves");
     replay(&mut session, "replay-copy-more", 45);
-    assert_eq!(line_of(&mut session), at + 5);
+    assert_eq!(line_of(&mut session), at, "a history line keeps its number");
+    assert_eq!(session.copy_line_text(at), under);
 }

@@ -161,6 +161,8 @@ fn kill_of_the_last_pane_engages_the_dead_guard() {
         agents: 0,
         exited: None,
         drawn_size: None,
+        pane_size: None,
+        layout_changed: false,
         settling: false,
         prefix: 0x02,
         prefix_pending: false,
