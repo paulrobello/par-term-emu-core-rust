@@ -302,17 +302,19 @@ pub(crate) const MAX_KEYBOARD_STACK: usize = 4096;
 /// cap: Titles held by the window title stack; a push past it drops the oldest.
 const MAX_TITLE_STACK: usize = 10;
 
-/// Keyboard protocol state: Kitty flags, per-screen stacks, and modifyOtherKeys mode.
+/// Keyboard protocol state: Kitty flags and stack per screen, and modifyOtherKeys mode.
 ///
 /// Extracted from `Terminal` for cohesion (ARC-001).
 #[derive(Default)]
 pub(crate) struct KeyboardState {
     /// Kitty keyboard protocol flags (progressive enhancement)
     pub(crate) keyboard_flags: u16,
-    /// Stack for keyboard protocol flags (main screen)
+    /// The visible screen's stack for keyboard protocol flags
     pub(crate) keyboard_stack: Vec<u16>,
-    /// Stack for keyboard protocol flags (alternate screen)
-    pub(crate) keyboard_stack_alt: Vec<u16>,
+    /// The main screen's flags while the alternate screen is shown; 0 otherwise
+    pub(crate) hidden_flags: u16,
+    /// The main screen's stack while the alternate screen is shown
+    pub(crate) hidden_stack: Vec<u16>,
     /// modifyOtherKeys mode (XTerm extension for enhanced keyboard input)
     /// 0 = disabled, 1 = report modifiers for special keys, 2 = report modifiers for all keys
     pub(crate) modify_other_keys_mode: u8,
@@ -326,6 +328,18 @@ impl KeyboardState {
         }
         self.keyboard_stack.push(self.keyboard_flags);
         self.keyboard_flags = flags;
+    }
+
+    /// Set the main screen's pair aside; the alternate screen starts with none.
+    pub(crate) fn enter_alternate(&mut self) {
+        self.hidden_flags = std::mem::take(&mut self.keyboard_flags);
+        self.hidden_stack = std::mem::take(&mut self.keyboard_stack);
+    }
+
+    /// Drop the alternate screen's pair and bring the main screen's back.
+    pub(crate) fn leave_alternate(&mut self) {
+        self.keyboard_flags = std::mem::take(&mut self.hidden_flags);
+        self.keyboard_stack = std::mem::take(&mut self.hidden_stack);
     }
 }
 

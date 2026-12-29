@@ -22,6 +22,11 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+#[cfg(feature = "serde")]
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
 /// What DECSC saves besides the cursor position and the rendition.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -183,6 +188,15 @@ pub struct TerminalSnapshot {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub keyboard_stack: Vec<u16>,
+    /// The main screen's keyboard flags while the alternate screen is shown.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero_u16"))]
+    pub hidden_keyboard_flags: u16,
+    /// The main screen's keyboard stack while the alternate screen is shown.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub hidden_keyboard_stack: Vec<u16>,
     /// The escape sequence and UTF-8 character received in part, as
     /// [`Terminal::unfinished_sequence`] then
     /// [`Terminal::unfinished_character`]. Output buffered by a synchronized
@@ -303,7 +317,8 @@ impl TerminalSnapshot {
             + border_size
             + link_size
             + self.unfinished_input.len()
-            + self.keyboard_stack.len() * std::mem::size_of::<u16>()
+            + (self.keyboard_stack.len() + self.hidden_keyboard_stack.len())
+                * std::mem::size_of::<u16>()
     }
 }
 
@@ -385,6 +400,8 @@ impl Terminal {
             },
             rep_char: self.charset_state.rep_char,
             keyboard_stack: self.keyboard_state.keyboard_stack.clone(),
+            hidden_keyboard_flags: self.keyboard_state.hidden_flags,
+            hidden_keyboard_stack: self.keyboard_state.hidden_stack.clone(),
             unfinished_input,
             saved_dec: self.saved_state[0].saved_dec,
             saved_fg: self.saved_state[0].saved_fg,
@@ -551,6 +568,10 @@ impl Terminal {
         let mut stack = snap.keyboard_stack;
         stack.drain(..stack.len().saturating_sub(MAX_KEYBOARD_STACK));
         self.keyboard_state.keyboard_stack = stack;
+        let mut stack = snap.hidden_keyboard_stack;
+        stack.drain(..stack.len().saturating_sub(MAX_KEYBOARD_STACK));
+        self.keyboard_state.hidden_flags = snap.hidden_keyboard_flags;
+        self.keyboard_state.hidden_stack = stack;
 
         // The whole screen just changed under any damage-driven renderer
         // (QA-150), and the snapshot's alt-screen flag may have made the
@@ -605,6 +626,10 @@ impl Terminal {
         snap.unfinished_input.clear();
         snap.rep_char = None;
         snap.keyboard_stack.clear();
+        // Cleared before the return to the main screen, which would bring
+        // them back.
+        snap.hidden_keyboard_flags = 0;
+        snap.hidden_keyboard_stack.clear();
         // A wrap pending on the main screen's last column is the saved line's:
         // without it the new process would print over its last character.
         let wrap = !snap.alt_screen_active
@@ -685,6 +710,8 @@ mod tests {
             charsets: CharsetSnapshot::default(),
             rep_char: None,
             keyboard_stack: Vec::new(),
+            hidden_keyboard_flags: 0,
+            hidden_keyboard_stack: Vec::new(),
             unfinished_input: Vec::new(),
             border_sets: Vec::new(),
             border_id: 0,
