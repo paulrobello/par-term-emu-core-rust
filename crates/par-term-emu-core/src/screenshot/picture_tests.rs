@@ -377,3 +377,37 @@ fn box_corners_and_junctions_meet_the_lines_beside_them() {
         }
     }
 }
+
+/// Which of the first `cols` cells of the first row hold ink.
+fn inked_cells(input: &str, cols: u32) -> Vec<bool> {
+    let mut term = Terminal::new(20, 1);
+    term.process(input.as_bytes());
+    let shot = Shot::take(&term, ScreenshotConfig::default());
+    (0..cols)
+        .map(|col| (0..shot.ch).any(|dy| !lit(&shot, col, 0, dy).is_empty()))
+        .collect()
+}
+
+#[test]
+fn a_flag_leaves_the_rest_of_its_row_at_its_columns() {
+    for before in [
+        "xy",
+        "\u{D55C}",
+        "\u{1F44D}\u{1F3FD}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{2764}\u{FE0F}",
+        "\x1b[8m\u{D55C}\x1b[28m",
+    ] {
+        let line = format!("{before}abc");
+        let flagged = format!("{line}\x1b[1;17H\u{1F1E9}\u{1F1EA}");
+        // The emoji's own cells are drawn by another font when shaped.
+        let after = |input: &str| {
+            let cells = inked_cells(input, 14);
+            let mut term = Terminal::new(20, 1);
+            term.process(line.as_bytes());
+            let abc = term.cursor().col - 3;
+            (abc, cells[abc..].to_vec())
+        };
+        assert_eq!(after(&flagged), after(&line), "{before:?}");
+    }
+}

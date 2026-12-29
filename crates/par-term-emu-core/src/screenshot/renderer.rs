@@ -904,10 +904,16 @@ impl Renderer {
         // Get line text first. A concealed cell is shaped as blank, or its
         // combining marks would land on the next column and be drawn.
         let mut line_text = String::new();
-        for cell in (0..grid.cols()).filter_map(|col| grid.get(col, row)) {
+        // The grid column of the cell that added each char of `line_text`.
+        let mut char_to_col = Vec::new();
+        for col in 0..grid.cols() {
+            let Some(cell) = grid.get(col, row) else {
+                continue;
+            };
             if cell.flags.wide_char_spacer() {
                 continue;
             }
+            let start = line_text.len();
             if !cell.flags.hidden() {
                 cell.push_grapheme(&mut line_text);
             } else if cell.flags.wide_char() {
@@ -915,6 +921,7 @@ impl Renderer {
             } else {
                 line_text.push(' ');
             }
+            char_to_col.extend(line_text[start..].chars().map(|_| col));
         }
         if line_text.is_empty() {
             return Ok(());
@@ -989,21 +996,6 @@ impl Renderer {
                 }
             }
             byte_offset += char_len;
-        }
-
-        // Build character index -> grid column mapping
-        // Calculate column position for each character based on width
-        let mut char_to_col = Vec::new();
-        let mut current_col = 0;
-
-        for c in line_text.chars() {
-            char_to_col.push(current_col);
-            // Use configured width calculation (1 for normal, 2 for wide)
-            let width = crate::unicode_width_config::char_width(
-                c,
-                &crate::unicode_width_config::WidthConfig::default(),
-            );
-            current_col += width;
         }
 
         // Render each shaped glyph at its corresponding grid column
