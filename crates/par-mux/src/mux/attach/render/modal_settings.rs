@@ -165,9 +165,8 @@ pub(super) enum SettingKind {
     ThemeColor(usize),
 }
 
-/// Reads one row's value in force out of [`SettingsValues`]; the second
-/// argument is the file's `mode`, which has no live mirror.
-type FieldGetter = fn(&SettingsValues, &str) -> FieldVal;
+/// Reads one row's value in force out of [`SettingsValues`].
+type FieldGetter = fn(&SettingsValues) -> FieldVal;
 
 /// The value a choice row writes for its chosen word.
 type ChoiceEncoder = fn(String) -> SettingValue;
@@ -212,7 +211,7 @@ impl SettingSpec {
         label: &'static str,
         kind: SettingKind,
     ) -> Self {
-        Self::new(key, label, kind, |_, _| FieldVal::Text(String::new()))
+        Self::new(key, label, kind, |_| FieldVal::Text(String::new()))
     }
 
     const fn empty_reads(self, empty: &'static str) -> Self {
@@ -226,9 +225,9 @@ impl SettingSpec {
         }
     }
 
-    /// The row's value in force (`file_mode` covers `mode`).
-    fn value(&self, values: &SettingsValues, file_mode: &str) -> FieldVal {
-        (self.get)(values, file_mode)
+    /// The row's value in force.
+    fn value(&self, values: &SettingsValues) -> FieldVal {
+        (self.get)(values)
     }
 }
 
@@ -243,32 +242,32 @@ const SIDEBAR_ROWS: &[SettingSpec] = &[
         "sidebar-on-launch",
         "show on attach",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.sidebar_on_launch),
+        |v| FieldVal::Bool(v.sidebar_on_launch),
     ),
     SettingSpec::new(
         "sidebar-width",
         "width",
         SettingKind::Number { min: 6, max: 60 },
-        |v, _| FieldVal::Num(v.sidebar_width as u32),
+        |v| FieldVal::Num(v.sidebar_width as u32),
     ),
     SettingSpec::new(
         "git-poll-secs",
         "git poll secs",
         SettingKind::Number { min: 0, max: 600 },
-        |v, _| FieldVal::Num(u32::try_from(v.git_poll_secs).unwrap_or(600)),
+        |v| FieldVal::Num(u32::try_from(v.git_poll_secs).unwrap_or(600)),
     ),
     SettingSpec::new(
         "agent-rows",
         "agent lines",
         SettingKind::Choice(&["default", "compact", "detailed", "verbose"]),
-        |v, _| FieldVal::Text(v.agent_rows_preset()),
+        |v| FieldVal::Text(v.agent_rows_preset()),
     )
     .encodes_choice(|name| SettingValue::Rows(SettingsValues::preset_rows(&name))),
     SettingSpec::new(
         "agents-sort",
         "agents sort",
         SettingKind::Choice(&["grouped", "priority"]),
-        |v, _| FieldVal::Text(v.agents_sort.clone()),
+        |v| FieldVal::Text(v.agents_sort.clone()),
     ),
 ];
 
@@ -278,43 +277,43 @@ const BORDERS_ROWS: &[SettingSpec] = &[
         "border-lines",
         "line style",
         SettingKind::Choice(&["boxes", "unicode", "double", "heavy", "ascii"]),
-        |v, _| FieldVal::Text(v.border_lines.clone()),
+        |v| FieldVal::Text(v.border_lines.clone()),
     ),
-    SettingSpec::new("pane-borders", "pane boxes", SettingKind::Toggle, |v, _| {
+    SettingSpec::new("pane-borders", "pane boxes", SettingKind::Toggle, |v| {
         FieldVal::Bool(v.pane_borders)
     }),
     SettingSpec::new(
         "show-label-in-border",
         "labels in border",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.show_label_in_border),
+        |v| FieldVal::Bool(v.show_label_in_border),
     ),
     SettingSpec::new(
         "pane-gaps",
         "pane gaps",
         SettingKind::Number { min: 0, max: 8 },
-        |v, _| FieldVal::Num(v.pane_gaps as u32),
+        |v| FieldVal::Num(v.pane_gaps as u32),
     ),
     SettingSpec::new(
         "border-active-color",
         "focus color",
         SettingKind::Hex,
-        |v, _| FieldVal::Text(v.border_active_color.clone()),
+        |v| FieldVal::Text(v.border_active_color.clone()),
     ),
-    SettingSpec::new("border-color", "border color", SettingKind::Hex, |v, _| {
+    SettingSpec::new("border-color", "border color", SettingKind::Hex, |v| {
         FieldVal::Text(v.border_color.clone())
     }),
     SettingSpec::new(
         "scrollbar-thumb-color",
         "scrollbar thumb",
         SettingKind::Hex,
-        |v, _| FieldVal::Text(v.scrollbar_thumb_color.clone()),
+        |v| FieldVal::Text(v.scrollbar_thumb_color.clone()),
     ),
     SettingSpec::new(
         "theme",
         "theme",
         SettingKind::Choice(crate::mux::theme::THEME_NAMES),
-        |v, _| {
+        |v| {
             let configured = theme_spelling(&v.theme, &v.theme.theme);
             if configured == "auto" {
                 FieldVal::TextWithHint(configured, format!("({})", v.theme.effective()))
@@ -327,22 +326,19 @@ const BORDERS_ROWS: &[SettingSpec] = &[
         "theme-dark",
         "auto: dark host",
         SettingKind::Choice(crate::mux::theme::PRESET_NAMES),
-        |v, _| FieldVal::Text(theme_spelling(&v.theme, &v.theme.dark)),
+        |v| FieldVal::Text(theme_spelling(&v.theme, &v.theme.dark)),
     ),
     SettingSpec::new(
         "theme-light",
         "auto: light host",
         SettingKind::Choice(crate::mux::theme::PRESET_NAMES),
-        |v, _| FieldVal::Text(theme_spelling(&v.theme, &v.theme.light)),
+        |v| FieldVal::Text(theme_spelling(&v.theme, &v.theme.light)),
     ),
     // Typed hex, no palette: its named colors are accents for thin rules,
     // and its preview paints only those.
-    SettingSpec::new(
-        "background-color",
-        "background",
-        SettingKind::Hex,
-        |v, _| FieldVal::Text(v.background_color.clone()),
-    ),
+    SettingSpec::new("background-color", "background", SettingKind::Hex, |v| {
+        FieldVal::Text(v.background_color.clone())
+    }),
 ];
 
 /// The theme editor's entries, after the borders section's rows.
@@ -354,97 +350,94 @@ const GENERAL_ROWS: &[SettingSpec] = &[
         "mode",
         "attach mode",
         SettingKind::Choice(&["render", "passthrough"]),
-        |_, file_mode| FieldVal::Text(file_mode.to_string()),
+        |v| FieldVal::Text(v.mode.clone()),
     ),
     SettingSpec::new(
         "scrollbar-gutter",
         "scroll gutter",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.scrollbar_gutter),
+        |v| FieldVal::Bool(v.scrollbar_gutter),
     ),
     SettingSpec::new(
         "change-cursor-shape",
         "change cursor shape",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.change_cursor_shape),
+        |v| FieldVal::Bool(v.change_cursor_shape),
     ),
     SettingSpec::new(
         "copy-mode-auto-exit",
         "yank exits copy mode",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.copy_mode_auto_exit),
+        |v| FieldVal::Bool(v.copy_mode_auto_exit),
     ),
     SettingSpec::new(
         "resize-step",
         "resize step",
         SettingKind::Number { min: 1, max: 99 },
-        |v, _| FieldVal::Num(v.resize_step),
+        |v| FieldVal::Num(v.resize_step),
     ),
     SettingSpec::new(
         "tab-width-min",
         "tab min width",
         SettingKind::Number { min: 0, max: 60 },
-        |v, _| FieldVal::Num(v.tab_width_min as u32),
+        |v| FieldVal::Num(v.tab_width_min as u32),
     ),
     SettingSpec::new(
         "tab-width-max",
         "tab max width",
         SettingKind::Number { min: 0, max: 120 },
-        |v, _| FieldVal::Num(v.tab_width_max as u32),
+        |v| FieldVal::Num(v.tab_width_max as u32),
     ),
     SettingSpec::new(
         "session-strip",
         "session strip",
         SettingKind::Choice(&["auto", "always", "off"]),
-        |v, _| FieldVal::Text(v.session_strip.clone()),
+        |v| FieldVal::Text(v.session_strip.clone()),
     ),
     SettingSpec::new(
         "agent-state-dots",
         "agent dots",
         SettingKind::Choice(&["off", "on"]),
-        |v, _| FieldVal::Text(v.agent_state_dots.clone()),
+        |v| FieldVal::Text(v.agent_state_dots.clone()),
     ),
     SettingSpec::new(
         "kitty-graphics",
         "kitty graphics",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.kitty_graphics),
+        |v| FieldVal::Bool(v.kitty_graphics),
     ),
     SettingSpec::new(
         "cell-borders",
         "cell borders",
         SettingKind::Choice(&["auto", "on", "off"]),
-        |v, _| FieldVal::Text(v.cell_borders.clone()),
+        |v| FieldVal::Text(v.cell_borders.clone()),
     ),
     SettingSpec::new(
         "session-picker",
         "session picker",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.session_picker),
+        |v| FieldVal::Bool(v.session_picker),
     ),
     SettingSpec::new(
         "prefer-default-workspace",
         "prefer default workspace",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.prefer_default_workspace),
+        |v| FieldVal::Bool(v.prefer_default_workspace),
     ),
-    SettingSpec::new(
-        "git-status",
-        "git status badge",
-        SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.git_status),
-    ),
+    SettingSpec::new("git-status", "git status badge", SettingKind::Toggle, |v| {
+        FieldVal::Bool(v.git_status)
+    }),
     SettingSpec::new(
         "pane-clipboard",
         "pane clipboard",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.pane_clipboard),
+        |v| FieldVal::Bool(v.pane_clipboard),
     ),
     SettingSpec::new(
         "pane-hyperlinks",
         "pane hyperlinks",
         SettingKind::Toggle,
-        |v, _| FieldVal::Bool(v.pane_hyperlinks),
+        |v| FieldVal::Bool(v.pane_hyperlinks),
     ),
 ];
 
@@ -454,25 +447,22 @@ const NOTIFY_ROWS: &[SettingSpec] = &[
         "notify-delivery",
         "delivery",
         SettingKind::Choice(crate::mux::config::NOTIFY_DELIVERIES),
-        |v, _| FieldVal::Text(v.notify_delivery.clone()),
+        |v| FieldVal::Text(v.notify_delivery.clone()),
     ),
-    SettingSpec::new("sound", "sounds", SettingKind::Toggle, |v, _| {
+    SettingSpec::new("sound", "sounds", SettingKind::Toggle, |v| {
         FieldVal::Bool(v.sound.enabled)
     }),
-    SettingSpec::new("sound-done", "done sound", SettingKind::Text, |v, _| {
+    SettingSpec::new("sound-done", "done sound", SettingKind::Text, |v| {
         FieldVal::Text(v.sound.done.clone())
     }),
-    SettingSpec::new(
-        "sound-blocked",
-        "blocked sound",
-        SettingKind::Text,
-        |v, _| FieldVal::Text(v.sound.blocked.clone()),
-    ),
-    SettingSpec::new("sound-mute", "muted agents", SettingKind::List, |v, _| {
+    SettingSpec::new("sound-blocked", "blocked sound", SettingKind::Text, |v| {
+        FieldVal::Text(v.sound.blocked.clone())
+    }),
+    SettingSpec::new("sound-mute", "muted agents", SettingKind::List, |v| {
         FieldVal::Text(v.sound.mute.join(", "))
     })
     .empty_reads("none"),
-    SettingSpec::new("sound-player", "sound player", SettingKind::Text, |v, _| {
+    SettingSpec::new("sound-player", "sound player", SettingKind::Text, |v| {
         FieldVal::Text(v.sound.player.clone())
     })
     .empty_reads("os default"),
@@ -481,183 +471,159 @@ const NOTIFY_ROWS: &[SettingSpec] = &[
 /// The keys section's rows: the prefix, the reload chord, then every
 /// management chord.
 const KEYS_ROWS: &[SettingSpec] = &[
-    SettingSpec::new("prefix", "prefix", SettingKind::Chord, |v, _| {
+    SettingSpec::new("prefix", "prefix", SettingKind::Chord, |v| {
         chord(crate::mux::config::ChordKey::plain(v.prefix))
     }),
-    SettingSpec::new(
-        "reload",
-        "reload config",
-        SettingKind::ReloadChord,
-        |v, _| FieldVal::Text(format!("{} {}", spell_key(v.prefix), spell_key(v.reload))),
-    ),
-    SettingSpec::new("split-right", "split right", SettingKind::Chord, |v, _| {
+    SettingSpec::new("reload", "reload config", SettingKind::ReloadChord, |v| {
+        FieldVal::Text(format!("{} {}", spell_key(v.prefix), spell_key(v.reload)))
+    }),
+    SettingSpec::new("split-right", "split right", SettingKind::Chord, |v| {
         chord(v.management.split_right)
     }),
-    SettingSpec::new("split-down", "split down", SettingKind::Chord, |v, _| {
+    SettingSpec::new("split-down", "split down", SettingKind::Chord, |v| {
         chord(v.management.split_down)
     }),
-    SettingSpec::new("kill-pane", "kill pane", SettingKind::Chord, |v, _| {
+    SettingSpec::new("kill-pane", "kill pane", SettingKind::Chord, |v| {
         chord(v.management.kill_pane)
     }),
     SettingSpec::new(
         "break-pane",
         "promote pane to tab",
         SettingKind::Chord,
-        |v, _| chord(v.management.break_pane),
+        |v| chord(v.management.break_pane),
     ),
-    SettingSpec::new(
-        "join-pane",
-        "join pane into tab",
-        SettingKind::Chord,
-        |v, _| chord(v.management.join_pane),
-    ),
-    SettingSpec::new("palette", "command palette", SettingKind::Chord, |v, _| {
+    SettingSpec::new("join-pane", "join pane into tab", SettingKind::Chord, |v| {
+        chord(v.management.join_pane)
+    }),
+    SettingSpec::new("palette", "command palette", SettingKind::Chord, |v| {
         chord(v.management.palette)
     }),
-    SettingSpec::new("new-window", "new window", SettingKind::Chord, |v, _| {
+    SettingSpec::new("new-window", "new window", SettingKind::Chord, |v| {
         chord(v.management.new_window)
     }),
-    SettingSpec::new("resize", "resize mode", SettingKind::Chord, |v, _| {
+    SettingSpec::new("resize", "resize mode", SettingKind::Chord, |v| {
         chord(v.management.resize)
     }),
-    SettingSpec::new("swap-prev", "swap prev pane", SettingKind::Chord, |v, _| {
+    SettingSpec::new("swap-prev", "swap prev pane", SettingKind::Chord, |v| {
         chord(v.management.swap_prev)
     }),
     SettingSpec::new(
         "move-window-left",
         "move tab left",
         SettingKind::Chord,
-        |v, _| chord(v.management.move_window_left),
+        |v| chord(v.management.move_window_left),
     ),
     SettingSpec::new(
         "move-window-right",
         "move tab right",
         SettingKind::Chord,
-        |v, _| chord(v.management.move_window_right),
+        |v| chord(v.management.move_window_right),
     ),
     SettingSpec::new(
         "tab-strip-left",
         "tab strip left",
         SettingKind::Chord,
-        |v, _| chord(v.management.tab_strip_left),
+        |v| chord(v.management.tab_strip_left),
     ),
     SettingSpec::new(
         "tab-strip-right",
         "tab strip right",
         SettingKind::Chord,
-        |v, _| chord(v.management.tab_strip_right),
+        |v| chord(v.management.tab_strip_right),
     ),
-    SettingSpec::new("swap-next", "swap next pane", SettingKind::Chord, |v, _| {
+    SettingSpec::new("swap-next", "swap next pane", SettingKind::Chord, |v| {
         chord(v.management.swap_next)
     }),
     SettingSpec::new(
         "workspace-next",
         "next workspace",
         SettingKind::Chord,
-        |v, _| chord(v.management.workspace_next),
+        |v| chord(v.management.workspace_next),
     ),
     SettingSpec::new(
         "workspace-prev",
         "prev workspace",
         SettingKind::Chord,
-        |v, _| chord(v.management.workspace_prev),
+        |v| chord(v.management.workspace_prev),
     ),
-    SettingSpec::new("help", "keybinds", SettingKind::Chord, |v, _| {
+    SettingSpec::new("help", "keybinds", SettingKind::Chord, |v| {
         chord(v.management.help)
     }),
-    SettingSpec::new("picker", "window picker", SettingKind::Chord, |v, _| {
+    SettingSpec::new("picker", "window picker", SettingKind::Chord, |v| {
         chord(v.management.picker)
     }),
-    SettingSpec::new("zoom", "zoom pane", SettingKind::Chord, |v, _| {
+    SettingSpec::new("zoom", "zoom pane", SettingKind::Chord, |v| {
         chord(v.management.zoom)
     }),
-    SettingSpec::new(
-        "rename-window",
-        "rename window",
-        SettingKind::Chord,
-        |v, _| chord(v.management.rename_window),
-    ),
-    SettingSpec::new("rename-pane", "rename pane", SettingKind::Chord, |v, _| {
+    SettingSpec::new("rename-window", "rename window", SettingKind::Chord, |v| {
+        chord(v.management.rename_window)
+    }),
+    SettingSpec::new("rename-pane", "rename pane", SettingKind::Chord, |v| {
         chord(v.management.rename_pane)
     }),
-    SettingSpec::new(
-        "border-cycle",
-        "cycle borders",
-        SettingKind::Chord,
-        |v, _| chord(v.management.border_cycle),
-    ),
+    SettingSpec::new("border-cycle", "cycle borders", SettingKind::Chord, |v| {
+        chord(v.management.border_cycle)
+    }),
     SettingSpec::new(
         "border-color-cycle",
         "cycle border colors",
         SettingKind::Chord,
-        |v, _| chord(v.management.border_color_cycle),
+        |v| chord(v.management.border_color_cycle),
     ),
-    SettingSpec::new("pane-color", "pane color", SettingKind::Chord, |v, _| {
+    SettingSpec::new("pane-color", "pane color", SettingKind::Chord, |v| {
         chord(v.management.pane_color)
     }),
-    SettingSpec::new(
-        "label-toggle",
-        "toggle labels",
-        SettingKind::Chord,
-        |v, _| chord(v.management.label_toggle),
-    ),
+    SettingSpec::new("label-toggle", "toggle labels", SettingKind::Chord, |v| {
+        chord(v.management.label_toggle)
+    }),
     SettingSpec::new(
         "workspace-picker",
         "workspace picker",
         SettingKind::Chord,
-        |v, _| chord(v.management.workspace_picker),
+        |v| chord(v.management.workspace_picker),
     ),
-    SettingSpec::new("sidebar", "toggle sidebar", SettingKind::Chord, |v, _| {
+    SettingSpec::new("sidebar", "toggle sidebar", SettingKind::Chord, |v| {
         chord(v.management.sidebar)
     }),
-    SettingSpec::new(
-        "status-bar",
-        "toggle status bar",
-        SettingKind::Chord,
-        |v, _| chord(v.management.status_bar),
-    ),
+    SettingSpec::new("status-bar", "toggle status bar", SettingKind::Chord, |v| {
+        chord(v.management.status_bar)
+    }),
     SettingSpec::new(
         "notify-jump",
         "jump to notification",
         SettingKind::Chord,
-        |v, _| chord(v.management.notify_jump),
+        |v| chord(v.management.notify_jump),
     ),
     SettingSpec::new(
         "layout-even-horizontal",
         "layout even horizontal",
         SettingKind::Chord,
-        |v, _| chord(v.management.layout_even_horizontal),
+        |v| chord(v.management.layout_even_horizontal),
     ),
     SettingSpec::new(
         "layout-even-vertical",
         "layout even vertical",
         SettingKind::Chord,
-        |v, _| chord(v.management.layout_even_vertical),
+        |v| chord(v.management.layout_even_vertical),
     ),
     SettingSpec::new(
         "layout-main-horizontal",
         "layout main horizontal",
         SettingKind::Chord,
-        |v, _| chord(v.management.layout_main_horizontal),
+        |v| chord(v.management.layout_main_horizontal),
     ),
     SettingSpec::new(
         "layout-main-vertical",
         "layout main vertical",
         SettingKind::Chord,
-        |v, _| chord(v.management.layout_main_vertical),
+        |v| chord(v.management.layout_main_vertical),
     ),
-    SettingSpec::new(
-        "layout-tiled",
-        "layout tiled",
-        SettingKind::Chord,
-        |v, _| chord(v.management.layout_tiled),
-    ),
-    SettingSpec::new(
-        "respawn",
-        "respawn dead pane",
-        SettingKind::Chord,
-        |v, _| chord(v.management.respawn),
-    ),
+    SettingSpec::new("layout-tiled", "layout tiled", SettingKind::Chord, |v| {
+        chord(v.management.layout_tiled)
+    }),
+    SettingSpec::new("respawn", "respawn dead pane", SettingKind::Chord, |v| {
+        chord(v.management.respawn)
+    }),
 ];
 
 /// A prompt-edited row handed to the prompt modal: what to validate and
@@ -672,9 +638,8 @@ pub(super) struct SettingEdit {
 }
 
 /// The open dialog: its section, the selected row, the body's first
-/// visible row (the keys section scrolls), the integration rows read
-/// when it opened, and the file's `mode` (no live mirror exists — it is
-/// chosen at launch).
+/// visible row (the keys section scrolls), and the integration rows read
+/// when it opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SettingsState {
     pub section: SettingsSection,
@@ -685,7 +650,6 @@ pub(super) struct SettingsState {
     /// their text against the agent binary's PATH presence; extensions
     /// and the skill have no binary and never read detected.
     pub integrations: Vec<(String, String, bool)>,
-    pub file_mode: String,
     /// The configured popups: the general section's trailing rows.
     pub popups: Vec<crate::mux::popup::PopupEntry>,
     /// The open theme editor: it takes the dialog's place, and its colours
@@ -696,6 +660,9 @@ pub(super) struct SettingsState {
 /// The current config values the dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SettingsValues {
+    /// The config's `mode`: chosen at launch, so no live setting mirrors
+    /// it and the last applied file is its record.
+    pub mode: String,
     pub sidebar_on_launch: bool,
     pub sidebar_width: u16,
     pub agent_rows: Vec<Vec<String>>,
@@ -924,7 +891,7 @@ pub(super) fn compose_settings(state: &SettingsState, values: &SettingsValues) -
                     } else {
                         " "
                     };
-                    let value = field_display(spec, &spec.value(values, &state.file_mode));
+                    let value = field_display(spec, &spec.value(values));
                     format!(
                         " {} {:<width$} {:>vwidth$}",
                         pointer,
@@ -1022,21 +989,11 @@ impl WindowSession {
         // installed`) so a stale install is visible without leaving the
         // dialog.
         let integrations = integrations_rows();
-        // `mode` is chosen at launch: the file is the only record of it.
-        let file_mode = match &self.settings_path {
-            Some(path) => crate::mux::config::load_file(path)
-                .ok()
-                .flatten()
-                .and_then(|file| file.client.mode)
-                .unwrap_or_else(|| "render".to_string()),
-            None => "render".to_string(),
-        };
         let state = SettingsState {
             section: SettingsSection::Sidebar,
             selected: 0,
             top: 0,
             integrations,
-            file_mode,
             popups: self.popup_entries(),
             editor: None,
         };
@@ -1051,6 +1008,11 @@ impl WindowSession {
             _ => String::new(),
         };
         SettingsValues {
+            mode: self
+                .applied_client
+                .mode
+                .clone()
+                .unwrap_or_else(|| "render".to_string()),
             sidebar_on_launch: self.sidebar_on_launch,
             sidebar_width: self.render_opts.sidebar_width,
             agent_rows: self.agent_rows.clone(),
@@ -1239,7 +1201,6 @@ impl WindowSession {
         }
         let section = state.section;
         let selected = state.selected;
-        let file_mode = state.file_mode.clone();
         let back = state.clone();
         match section {
             SettingsSection::States => {
@@ -1289,13 +1250,13 @@ impl WindowSession {
                 let values = self.settings_values();
                 match spec.kind {
                     SettingKind::Toggle => {
-                        let FieldVal::Bool(on) = spec.value(&values, &file_mode) else {
+                        let FieldVal::Bool(on) = spec.value(&values) else {
                             return;
                         };
                         self.settings_write_and_reload(conn, spec.key, SettingValue::Bool(!on));
                     }
                     SettingKind::Choice(choices) => {
-                        let current = match spec.value(&values, &file_mode) {
+                        let current = match spec.value(&values) {
                             FieldVal::Text(text) => text,
                             FieldVal::TextWithHint(text, _) => text,
                             _ => return,
@@ -1323,7 +1284,7 @@ impl WindowSession {
                     | SettingKind::Popup(_)
                     | SettingKind::ThemeName
                     | SettingKind::ThemeColor(_)) => {
-                        let seed = match spec.value(&values, &file_mode) {
+                        let seed = match spec.value(&values) {
                             FieldVal::Text(text) => text,
                             FieldVal::TextWithHint(text, _) => text,
                             FieldVal::Num(n) => n.to_string(),
@@ -1610,6 +1571,7 @@ mod tests {
 
     fn values() -> SettingsValues {
         SettingsValues {
+            mode: "render".to_string(),
             sidebar_on_launch: true,
             sidebar_width: 31,
             agent_rows: SettingsValues::preset_rows("default"),
@@ -1657,7 +1619,6 @@ mod tests {
             selected: 0,
             top: 0,
             integrations: Vec::new(),
-            file_mode: "render".to_string(),
             popups: Vec::new(),
             editor: None,
         }
@@ -1713,18 +1674,18 @@ mod tests {
         let values = values();
         for spec in SettingsSection::Keys.rows() {
             assert!(
-                matches!(spec.value(&values, "render"), FieldVal::Text(ref t) if !t.is_empty()),
+                matches!(spec.value(&values), FieldVal::Text(ref t) if !t.is_empty()),
                 "{} has no value",
                 spec.key
             );
         }
         let m = Management::default();
         assert_eq!(
-            lookup("split-right").value(&values, "render"),
+            lookup("split-right").value(&values),
             FieldVal::Text(crate::mux::config::spell_chord(&m.split_right))
         );
         assert_eq!(
-            lookup("notify-jump").value(&values, "render"),
+            lookup("notify-jump").value(&values),
             FieldVal::Text(crate::mux::config::spell_chord(&m.notify_jump))
         );
     }

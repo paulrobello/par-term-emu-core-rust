@@ -624,3 +624,37 @@ fn a_launch_warning_is_flashed() {
         .flash_text()
         .is_some_and(|t| t.contains("split-down never runs")));
 }
+
+/// r2-attach-04: the attach mode row follows each write, its own and
+/// another client's.
+#[test]
+fn settings_attach_mode_row_follows_every_write() {
+    let (_rx, mut conn, mut session) = command_menu_session("setmode");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\n").unwrap();
+    session.settings_path = Some(path.clone());
+    session.enter_settings();
+    session.route_stdin_bytes(&mut conn, b"\t\t");
+    let mode_row = |session: &WindowSession| {
+        overlay_text(session)
+            .into_iter()
+            .find(|row| row.contains("\u{25B8} attach mode"))
+            .expect("the row")
+            .trim_end()
+            .to_string()
+    };
+    for want in ["passthrough", "render"] {
+        session.route_stdin_bytes(&mut conn, b"\r");
+        settle(&mut session, &mut conn);
+        assert!(mode_row(&session).ends_with(want), "{}", mode_row(&session));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&format!("mode = \"{want}\"")), "{written}");
+    }
+    std::fs::write(&path, "[client]\nmode = \"passthrough\"\n").unwrap();
+    session.on_config_changed();
+    assert!(
+        mode_row(&session).ends_with("passthrough"),
+        "another client"
+    );
+}
