@@ -1314,8 +1314,6 @@ impl StreamSessionState {
             .0
     }
 
-    /// [`Self::build_connect_message`] plus the producer's applied-output
-    /// offset read under the same terminal lock as the snapshot.
     /// The directory a viewer is told, with its OSC 7 host and SEC-128
     /// locality: the session terminal's own OSC 7 state first, else the mux
     /// factory's daemon-known pane path (card 01a1ce6a criterion 1 — a
@@ -1339,6 +1337,8 @@ impl StreamSessionState {
         (Some(cwd), host, Some(local))
     }
 
+    /// [`Self::build_connect_message`] plus the producer's applied-output
+    /// offset read under the same terminal lock as the snapshot.
     fn connect_message_at(
         &self,
         client_id: &str,
