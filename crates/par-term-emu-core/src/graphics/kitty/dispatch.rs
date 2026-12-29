@@ -76,7 +76,7 @@ impl KittyParser {
         // images visible on screen"). A `d=` that failed to resolve from
         // its identifying parameters is malformed, not a bare delete.
         let Some(delete_target) = self.delete_target else {
-            if self.params.contains_key("d") {
+            if self.delete_spec.is_some() {
                 return Err(GraphicsError::KittyError(
                     "delete target could not be resolved from its identifying parameters"
                         .to_string(),

@@ -506,7 +506,7 @@ fn test_chunk_accumulation_cap_resets_parser() {
         .parse_chunk(&format!("a=T,m=0;{}", b64))
         .expect_err("the fifth 16 MiB chunk crosses the cap");
     assert!(err.to_string().contains("payload exceeds"));
-    assert!(parser.data_chunks.is_empty(), "parser reset on overflow");
+    assert!(parser.data.is_empty(), "parser reset on overflow");
     assert_eq!(parser.data_bytes, 0, "byte counter reset with it");
     // A fresh small transmission parses cleanly afterward.
     let _ = parser.parse_chunk("a=T;QUFB").unwrap();
@@ -3454,4 +3454,18 @@ fn a_loop_count_and_state_sent_before_the_second_frame_are_kept() {
     assert_eq!(store.get_animation(1).unwrap().loops_completed, 0);
     kitty_command(&mut store, &frame).unwrap();
     assert_eq!(frame_changes(&mut store, 1), 3, "v= and s= before a=f");
+}
+
+#[test]
+fn an_open_upload_keeps_only_what_it_uses() {
+    let mut parser = KittyParser::new();
+    let keys: Vec<String> = (0..100_000).map(|i| format!("k{i}=v")).collect();
+    parser
+        .parse_chunk(&format!("a=t,m=1,{};QQ==", keys.join(",")))
+        .unwrap();
+    for _ in 0..1000 {
+        parser.parse_chunk("m=1;QQ==").unwrap();
+    }
+    assert!(format!("{parser:?}").len() < 8192, "upload keeps its input");
+    assert_eq!(parser.get_data().unwrap().len(), 1001);
 }
