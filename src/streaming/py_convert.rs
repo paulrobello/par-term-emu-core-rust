@@ -15,30 +15,23 @@ use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
 
 use super::protocol::{EventType, MouseEventType, ServerMessage, ThemeInfo};
 
-/// `Connected.theme` field -> `theme` dict value.
-///
-/// Emits exactly `name` / `background` / `foreground` (the previous decode
-/// never included `normal` / `bright`), and `None` when the theme is absent.
+/// `Connected.theme` field -> `theme` dict value: the dict `theme_from_py`
+/// takes, or `None` when the theme is absent.
 pub fn theme_to_py<'py>(
     py: Python<'py>,
     theme: &Option<ThemeInfo>,
 ) -> PyResult<Bound<'py, pyo3::types::PyAny>> {
-    match theme {
-        Some(t) => {
-            let theme_dict = PyDict::new(py);
-            theme_dict.set_item("name", &t.name)?;
-            theme_dict.set_item(
-                "background",
-                (t.background.0, t.background.1, t.background.2),
-            )?;
-            theme_dict.set_item(
-                "foreground",
-                (t.foreground.0, t.foreground.1, t.foreground.2),
-            )?;
-            Ok(theme_dict.into_any())
-        }
-        None => Ok(py.None().into_bound(py)),
-    }
+    let Some(t) = theme else {
+        return Ok(py.None().into_bound(py));
+    };
+    let palette = |colors: &[(u8, u8, u8); 8]| PyList::new(py, colors);
+    let theme_dict = PyDict::new(py);
+    theme_dict.set_item("name", &t.name)?;
+    theme_dict.set_item("background", t.background)?;
+    theme_dict.set_item("foreground", t.foreground)?;
+    theme_dict.set_item("normal", palette(&t.normal)?)?;
+    theme_dict.set_item("bright", palette(&t.bright)?)?;
+    Ok(theme_dict.into_any())
 }
 
 /// `theme` kwarg -> `Connected.theme` field.

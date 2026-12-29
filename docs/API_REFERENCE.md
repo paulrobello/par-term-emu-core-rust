@@ -2401,6 +2401,10 @@ decode_server_message(data: bytes) -> dict
 
 Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields.
 
+**`connected` theme:**
+
+`theme` is `None` when the server sends none, else a dict with `name` (`str`), `background` and `foreground` (`(r, g, b)` tuples), and `normal` and `bright` (lists of eight `(r, g, b)` tuples). `encode_server_message("connected", theme=...)` takes the same dict.
+
 **`system_stats` message fields:**
 
 When `type` is `"system_stats"`, the dict contains:
