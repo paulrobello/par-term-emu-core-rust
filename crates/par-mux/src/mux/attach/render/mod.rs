@@ -71,6 +71,7 @@ mod status_patch;
 mod toast;
 mod tooltip;
 mod trace;
+mod underline;
 
 use cell_borders::CellBorder;
 use chord_router::ChordRouter;
@@ -323,6 +324,18 @@ pub(crate) trait FlushSink {
         borders: &[(u32, CellBorder)],
         links: &[(u32, CellLink)],
     );
+    /// [`Self::flush`] for a pane frame, with the cells whose underline is
+    /// not a plain one, by index into `diff`. A sink that cannot draw them
+    /// ignores the list.
+    fn flush_frame(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, CellLink)],
+        _underlines: &[(u32, underline::Underline)],
+    ) {
+        self.flush(diff, borders, links);
+    }
     /// Bracket a full repaint (first frame, resize re-fit): the real sink
     /// clears the screen and hides the cursor here.
     fn repaint_all(&mut self);

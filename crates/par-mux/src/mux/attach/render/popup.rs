@@ -15,6 +15,7 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
+use super::underline::Underline;
 use super::paint::{map_flags, pane_bg, pane_fg};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
@@ -311,6 +312,8 @@ impl PaneRenderer {
                         },
                     );
                 }
+                self.frames
+                    .set_underline(x, y, Underline::of(core, emulator.terminal()));
                 if let (Some(pane), Some(id)) = (popup_pane, core.flags().hyperlink_id) {
                     self.frames.set_link(x, y, LinkRef { pane, id: id.get() });
                 }

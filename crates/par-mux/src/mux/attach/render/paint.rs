@@ -2,6 +2,7 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
+use super::underline::Underline;
 use super::{PaneRect, PaneRenderer};
 use par_term_emu_core::cell::{Cell, CellFlags};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
@@ -183,6 +184,8 @@ impl PaneRenderer {
                         },
                     );
                 }
+                self.frames
+                    .set_underline(x, y, Underline::of(core_cell, emulator.terminal()));
                 let cell = &mut self.frames.buffer[(x, y)];
                 cell.reset();
                 if let Some(bg) = self.bg {

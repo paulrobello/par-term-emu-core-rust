@@ -1548,12 +1548,13 @@ impl WindowSession {
                 // buffers' own coordinates.
                 let borders = self.renderer.frame_borders(&diff);
                 let links = self.renderer.frame_links(&diff);
+                let underlines = self.renderer.frame_underlines(&diff);
                 // Rebase the owned diff in place: no second vector, no
                 // cell clones (ARC-132).
                 for (x, y, _) in &mut diff {
                     (*x, *y) = geometry.frame_to_host(*x, *y);
                 }
-                sink.flush(&diff, &borders, &links);
+                sink.flush_frame(&diff, &borders, &links, &underlines);
                 trace_input(format_args!(
                     "frame painted cells={} borders={}",
                     diff.len(),
