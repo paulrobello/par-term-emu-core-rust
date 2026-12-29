@@ -664,44 +664,34 @@ impl Renderer {
         fg: (u8, u8, u8),
         bg: (u8, u8, u8),
     ) -> ScreenshotResult<()> {
-        let cell_w = self.cell_width;
-        let cell_h = self.cell_height;
+        let (cell_w, cell_h) = (self.cell_width, self.cell_height);
         let origin = (x, y);
-        let fill_bg = |image: &mut RgbaImage, cols, rows| {
-            if !self.images_under_text {
-                self.fill_block_rect(image, origin, cols, rows, bg);
-            }
-        };
+        if !self.images_under_text {
+            self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h, bg);
+        }
 
-        match c {
-            // Upper half block: foreground on top, background on bottom
-            '\u{2580}' => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h / 2, fg);
-                fill_bg(image, 0..cell_w, cell_h / 2..cell_h);
+        // A shade is the whole cell in part foreground, over what the canvas
+        // holds, so an image under the text shows through it.
+        if let '\u{2591}'..='\u{2593}' = c {
+            let alpha = [64, 128, 191][c as usize - 0x2591];
+            for py in y..(y + cell_h).min(self.canvas_height) {
+                for px in x..(x + cell_w).min(self.canvas_width) {
+                    blend_rgba_pixel(
+                        image,
+                        px,
+                        py,
+                        fg,
+                        alpha,
+                        self.canvas_width,
+                        self.canvas_height,
+                    );
+                }
             }
-            // Lower half block: background on top, foreground on bottom
-            '\u{2584}' => {
-                fill_bg(image, 0..cell_w, 0..cell_h / 2);
-                self.fill_block_rect(image, origin, 0..cell_w, cell_h / 2..cell_h, fg);
-            }
-            // Full block: all foreground
-            '\u{2588}' => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h, fg);
-            }
-            // Left half block
-            '\u{258C}' => {
-                self.fill_block_rect(image, origin, 0..cell_w / 2, 0..cell_h, fg);
-                fill_bg(image, cell_w / 2..cell_w, 0..cell_h);
-            }
-            // Right half block
-            '\u{2590}' => {
-                fill_bg(image, 0..cell_w / 2, 0..cell_h);
-                self.fill_block_rect(image, origin, cell_w / 2..cell_w, 0..cell_h, fg);
-            }
-            // For other block elements, fall back to background rendering
-            _ => {
-                fill_bg(image, 0..cell_w, 0..cell_h);
-            }
+            return Ok(());
+        }
+
+        for (cols, rows) in block_rects(c, cell_w, cell_h) {
+            self.fill_block_rect(image, origin, cols, rows, fg);
         }
 
         Ok(())
@@ -1572,6 +1562,42 @@ impl HalfCell {
         if self.through < 1.0 / 1024.0 {
             self.through = 0.0;
         }
+    }
+}
+
+/// The foreground rectangles, as columns and rows of a `w` by `h` cell, of a
+/// block element other than the shades.
+fn block_rects(c: char, w: u32, h: u32) -> Vec<(std::ops::Range<u32>, std::ops::Range<u32>)> {
+    let (left, right) = (0..w / 2, w / 2..w);
+    let (top, bottom) = (0..h / 2, h / 2..h);
+    let code = c as u32;
+    match code {
+        0x2580 => vec![(0..w, top)],
+        0x2584 => vec![(0..w, bottom)],
+        // Lower n/8 blocks, up to the full block.
+        0x2581..=0x2588 => vec![(0..w, h * (8 - (code - 0x2580)) / 8..h)],
+        0x258C => vec![(left, 0..h)],
+        // Left n/8 blocks, narrowing from 7/8.
+        0x2589..=0x258F => vec![(0..(w * (0x2590 - code) / 8).max(1), 0..h)],
+        0x2590 => vec![(right, 0..h)],
+        0x2594 => vec![(0..w, 0..(h / 8).max(1))],
+        0x2595 => vec![(w * 7 / 8..w, 0..h)],
+        0x2596..=0x259F => {
+            // One bit per quadrant: upper left, upper right, lower left,
+            // lower right.
+            let mask = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14][(code - 0x2596) as usize];
+            [
+                (left.clone(), top.clone()),
+                (right.clone(), top),
+                (left, bottom.clone()),
+                (right, bottom),
+            ]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(bit, rect)| (mask & (1 << bit) != 0).then_some(rect))
+            .collect()
+        }
+        _ => Vec::new(),
     }
 }
 

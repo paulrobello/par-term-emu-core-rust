@@ -465,3 +465,103 @@ fn a_thousand_placements_in_half_blocks_render_quickly() {
     let took = start.elapsed();
     assert!(took.as_secs_f32() < 2.0, "took {took:?}");
 }
+
+/// A config that draws the colours given by SGR unchanged.
+fn exact_colours() -> ScreenshotConfig {
+    ScreenshotConfig {
+        minimum_contrast: 0.0,
+        iterm2_color_boost: false,
+        ..ScreenshotConfig::default()
+    }
+}
+
+/// The pixels of the cell at `(col, 0)`, row by row.
+fn pixels_of(shot: &Shot, col: u32) -> Vec<[u8; 3]> {
+    (0..shot.ch)
+        .flat_map(|dy| (0..shot.cw).map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| shot.at(col, 0, dx, dy))
+        .collect()
+}
+
+#[test]
+fn every_block_element_fills_its_part_of_the_cell() {
+    let block = |c: char, sgr: &str| {
+        let term = term_with(&format!("\x1b[{sgr}38;2;0;255;0m{c}"));
+        Shot::take(&term, exact_colours())
+    };
+    let ink = |c: char| {
+        pixels_of(&block(c, ""), 0)
+            .iter()
+            .filter(|&&p| p != BLACK)
+            .count()
+    };
+    let blank: Vec<char> = ('\u{2580}'..='\u{259F}').filter(|&c| ink(c) == 0).collect();
+    assert!(blank.is_empty(), "blank: {blank:?}");
+
+    // Lower eighths grow upwards to the full block, left eighths shrink
+    // from it.
+    let lower: Vec<usize> = ('\u{2581}'..='\u{2588}').map(ink).collect();
+    assert!(lower.windows(2).all(|w| w[0] < w[1]), "lower: {lower:?}");
+    let left: Vec<usize> = ('\u{2588}'..='\u{258F}').map(ink).collect();
+    assert!(left.windows(2).all(|w| w[0] > w[1]), "left: {left:?}");
+
+    let (cw, ch) = (block(' ', "").cw, block(' ', "").ch);
+    let check = |c: char, sgr: &str, want: &dyn Fn(u32, u32) -> bool| {
+        let shot = block(c, sgr);
+        for dy in 0..ch {
+            for dx in 0..cw {
+                let got = shot.at(0, 0, dx, dy) == GREEN;
+                assert_eq!(got, want(dx, dy), "{c:?} {sgr:?} at ({dx}, {dy})");
+            }
+        }
+    };
+    check('\u{2581}', "", &|_, y| y >= ch * 7 / 8);
+    check('\u{258F}', "", &|x, _| x < (cw / 8).max(1));
+    check('\u{2594}', "", &|_, y| y < (ch / 8).max(1));
+    check('\u{2595}', "", &|x, _| x >= cw * 7 / 8);
+    // Upper left, upper right, lower left, lower right.
+    for (c, parts) in [
+        ('\u{2596}', [false, false, true, false]),
+        ('\u{2597}', [false, false, false, true]),
+        ('\u{2598}', [true, false, false, false]),
+        ('\u{2599}', [true, false, true, true]),
+        ('\u{259A}', [true, false, false, true]),
+        ('\u{259B}', [true, true, true, false]),
+        ('\u{259C}', [true, true, false, true]),
+        ('\u{259D}', [false, true, false, false]),
+        ('\u{259E}', [false, true, true, false]),
+        ('\u{259F}', [false, true, true, true]),
+    ] {
+        let quadrant =
+            |x: u32, y: u32| parts[usize::from(x >= cw / 2) + 2 * usize::from(y >= ch / 2)];
+        check(c, "", &quadrant);
+        // Reverse video swaps which part takes the green.
+        let term = term_with(&format!("\x1b[7;38;2;0;255;0m{c}"));
+        let shot = Shot::take(&term, exact_colours());
+        for (x, y) in [(0, 0), (cw - 1, 0), (0, ch - 1), (cw - 1, ch - 1)] {
+            let want = if quadrant(x, y) { BLACK } else { GREEN };
+            assert_eq!(shot.at(0, 0, x, y), want, "reversed {c:?} at ({x}, {y})");
+        }
+    }
+
+    let shades: Vec<u8> = ['\u{2591}', '\u{2592}', '\u{2593}']
+        .map(|c| block(c, "").at(0, 0, cw / 2, ch / 2)[1])
+        .to_vec();
+    for (got, want) in shades.iter().zip([64u8, 128, 191]) {
+        assert!(got.abs_diff(want) <= 1, "shades: {shades:?}");
+    }
+}
+
+#[test]
+fn an_image_under_a_block_element_shows_where_the_block_does_not_cover() {
+    let mut term = term_with("\x1b[38;2;0;0;255m\u{2582}\u{2592}");
+    add_image(&mut term, (0, 0), (2, 1), -1, solid(RED));
+    let shot = Shot::take(&term, exact_colours());
+    assert_eq!(shot.top(0, 0), RED);
+    assert_eq!(shot.bottom(0, 0), BLUE);
+    let shade = shot.top(1, 0);
+    assert!(
+        shade[0].abs_diff(127) <= 1 && shade[2].abs_diff(128) <= 1,
+        "{shade:?}"
+    );
+}
