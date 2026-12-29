@@ -456,13 +456,6 @@ fn a_source_crop_is_drawn_and_nothing_beside_it() {
                 let image = png(&term, settings_for(mode, history), 0);
                 // History images start at the image's first row.
                 let first = if history && !stored { above as u32 } else { 0 };
-                // Pixels mode draws native size: scaled rows stay unfilled.
-                let shown = match (mode, scaled, hidden) {
-                    (SixelRenderMode::Pixels, Some(_), 0) => [white, blue, black, black],
-                    // With history the two native rows end above the screen.
-                    (SixelRenderMode::Pixels, Some(_), 3) if history => [black; 4],
-                    _ => shown,
-                };
                 let case = format!("{mode:?} {scaled:?} {hidden} {stored} {history}");
                 for (row, want) in shown.into_iter().enumerate() {
                     let y = PAD + (first + row as u32) * ch + ch / 4;

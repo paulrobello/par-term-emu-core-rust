@@ -565,3 +565,88 @@ fn an_image_under_a_block_element_shows_where_the_block_does_not_cover() {
         "{shade:?}"
     );
 }
+
+/// How many pixels of the image are not the colour of its corner.
+fn drawn(shot: &Shot) -> usize {
+    let corner = *shot.image.get_pixel(0, 0);
+    shot.image.pixels().filter(|&&p| p != corner).count()
+}
+
+/// An image of `width` by `height` pixels of `rgba` at the top left, placed
+/// with `c=` and `r=` when given.
+fn add_pixels(
+    term: &mut Terminal,
+    (width, height): (usize, usize),
+    rgba: [u8; 4],
+    (columns, rows): (Option<u32>, Option<u32>),
+) {
+    let (cw, ch) = cell();
+    let mut graphic = TerminalGraphic::new(
+        next_graphic_id(),
+        GraphicProtocol::Kitty,
+        (0, 0),
+        width,
+        height,
+        rgba.repeat(width * height),
+    );
+    graphic.set_cell_dimensions(cw as u32, ch as u32);
+    graphic.placement.columns = columns;
+    graphic.placement.rows = rows;
+    term.graphics_store_mut().add_graphic(graphic);
+}
+
+#[test]
+fn an_image_placed_beyond_the_right_edge_draws_nothing() {
+    for column in [100, 477_218_589, (1usize << 31) - 1] {
+        let mut term = Terminal::new(COLS, ROWS);
+        add_image(&mut term, (0, 0), (1, 1), 0, solid(RED));
+        let mut placed = term.graphics_store().all_graphics()[0].clone();
+        placed.position.0 = column;
+        term.graphics_store_mut().clear();
+        term.graphics_store_mut().add_graphic(placed);
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+        assert_eq!(drawn(&shot), 0, "column {column}");
+    }
+}
+
+#[test]
+fn pixels_mode_scales_an_image_to_the_cells_it_asks_for() {
+    let (cw, ch) = cell();
+    let take = |size| {
+        let mut term = Terminal::new(24, 30);
+        add_pixels(&mut term, (8, 8), [255, 0, 0, 255], size);
+        Shot::take(&term, mode_config(SixelRenderMode::Pixels))
+    };
+    assert_eq!(drawn(&take((None, None))), 64, "native size");
+    assert_eq!(drawn(&take((Some(20), Some(10)))), 20 * cw * 10 * ch);
+    // The square source stays square, rounded up to whole rows.
+    let high = (20 * cw).div_ceil(ch);
+    assert_eq!(drawn(&take((Some(20), None))), 20 * cw * high * ch);
+}
+
+#[test]
+#[ignore = "load-sensitive: a wall-clock bound"]
+fn covered_images_in_pixels_mode_cost_little() {
+    // One image drawn over itself, as placements of one Kitty image are.
+    let mut term = Terminal::new(80, 24);
+    add_pixels(&mut term, (16384, 400), [255, 0, 0, 128], (None, None));
+    let graphic = term.graphics_store().all_graphics()[0].clone();
+    let took = |placements: usize| {
+        let placed = vec![(0i64, &graphic, 0usize); placements];
+        let mut renderer = Renderer::new(24, 80, mode_config(SixelRenderMode::Pixels)).unwrap();
+        let start = std::time::Instant::now();
+        renderer
+            .render_placed(
+                term.active_grid(),
+                None,
+                &placed,
+                &Default::default(),
+                (255, 255, 255),
+            )
+            .unwrap();
+        start.elapsed()
+    };
+    let (one, many) = (took(1), took(150));
+    println!("one {one:?}, 150 {many:?}");
+    assert!(many < 10 * one, "one {one:?}, 150 {many:?}");
+}

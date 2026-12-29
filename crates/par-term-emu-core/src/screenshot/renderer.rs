@@ -315,11 +315,7 @@ impl Renderer {
     fn render_graphics(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
         match self.config.sixel_render_mode {
             SixelRenderMode::Disabled => {}
-            SixelRenderMode::Pixels => {
-                for &(row, graphic, skip) in graphics {
-                    self.render_sixel_pixels(image, graphic, row, skip);
-                }
-            }
+            SixelRenderMode::Pixels => self.render_pixels(image, graphics),
             SixelRenderMode::HalfBlocks => self.render_halfblocks(image, graphics),
         }
     }
@@ -1288,59 +1284,90 @@ impl Renderer {
         }
     }
 
-    /// Render Sixel graphic onto the image using actual pixels
-    fn render_sixel_pixels(
-        &self,
-        image: &mut RgbaImage,
-        graphic: &TerminalGraphic,
-        row: i64,
-        skip: usize,
-    ) {
-        let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
+    /// Draw graphics, bottom first in the order given, pixel by pixel: at
+    /// their own size, or scaled by nearest neighbour to the cells that
+    /// `c=`/`r=` (iTerm2 `width=`/`height=`) ask for.
+    ///
+    /// Like [`Renderer::render_halfblocks`], the colours of a pixel are
+    /// combined from the top image down and reach the canvas once. The
+    /// buffer holds one row, as the canvas can be very large.
+    fn render_pixels(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
+        let pad = i64::from(self.config.padding_px);
+        let (cell_w, cell_h) = (i64::from(self.cell_width), i64::from(self.cell_height));
+        let right_edge = i64::from(self.canvas_width);
+        let bottom_edge = i64::from(self.canvas_height);
+        let images: Vec<PixelImage> = graphics
+            .iter()
+            .filter_map(|&(base_row, graphic, skip)| {
+                let source = graphic.source_rect()?;
+                let column = i64::try_from(graphic.position.0).unwrap_or(i64::MAX);
+                let left = pad.saturating_add(column.saturating_mul(cell_w));
+                let mut top = pad.saturating_add(base_row.saturating_mul(cell_h));
+                let placement = &graphic.placement;
+                let scaled = [placement.columns, placement.rows]
+                    .iter()
+                    .any(|size| size.is_some_and(|cells| cells > 0));
+                // The size drawn, and how many of its pixel rows, from the
+                // top, belong to skipped cell rows.
+                let (size, cut) = if scaled {
+                    let (cols, rows) = graphic.cell_span(self.cell_width, self.cell_height);
+                    (
+                        (cols as i64 * cell_w, rows as i64 * cell_h),
+                        (skip as i64).saturating_mul(cell_h),
+                    )
+                } else {
+                    // Skipped cell rows cover as many source rows as the
+                    // image's own scaling gives them; the first one left
+                    // starts below them.
+                    let mut hidden = 0;
+                    if skip > 0 {
+                        hidden =
+                            graphic.hidden_pixel_rows((self.cell_width, self.cell_height)) as i64;
+                        top = top
+                            .saturating_add((skip as i64).saturating_mul(cell_h))
+                            .saturating_sub(hidden);
+                    }
+                    ((source.2 as i64, source.3 as i64), hidden)
+                };
+                // The rows above the image are cut; nothing is drawn in the
+                // top padding.
+                let rows =
+                    top.saturating_add(cut).max(pad)..top.saturating_add(size.1).min(bottom_edge);
+                let cols = left..left.saturating_add(size.0).min(right_edge);
+                (!rows.is_empty() && !cols.is_empty()).then_some(PixelImage {
+                    graphic,
+                    source,
+                    size,
+                    top,
+                    rows,
+                    cols,
+                })
+            })
+            .collect();
+
+        let (Some(first_row), Some(end_row), Some(first_col), Some(end_col)) = (
+            images.iter().map(|i| i.rows.start).min(),
+            images.iter().map(|i| i.rows.end).max(),
+            images.iter().map(|i| i.cols.start).min(),
+            images.iter().map(|i| i.cols.end).max(),
+        ) else {
             return;
         };
-        // Calculate pixel position from terminal position
-        let x_offset = self.config.padding_px + graphic.position.0 as u32 * self.cell_width;
-        let pad = i64::from(self.config.padding_px);
-        let cell_height = i64::from(self.cell_height);
-        let mut y_offset = pad.saturating_add(row.saturating_mul(cell_height));
-        // Skipped cell rows cover as many source rows as the image's own
-        // scaling gives them; the first one left starts below them.
-        let mut skipped = 0;
-        if skip > 0 {
-            skipped = graphic.hidden_pixel_rows((self.cell_width, self.cell_height));
-            y_offset = y_offset
-                .saturating_add((skip as i64).saturating_mul(cell_height))
-                .saturating_sub(skipped as i64);
-        }
-        // The rows above the image are cut; nothing is drawn in the padding.
-        let cut = ((pad - y_offset).max(0) as usize).max(skipped);
-
-        // Blit the Sixel graphic pixels onto the image
-        for py in cut..src_h {
-            let dest_y = y_offset + py as i64;
-            if dest_y >= i64::from(self.canvas_height) {
-                break;
-            }
-            for px in 0..src_w {
-                if let Some((r, g, b, a)) = graphic.get_pixel(src_x + px, src_y + py) {
-                    // Skip fully transparent pixels
-                    if a == 0 {
-                        continue;
+        let mut line = vec![HalfCell::default(); (end_col - first_col) as usize];
+        for y in first_row..end_row {
+            line.fill(HalfCell::default());
+            // Pixels through which something still shows.
+            let mut open = line.len();
+            for shown in images.iter().rev() {
+                if shown.rows.contains(&y) {
+                    shown.cover_row(y, first_col, &mut line, &mut open);
+                    if open == 0 {
+                        break;
                     }
-
-                    let dest_x = x_offset + px as u32;
-                    // Alpha blend the Sixel pixel
-                    blend_rgba_pixel(
-                        image,
-                        dest_x,
-                        dest_y as u32,
-                        (r, g, b),
-                        a,
-                        self.canvas_width,
-                        self.canvas_height,
-                    );
                 }
+            }
+            for (x, pixel) in (first_col as u32..).zip(&line) {
+                pixel.paint(image, x, y as u32);
             }
         }
     }
@@ -1405,11 +1432,7 @@ impl Renderer {
                         for dx in 0..self.cell_width {
                             let (px, py) = (x + dx, y + dy);
                             if px < self.canvas_width && py < self.canvas_height {
-                                let under = image.get_pixel(px, py);
-                                let [r, g, b] = std::array::from_fn(|i| {
-                                    (half.color[i] + f32::from(under[i]) * half.through) as u8
-                                });
-                                image.put_pixel(px, py, Rgba([r, g, b, 255]));
+                                half.paint(image, px, py);
                             }
                         }
                     }
@@ -1534,8 +1557,51 @@ impl HalfBlockImage<'_> {
     }
 }
 
-/// The images over one half of a cell, combined: the colour they add and the
-/// share of the canvas colour that still shows through them.
+/// One graphic as [`Renderer::render_pixels`] samples it. Positions are in
+/// canvas pixels.
+struct PixelImage<'a> {
+    graphic: &'a TerminalGraphic,
+    /// Its source rectangle: x, y, width, height.
+    source: (usize, usize, usize, usize),
+    /// The size the source rectangle is drawn at.
+    size: (i64, i64),
+    /// Where the first row of that size falls, drawn or not.
+    top: i64,
+    /// The rows and columns drawn, inside the canvas.
+    rows: std::ops::Range<i64>,
+    cols: std::ops::Range<i64>,
+}
+
+impl PixelImage<'_> {
+    /// Put this image under what `line`, which starts at canvas column
+    /// `first_col`, holds for the canvas row `y`. `open` counts down the
+    /// pixels that get covered.
+    fn cover_row(&self, y: i64, first_col: i64, line: &mut [HalfCell], open: &mut usize) {
+        let (src_x, src_y, src_w, src_h) = self.source;
+        // The source pixel under the centre of drawn pixel `at`.
+        let sample = |at: i64, source: usize, drawn: i64| {
+            ((2 * at as u64 + 1) * source as u64 / (2 * drawn as u64)) as usize
+        };
+        let sy = src_y + sample(y.saturating_sub(self.top), src_h, self.size.1);
+        let start = (self.cols.start - first_col) as usize;
+        let end = (self.cols.end - first_col) as usize;
+        for (at, pixel) in line[start..end].iter_mut().enumerate() {
+            if pixel.through == 0.0 {
+                continue;
+            }
+            let sx = src_x + sample(at as i64, src_w, self.size.0);
+            if let Some((r, g, b, a)) = self.graphic.get_pixel(sx, sy) {
+                if a != 0 {
+                    pixel.put_under((r, g, b), a);
+                    *open -= usize::from(pixel.through == 0.0);
+                }
+            }
+        }
+    }
+}
+
+/// The images over one pixel or one half of a cell, combined: the colour they
+/// add and the share of the canvas colour that still shows through them.
 #[derive(Debug, Clone, Copy)]
 struct HalfCell {
     color: [f32; 3],
@@ -1562,6 +1628,18 @@ impl HalfCell {
         if self.through < 1.0 / 1024.0 {
             self.through = 0.0;
         }
+    }
+
+    /// Put the combined images over the canvas pixel at `(x, y)`, which
+    /// stays as it is when no image reached here.
+    fn paint(&self, image: &mut RgbaImage, x: u32, y: u32) {
+        if self.through == 1.0 {
+            return;
+        }
+        let under = image.get_pixel(x, y);
+        let [r, g, b] =
+            std::array::from_fn(|i| (self.color[i] + f32::from(under[i]) * self.through) as u8);
+        image.put_pixel(x, y, Rgba([r, g, b, 255]));
     }
 }
 
