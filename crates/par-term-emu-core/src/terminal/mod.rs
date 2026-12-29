@@ -773,18 +773,18 @@ impl Terminal {
             }
         }
 
-        // Reset scroll region to full screen on resize
-        // This matches standard VT behavior (xterm, etc.) and prevents stale
-        // scroll regions from causing rendering issues when terminal is resized
-        // (e.g., tmux pane splits/closes). The application can re-set a custom
-        // scroll region via DECSTBM after the resize if needed.
-        self.margins.scroll_region_top = 0;
-        self.margins.scroll_region_bottom = rows.saturating_sub(1);
-        crate::debug_log!(
-            "TERMINAL_RESIZE",
-            "Reset scroll region to full screen: 0-{}",
-            self.margins.scroll_region_bottom
-        );
+        // A new size resets the scroll region to the full screen, as in xterm,
+        // so a stale region cannot confine the new one. A resize to the same
+        // size, such as a cell pixel report, keeps the program's region.
+        if (self.grid.cols(), self.grid.rows()) != (old_cols, old_rows) {
+            self.margins.scroll_region_top = 0;
+            self.margins.scroll_region_bottom = rows.saturating_sub(1);
+            crate::debug_log!(
+                "TERMINAL_RESIZE",
+                "Reset scroll region to full screen: 0-{}",
+                self.margins.scroll_region_bottom
+            );
+        }
 
         // A new width forgets the left/right margins: a stale pair would
         // confine a wider screen to its old width.
