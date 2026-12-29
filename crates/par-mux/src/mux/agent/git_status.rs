@@ -177,7 +177,7 @@ pub(crate) fn spawn_badge_refresher(
     tree: std::sync::Arc<parking_lot::Mutex<crate::mux::tree::MuxTree>>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     config: Option<std::sync::Arc<parking_lot::Mutex<crate::mux::config::EffectiveConfig>>>,
-) -> std::thread::JoinHandle<()> {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("par-mux-badges".into())
         .spawn(move || loop {
@@ -202,7 +202,6 @@ pub(crate) fn spawn_badge_refresher(
             };
             crate::mux::background::park_until(stamp, std::time::Instant::now() + wait);
         })
-        .expect("spawning the git badge thread")
 }
 
 /// The badge TTL from the configured poll (`git-poll-secs`): one second

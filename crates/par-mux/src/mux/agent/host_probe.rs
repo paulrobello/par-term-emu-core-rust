@@ -801,7 +801,7 @@ pub(crate) fn spawn_host_probe_worker(
     tree: Arc<Mutex<MuxTree>>,
     shutdown: Arc<AtomicBool>,
     clients: Clients,
-) -> std::thread::JoinHandle<()> {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("par-mux-host-probe".into())
         .spawn(move || {
@@ -823,7 +823,6 @@ pub(crate) fn spawn_host_probe_worker(
                 crate::mux::background::park_until(stamp, next_sweep);
             }
         })
-        .expect("spawning the host probe thread")
 }
 
 #[cfg(test)]

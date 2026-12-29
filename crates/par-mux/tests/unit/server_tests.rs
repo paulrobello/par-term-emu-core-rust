@@ -5207,12 +5207,14 @@ fn a_background_wake_ends_the_host_probe_and_badge_workers() {
         Arc::clone(&tree),
         Arc::clone(&shutdown),
         Arc::clone(&clients),
-    );
+    )
+    .expect("the probe thread starts");
     let badges = crate::mux::git_status::spawn_badge_refresher(
         Arc::clone(&tree),
         Arc::clone(&shutdown),
         None,
-    );
+    )
+    .expect("the badge thread starts");
     std::thread::sleep(Duration::from_millis(300));
 
     shutdown.store(true, Ordering::Relaxed);
@@ -5933,6 +5935,46 @@ fn a_persist_worker_that_cannot_start_releases_the_socket() {
         .expect_err("the server cannot start");
     assert!(err.to_string().contains("persist worker"), "{err}");
     assert!(!socket.exists() || cfg!(windows), "the socket is released");
+}
+
+/// The badge and probe threads are extras: at the process limit the daemon
+/// serves without them.
+#[test]
+fn a_server_without_its_badge_and_probe_threads_still_serves() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("noextras.sock");
+    let mut server = MuxServer::bind(&socket).expect("binds");
+    server.fail_optional_spawns = true;
+    let state = dir.path().join("s.state.json");
+    let shutdown = server.shutdown_handle();
+    let serving = std::thread::spawn(move || server.try_run_persisting(state));
+    let mut client = crate::mux::MuxClient::connect(&socket).expect("connect");
+    client.send("new-session -s a").expect("served");
+    shutdown.store(true, Ordering::Relaxed);
+    serving.join().expect("no panic").expect("a clean stop");
+}
+
+/// Without the cadence thread no pane is reaped: the server says so and
+/// leaves the saved tree as it was.
+#[test]
+fn a_cadence_thread_that_cannot_start_is_an_error_that_keeps_the_saved_tree() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("nocadence.sock");
+    let state = dir.path().join("s.state.json");
+    let mut server = MuxServer::bind(&socket).expect("binds");
+    server.fail_cadence_spawn = true;
+    std::fs::write(&state, "saved before").expect("write");
+    let err = server
+        .try_run_persisting(state.clone())
+        .expect_err("the server cannot start");
+    assert!(err.to_string().contains("cadence worker"), "{err}");
+    assert!(!socket.exists() || cfg!(windows), "the socket is released");
+    // An unreadable file is set aside at restore, never overwritten.
+    let kept = std::fs::read_dir(dir.path())
+        .expect("list")
+        .filter_map(|entry| std::fs::read_to_string(entry.expect("entry").path()).ok())
+        .any(|text| text == "saved before");
+    assert!(kept, "the saved file is gone");
 }
 
 /// Two clients' captures finish off the tree lock and can reach the worker in

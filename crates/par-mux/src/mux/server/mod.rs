@@ -356,6 +356,12 @@ pub struct MuxServer {
     /// Makes the persist worker's thread spawn fail.
     #[cfg(test)]
     fail_worker_spawn: bool,
+    /// Makes the badge and probe threads' spawns fail.
+    #[cfg(test)]
+    fail_optional_spawns: bool,
+    /// Makes the cadence thread's spawn fail.
+    #[cfg(test)]
+    fail_cadence_spawn: bool,
 }
 
 /// The idle loops' backstop timeouts, for the tests that pin that an idle
@@ -439,6 +445,10 @@ impl MuxServer {
             accept_faults: Arc::default(),
             #[cfg(test)]
             fail_worker_spawn: false,
+            #[cfg(test)]
+            fail_optional_spawns: false,
+            #[cfg(test)]
+            fail_cadence_spawn: false,
         })
     }
 
@@ -719,27 +729,6 @@ impl MuxServer {
             .and_then(|path| path.parent())
             .map(|dir| dir.join("layouts"));
 
-        // Card 01a0e3f1205371619309073eb5f803d6: the host-probe sweep
-        // (disk + git per pane cwd) owns its own thread — its
-        // deadline-bounded git invocations must never stall the accept
-        // loop's idle poll or any roster query, which reads only what
-        // the sweep already wrote.
-        let probe_worker = crate::mux::host_probe::spawn_host_probe_worker(
-            Arc::clone(&self.tree),
-            Arc::clone(self.shutdown.flag()),
-            Arc::clone(&self.clients),
-        );
-
-        // The async-badge card: the git-badge refresher owns every
-        // bounded `git status` run behind the sidebar badges, off every
-        // reply path — a snapshot's git rows cost cache reads alone.
-        // Same reasoning as the probe worker above.
-        let badge_worker = crate::mux::git_status::spawn_badge_refresher(
-            Arc::clone(&self.tree),
-            Arc::clone(self.shutdown.flag()),
-            self.config.clone(),
-        );
-
         // The scrape tier rides the cadence worker as its heartbeat:
         // pattern overrides live beside the state file when there is one.
         let engine = Arc::new(crate::mux::scrape::ScrapeEngine::load(
@@ -776,11 +765,74 @@ impl MuxServer {
                 #[cfg(test)]
                 idle: Arc::clone(&self.idle),
             };
-            std::thread::Builder::new()
-                .name("par-mux-cadence".into())
-                .spawn(move || run_cadence_loop(&handles))
-                .expect("spawning the cadence thread")
+            #[cfg(test)]
+            let refused = self.fail_cadence_spawn;
+            #[cfg(not(test))]
+            let refused = false;
+            if refused {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                std::thread::Builder::new()
+                    .name("par-mux-cadence".into())
+                    .spawn(move || run_cadence_loop(&handles))
+            }
         };
+        // It is required: it reaps panes and ends an empty daemon. The
+        // caller reports this and no save follows, so the saved tree stays.
+        let cadence_worker = cadence_worker.map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("cannot start the cadence worker: {err}"),
+            )
+        })?;
+        // The two workers below are extras: at the process limit the daemon
+        // serves without them.
+        #[cfg(test)]
+        let refused = self.fail_optional_spawns;
+        #[cfg(not(test))]
+        let refused = false;
+        let optional = |what: &str, spawned: std::io::Result<JoinHandle<()>>| {
+            spawned
+                .inspect_err(|err| log::warn!("par-mux: serving without {what}: {err}"))
+                .ok()
+        };
+        let refusal = || Err(std::io::ErrorKind::WouldBlock.into());
+
+        // Card 01a0e3f1205371619309073eb5f803d6: the host-probe sweep
+        // (disk + git per pane cwd) owns its own thread — its
+        // deadline-bounded git invocations must never stall the accept
+        // loop's idle poll or any roster query, which reads only what
+        // the sweep already wrote.
+        let probe_worker = optional(
+            "the host probe",
+            if refused {
+                refusal()
+            } else {
+                crate::mux::host_probe::spawn_host_probe_worker(
+                    Arc::clone(&self.tree),
+                    Arc::clone(self.shutdown.flag()),
+                    Arc::clone(&self.clients),
+                )
+            },
+        );
+
+        // The async-badge card: the git-badge refresher owns every
+        // bounded `git status` run behind the sidebar badges, off every
+        // reply path — a snapshot's git rows cost cache reads alone.
+        // Same reasoning as the probe worker above.
+        let badge_worker = optional(
+            "git badges",
+            if refused {
+                refusal()
+            } else {
+                crate::mux::git_status::spawn_badge_refresher(
+                    Arc::clone(&self.tree),
+                    Arc::clone(self.shutdown.flag()),
+                    self.config.clone(),
+                )
+            },
+        );
+
         let mut exit = LoopExit::Requested;
 
         loop {
@@ -922,7 +974,7 @@ impl MuxServer {
             // At most PROBE_JOIN_BOUND, then detached (SEC-133): the wake
             // normally ends the worker's sleep at once, but a probe blocked
             // on a wedged filesystem must not hold the daemon's exit.
-            if !join_bounded(probe_worker, PROBE_JOIN_BOUND) {
+            if probe_worker.is_some_and(|worker| !join_bounded(worker, PROBE_JOIN_BOUND)) {
                 par_term_emu_core::debug_error!(
                     "MUX",
                     "host probe still running at shutdown; detached"
@@ -930,7 +982,7 @@ impl MuxServer {
             }
             // At most BADGE_JOIN_BOUND, then detached: the refresher is woken
             // off its 2 s tick, so the bound covers the wake plus slack.
-            if !join_bounded(badge_worker, BADGE_JOIN_BOUND) {
+            if badge_worker.is_some_and(|worker| !join_bounded(worker, BADGE_JOIN_BOUND)) {
                 par_term_emu_core::debug_error!(
                     "MUX",
                     "git badge refresher still running at shutdown; detached"
