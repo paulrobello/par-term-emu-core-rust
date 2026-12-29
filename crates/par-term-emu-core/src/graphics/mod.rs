@@ -1845,11 +1845,15 @@ impl GraphicsStore {
 
     /// Drop an image's animation with all its frames, with memory-accounting
     /// resync. The shared image entry (the static image itself) is kept, so
-    /// the image remains displayable — the lowercase `d=f` form. Returns
-    /// whether an animation existed.
+    /// the image remains displayable — the lowercase `d=f` form. Its live
+    /// placements go back to it. Returns whether an animation existed.
     pub fn remove_kitty_animation(&mut self, image_id: u32) -> bool {
         if self.drop_animation(image_id) {
             self.resync_kitty_entry(image_id);
+            if let Some((_, _, root)) = self.shared_images.get(&image_id) {
+                let root = root.clone();
+                self.show_kitty_pixels(image_id, &root);
+            }
             self.sync_shared_budget();
             true
         } else {

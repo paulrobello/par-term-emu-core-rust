@@ -1673,3 +1673,42 @@ fn animation_keys_mean_the_same_wherever_a_stands() {
         }
     }
 }
+
+#[test]
+fn deleting_the_frames_puts_the_image_back_on_screen() {
+    for delete in ["f", "F"] {
+        let mut term = Terminal::with_scrollback(20, 8, 50);
+        kitty(&mut term, "a=T,f=32,s=1,v=1,i=1,p=1,C=1,q=2;/wAA/w==");
+        kitty(&mut term, "a=f,f=32,s=1,v=1,i=1,z=50,q=2;AP8A/w==");
+        kitty(&mut term, "a=a,i=1,c=2,q=2");
+        term.process(b"\x1b[1S");
+        kitty(&mut term, "a=p,i=1,p=2,C=1,q=2");
+        term.process(b"\x1b[5;5H");
+        kitty(&mut term, "a=p,i=1,p=3,C=1,q=2");
+        let shown = |term: &Terminal| -> Vec<Vec<u8>> {
+            term.all_graphics()
+                .iter()
+                .map(|g| g.pixels.to_vec())
+                .collect()
+        };
+        let (red, green) = (vec![255, 0, 0, 255], vec![0, 255, 0, 255]);
+        // A placement made by `a=p` starts on the root image.
+        kitty(&mut term, "a=a,i=1,c=1,q=2");
+        kitty(&mut term, "a=a,i=1,c=2,q=2");
+        assert_eq!(shown(&term), [green.clone(), green.clone()]);
+        let history = |term: &Terminal| {
+            let entries = term.graphics_store().scrollback_entries();
+            assert_eq!(entries.len(), 1);
+            entries[0].pixels.to_vec()
+        };
+        assert_eq!(history(&term), green);
+        let rebuilds = term.graphics_store().ledger_rebuilds();
+
+        kitty(&mut term, &format!("a=d,d={delete},i=1,q=2"));
+
+        assert!(term.graphics_store().get_animation(1).is_none());
+        assert_eq!(shown(&term), [red.clone(), red.clone()], "d={delete}");
+        assert_eq!(history(&term), green, "d={delete}");
+        assert_eq!(term.graphics_store().ledger_rebuilds(), rebuilds);
+    }
+}
