@@ -12,16 +12,20 @@
 //! uses the same approach.
 //!
 //! A `GraphicsSnapshot` captures the full graphics state (active placements,
-//! scrollback, and animations) for round-trip persistence.
+//! scrollback, stored Kitty images, virtual placements and animations) for
+//! round-trip persistence. Pixels that several of them share are written once,
+//! in `GraphicsSnapshot::buffers`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-use super::animation::{AnimationFrame, AnimationState, CompositionMode};
-use super::{GraphicProtocol, GraphicsStore, ImagePlacement, TerminalGraphic};
+use super::animation::{Animation, AnimationFrame, AnimationState, CompositionMode};
+use super::{
+    next_graphic_id, GraphicProtocol, GraphicsStore, ImagePlacement, SharedImages, TerminalGraphic,
+};
 
 /// Reference to image data - either inline base64 or an external file path
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +35,22 @@ pub enum ImageDataRef {
     Inline(String),
     /// Path to external file containing raw RGBA pixel data
     File(String),
+    /// Index into [`GraphicsSnapshot::buffers`], for pixels that several
+    /// entries of one snapshot share
+    Buffer(usize),
+}
+
+/// A stored Kitty image, whether or not any placement shows it
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SerializableImage {
+    /// Kitty image id.
+    pub id: u32,
+    /// Width in pixels.
+    pub width: usize,
+    /// Height in pixels.
+    pub height: usize,
+    /// Where the pixels live.
+    pub data: ImageDataRef,
 }
 
 /// Serializable animation frame metadata
@@ -144,6 +164,16 @@ pub struct GraphicsSnapshot {
     pub scrollback: Vec<SerializableGraphic>,
     /// Animations indexed by image ID
     pub animations: Vec<SerializableAnimation>,
+    /// Pixel data that several entries share, named by
+    /// [`ImageDataRef::Buffer`]
+    #[serde(default)]
+    pub buffers: Vec<ImageDataRef>,
+    /// Stored Kitty images, oldest first
+    #[serde(default)]
+    pub images: Vec<SerializableImage>,
+    /// Virtual (Unicode placeholder) placements
+    #[serde(default)]
+    pub virtual_placements: Vec<SerializableGraphic>,
 }
 
 impl GraphicsSnapshot {
@@ -155,7 +185,12 @@ impl GraphicsSnapshot {
 
 impl From<&TerminalGraphic> for SerializableGraphic {
     fn from(g: &TerminalGraphic) -> Self {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(g.pixels.as_ref());
+        Self::with_data(g, inline(&g.pixels))
+    }
+}
+
+impl SerializableGraphic {
+    fn with_data(g: &TerminalGraphic, data: ImageDataRef) -> Self {
         Self {
             id: g.id,
             protocol: g.protocol,
@@ -177,12 +212,10 @@ impl From<&TerminalGraphic> for SerializableGraphic {
             was_compressed: g.was_compressed,
             placement: g.placement.clone(),
             added_at: g.added_at,
-            data: ImageDataRef::Inline(encoded),
+            data,
         }
     }
-}
 
-impl SerializableGraphic {
     /// Reject values no placement can hold: callers divide by the cell size,
     /// index the pixels by the image size and add to the position.
     fn validate(&self, pixel_bytes: usize) -> Result<(), GraphicsSerializationError> {
@@ -214,7 +247,13 @@ impl SerializableGraphic {
     ///
     /// Returns an error if the data cannot be resolved.
     pub fn to_terminal_graphic(&self) -> Result<TerminalGraphic, GraphicsSerializationError> {
-        let pixels = self.resolve_data()?;
+        self.graphic_with(Arc::new(resolve(&self.data)?))
+    }
+
+    fn graphic_with(
+        &self,
+        pixels: Arc<Vec<u8>>,
+    ) -> Result<TerminalGraphic, GraphicsSerializationError> {
         self.validate(pixels.len())?;
         Ok(TerminalGraphic {
             id: self.id,
@@ -224,7 +263,7 @@ impl SerializableGraphic {
             height: self.height,
             original_width: self.original_width,
             original_height: self.original_height,
-            pixels: Arc::new(pixels),
+            pixels,
             cell_dimensions: self.cell_dimensions,
             scroll_offset_rows: self.scroll_offset_rows,
             scrollback_row: self.scrollback_row,
@@ -239,17 +278,6 @@ impl SerializableGraphic {
             placement: self.placement.clone(),
             added_at: self.added_at,
         })
-    }
-
-    /// Resolve the image data reference to raw RGBA bytes
-    fn resolve_data(&self) -> Result<Vec<u8>, GraphicsSerializationError> {
-        match &self.data {
-            ImageDataRef::Inline(b64) => base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| GraphicsSerializationError::Base64Decode(e.to_string())),
-            ImageDataRef::File(path) => std::fs::read(path)
-                .map_err(|e| GraphicsSerializationError::FileRead(path.clone(), e.to_string())),
-        }
     }
 
     /// Create a SerializableGraphic with a file reference instead of inline data.
@@ -272,7 +300,12 @@ impl SerializableGraphic {
 
 impl From<&AnimationFrame> for SerializableAnimationFrame {
     fn from(f: &AnimationFrame) -> Self {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(f.pixels.as_ref());
+        Self::with_data(f, inline(&f.pixels))
+    }
+}
+
+impl SerializableAnimationFrame {
+    fn with_data(f: &AnimationFrame, data: ImageDataRef) -> Self {
         Self {
             frame_number: f.frame_number,
             width: f.width,
@@ -282,24 +315,24 @@ impl From<&AnimationFrame> for SerializableAnimationFrame {
             x_offset: f.x_offset,
             y_offset: f.y_offset,
             composition: f.composition,
-            data: ImageDataRef::Inline(encoded),
+            data,
         }
     }
-}
 
-impl SerializableAnimationFrame {
     /// Convert back to an AnimationFrame
     pub fn to_animation_frame(&self) -> Result<AnimationFrame, GraphicsSerializationError> {
-        let pixels = match &self.data {
-            ImageDataRef::Inline(b64) => base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| GraphicsSerializationError::Base64Decode(e.to_string()))?,
-            ImageDataRef::File(path) => std::fs::read(path)
-                .map_err(|e| GraphicsSerializationError::FileRead(path.clone(), e.to_string()))?,
-        };
+        self.frame_with(Arc::new(resolve(&self.data)?))
+    }
+
+    /// Composing indexes the buffer by the frame's size, so it must fill it.
+    fn frame_with(
+        &self,
+        pixels: Arc<Vec<u8>>,
+    ) -> Result<AnimationFrame, GraphicsSerializationError> {
+        check_filled(self.width, self.height, pixels.len(), "animation frame")?;
         Ok(AnimationFrame {
             frame_number: self.frame_number,
-            pixels: Arc::new(pixels),
+            pixels,
             width: self.width,
             height: self.height,
             delay_ms: self.delay_ms,
@@ -311,35 +344,168 @@ impl SerializableAnimationFrame {
     }
 }
 
+// --- Pixel data ---
+
+fn inline(pixels: &[u8]) -> ImageDataRef {
+    ImageDataRef::Inline(base64::engine::general_purpose::STANDARD.encode(pixels))
+}
+
+/// The bytes of a reference that stands on its own.
+fn resolve(data: &ImageDataRef) -> Result<Vec<u8>, GraphicsSerializationError> {
+    match data {
+        ImageDataRef::Inline(b64) => base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| GraphicsSerializationError::Base64Decode(e.to_string())),
+        ImageDataRef::File(path) => std::fs::read(path)
+            .map_err(|e| GraphicsSerializationError::FileRead(path.clone(), e.to_string())),
+        ImageDataRef::Buffer(index) => Err(GraphicsSerializationError::SerdeError(format!(
+            "buffer {index} only resolves as part of its snapshot"
+        ))),
+    }
+}
+
+fn check_filled(
+    width: usize,
+    height: usize,
+    bytes: usize,
+    what: &str,
+) -> Result<(), GraphicsSerializationError> {
+    if width.checked_mul(height).and_then(|p| p.checked_mul(4)) != Some(bytes) {
+        return Err(GraphicsSerializationError::SerdeError(format!(
+            "{what} of {width}x{height} has {bytes} bytes of pixels"
+        )));
+    }
+    Ok(())
+}
+
+/// Writes each buffer with several holders once.
+#[derive(Default)]
+struct BufferWriter {
+    holders: HashMap<*const Vec<u8>, usize>,
+    written: HashMap<*const Vec<u8>, usize>,
+    buffers: Vec<ImageDataRef>,
+}
+
+impl BufferWriter {
+    fn hold(&mut self, pixels: &Arc<Vec<u8>>) {
+        *self.holders.entry(Arc::as_ptr(pixels)).or_default() += 1;
+    }
+
+    fn data(&mut self, pixels: &Arc<Vec<u8>>) -> ImageDataRef {
+        let key = Arc::as_ptr(pixels);
+        if self.holders.get(&key).is_none_or(|&holders| holders < 2) {
+            return inline(pixels);
+        }
+        let buffers = &mut self.buffers;
+        ImageDataRef::Buffer(*self.written.entry(key).or_insert_with(|| {
+            buffers.push(inline(pixels));
+            buffers.len() - 1
+        }))
+    }
+}
+
+/// The decoded buffers of a snapshot, each shared by all that name it.
+struct Buffers {
+    listed: Vec<Arc<Vec<u8>>>,
+    /// A file named by several entries is read once: all of them are resolved
+    /// before the store's limits apply.
+    files: HashMap<String, Arc<Vec<u8>>>,
+}
+
+impl Buffers {
+    fn get(&mut self, data: &ImageDataRef) -> Result<Arc<Vec<u8>>, GraphicsSerializationError> {
+        match data {
+            ImageDataRef::Buffer(index) => self.listed.get(*index).cloned().ok_or_else(|| {
+                GraphicsSerializationError::SerdeError(format!(
+                    "buffer {index} is not in the snapshot's {} buffers",
+                    self.listed.len()
+                ))
+            }),
+            ImageDataRef::File(path) => {
+                if let Some(read) = self.files.get(path) {
+                    return Ok(read.clone());
+                }
+                let read = Arc::new(resolve(data)?);
+                self.files.insert(path.clone(), read.clone());
+                Ok(read)
+            }
+            own => resolve(own).map(Arc::new),
+        }
+    }
+
+    fn graphics(
+        &mut self,
+        entries: &[SerializableGraphic],
+    ) -> Result<Vec<TerminalGraphic>, GraphicsSerializationError> {
+        entries
+            .iter()
+            .map(|sg| sg.graphic_with(self.get(&sg.data)?))
+            .collect()
+    }
+}
+
 // --- GraphicsStore export/import ---
 
 impl GraphicsStore {
     /// Export all graphics state as a serializable snapshot
     ///
-    /// This captures active placements, scrollback graphics, and animation
-    /// state. Pixel data is encoded as base64 inline.
+    /// This captures active placements, scrollback graphics, stored Kitty
+    /// images, virtual placements and animation state. Pixel data is encoded
+    /// as base64 inline, once for each buffer.
     pub fn export_snapshot(&self) -> GraphicsSnapshot {
-        let placements = self
-            .placements_of_both_screens()
-            .iter()
-            .map(SerializableGraphic::from)
-            .collect();
+        let placements = self.placements_of_both_screens();
+        let scrollback = self.all_scrollback_graphics();
+        let mut virtuals: Vec<_> = self.virtual_placements.iter().collect();
+        virtuals.sort_by_key(|(key, _)| **key);
+        // Oldest first, so that an import evicts in the same order.
+        let age = |id: &u32| (self.kitty_entries.get(id).map(|e| e.seq), *id);
+        let shared: &SharedImages = &self.shared_images;
+        let mut images: Vec<_> = shared.iter().collect();
+        images.sort_by_key(|(id, _)| age(id));
+        let mut animations: Vec<_> = self.all_animations().values().collect();
+        animations.sort_by_key(|anim| age(&anim.image_id));
+        let frames = |anim: &Animation| {
+            let mut frames: Vec<AnimationFrame> = anim.frames.values().cloned().collect();
+            frames.sort_by_key(|f| f.frame_number);
+            frames
+        };
 
-        let scrollback = self
-            .all_scrollback_graphics()
+        let mut writer = BufferWriter::default();
+        for g in placements
             .iter()
-            .map(SerializableGraphic::from)
-            .collect();
+            .chain(scrollback)
+            .chain(virtuals.iter().map(|(_, g)| *g))
+        {
+            writer.hold(&g.pixels);
+        }
+        for (_, (_, _, pixels)) in &images {
+            writer.hold(pixels);
+        }
+        for frame in animations.iter().flat_map(|anim| anim.frames.values()) {
+            writer.hold(&frame.pixels);
+        }
 
-        let animations = self
-            .all_animations()
-            .values()
+        let mut graphic =
+            |g: &TerminalGraphic| SerializableGraphic::with_data(g, writer.data(&g.pixels));
+        let placements = placements.iter().map(&mut graphic).collect();
+        let scrollback = scrollback.iter().map(&mut graphic).collect();
+        let virtual_placements = virtuals.iter().map(|(_, g)| graphic(g)).collect();
+        let images = images
+            .into_iter()
+            .map(|(&id, (width, height, pixels))| SerializableImage {
+                id,
+                width: *width,
+                height: *height,
+                data: writer.data(pixels),
+            })
+            .collect();
+        let animations = animations
+            .into_iter()
             .map(|anim| SerializableAnimation {
                 image_id: anim.image_id,
-                frames: anim
-                    .frames
-                    .values()
-                    .map(SerializableAnimationFrame::from)
+                frames: frames(anim)
+                    .iter()
+                    .map(|f| SerializableAnimationFrame::with_data(f, writer.data(&f.pixels)))
                     .collect(),
                 default_delay_ms: anim.default_delay_ms,
                 state: anim.state,
@@ -354,13 +520,19 @@ impl GraphicsStore {
             placements,
             scrollback,
             animations,
+            buffers: writer.buffers,
+            images,
+            virtual_placements,
         }
     }
 
     /// Import graphics state from a serialized snapshot
     ///
-    /// This clears existing graphics and restores from the snapshot.
-    /// Returns the number of graphics restored, or an error if data is invalid.
+    /// This clears existing graphics, stored images, animations and virtual
+    /// placements, and restores from the snapshot within the store's limits.
+    /// Every graphic gets a new internal id. Returns the number of placements
+    /// and scrollback graphics in the store afterwards. A snapshot with
+    /// invalid data is an error and changes nothing.
     pub fn import_snapshot(
         &mut self,
         snapshot: &GraphicsSnapshot,
@@ -372,38 +544,90 @@ impl GraphicsStore {
             ));
         }
 
-        // Clear existing state
-        self.clear();
-        self.clear_scrollback_graphics();
-
-        let mut restored = 0;
-
-        // Restore active placements
-        for sg in &snapshot.placements {
-            let graphic = sg.to_terminal_graphic()?;
-            self.add_graphic(graphic);
-            restored += 1;
+        // Everything is resolved before the store is touched.
+        let mut buffers = Buffers {
+            listed: snapshot
+                .buffers
+                .iter()
+                .map(|data| resolve(data).map(Arc::new))
+                .collect::<Result<_, _>>()?,
+            files: HashMap::new(),
+        };
+        let mut images = Vec::new();
+        let mut sizes = HashMap::new();
+        for image in &snapshot.images {
+            let pixels = buffers.get(&image.data)?;
+            check_filled(image.width, image.height, pixels.len(), "image")?;
+            sizes.insert(image.id, (image.width, image.height));
+            images.push((image.id, image.width, image.height, pixels));
         }
-
-        // Restore scrollback
-        for sg in &snapshot.scrollback {
-            let graphic = sg.to_terminal_graphic()?;
-            // Add directly to scrollback via the internal method
-            self.add_scrollback_graphic(graphic);
-            restored += 1;
-        }
-
-        // Restore animations
+        let mut virtuals = buffers.graphics(&snapshot.virtual_placements)?;
+        let mut placements = buffers.graphics(&snapshot.placements)?;
+        let mut scrollback = buffers.graphics(&snapshot.scrollback)?;
+        let mut animations = Vec::new();
         for sa in &snapshot.animations {
             let mut frames = HashMap::new();
             for sf in &sa.frames {
-                let frame = sf.to_animation_frame()?;
+                let frame = sf.frame_with(buffers.get(&sf.data)?)?;
+                if sizes
+                    .get(&sa.image_id)
+                    .is_some_and(|&size| size != (frame.width, frame.height))
+                {
+                    return Err(GraphicsSerializationError::SerdeError(format!(
+                        "animation frame {} of image {} is not the image's size",
+                        frame.frame_number, sa.image_id
+                    )));
+                }
                 frames.insert(frame.frame_number, frame);
             }
-            self.restore_animation(sa, frames);
+            animations.push((sa, frames));
         }
 
-        Ok(restored)
+        // The saved ids come from another process and would collide. Their
+        // order is kept, as the highest id is the newest placement.
+        let mut graphics: Vec<&mut TerminalGraphic> = virtuals
+            .iter_mut()
+            .chain(&mut placements)
+            .chain(&mut scrollback)
+            .collect();
+        graphics.sort_by_key(|g| g.id);
+        for g in graphics {
+            g.id = next_graphic_id();
+        }
+
+        self.remove_all_graphics();
+        for (id, width, height, pixels) in images {
+            self.store_kitty_image_shared(id, width, height, pixels);
+        }
+        for graphic in virtuals {
+            self.add_virtual_placement(graphic);
+        }
+        for graphic in placements {
+            self.add_graphic(graphic);
+        }
+        for graphic in scrollback {
+            self.add_scrollback_graphic(graphic);
+        }
+        for (sa, frames) in animations {
+            self.restore_animation(sa, frames);
+        }
+        self.sync_shared_budget();
+
+        Ok(self.placements.len() + self.scrollback.len())
+    }
+
+    /// Everything an import replaces.
+    fn remove_all_graphics(&mut self) {
+        self.clear();
+        self.clear_scrollback_graphics();
+        self.virtual_placements.clear();
+        let stored: HashSet<u32> = self
+            .shared_images
+            .keys()
+            .chain(self.animations.keys())
+            .copied()
+            .collect();
+        self.free_kitty_data(stored);
     }
 
     /// Serialize the graphics snapshot to JSON
@@ -436,8 +660,6 @@ impl GraphicsStore {
         sa: &SerializableAnimation,
         frames: HashMap<u32, AnimationFrame>,
     ) {
-        use super::animation::Animation;
-
         let mut anim = Animation::new(sa.image_id, sa.default_delay_ms);
         for (_, frame) in frames {
             anim.add_frame(frame);
@@ -446,13 +668,19 @@ impl GraphicsStore {
         anim.current_frame = sa.current_frame;
         anim.loop_count = sa.loop_count;
         anim.loops_completed = sa.loops_completed;
+        // The frame's time is not saved, and playback never advances without one.
+        if anim.state == AnimationState::Playing {
+            anim.frame_start_time = Some(std::time::Instant::now());
+        }
 
         // A restored animation counts against the same store budget as a
         // live one (SEC-001): replace any prior state, then make room.
         self.remove_animation(sa.image_id);
+        let image = self.shared_images.get(&sa.image_id).map(|(_, _, p)| p);
         let bytes = anim
             .frames
             .values()
+            .filter(|f| !image.is_some_and(|p| Arc::ptr_eq(p, &f.pixels)))
             .fold(0usize, |acc, f| acc.saturating_add(f.pixels.len()));
         if !self.make_kitty_room(sa.image_id, bytes) {
             return;
@@ -665,8 +893,6 @@ mod tests {
 
     #[test]
     fn test_graphics_store_export_with_animations() {
-        use crate::graphics::animation::AnimationFrame;
-
         let mut store = GraphicsStore::new();
 
         // Add animated graphic
@@ -693,6 +919,72 @@ mod tests {
         assert_eq!(anim.default_delay_ms, 100);
     }
 
+    /// The running totals must equal a recount of what the store holds.
+    fn assert_counts_exact(store: &mut GraphicsStore) {
+        let kitty: usize = store
+            .kitty_entries
+            .keys()
+            .map(|&id| store.kitty_id_bytes(id))
+            .sum();
+        assert_eq!(store.kitty_retained_bytes(), kitty);
+        store.settle_ledger();
+        assert_eq!(store.ledger.total(), store.retained_bytes());
+        assert_eq!(store.ledger.placed(), store.placement_retained_bytes());
+    }
+
+    #[test]
+    fn test_import_counts_shared_buffers_once() {
+        let mut store = GraphicsStore::new();
+        store.store_kitty_image(42, 2, 2, vec![7u8; 16]);
+        let (_, _, root) = store.get_kitty_image(42).unwrap();
+        store.add_animation_frame(42, AnimationFrame::new_shared(1, root.clone(), 2, 2));
+        store.add_animation_frame(42, AnimationFrame::new(2, vec![9u8; 16], 2, 2));
+        let mut shown = create_test_graphic();
+        shown.pixels = root;
+        store.add_graphic(shown);
+
+        // Room for the two buffers and no more: counting the image's frame
+        // again would drop the animation.
+        let mut restored = GraphicsStore::with_limits(crate::graphics::GraphicsLimits {
+            max_total_memory: 32,
+            ..Default::default()
+        });
+        restored.store_kitty_image(5, 2, 2, vec![1u8; 16]);
+        assert_eq!(
+            restored.import_snapshot(&store.export_snapshot()).unwrap(),
+            1
+        );
+        assert!(restored.get_kitty_image(5).is_none());
+        assert_eq!(restored.get_animation(42).unwrap().frame_count(), 2);
+        assert_eq!(restored.kitty_retained_bytes(), 32);
+        assert_counts_exact(&mut restored);
+    }
+
+    #[test]
+    fn test_import_past_the_memory_limit_returns_what_is_left() {
+        let mut store = GraphicsStore::new();
+        for _ in 0..10 {
+            store.add_graphic(create_test_graphic_unnamed());
+        }
+        let mut restored = GraphicsStore::with_limits(crate::graphics::GraphicsLimits {
+            max_total_memory: 48,
+            ..Default::default()
+        });
+        assert_eq!(
+            restored.import_snapshot(&store.export_snapshot()).unwrap(),
+            3
+        );
+        assert_eq!(restored.graphics_count(), 3);
+        assert_counts_exact(&mut restored);
+    }
+
+    fn create_test_graphic_unnamed() -> TerminalGraphic {
+        let mut g = create_test_graphic();
+        g.kitty_image_id = None;
+        g.kitty_placement_id = None;
+        g
+    }
+
     #[test]
     fn test_unsupported_version() {
         let snapshot = GraphicsSnapshot {
@@ -700,6 +992,9 @@ mod tests {
             placements: vec![],
             scrollback: vec![],
             animations: vec![],
+            buffers: vec![],
+            images: vec![],
+            virtual_placements: vec![],
         };
 
         let mut store = GraphicsStore::new();
@@ -726,6 +1021,9 @@ mod tests {
             placements: vec![],
             scrollback: vec![],
             animations: vec![],
+            buffers: vec![],
+            images: vec![],
+            virtual_placements: vec![],
         };
         let count = store.import_snapshot(&empty).unwrap();
         assert_eq!(count, 0);

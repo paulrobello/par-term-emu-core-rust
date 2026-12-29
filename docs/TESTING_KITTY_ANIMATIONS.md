@@ -419,7 +419,7 @@ print(f"Restored {count} graphics")
 The serialization captures:
 - All animation frames with pixel data (inline base64 RGBA, or a file-path reference)
 - Frame metadata (delay, composition mode, offsets)
-- Current playback state (Playing, Paused, Stopped)
+- Current playback state (Playing, Paused, Stopped); a playing animation goes on playing after the import, its current frame shown for a full delay again
 - Current frame number
 - Loop count and loops completed
 

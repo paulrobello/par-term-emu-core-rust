@@ -454,7 +454,9 @@ print(f"Restored {count} graphics")
 - Active placements with positions and pixel data
 - Scrollback graphics
 - Animation frames and state
-- Kitty image ID mappings
+- Stored Kitty images with their image IDs, including images that were never placed
+- Virtual (Unicode placeholder) placements
+- Pixel data that several entries share, written once
 
 ## Next Steps
 
