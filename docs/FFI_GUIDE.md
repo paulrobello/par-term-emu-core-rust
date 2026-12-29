@@ -354,6 +354,8 @@ void print_frame_state(Terminal *term) {
 
 `ptec_terminal_encode_key(term, &ev, out, cap)` encodes a key event against the terminal's **negotiated input state** (application cursor keys, kitty keyboard flags) — the exact bytes a frontend writes to the PTY. It uses the same cap/return-total protocol as the buffer reads: it writes up to `cap` bytes and returns the *total* encoded length; if the return exceeds `cap`, retry with a larger buffer. A return of 0 means the event encodes to nothing.
 
+With the kitty disambiguate flag (`kitty_flags & 1`), Escape and modified keys encode as `CSI ... u` or their table forms. Unmodified Enter, Tab and Backspace still send `CR`, `TAB` and `DEL`, so a shell stays usable after a program leaves the flag set; flag 8 (all keys as escape codes) reports them as `CSI 13 u`, `CSI 9 u` and `CSI 127 u`.
+
 ```c
 #include "terminal_core.h"
 
