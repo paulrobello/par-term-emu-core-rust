@@ -945,8 +945,8 @@ impl MuxTree {
     /// at `window_id` — the shared-selection follow for a tab switch: all
     /// render clients attached to the session display its (new) active
     /// window. A streaming mirror shows the one pane it named, so its view
-    /// stays ([`Self::move_mirror_view`]). Returns the windows whose extent changed under the moved
-    /// contributions.
+    /// stays (`move_mirror_view`). Returns the windows whose extent changed
+    /// under the moved contributions.
     pub fn follow_session_window(
         &mut self,
         session_id: SessionId,
@@ -987,8 +987,8 @@ impl MuxTree {
 
     /// Point every tracked client view displaying a window of
     /// `workspace_id`'s sessions at `window` — the shared-selection follow
-    /// for a workspace switch, streaming mirrors excepted. Returns the windows whose extent changed, the
-    /// ones the viewers left included.
+    /// for a workspace switch, streaming mirrors excepted. Returns the windows
+    /// whose extent changed, the ones the viewers left included.
     pub fn follow_workspace_views(
         &mut self,
         workspace_id: WorkspaceId,
