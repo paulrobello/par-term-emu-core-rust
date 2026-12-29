@@ -5121,3 +5121,59 @@ fn pane_info_marks_a_user_title_with_label_1() {
     assert_ok(&h.run(&format!("select-pane -t {pane} -T ''")));
     assert!(!has_label(&row(&h)), "user title cleared: {}", row(&h));
 }
+
+/// r4-daemon-02: `load-layout` asks for the stored panes, so a workspace
+/// with restore policy `none` gets them too. The policy stays, and a later
+/// restart still skips them.
+#[test]
+fn load_layout_brings_the_panes_of_a_none_workspace() {
+    for beside_a_normal_workspace in [false, true] {
+        let store = tempfile::tempdir().expect("tempdir");
+        let dir = store.path().to_path_buf();
+        let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+            crate::mux::pane::ShellPaneFactory::default(),
+        ))));
+        let clients = Arc::new(Mutex::new(Vec::new()));
+        let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+        let ctx = Ctx {
+            layouts_dir: Some(&dir),
+            output_epoch: &output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let run = |line: &str| {
+            let reply = dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+            assert!(!reply.contains("%error"), "{line}: {reply}");
+            body_lines_of(&reply)
+        };
+        let panes = || tree.lock().panes.len();
+
+        run("new-session -s quiet");
+        run("split-window -t %0");
+        run("set-workspace-restore-policy -t +0 none");
+        if beside_a_normal_workspace {
+            run("new-workspace -n other");
+            run("new-session -s loud -t +1");
+        }
+        let stored = panes();
+        assert!(stored >= 2, "{stored}");
+        run("save-layout l");
+        run("load-layout -f l");
+
+        assert_eq!(panes(), stored, "every stored pane");
+        assert_eq!(run("set-workspace-restore-policy -t +0"), ["none"]);
+        let state = tree.lock().to_persist_state();
+        let restarted = MuxTree::from_persist_state(
+            &state,
+            Box::new(crate::mux::pane::ShellPaneFactory::default()),
+        )
+        .expect("restart");
+        assert_eq!(restarted.panes.len(), stored - 2, "a restart drops them");
+    }
+}

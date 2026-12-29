@@ -73,7 +73,7 @@ fn cmd_kill_layout(ctx: &Ctx<'_>, name: &str) -> Outcome {
 /// Refuses while any pane is alive unless `force`, because the swap kills
 /// their processes.
 fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
-    let state = match persist::load_layout_in_dir(&layouts_dir(ctx), name) {
+    let mut state = match persist::load_layout_in_dir(&layouts_dir(ctx), name) {
         Ok(state) => state,
         Err(err) => return Outcome::err(ctx, &layout_error_message(&err, name)),
     };
@@ -101,6 +101,21 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         }
         guard.factory()
     };
+    // Restore policy `none` says what a restart does. This load asks for the
+    // stored panes, so they come up as under the default policy, and the
+    // workspaces get the policy back before the swap.
+    let no_restore = crate::mux::config::RestorePolicy::NoRestore;
+    let mut skipped_at_restart = Vec::new();
+    for workspace in &mut state.workspaces {
+        let policy = workspace
+            .restore_policy
+            .as_deref()
+            .and_then(crate::mux::config::RestorePolicy::parse);
+        if policy == Some(no_restore) {
+            workspace.restore_policy = None;
+            skipped_at_restart.push(crate::mux::ids::WorkspaceId(workspace.id));
+        }
+    }
     // Spawning the stored panes runs off the tree lock.
     let mut fresh = match MuxTree::from_persist_state_with_policy(
         &state,
@@ -131,6 +146,11 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
                  ones; nothing was changed (the daemon log says why)"
             ),
         );
+    }
+    for workspace in skipped_at_restart {
+        if let Err(err) = fresh.set_workspace_restore_policy(workspace, Some(no_restore)) {
+            log::warn!("par-mux: load-layout: restore policy of {workspace} lost: {err}");
+        }
     }
     // The new panes reuse ids: nothing owed for the old ones may lead them.
     // A killed pane's id can be among the new ones, so cut both sets.
