@@ -1788,15 +1788,35 @@ impl GraphicsStore {
         });
 
         // Also delete from virtual placements if criteria match
-        if let (Some(iid), Some(pid)) = (image_id, placement_id) {
-            self.virtual_placements.remove(&(iid, pid));
-        } else if let Some(iid) = image_id {
-            // Remove all virtual placements with this image_id
-            self.virtual_placements
-                .retain(|(img_id, _), _| *img_id != iid);
+        if let Some(iid) = image_id {
+            self.drop_virtual_placements(|img, pid| {
+                img == iid && placement_id.is_none_or(|wanted| wanted == pid)
+            });
         }
         self.sync_shared_budget();
-        self.settle_relatives();
+    }
+
+    /// Drop the virtual placements `gone` picks by image and placement id,
+    /// and settle only when a placement names one of them as its parent.
+    fn drop_virtual_placements(&mut self, gone: impl Fn(u32, u32) -> bool) {
+        let mut removed = std::collections::HashSet::new();
+        self.virtual_placements.retain(|&(image, placement), _| {
+            let kept = !gone(image, placement);
+            if !kept {
+                // A child may name its parent by image alone.
+                removed.extend([(image, placement), (image, 0)]);
+            }
+            kept
+        });
+        let orphaned = !removed.is_empty()
+            && self.placements.iter().any(|child| {
+                child.parent_image_id.is_some_and(|parent| {
+                    removed.contains(&(parent, child.parent_placement_id.unwrap_or(0)))
+                })
+            });
+        if orphaned {
+            self.settle_relatives();
+        }
     }
 
     /// Free the stored data of kitty image ids (shared image plus any

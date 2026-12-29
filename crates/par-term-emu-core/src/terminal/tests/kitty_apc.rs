@@ -1548,3 +1548,68 @@ fn queries_spend_the_decode_allowance() {
     assert!(decodes(&mut term, &command, 70) <= 3);
     assert!(budget_events(&mut term) >= 1);
 }
+
+fn kitty(term: &mut Terminal, command: &str) -> String {
+    term.process(format!("\x1b_G{command}\x1b\\").as_bytes());
+    String::from_utf8(term.drain_responses()).unwrap()
+}
+
+#[test]
+fn a_delete_that_matches_nothing_does_no_parent_work() {
+    let mut term = Terminal::with_scrollback(20, 8, 50);
+    kitty(&mut term, "a=T,f=32,s=1,v=1,i=1,p=1,q=2,C=1;/wAA/w==");
+    kitty(&mut term, "a=p,i=1,p=2,P=1,Q=1,H=2,V=1,q=2");
+    kitty(&mut term, "a=p,i=1,p=3,U=1,q=2");
+    term.process(b"\x1b[6;10H");
+    let settled = term.graphics_store().relative_passes();
+    for delete in [
+        "d=i,i=9",
+        "d=I,i=9",
+        "d=i,i=1,p=99",
+        "d=I,i=1,p=99",
+        "d=r,x=50,y=60",
+        "d=R,x=50,y=60",
+        "d=c",
+        "d=C",
+        "d=p,x=15,y=7",
+        "d=P,x=15,y=7",
+        "d=q,x=15,y=7,z=0",
+        "d=Q,x=15,y=7,z=0",
+        "d=x,x=19",
+        "d=X,x=19",
+        "d=y,y=8",
+        "d=Y,y=8",
+        "d=z,z=77",
+        "d=Z,z=77",
+        "d=f,i=9",
+        "d=F,i=9",
+    ] {
+        for _ in 0..1000 {
+            kitty(&mut term, &format!("a=d,{delete},q=2"));
+        }
+        assert_eq!(term.graphics_store().relative_passes(), settled, "{delete}");
+    }
+    assert_eq!(term.graphics_count(), 2);
+}
+
+#[test]
+fn deleting_a_virtual_parent_removes_its_child() {
+    for delete in [
+        "d=i,i=2",
+        "d=I,i=2",
+        "d=i,i=2,p=1",
+        "d=I,i=2,p=1",
+        "d=r,x=2,y=2",
+        "d=R,x=2,y=2",
+    ] {
+        let mut term = Terminal::new(20, 8);
+        kitty(&mut term, "a=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==");
+        kitty(&mut term, "a=t,f=32,s=1,v=1,i=2,q=2;/wAA/w==");
+        kitty(&mut term, "a=p,i=2,p=1,U=1,q=2");
+        kitty(&mut term, "a=p,i=1,p=1,P=2,Q=1,q=2");
+        assert_eq!(term.graphics_count(), 1, "{delete}");
+        kitty(&mut term, &format!("a=d,{delete},q=2"));
+        assert_eq!(term.graphics_count(), 0, "{delete}");
+        assert_eq!(term.graphics_store().all_virtual_placements().len(), 0);
+    }
+}
