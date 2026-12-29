@@ -7,6 +7,7 @@ import glob
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,9 @@ from test_advr3_shell import (
 )
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix PTY")
+if sys.platform != "win32":
+    import fcntl
+    import termios
 
 ALL_BASHES = sorted({*BASHES, *glob.glob("/opt/bashes/*/bin/bash")})
 ARRAY_BASHES = [b for b in ALL_BASHES if _major_minor(b) >= (5, 1)]
@@ -679,3 +683,52 @@ def test_bash_other_traps_keep_the_subshell_name(bash: str, tmp_path: Path) -> N
 
     assert _marks(ran, b"C") == [b"(echo SUB)"], ran
     assert ran.index(b"133;C") < ran.index(b"SUB\r\n"), ran
+
+
+# r3-embed-02
+@pytest.mark.parametrize("bash", PS0_BASHES)
+@pytest.mark.parametrize("trap", ["", "trap 'true' USR1"], ids=["plain", "trapped"])
+def test_bash_bound_key_is_not_a_command(bash: str, trap: str, tmp_path: Path) -> None:
+    before = (
+        "pick() { READLINE_LINE='echo picked'; READLINE_POINT=${#READLINE_LINE}; }\n"
+        f"bind -x '\"\\C-t\": pick'\n{trap}"
+    )
+    sh = Shell(bash, tmp_path, _bash_rc(before))
+    try:
+        sh.read_until(PROMPT_END)
+        sh.run("echo one")
+        os.write(sh.fd, b"\x14")
+        key = sh.read_until(b"echo picked")
+        os.write(sh.fd, b"\r")
+        ran = sh.read_until(PROMPT_END)
+    finally:
+        sh.close()
+
+    assert not _marks(key, b"C"), key
+    assert _marks(ran, b"C") == [b"echo picked"], ran
+
+
+# r3-embed-02: a trap that runs at the prompt is no command either.
+@pytest.mark.parametrize("bash", PS0_BASHES)
+@pytest.mark.parametrize("event", ["resize", "interrupt"])
+def test_bash_trap_at_the_prompt_is_not_a_command(
+    bash: str, event: str, tmp_path: Path
+) -> None:
+    signame = "WINCH" if event == "resize" else "INT"
+    sh = Shell(bash, tmp_path, _bash_rc(f"trap 'true && true' {signame}"))
+    try:
+        sh.read_until(PROMPT_END)
+        seen = sh.run("echo one")
+        assert _marks(seen, b"C") == [b"echo one"], seen
+        if event == "resize":
+            size = struct.pack("4H", 30, 100, 0, 0)
+            fcntl.ioctl(sh.fd, termios.TIOCSWINSZ, size)
+            os.write(sh.fd, b"\r")
+        else:
+            os.write(sh.fd, b"\x03")
+        seen = sh.read_until(PROMPT_END)
+        seen += sh.run("echo two")
+    finally:
+        sh.close()
+
+    assert b"echo one" not in _marks(seen, b"C"), seen
