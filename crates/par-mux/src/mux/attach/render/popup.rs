@@ -370,8 +370,15 @@ impl WindowSession {
             pane: None,
             link: None,
         });
+        // A transient window is left out of the daemon's saved state; an
+        // older daemon refuses the flag it does not know.
+        let transient = if conn.has_command_feature("new-window", "transient") {
+            " --transient"
+        } else {
+            ""
+        };
         let command = format!(
-            "new-window -t {} -n {POPUP_WINDOW_NAME} -- {start}",
+            "new-window -t {} -n {POPUP_WINDOW_NAME}{transient} -- {start}",
             self.window
         );
         self.send_then(conn, &command, |s, c, reply| {
