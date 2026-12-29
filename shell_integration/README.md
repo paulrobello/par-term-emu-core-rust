@@ -284,6 +284,9 @@ If you already use bash-preexec or have custom DEBUG traps:
 1. Source shell integration **after** other prompt customizations. In zsh, a
    `precmd` hook added later that sets `PS1` leaves the first prompt unmarked.
 2. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
+3. In bash, your `DEBUG` trap does not run for the script's own commands, the
+   last `PROMPT_COMMAND` entry included, so a trap that waits for that entry to
+   find the prompt does not see it. liquidprompt is handled.
 
 ### Performance issues
 

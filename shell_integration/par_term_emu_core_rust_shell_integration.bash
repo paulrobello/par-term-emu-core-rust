@@ -337,7 +337,12 @@ __bp_install_trap() {
     # trap is listed too, with - as its command.
     [[ "${__bp_saved_trap-}" == "trap -- "* ]] || __bp_saved_trap=""
     eval "set -- $__bp_saved_trap"
-    if [[ -n "${3-}" && "${3-}" != - ]]; then
+    if [[ "${3-}" == '__lp_before_command "$_"' ]] && declare -F __lp_preexec > /dev/null; then
+        # liquidprompt's trap waits for the last PROMPT_COMMAND entry, which
+        # the gate below hides. Run its hook the way it does beside bash-preexec.
+        [[ " ${preexec_functions[*]-} " == *" __lp_preexec "* ]] ||
+            preexec_functions+=(__lp_preexec)
+    elif [[ -n "${3-}" && "${3-}" != - ]]; then
         # The user's trap is for their commands, not for ours. Plain globs:
         # @( ) needs extglob on 3.2. `&& :` keeps a failed status from firing
         # the ERR trap or errexit.

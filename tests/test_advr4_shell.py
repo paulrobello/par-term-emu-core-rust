@@ -526,3 +526,43 @@ def test_bash_functrace_debug_and_err_traps(bash: str, tmp_path: Path) -> None:
     for osc in re.findall(rb"\x1b\][^\x07]*\x07", seen):
         assert b"DBG:" not in osc and b"ERR:" not in osc, osc
     _one_of_each_per_prompt(seen)
+
+
+# r2-embed-02
+LIQUIDPROMPT = os.environ.get("LIQUIDPROMPT", "/opt/liquidprompt/liquidprompt")
+BASH4 = [b for b in ALL_BASHES if _major_minor(b) >= (4, 4)]
+
+
+@pytest.mark.parametrize("bash", BASH4)
+def test_bash_liquidprompt_trap_becomes_a_preexec_hook(
+    bash: str, tmp_path: Path
+) -> None:
+    before = (
+        "__lp_preexec() { echo LP-RAN; }\n"
+        "__lp_before_command() { :; }\n"
+        "trap '__lp_before_command \"$_\"' DEBUG"
+    )
+    probe = 'echo "${preexec_functions[*]}"'
+    start, (one, empty, names, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["true", "", probe]
+    )
+
+    assert one.count(b"LP-RAN\r\n") == 1, one
+    assert b"LP-RAN" not in start + empty, start + empty
+    assert names.count(b"__lp_preexec") == 1, names
+
+
+@pytest.mark.skipif(not os.path.exists(LIQUIDPROMPT), reason="needs liquidprompt")
+@pytest.mark.parametrize("bash", BASH4)
+def test_bash_liquidprompt_shows_the_exit_status(bash: str, tmp_path: Path) -> None:
+    before = (
+        "export LP_ENABLE_TITLE=0 LP_ENABLE_LOAD=0 LP_ENABLE_BATT=0\n"
+        f"source '{LIQUIDPROMPT}'\n"
+        '_lp_t_theme_prompt() { PS1="[$lp_error]$ "; }\n'
+        "lp_theme t"
+    )
+    _, (failed, empty, _) = _run(bash, tmp_path, _bash_rc(before), ["false", ""])
+    plain = [re.sub(rb"\x1b(\[[0-9;]*m|\(B)|\x0f", b"", o) for o in (failed, empty)]
+
+    assert b"[1]$ " in plain[0], failed
+    assert b"[0]$ " in plain[1], empty
