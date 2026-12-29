@@ -1,7 +1,7 @@
 //! Color-related OSC sequence handling
 
 use crate::color::Color;
-use crate::terminal::{ColorThemeState, Terminal};
+use crate::terminal::{ColorThemeState, Terminal, FOLDED_SEMICOLON};
 
 impl Terminal {
     /// Parse X11/xterm color specification to RGB tuple
@@ -42,15 +42,10 @@ impl Terminal {
     }
 }
 
-/// Parse an OSC 4/104 palette index operand. Only the 16 ANSI slots are
-/// addressable, so anything non-UTF-8, non-numeric, or >= 16 is `None`.
-fn parse_palette_index(param: &[u8]) -> Option<usize> {
-    let index = std::str::from_utf8(param)
-        .ok()?
-        .trim()
-        .parse::<usize>()
-        .ok()?;
-    (index < 16).then_some(index)
+/// Parse an OSC 4/104 palette index operand, 0-255. Only the entries below
+/// 16 change the rendered palette.
+fn parse_palette_index(param: &[u8]) -> Option<u8> {
+    std::str::from_utf8(param).ok()?.trim().parse().ok()
 }
 
 /// The theme slot an OSC 10/11/12 dynamic-color command addresses.
@@ -106,28 +101,51 @@ fn handle_dynamic_color(
     }
 }
 
-/// OSC 4 (set one ANSI palette entry): `4;index;colorspec`.
+/// The operands of an OSC 4 or 104. vte keeps 16 parameters, so the OSC
+/// guard folds the `;` past them into the last one as [`FOLDED_SEMICOLON`].
+fn palette_operands<'a>(params: &'a [&'a [u8]]) -> impl Iterator<Item = &'a [u8]> {
+    params
+        .iter()
+        .skip(1)
+        .flat_map(|p| p.split(|&b| b == FOLDED_SEMICOLON))
+}
+
+/// OSC 4 (set ANSI palette entries): `4;index;colorspec`, any number of
+/// pairs. A pair with a bad index or colour is skipped.
 fn handle_palette_set(theme: &mut ColorThemeState, params: &[&[u8]]) {
-    let Some(index) = parse_palette_index(params[1]) else {
-        return;
-    };
-    let Ok(colorspec) = std::str::from_utf8(params[2]) else {
-        return;
-    };
-    if let Some((r, g, b)) = Terminal::parse_color_spec(colorspec) {
-        theme.ansi_palette[index] = Color::Rgb(r, g, b);
+    let mut operands = palette_operands(params);
+    while let (Some(index), Some(colorspec)) = (operands.next(), operands.next()) {
+        let Some(index) = parse_palette_index(index) else {
+            continue;
+        };
+        let Some((r, g, b)) = std::str::from_utf8(colorspec)
+            .ok()
+            .and_then(Terminal::parse_color_spec)
+        else {
+            continue;
+        };
+        theme.program_palette.insert(index, (r, g, b));
+        if let Some(entry) = theme.ansi_palette.get_mut(usize::from(index)) {
+            *entry = Color::Rgb(r, g, b);
+        }
     }
 }
 
-/// OSC 104 (reset ANSI palette): no operand or an empty one resets all 16
-/// entries, otherwise only the named index.
+/// OSC 104 (reset ANSI palette): no operand or an empty first one resets all
+/// entries, otherwise each named index. Each goes back to the host's
+/// configured colour.
 fn handle_palette_reset(theme: &mut ColorThemeState, params: &[&[u8]]) {
-    if params.len() == 1 || (params.len() >= 2 && params[1].is_empty()) {
-        theme.ansi_palette = Terminal::default_ansi_palette();
+    if params.get(1).is_none_or(|p| p.is_empty()) {
+        theme.ansi_palette = theme.configured_palette;
+        theme.program_palette.clear();
         return;
     }
-    if let Some(index) = params.get(1).and_then(|p| parse_palette_index(p)) {
-        theme.ansi_palette[index] = Terminal::default_ansi_palette()[index];
+    for index in palette_operands(params).filter_map(parse_palette_index) {
+        theme.program_palette.remove(&index);
+        let index = usize::from(index);
+        if let Some(entry) = theme.ansi_palette.get_mut(index) {
+            *entry = theme.configured_palette[index];
+        }
     }
 }
 

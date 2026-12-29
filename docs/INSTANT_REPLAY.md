@@ -39,7 +39,7 @@ The Instant Replay system captures periodic snapshots of complete terminal state
 
 Key components:
 
-- **TerminalSnapshot**: Complete point-in-time capture of terminal state (grids, cursors, colors, attributes, modes, scroll regions, tab stops)
+- **TerminalSnapshot**: Point-in-time capture of terminal state (grids, cursors, pen colors, attributes, modes, scroll regions, tab stops); images are not part of it
 - **SnapshotManager**: Rolling buffer with size-based eviction and automatic snapshot capture
 - **ReplaySession**: Timeline navigation with seek, step, and timestamp-based positioning
 
@@ -396,7 +396,7 @@ Detailed contents:
 - **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured)
 - **Metadata**: Timestamp, terminal dimensions, estimated size
 
-Wide characters, Unicode combining characters, and graphics placeholders are preserved exactly.
+Wide characters and Unicode combining characters are preserved exactly. Graphics placeholder characters are kept, but the image they stand for is not (see [Limitations](#limitations)).
 
 ### Reconstruction Performance
 
@@ -430,7 +430,8 @@ mgr.record_input(bytes);
 - **No Python bindings for ReplaySession**: Full timeline navigation API is Rust-only (planned for future release)
 - **No session save/load**: The snapshot types (`TerminalSnapshot`, `GridSnapshot`) serialize via the `serde` feature (par-mux uses this for on-disk pane persistence), but `SnapshotManager` and `ReplaySession` expose no save/load API yet — a session cannot be written to or restored from disk as a whole
 - **Resizes are not recorded**: an entry holds only input bytes, so a resize between two snapshots does not happen on replay, and the frames that follow it keep the old size and wrap differently from the live terminal. Call `take_snapshot()` right after each resize
-- **One set of host settings per timeline**: `take_snapshot()` notes the terminal's width settings (`set_width_config` and its shorthands, `set_codepoint_widths`), `set_normalization_form` and `set_cell_borders`, and replay applies the values of the last call to every entry. A timeline during which one of them changed replays the earlier part with the later value. A manager filled only through `push_entry()` replays with the defaults
+- **Host settings are per entry**: `take_snapshot()` notes the terminal's width settings (`set_width_config` and its shorthands, `set_codepoint_widths`), `set_normalization_form`, `set_cell_borders`, its pixel and cell size (`set_pixel_size`, `set_cell_dimensions`), `set_sixel_limits`, `set_disable_insecure_sequences`, `set_max_osc_data_length`, Kitty file media set to `Off` (`set_allow_file_media`; every other mode replays with the default, so a replay never reads more files than that), and its colours (the host's, the ones a program set with OSC 4 and 10-12, and the XTPUSHCOLORS stack), and replay applies them to the frames of that entry. A change the host makes between two snapshots shows from the next one. An entry added with `push_entry()` takes the settings of the last `take_snapshot()`, and the defaults when there was none
+- **Images are not captured**: a frame shows only images printed after its snapshot, the rows of earlier ones are blank, and a Kitty image sent before the snapshot cannot be placed after it
 - **No compression**: Input bytes are stored raw; future versions may add compression for long input streams
 - **Scrollback wider than the screen is cut**: the snapshot format has one width per grid. History lines stored while the terminal was wider (a narrowing without reflow) keep only their first `cols` columns in a snapshot, so a replayed frame shows less of them than the live terminal. A wide character on the cut is dropped whole
 - **Clone overhead**: `ReplaySession::new()` clones the entire `SnapshotManager` state (necessary for frozen timelines)

@@ -705,6 +705,7 @@ ESC (Escape) sequences follow the pattern: `ESC final`
 - With nothing saved, the cursor goes home with default rendition and character sets, origin mode off and protection off (VT510, xterm)
 - Cursor style (DECSCUSR) and visibility (DECTCEM) are not saved, so DECRC and leaving the alternate screen keep the current ones
 - RIS empties both slots. DECSTR fills the slot of the screen in use with the home position and defaults
+- A screen replay (`export_screen_restore_sequence`) ends with the current border pen and restores the one that ESC 7 saved
 
 Mode 1049 saves into the primary screen's slot on entry and restores from it on exit, so a save made on the alternate screen does not reach the primary. A second `CSI ? 1049 h` on the alternate screen saves into the alternate slot.
 
@@ -924,12 +925,12 @@ terminal.clear_progress()
 
 | Sequence | Operation | Security |
 |----------|-----------|----------|
-| `OSC 4 ; idx ; colorspec ST` | Set ANSI palette color | Requires insecure sequences enabled |
+| `OSC 4 ; idx ; colorspec [; idx ; colorspec ...] ST` | Set palette colors 0-255 (16 up are replayed to viewers, not rendered) | Requires insecure sequences enabled |
 | `OSC 10 ; colorspec ST` | Set default foreground | Requires insecure sequences enabled |
 | `OSC 11 ; colorspec ST` | Set default background | Requires insecure sequences enabled |
 | `OSC 12 ; colorspec ST` | Set cursor color | Requires insecure sequences enabled |
-| `OSC 104 ST` | Reset all ANSI colors | Requires insecure sequences enabled |
-| `OSC 104 ; idx ST` | Reset specific ANSI color | Requires insecure sequences enabled |
+| `OSC 104 ST` | Reset all palette colors to the host's configured ones | Requires insecure sequences enabled |
+| `OSC 104 ; idx [; idx ...] ST` | Reset the named palette colors to the host's configured ones | Requires insecure sequences enabled |
 | `OSC 110 ST` | Reset default foreground to the host-configured color, else the built-in | Requires insecure sequences enabled |
 | `OSC 111 ST` | Reset default background to the host-configured color, else the built-in | Requires insecure sequences enabled |
 | `OSC 112 ST` | Reset cursor color to the host-configured color, else the built-in | Requires insecure sequences enabled |

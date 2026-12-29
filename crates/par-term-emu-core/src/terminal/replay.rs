@@ -45,12 +45,12 @@ pub struct ReplaySession {
 /// into a fresh manager with the same configuration.
 fn clone_manager(mgr: &SnapshotManager) -> SnapshotManager {
     let mut new_mgr = SnapshotManager::new(mgr.max_memory(), mgr.snapshot_interval());
-    new_mgr.copy_host_settings(mgr);
     for i in 0..mgr.entry_count() {
         if let Some(entry) = mgr.get_entry(i) {
             new_mgr.push_entry(entry.clone());
         }
     }
+    new_mgr.copy_host_settings(mgr);
     new_mgr
 }
 

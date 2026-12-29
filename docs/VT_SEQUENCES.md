@@ -393,9 +393,9 @@ iTerm2/VSCode compatible shell integration markers:
 ### Color Operations
 
 **Palette (ANSI colors 0-15):**
-- `OSC 4;index;colorspec ST` - Set palette entry (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
-- `OSC 104 ST` - Reset all palette colors
-- `OSC 104;index ST` - Reset specific palette color
+- `OSC 4;index;colorspec[;index;colorspec...] ST` - Set palette entries 0-255; any number of pairs, a bad one is skipped. Entries from 16 up are not rendered, only replayed to viewers (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
+- `OSC 104 ST` - Reset all palette colors to the host's configured ones
+- `OSC 104;index[;index...] ST` - Reset the named palette colors to the host's configured ones
 
 **Default colors:**
 - `OSC 10;? ST` / `OSC 10;colorspec ST` / `OSC 110 ST` - Query/set/reset foreground
