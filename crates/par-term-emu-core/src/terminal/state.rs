@@ -5,7 +5,6 @@
 //! re-exported from `terminal/mod.rs` at its historical `crate::terminal::*`
 //! path.
 
-use std::collections::BTreeMap;
 use super::apc_filter::ApcFilterState;
 use super::notification;
 use super::{Bookmark, DamageRegion};
@@ -27,6 +26,7 @@ use crate::shell_integration::ShellIntegration;
 use crate::sixel;
 use crate::terminal::replay_snapshot::SavedDecState;
 use crate::terminal::sequences::dcs::DcsKind;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -817,7 +817,7 @@ pub(crate) struct ColorThemeState {
     /// ANSI color palette (0-15) - modified by OSC 4/104
     pub(crate) ansi_palette: [Color; 16],
     /// Embedder-configured palette (written by `set_ansi_palette_color`).
-    /// RIS restores `ansi_palette` from this copy, so OSC 4 drift resets to
+    /// RIS and OSC 104 restore `ansi_palette` from this copy, so OSC 4 drift resets to
     /// the configured colors the way xterm restores its resource palette.
     pub(crate) configured_palette: [Color; 16],
     /// The palette entries, 0-255, a program set with OSC 4: what
