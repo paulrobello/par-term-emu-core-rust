@@ -616,6 +616,19 @@ function __par_term_emu_prompt_command () {
     PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 
+# A theme's precmd hook runs behind the prompt function at the first prompt and
+# can replace the marked PS1, so mark it once more. It reported no command.
+__par_term_emu_first_prompt() {
+    local i
+    for i in "${!precmd_functions[@]}"; do
+        [[ "${precmd_functions[i]}" != __par_term_emu_first_prompt ]] ||
+            unset "precmd_functions[$i]"
+    done
+    [[ "$PS1" != "${PAR_TERM_EMU_PREV_PS1-}" ]] || return 0
+    __par_term_emu_prompted=""
+    __par_term_emu_prompt_command
+}
+
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
@@ -638,6 +651,7 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
                 PROMPT_COMMAND[__par_term_emu_i]="$__par_term_emu_tail"
             fi
             __par_term_emu_placed="yes"
+            precmd_functions+=(__par_term_emu_first_prompt)
             break
         done
     fi

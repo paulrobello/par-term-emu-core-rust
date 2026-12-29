@@ -566,3 +566,29 @@ def test_bash_liquidprompt_shows_the_exit_status(bash: str, tmp_path: Path) -> N
 
     assert b"[1]$ " in plain[0], failed
     assert b"[0]$ " in plain[1], empty
+
+
+# r2-embed-03
+@pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("prompt", ["", "PROMPT_COMMAND=true", "PROMPT_COMMAND=(true)"])
+def test_bash_first_prompt_is_marked_after_a_theme_hook(
+    bash: str, prompt: str, tmp_path: Path
+) -> None:
+    before = (
+        f'{prompt}\nsource "{BASH_PREEXEC}"\n'
+        "theme() { PS1='x$ '; }\nprecmd_functions+=(theme)"
+    )
+    sh = Shell(bash, tmp_path, _bash_rc(before))
+    try:
+        seen = sh.read_until(b"x$ ")
+        os.write(sh.fd, b"echo \"F=${precmd_functions[*]}\"; echo EN''D\n")
+        seen += sh.read_until(b"END\r\n")
+    finally:
+        sh.close()
+
+    first = seen.split(b"\x1b]133;C")[0]
+    assert first.count(PROMPT_START) == 1 and first.count(PROMPT_END) == 1, seen
+    assert b"\x1b]133;D" not in first, seen
+    functions = re.search(rb"F=([^\r\n]*)\r\n", seen)
+    assert functions and b"__par_term_emu_first_prompt" not in functions[1], seen
