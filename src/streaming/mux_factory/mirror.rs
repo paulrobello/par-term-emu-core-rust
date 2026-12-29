@@ -851,11 +851,13 @@ fn apply_workspace_target(
     let mut batches = Vec::new();
     let mut resized = false;
     let had_badge;
+    let old_pointer;
     let retitled;
     let ingested: Vec<u64>;
     {
         let mut term = link.terminal.write();
         let old_title = term.title().to_string();
+        old_pointer = term.pointer_shape().map(str::to_string);
         term.reset();
         // Before the seed, whose images take the new pane's rows.
         let (cell_w, cell_h) = parse_cell_token(&target.status_line);
@@ -1009,14 +1011,15 @@ fn apply_workspace_target(
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (restore, images, new_badge) = {
+    let (restore, images, new_badge, new_pointer) = {
         let term = link.terminal.read();
         let images = session.map_or_else(Vec::new, |session| {
             session.graphics_replay(&term, usize::MAX)
         });
         let restore = term.export_screen_restore_sequence();
         let restore = trim_history(restore, screen_frame_budget());
-        (restore, images, term.evaluate_badge())
+        let pointer = term.pointer_shape().map(str::to_string);
+        (restore, images, term.evaluate_badge(), pointer)
     };
     if resized {
         // Queued behind any output and resize still on its way out.
@@ -1029,6 +1032,14 @@ fn apply_workspace_target(
     // after these.
     if retitled {
         send_chunk(link, OutputChunk::event(ServerMessage::title(target.title)));
+    }
+    // Neither the reset nor the replay says that the old program's shape is
+    // gone.
+    if new_pointer != old_pointer {
+        send_chunk(
+            link,
+            OutputChunk::event(ServerMessage::pointer_shape_changed(new_pointer)),
+        );
     }
     // The old pane's partial UTF-8 and parser state cannot carry over.
     link.pending_utf8.lock().clear();
@@ -1620,6 +1631,50 @@ mod retarget_tests {
             },
         );
         assert_eq!(link.terminal.read().title(), "next");
+    }
+
+    /// A retarget and a respawn apply the same way: viewers are told a
+    /// pointer shape that changed, and nothing when it did not.
+    #[test]
+    fn a_reseed_announces_a_changed_pointer_shape() {
+        for (next_pane, state, announced) in [
+            (2, "", Some(None)),
+            (1, "", Some(None)),
+            (2, "\x1b]22;text\x07", Some(Some("text".to_string()))),
+            (2, "\x1b]22;wait\x07", None),
+        ] {
+            let link = buffering_link();
+            link.terminal.write().process(b"\x1b]22;wait\x07");
+            apply_workspace_target(
+                &link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: next_pane,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: String::new(),
+                    graphics: Vec::new(),
+                    state: state.to_string(),
+                    generation: None,
+                    title: String::new(),
+                },
+            );
+            let Sink::Buffering(chunks) = &*link.sink.lock() else {
+                panic!("buffering sink");
+            };
+            let shapes: Vec<_> = chunks
+                .iter()
+                .filter_map(|chunk| match chunk.event.as_deref() {
+                    Some(ServerMessage::PointerShapeChanged { shape }) => Some(shape.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shapes, Vec::from_iter(announced), "pane {next_pane} {state:?}");
+        }
     }
 
     /// A respawn re-seed whose row has the new directory, with a reply from
