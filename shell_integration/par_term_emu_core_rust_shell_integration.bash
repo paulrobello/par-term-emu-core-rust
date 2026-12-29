@@ -62,7 +62,35 @@ PAR_TERM_EMU_PREV_PS1="$PS1"
 # The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
 __bp_history_entry() {
     export LC_ALL=C
-    HISTTIMEFORMAT= builtin history 1
+    __bp_history_list 1
+}
+
+# `history $1` without the time HISTTIMEFORMAT adds. A readonly one cannot be
+# emptied, so cut its width, taken from the time now, from each numbered line:
+# only the first one when $1 is 1. A format whose width varies (%B, %A) can be
+# cut wrongly for an old entry.
+__bp_history_list() {
+    # No time is added: nothing to empty, and nothing to start
+    if [[ -z "${HISTTIMEFORMAT-}" ]]; then
+        builtin history "$1"
+        return
+    fi
+    local attr
+    # ${v@a} needs no subshell
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+        attr="-${HISTTIMEFORMAT@a}"
+    else
+        attr=$(declare -p HISTTIMEFORMAT 2>/dev/null) || :
+        attr="${attr#declare }"
+    fi
+    if [[ "${attr%% *}" != -*r* ]]; then
+        HISTTIMEFORMAT= builtin history "$1"
+        return
+    fi
+    local now line=""
+    now=$(date "+$HISTTIMEFORMAT")
+    (( $1 != 1 )) || line=1
+    builtin history "$1" | sed "$line s/^\\( *[0-9][0-9]*[* ] \\).\\{${#now}\\}/\\1/"
 }
 
 __bp_history_text() {
@@ -83,7 +111,7 @@ __bp_history_command() {
         # Nothing was in the history at the prompt
         old="${old:-0}"
         if [[ -n "$new" ]] && (( new - old > 1 && new - old <= 100 )); then
-            HISTTIMEFORMAT= builtin history "$(( new - old ))" | sed 's/^ *[0-9][0-9]*[* ] //'
+            __bp_history_list "$(( new - old ))" | sed 's/^ *[0-9][0-9]*[* ] //'
             return
         fi
     fi

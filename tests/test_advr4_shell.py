@@ -753,3 +753,28 @@ def test_bash_return_trap_stays_out_of_names_and_prompt(
         assert b"RT" not in out.split(PROMPT_START)[-1], out
     # The user's own functions still run it.
     assert b"RT\r\n" in user.split(b"\x1b]133;D")[0], user
+
+
+# r4-embed-02
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("cmdhist", ["-s", "-u"], ids=["cmdhist", "no-cmdhist"])
+@pytest.mark.parametrize("fmt", ["%F %T  ", ""], ids=["timed", "empty"])
+def test_bash_readonly_histtimeformat(
+    bash: str, cmdhist: str, fmt: str, tmp_path: Path
+) -> None:
+    lines = ["echo one", "echo one", " echo spaced", "echo 'a\nb'", "(echo sub)", ""]
+    marks = {}
+    for attr in ("", "readonly HISTTIMEFORMAT"):
+        home = tmp_path / (attr[:1] or "plain")
+        home.mkdir()
+        before = (
+            f"HISTCONTROL=ignoreboth\nshopt {cmdhist} cmdhist\n"
+            f"HISTTIMEFORMAT='{fmt}'\n{attr}"
+        )
+        start, outs = _run(bash, home, _bash_rc(before), lines)
+        seen = start + b"".join(outs)
+        assert b"readonly variable" not in seen, seen
+        marks[attr] = [_marks(out, b"C") for out in outs]
+
+    assert marks["readonly HISTTIMEFORMAT"] == marks[""], marks
+    assert marks[""][0] == [b"echo one"], marks
