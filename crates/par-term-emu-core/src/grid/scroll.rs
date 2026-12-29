@@ -322,7 +322,9 @@ impl Grid {
     /// before the resize and where they land after it. On a width change a
     /// position lands on the same column of the same logical line, and on that
     /// line's first row still on the screen when the reflow pushed its own into
-    /// the scrollback. Past its line's text it stays that far past it, as far as
+    /// the scrollback. The cursor's row counts as content, blank or not, so
+    /// the reflow pushes as many rows as keep it below the text it stood
+    /// below. Past its line's text it stays that far past it, as far as
     /// the row has room. A pending wrap survives only where the cursor lands in
     /// the last column, or one is gained where the cursor's text now ends exactly
     /// at the row's end. Without a width change, a shrink that would cut the
@@ -555,7 +557,12 @@ impl Grid {
             .iter()
             .filter_map(|&(row, rows)| Some(*moved_rows.get(row)? as usize + rows))
             .fold(last_content_line.max(1), usize::max);
-        // A span can reach past the last reflowed line.
+        // The cursor's row is occupied, blank or not: the next output goes
+        // there, not onto the text above it.
+        let effective_lines = tracked_screen[0].map_or(effective_lines, |(row, _)| {
+            effective_lines.max(row + 1)
+        });
+        // A span or the cursor can reach past the last reflowed line.
         if effective_lines > all_wrapped.len() {
             all_cells.resize(effective_lines * new_cols, Cell::default());
             all_wrapped.resize(effective_lines, false);

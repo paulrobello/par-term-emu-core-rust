@@ -329,3 +329,52 @@ fn text_on_a_row_a_reflow_added_reads_back_unchanged() {
         assert_eq!(term.content().trim(), printed, "widened");
     }
 }
+
+/// Every line of the screen plus history, joined for `contains` checks.
+fn everything(term: &Terminal) -> String {
+    term.export_text().trim_end().to_string()
+}
+
+#[test]
+fn a_narrowing_keeps_the_cursor_below_the_output() {
+    for (cols, rows, new_cols, new_rows) in [(80, 24, 60, 24), (120, 40, 80, 40), (80, 24, 60, 30)] {
+        for cap in [100, 0] {
+            for alternate in [false, true] {
+                let case = format!("{cols}x{rows} to {new_cols}x{new_rows} cap {cap} {alternate}");
+                let mut term = Terminal::with_scrollback(cols, rows, cap);
+                let lines: Vec<String> = (0..rows + 5)
+                    .map(|i| format!("line{i:02} {}", "abcdefghij".repeat(20)))
+                    .map(|line| line[..cols - 10].to_string())
+                    .collect();
+                for line in &lines {
+                    term.process(format!("{line}\r\n").as_bytes());
+                }
+                if alternate {
+                    term.process(b"\x1b[?1049h");
+                }
+                term.resize(new_cols, new_rows);
+                if alternate {
+                    term.process(b"\x1b[?1049l");
+                }
+                term.process(b"NEXT");
+                let row = cursor(&term).1;
+                assert_eq!(screen(term.grid())[row], "NEXT", "{case}");
+                // Without history the rows that leave the top are gone.
+                let kept = everything(&term);
+                let from = if cap > 0 { 0 } else { lines.len() - 3 };
+                for line in &lines[from..] {
+                    assert!(kept.contains(line.as_str()), "{case}: {line}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrowing_keeps_a_prompt_on_the_last_row() {
+    let mut term = Terminal::with_scrollback(40, 4, 100);
+    term.process(format!("{}\r\nb\r\nc\r\n$ ", "a".repeat(30)).as_bytes());
+    term.resize(20, 4);
+    assert_eq!(screen(term.grid()), ["aaaaaaaaaa", "b", "c", "$"]);
+    assert_eq!(cursor(&term), (2, 3));
+}
