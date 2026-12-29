@@ -254,7 +254,9 @@ impl KeyParser {
             rest = tail;
         }
 
-        let lower = rest.to_lowercase();
+        // Key names are ASCII. A Unicode fold would turn U+212A KELVIN SIGN
+        // into the letter `k`.
+        let lower = rest.to_ascii_lowercase();
         let main_key = lower.as_str();
 
         // Single-byte (ASCII) key. A multi-byte character is not a key
@@ -262,11 +264,10 @@ impl KeyParser {
         if let [byte] = *main_key.as_bytes() {
             // Only modifier and key names are case-insensitive: a character
             // keeps its case unless Ctrl or Shift names the key itself.
-            // `rest` is not single-byte when lowercasing shortened it
-            // (U+212A KELVIN SIGN folds to `k`).
-            let byte = match *rest.as_bytes() {
-                [typed] if mods & (modifiers::CTRL | modifiers::SHIFT) == 0 => typed,
-                _ => byte,
+            let byte = if mods & (modifiers::CTRL | modifiers::SHIFT) == 0 {
+                rest.as_bytes()[0]
+            } else {
+                byte
             };
             return Some(TermKeyEvent::char_(char::from(byte), mods));
         }
@@ -607,6 +608,20 @@ mod tests {
         assert_eq!(KeyParser::parse_key("f12"), b"\x1b[24~".to_vec());
         assert_eq!(KeyParser::parse_key("ctrl+space"), vec![0x00]);
         assert_eq!(KeyParser::parse_key("ls"), b"ls".to_vec());
+    }
+
+    #[test]
+    fn every_non_ascii_character_is_sent_as_its_own_bytes() {
+        let mut buf = [0; 4];
+        for c in ('\u{80}'..=char::MAX).filter(|c| !c.is_ascii()) {
+            let text = c.encode_utf8(&mut buf);
+            assert_eq!(
+                KeyParser::parse_key(text),
+                text.as_bytes(),
+                "U+{:04X}",
+                c as u32
+            );
+        }
     }
 
     #[test]
