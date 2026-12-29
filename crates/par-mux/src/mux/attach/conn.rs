@@ -580,8 +580,11 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
             .as_millis()
             .min(150) as u16;
         let mut fds = [poll::PollFd::new(handle.as_fd(), poll::PollFlags::POLLIN)];
-        let Ok(ready) = poll::poll(&mut fds, Some(remaining)) else {
-            break;
+        let ready = match poll::poll(&mut fds, Some(remaining)) {
+            Ok(ready) => ready,
+            // SIGWINCH: `poll` is not restarted, and the replies still come.
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(_) => break,
         };
         if ready == 0 {
             break; // deadline hit with nothing to read
