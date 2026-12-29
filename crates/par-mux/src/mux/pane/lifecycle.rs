@@ -557,6 +557,57 @@ impl ShellPaneFactory {
         }
     }
 
+    /// The body of both command spawn paths: `command` (else the factory's
+    /// default command) through `shell`, or the user's shell without one.
+    fn spawn_through(
+        &self,
+        shell: &str,
+        id: PaneId,
+        (cols, rows): (u16, u16),
+        command: Option<&str>,
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        // PT-020: a pane the table cannot afford is refused with the named
+        // contract before any descriptor is spent — the accept loop keeps
+        // its reserve, and `--stop` keeps working under a low limit.
+        #[cfg(unix)]
+        crate::mux::fd_reserve::admit_pane()?;
+        let endpoint = self.bind_pane_endpoint(id);
+        let pane_socket = endpoint.as_ref().map(|e| e.socket_path_string());
+        let (mut session, grant) =
+            self.configured_session(id, cols, rows, context, pane_socket.as_deref());
+
+        let spawned = match command.or(self.default_command.as_deref()) {
+            Some(cmd) => {
+                // POSIX shells take `-c <cmd>`; cmd.exe takes `/C <cmd>` —
+                // with `-c` it ignores the flag and drops to an interactive
+                // prompt, so the pane's command never runs on Windows.
+                #[cfg(windows)]
+                let run_flag = "/C";
+                #[cfg(not(windows))]
+                let run_flag = "-c";
+                session.spawn(shell, &[run_flag, cmd])
+            }
+            None => session.spawn_shell(),
+        };
+        spawned?;
+
+        let mut created = Self::finish_pane(
+            id,
+            session,
+            grant,
+            command
+                .or(self.default_command.as_deref())
+                .map(str::to_string),
+            endpoint,
+        );
+        // The spawn cwd is the persistence floor: recorded before the
+        // child exists, so a capture that can read neither OSC 7 nor the
+        // child's live cwd still names a directory (card 01a17f7511).
+        created.set_spawn_cwd(context.cwd.filter(|dir| dir.is_dir()));
+        Ok(created)
+    }
+
     /// The shared back half: wrap a spawned session as a pane.
     fn finish_pane(
         id: PaneId,
@@ -620,6 +671,18 @@ impl ShellPaneFactory {
     }
 }
 
+/// `shell` when it reads POSIX command text, else `/bin/sh`.
+#[cfg(not(windows))]
+fn posix_shell(shell: String) -> String {
+    let name = std::path::Path::new(&shell)
+        .file_name()
+        .and_then(|name| name.to_str());
+    match name {
+        Some("sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh") => shell,
+        _ => "/bin/sh".to_string(),
+    }
+}
+
 impl PaneFactory for ShellPaneFactory {
     fn create_pane(
         &self,
@@ -629,46 +692,37 @@ impl PaneFactory for ShellPaneFactory {
         command: Option<&str>,
         context: &SpawnContext<'_>,
     ) -> Result<MuxPane, MuxError> {
-        // PT-020: a pane the table cannot afford is refused with the named
-        // contract before any descriptor is spent — the accept loop keeps
-        // its reserve, and `--stop` keeps working under a low limit.
-        #[cfg(unix)]
-        crate::mux::fd_reserve::admit_pane()?;
-        let endpoint = self.bind_pane_endpoint(id);
-        let pane_socket = endpoint.as_ref().map(|e| e.socket_path_string());
-        let (mut session, grant) =
-            self.configured_session(id, cols, rows, context, pane_socket.as_deref());
-
-        let spawned = match command.or(self.default_command.as_deref()) {
-            Some(cmd) => {
-                let shell = PtySession::get_default_shell();
-                // POSIX shells take `-c <cmd>`; cmd.exe takes `/C <cmd>` —
-                // with `-c` it ignores the flag and drops to an interactive
-                // prompt, so the pane's command never runs on Windows.
-                #[cfg(windows)]
-                let run_flag = "/C";
-                #[cfg(not(windows))]
-                let run_flag = "-c";
-                session.spawn(&shell, &[run_flag, cmd])
-            }
-            None => session.spawn_shell(),
-        };
-        spawned?;
-
-        let mut created = Self::finish_pane(
+        self.spawn_through(
+            &PtySession::get_default_shell(),
             id,
-            session,
-            grant,
-            command
-                .or(self.default_command.as_deref())
-                .map(str::to_string),
-            endpoint,
-        );
-        // The spawn cwd is the persistence floor: recorded before the
-        // child exists, so a capture that can read neither OSC 7 nor the
-        // child's live cwd still names a directory (card 01a17f7511).
-        created.set_spawn_cwd(context.cwd.filter(|dir| dir.is_dir()));
-        Ok(created)
+            (cols, rows),
+            command,
+            context,
+        )
+    }
+
+    /// The resume text is POSIX (`agent_resume::SURVIVING_TAIL`), so a user
+    /// shell that is not (fish refuses the whole line) does not run it. A
+    /// POSIX one still does, for the PATH it sets up.
+    #[cfg(not(windows))]
+    fn create_argv_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        argv: &[String],
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        if argv.is_empty() {
+            return self.create_pane(id, cols, rows, None, context);
+        }
+        self.spawn_through(
+            &posix_shell(PtySession::get_default_shell()),
+            id,
+            (cols, rows),
+            Some(&render_surviving(argv)),
+            context,
+        )
     }
 
     fn create_dead_pane(
@@ -886,6 +940,18 @@ mod tests {
             "a freshly spawned shell should be running"
         );
         assert!(pane.child_pid().is_some(), "a spawned pane has a child pid");
+    }
+
+    /// r4-daemon-12: only a POSIX shell reads the resume text.
+    #[cfg(not(windows))]
+    #[test]
+    fn only_a_posix_shell_runs_the_resume_text() {
+        for shell in ["/bin/bash", "/usr/bin/zsh", "/bin/sh", "/bin/dash"] {
+            assert_eq!(posix_shell(shell.to_string()), shell);
+        }
+        for shell in ["/usr/bin/fish", "/usr/local/bin/nu", "/bin/tcsh"] {
+            assert_eq!(posix_shell(shell.to_string()), "/bin/sh");
+        }
     }
 
     #[test]
