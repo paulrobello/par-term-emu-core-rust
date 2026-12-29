@@ -69,7 +69,14 @@ impl Grid {
     /// background and no borders the cells past the row's written part are
     /// already blank, so only the written part is touched; the written-part
     /// bound follows the erase.
-    fn erase_span(&mut self, row: usize, start: usize, end: usize, bg: Color, border_id: u32) {
+    pub(in crate::grid) fn erase_span(
+        &mut self,
+        row: usize,
+        start: usize,
+        end: usize,
+        bg: Color,
+        border_id: u32,
+    ) {
         self.erase_span_if(row, start, end, bg, border_id, |_| true);
     }
 
@@ -128,7 +135,7 @@ impl Grid {
     }
 
     /// [`Grid::erase_span`] over the cells that are not DECSCA-protected.
-    fn erase_span_unprotected(
+    pub(crate) fn erase_span_unprotected(
         &mut self,
         row: usize,
         start: usize,
