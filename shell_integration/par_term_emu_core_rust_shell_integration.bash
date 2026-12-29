@@ -285,7 +285,8 @@ __bp_preexec_invoke_exec() {
     # own here too, added entries or not.
     if { [[ -n "${BLE_VERSION-}" ]] || (( ${#__bp_trailing[@]} > 0 )); } &&
         [[ -z "${__par_term_emu_ps0_status-}" &&
-        "${PS0-}" == *"$__par_term_emu_ps0_prefix"* ]]; then
+        ( "${PS0-}" == *"$__par_term_emu_ps0_prefix"* ||
+          "${PS0-}" == *"$__par_term_emu_ps0_plain"* ) ]]; then
         __bp_preexec_interactive_mode="on"
         return
     fi
@@ -515,6 +516,28 @@ __par_term_emu_ps0_prefix='$(__par_term_emu_ps0)${__par_term_emu_empty:$((__par_
 # one back for the user's PS0.
 __par_term_emu_ps0_restore='$(__par_term_emu_return "${__bp_last_ret_value-0}")'
 __par_term_emu_return() { return "$1"; }
+# bash 5.2 runs a due signal trap while it parses a $( ) in PS0, and that ends
+# the shell. This prefix has none: status 1 leaves the mark to the DEBUG trap.
+__par_term_emu_ps0_plain='${__par_term_emu_empty:$((__par_term_emu_ps0_status=1,0)):0}'
+
+# One entry of `trap -p`: the command, then the signal
+__par_term_emu_trap_entry() {
+    [[ -z "$1" || "$1" == - ]] && return 0
+    case "$2" in
+        EXIT|DEBUG|ERR|RETURN) ;;
+        *) __par_term_emu_signal_trap="yes" ;;
+    esac
+}
+
+# Whether this bash can end its shell over the $( ) in PS0. Match by excluding
+# names: posix mode lists a signal without SIG.
+__par_term_emu_trap_can_exit() {
+    (( BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] == 2 )) || return 1
+    local __par_term_emu_signal_trap="" list
+    list=$(trap -p)
+    eval "${list//trap -- /__par_term_emu_trap_entry }"
+    [[ -n "$__par_term_emu_signal_trap" ]]
+}
 __par_term_emu_empty=""
 __par_term_emu_ps0_status=""
 __par_term_emu_prompted=""
@@ -572,11 +595,14 @@ function __par_term_emu_prompt_command () {
         local ps0="${PS0-}"
         ps0=${ps0//"$__par_term_emu_ps0_prefix"/}
         ps0=${ps0//"$__par_term_emu_ps0_restore"/}
+        ps0=${ps0//"$__par_term_emu_ps0_plain"/}
         # Without promptvars the prefix would be printed as text
-        if shopt -q promptvars; then
-            PS0="$__par_term_emu_ps0_prefix${ps0:+$__par_term_emu_ps0_restore$ps0}"
-        else
+        if ! shopt -q promptvars; then
             PS0="$ps0"
+        elif __par_term_emu_trap_can_exit; then
+            PS0="$__par_term_emu_ps0_plain$ps0"
+        else
+            PS0="$__par_term_emu_ps0_prefix${ps0:+$__par_term_emu_ps0_restore$ps0}"
         fi
     fi
 

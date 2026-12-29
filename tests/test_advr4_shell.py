@@ -6,6 +6,7 @@ A shell that is not installed is skipped.
 import glob
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -640,3 +641,41 @@ def test_bash_blesh_empty_line_is_not_a_command(
     assert names == [[b"echo hi"], [b"(exit 3)"], [b""], [b"false"], [b""]], outs
     ran = (tmp_path / "ran").read_text().splitlines()
     assert ran == ["echo EN''D", "echo hi", "(exit 3)", "false"], ran
+
+
+# r3-embed-01. Only bash 5.2 ends the shell; the others pin the same behaviour.
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize(
+    "setup,signum",
+    [
+        ("trap 'x=1' USR1", signal.SIGUSR1),
+        ("set -o posix\ntrap 'x=1' USR1", signal.SIGUSR1),
+        ("set -b\ntrap 'x=1' CHLD", signal.SIGCHLD),
+    ],
+    ids=["usr1", "posix", "chld"],
+)
+def test_bash_due_signal_trap_does_not_end_the_shell(
+    bash: str, setup: str, signum: int, tmp_path: Path
+) -> None:
+    sh = Shell(bash, tmp_path, _bash_rc(setup))
+    try:
+        sh.read_until(PROMPT_END)
+        for i in range(3):
+            os.kill(sh.pid, signum)
+            out = sh.run(f"echo word{i}")
+            assert f"word{i}\r\n".encode() in out, out
+            # Below 4.4 there is no PS0, so a trap at the prompt reads as one.
+            if _major_minor(bash) >= (4, 4):
+                assert _marks(out, b"C") == [f"echo word{i}".encode()], out
+    finally:
+        sh.close()
+
+
+# r3-embed-01: only a trap on a signal gives up the name of a ( ) command.
+@pytest.mark.parametrize("bash", PS0_BASHES)
+def test_bash_other_traps_keep_the_subshell_name(bash: str, tmp_path: Path) -> None:
+    before = "trap '' USR2\ntrap 'true' EXIT\ntrap 'true' ERR"
+    _, (ran, _) = _run(bash, tmp_path, _bash_rc(before), ["(echo SUB)"])
+
+    assert _marks(ran, b"C") == [b"(echo SUB)"], ran
+    assert ran.index(b"133;C") < ran.index(b"SUB\r\n"), ran
