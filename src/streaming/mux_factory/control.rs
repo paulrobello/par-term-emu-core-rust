@@ -174,18 +174,26 @@ pub(super) fn command(
     line: &str,
     timeout: Duration,
 ) -> io::Result<Vec<String>> {
-    command_with_generation(writer, reader, line, timeout).map(|(body, _)| body)
+    command_with_closing(writer, reader, line, timeout).map(|(body, _)| body)
 }
 
-/// [`command`], plus the reply's closing-flag generation (`gen=<N>` on the
-/// `%end` line — the replay fence the seed replies carry, card 01a205ba).
-/// `None` when the closing line carried no token (a pre-fence daemon).
-pub(super) fn command_with_generation(
+/// The number after `name=` on a reply's closing line, whose flags follow
+/// `%end <ts> <n>`: `gen=` is a seed's replay fence (card 01a205ba), `kbd=`
+/// and `mok=` the keyboard state its body does not carry.
+pub(super) fn closing_flag(closing: &str, name: &str) -> Option<u64> {
+    closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix(name)?.strip_prefix('='))
+        .and_then(|value| value.parse().ok())
+}
+
+/// [`command`], plus the reply's `%end` line.
+pub(super) fn command_with_closing(
     writer: &mut LocalStream,
     reader: &MuxLines,
     line: &str,
     timeout: Duration,
-) -> io::Result<(Vec<String>, Option<u64>)> {
+) -> io::Result<(Vec<String>, String)> {
     // One call is one command: a line break would start a second one. The
     // line is not echoed, since it may carry text from a viewer.
     if line.contains(['\n', '\r']) {
@@ -228,13 +236,7 @@ pub(super) fn command_with_generation(
             continue;
         };
         if block_number(&next, "%end") == Some(*number) {
-            // The closing flags ride the %end line's tail (`%end <ts> <n>
-            // [flags]`): the replay fence is the `gen=` token there.
-            let generation = next
-                .split_whitespace()
-                .find_map(|token| token.strip_prefix("gen="))
-                .and_then(|value| value.parse().ok());
-            return Ok((std::mem::take(lines), generation));
+            return Ok((std::mem::take(lines), next));
         } else if block_number(&next, "%error") == Some(*number) {
             return Err(io::Error::other(format!(
                 "{line:?} failed: {}",

@@ -7,8 +7,8 @@ use super::control::{
     parse_pane_info, parse_reflow_token, MuxLines,
 };
 use super::mirror::{
-    ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
-    split_graphics_seed, MirrorLink, MirrorTarget, Sink,
+    ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply, MirrorLink,
+    MirrorTarget, Sink,
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
@@ -336,13 +336,13 @@ impl SessionFactory for MuxSessionFactory {
             pane_title(&mut writer, &reader, pane, timeout()).map_err(|e| fail("pane-title", e))?;
         let seed = seed_reply(&mut writer, &reader, pane, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
-        let (screen, seed_graphics) = split_graphics_seed(&seed.0);
-        terminal.process(screen.as_bytes());
+        terminal.process(seed.screen.as_bytes());
+        terminal.process(seed.state.as_bytes());
         terminal.set_title(title);
         // The daemon's pane answers terminal queries itself; the mirror's
         // copies would double every reply.
         terminal.drain_responses();
-        let seed_ids = ingest_graphics_seed(&mut terminal, &seed_graphics);
+        let seed_ids = ingest_graphics_seed(&mut terminal, &seed.graphics);
         // What the replay raised is not news to anyone.
         terminal.poll_events();
         let seeded_on_alt = terminal.is_alt_screen_active();
@@ -400,7 +400,7 @@ impl SessionFactory for MuxSessionFactory {
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::clone(&graphics_panes),
             session: RwLock::new(None),
-            output_fence: Mutex::new(seed.1),
+            output_fence: Mutex::new(seed.generation),
             output_applied: Arc::new(AtomicU64::new(0)),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(seeded_on_alt),

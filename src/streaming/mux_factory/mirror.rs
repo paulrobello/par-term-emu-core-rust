@@ -3,7 +3,7 @@
 //! placements), and the `workspace-active` follow that re-seeds in place.
 
 use super::control::{
-    command, command_with_generation, pane_title, parse_cell_token, parse_cwd_token,
+    closing_flag, command, command_with_closing, pane_title, parse_cell_token, parse_cwd_token,
     parse_cwdhost_token, parse_pane_info, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
@@ -496,8 +496,8 @@ pub(super) fn seed_reply(
     reader: &MuxLines,
     pane: u32,
     timeout: Duration,
-) -> io::Result<(Vec<String>, Option<u64>)> {
-    let reply = command_with_generation(
+) -> io::Result<Seed> {
+    let mut reply = command_with_closing(
         writer,
         reader,
         &format!("refresh-client -t %{pane} -G"),
@@ -508,14 +508,83 @@ pub(super) fn seed_reply(
         .first()
         .is_some_and(|line| line.starts_with("%error"))
     {
-        return command_with_generation(
+        reply = command_with_closing(
             writer,
             reader,
             &format!("refresh-client -t %{pane}"),
             timeout,
-        );
+        )?;
     }
-    Ok(reply)
+    Ok(Seed::parse(&reply.0, &reply.1))
+}
+
+/// A seed reply, taken apart.
+pub(super) struct Seed {
+    pub(super) screen: String,
+    /// The sequences for what the screen does not carry: keyboard state,
+    /// pointer shape and badge. Empty when the pane has none of them.
+    pub(super) state: String,
+    pub(super) graphics: Vec<SeedGraphicFrame>,
+    /// The replay fence (card 01a20beb); `None` from a daemon without one.
+    pub(super) generation: Option<u64>,
+}
+
+impl Seed {
+    pub(super) fn parse(lines: &[String], closing: &str) -> Self {
+        let (screen, graphics) = split_graphics_seed(lines);
+        Self {
+            state: seed_state(lines, closing),
+            screen,
+            graphics,
+            generation: closing_flag(closing, "gen"),
+        }
+    }
+}
+
+/// The longest badge and pointer shape a seed may name, as base64.
+const MAX_SEED_BADGE_BYTES: usize = 8 * 1024;
+const MAX_SEED_POINTER_BYTES: usize = 88;
+
+/// The sequences that set what `closing` (`kbd=`, `mok=`) and the graphics
+/// section (`%badge`, `%pointer`, base64) name. A program chooses the two
+/// section values, so one that could end its sequence early is dropped.
+fn seed_state(lines: &[String], closing: &str) -> String {
+    use base64::Engine as _;
+    let mut state = String::new();
+    if let Some(flags @ 1..=0xffff) = closing_flag(closing, "kbd") {
+        state += &format!("\x1b[={flags}u");
+    }
+    if let Some(mode @ 1..=2) = closing_flag(closing, "mok") {
+        state += &format!("\x1b[>4;{mode}m");
+    }
+    let section = lines
+        .iter()
+        .rposition(|line| line == GRAPHICS_SEED_BEGIN)
+        .map_or(&[][..], |begin| &lines[begin + 1..]);
+    let section = section.iter().take_while(|line| *line != GRAPHICS_SEED_END);
+    let text = |value: &str, limit: usize| {
+        if value.len() > limit {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(value)
+            .ok()?;
+        String::from_utf8(bytes).ok()
+    };
+    for line in section {
+        if let Some(value) = line.strip_prefix("%badge ") {
+            if text(value, MAX_SEED_BADGE_BYTES).is_some() {
+                state += &format!("\x1b]1337;SetBadgeFormat={value}\x07");
+            }
+        } else if let Some(value) = line.strip_prefix("%pointer ") {
+            if let Some(shape) = text(value, MAX_SEED_POINTER_BYTES)
+                .filter(|shape| !shape.chars().any(char::is_control))
+            {
+                state += &format!("\x1b]22;{shape}\x07");
+            }
+        }
+    }
+    state
 }
 
 /// A resolved active-workspace pane, everything the re-seed needs.
@@ -535,6 +604,8 @@ struct WorkspaceTarget {
     screen: String,
     /// The seed's graphics placements, ingested after the screen replay.
     graphics: Vec<SeedGraphicFrame>,
+    /// [`Seed::state`].
+    state: String,
     /// The seed reply's closing-flag generation — the replay fence the
     /// re-seed arms (card 01a20beb). `None` feeds unfenced (pre-fence
     /// daemon) until the next seeded re-seed.
@@ -741,7 +812,6 @@ fn resolve_workspace_target(
     let status_line = info.first().cloned().unwrap_or_default();
     let title = pane_title(&mut writer, &reader, pane, timeout)?;
     let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
-    let (screen, graphics) = split_graphics_seed(&seed.0);
     Ok(Some(WorkspaceTarget {
         title,
         session,
@@ -750,9 +820,10 @@ fn resolve_workspace_target(
         cols,
         rows,
         status_line,
-        screen,
-        graphics,
-        generation: seed.1,
+        screen: seed.screen,
+        state: seed.state,
+        graphics: seed.graphics,
+        generation: seed.generation,
     }))
 }
 
@@ -801,7 +872,7 @@ fn apply_workspace_target(
             batches.push(term.resize_deferred(target.cols, target.rows));
         }
         // After the resize, so the default stops cover the new width.
-        let seeded = default_tab_stops(target.cols) + RESET_COLORS + &target.screen;
+        let seeded = default_tab_stops(target.cols) + RESET_COLORS + &target.screen + &target.state;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         term.set_title(target.title.clone());
@@ -938,13 +1009,14 @@ fn apply_workspace_target(
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (restore, images) = {
+    let (restore, images, new_badge) = {
         let term = link.terminal.read();
         let images = session.map_or_else(Vec::new, |session| {
             session.graphics_replay(&term, usize::MAX)
         });
         let restore = term.export_screen_restore_sequence();
-        (trim_history(restore, screen_frame_budget()), images)
+        let restore = trim_history(restore, screen_frame_budget());
+        (restore, images, term.evaluate_badge())
     };
     if resized {
         // Queued behind any output and resize still on its way out.
@@ -967,9 +1039,16 @@ fn apply_workspace_target(
         badge = "\x1b]1337;SetBadgeFormat=\x07";
         send_chunk(link, OutputChunk::event(ServerMessage::badge_changed(None)));
     }
+    if new_badge.is_some() {
+        send_chunk(
+            link,
+            OutputChunk::event(ServerMessage::badge_changed(new_badge)),
+        );
+    }
+    let state = &target.state;
     forward(
         link,
-        format!("\x1bc{tabs}{RESET_COLORS}{badge}{restore}").as_bytes(),
+        format!("\x1bc{tabs}{RESET_COLORS}{badge}{restore}{state}").as_bytes(),
         None,
     );
     for image in images.into_iter().rev() {
@@ -1106,11 +1185,16 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
 /// Replace the mirror's screen with the pane's after a resize, when they
 /// differ. Only the screen: the badge, colors, directory, process state and
 /// viewer status did not change.
-pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], generation: u64) {
+pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closing: &str) {
     if link.closed.load(Ordering::Relaxed) {
         return;
     }
-    let (screen, graphics) = split_graphics_seed(reply);
+    let Seed {
+        screen,
+        state,
+        graphics,
+        generation,
+    } = Seed::parse(reply, closing);
     let mut batches = Vec::new();
     // Taken before the terminal is locked.
     let pane = link.pane();
@@ -1124,7 +1208,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         let mut term = link.terminal.write();
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
-        *link.output_fence.lock() = Some(generation);
+        *link.output_fence.lock() = generation;
         if !link.reflowed_images.swap(false, Ordering::Relaxed)
             && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
@@ -1147,7 +1231,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         let kept = unreplayed_state(&term);
         term.reset();
         let cols = term.size().0;
-        let kept = kept(&term);
+        let kept = kept(&term) + &state;
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
@@ -1219,7 +1303,6 @@ pub(super) fn reseed_after_respawn(
         let status_line = info.first().cloned().unwrap_or_default();
         let title = pane_title(&mut writer, &reader, pane, timeout)?;
         let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
-        let (screen, graphics) = split_graphics_seed(&seed.0);
         Ok(WorkspaceTarget {
             title,
             session: String::new(),
@@ -1228,9 +1311,10 @@ pub(super) fn reseed_after_respawn(
             cols,
             rows,
             status_line,
-            screen,
-            graphics,
-            generation: seed.1,
+            screen: seed.screen,
+            state: seed.state,
+            graphics: seed.graphics,
+            generation: seed.generation,
         })
     })();
     match result {
@@ -1419,6 +1503,7 @@ mod retarget_tests {
                 status_line: String::new(),
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             },
@@ -1487,6 +1572,7 @@ mod retarget_tests {
                 status_line: String::new(),
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             },
@@ -1528,6 +1614,7 @@ mod retarget_tests {
                 status_line: String::new(),
                 screen: String::new(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: "next".to_string(),
             },
@@ -1562,6 +1649,7 @@ mod retarget_tests {
                 status_line: "%1 @0 80x24 cwd=L25ldw==".to_string(),
                 screen: String::new(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             },
@@ -1608,6 +1696,7 @@ mod retarget_tests {
                 status_line: format!("%{pane} @0 80x24 cwd={cwd}"),
                 screen: String::new(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             };
@@ -1716,6 +1805,7 @@ mod retarget_tests {
                 status_line: "%2 @1 80x24 cell=8x16".to_string(),
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             },
@@ -1765,7 +1855,7 @@ mod retarget_tests {
         link.terminal.write().process(state);
         let mut viewer = Terminal::new(80, 24);
         viewer.process(state);
-        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], 2);
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
         let Sink::Buffering(chunks) = &*link.sink.lock() else {
             panic!("buffering sink");
         };
@@ -1803,7 +1893,7 @@ mod retarget_tests {
             "%graphics-end",
         ]
         .map(str::to_string);
-        apply_resize_seed(&link, &reply, 2);
+        apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2");
         let Sink::Buffering(chunks) = &*link.sink.lock() else {
             panic!("buffering sink");
         };
@@ -1987,6 +2077,7 @@ mod retarget_tests {
                 status_line: "%2 @1 80x24".to_string(),
                 screen: String::new(),
                 graphics: Vec::new(),
+                state: String::new(),
                 generation: None,
                 title: String::new(),
             },

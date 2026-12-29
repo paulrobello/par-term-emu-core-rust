@@ -4757,3 +4757,52 @@ fn a_lost_daemon_connection_is_not_reported_as_a_closed_pane() {
     });
     assert_eq!(reason.as_deref(), Some("mux connection lost"));
 }
+
+/// A replay reply naming `flags` on its closing line and `state` in its
+/// graphics section, as the daemon writes what the screen does not show.
+fn replay(flags: &str, state: &str) -> String {
+    let body = format!("seeded\n%graphics-begin\n{state}\n%graphics-end");
+    crate::mux::emit_block_flags(7, &body, true, &format!("1 gen=1 {flags}"))
+}
+
+#[test]
+fn a_new_mirror_has_the_keyboard_state_badge_and_pointer_of_its_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            replay("kbd=1 mok=2", "%badge aGVsbG8=\n%pointer d2FpdA==")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert_eq!(term.modify_other_keys_mode(), 2);
+    assert_eq!(term.keyboard_flags(), 1);
+    assert_eq!(term.evaluate_badge().as_deref(), Some("hello"));
+    assert_eq!(term.pointer_shape(), Some("wait"));
+}
+
+/// A program chooses these values: one that would end its sequence early is
+/// not fed to the mirror.
+#[test]
+fn a_hostile_seed_value_is_not_fed_to_the_mirror() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    // `wait\x07INJECTED` and a line that is not base64.
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            replay("", "%pointer d2FpdAdJTkpFQ1RFRA==\n%badge !!!\x07INJECTED")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert!(!term.content().contains("INJECTED"), "{}", term.content());
+    assert_eq!(term.pointer_shape(), None);
+    assert_eq!(term.evaluate_badge(), None);
+}

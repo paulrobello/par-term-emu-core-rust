@@ -2,7 +2,7 @@
 //! applies `%output` and layout changes to the mirror and forwards them,
 //! and the `send-keys -H` input path back to the pane.
 
-use super::control::{block_number, InputConn, MuxLines};
+use super::control::{block_number, closing_flag, InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
     publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink,
@@ -285,7 +285,7 @@ struct Hold {
     lines: Vec<String>,
     /// A screen replay answered meanwhile: it shows the pane at its new
     /// size, so it is applied behind the resize.
-    seed: Option<(Vec<String>, u64)>,
+    seed: Option<(Vec<String>, String)>,
 }
 
 impl Hold {
@@ -579,9 +579,9 @@ impl Drain {
         }
     }
 
-    fn apply_seed(&mut self, (body, generation): (Vec<String>, u64)) {
+    fn apply_seed(&mut self, (body, closing): (Vec<String>, String)) {
         if self.reseed.answered(self.link.pane()) {
-            apply_resize_seed(&self.link, &body, generation);
+            apply_resize_seed(&self.link, &body, &closing);
         }
     }
 
@@ -875,8 +875,9 @@ struct ReplyScan {
     /// The command number of the open reply block.
     open: Option<u32>,
     body: Vec<String>,
-    /// A finished screen replay and its stamp; no other reply carries `gen=`.
-    seed: Option<(Vec<String>, u64)>,
+    /// A finished screen replay and its closing line; no other reply carries
+    /// `gen=`.
+    seed: Option<(Vec<String>, String)>,
     /// An `%error` reply just ended.
     failed: bool,
     /// The pane metrics of the last row read in the open reply.
@@ -914,12 +915,8 @@ impl ReplyScan {
         };
         if block_number(&line, "%end") == Some(open) {
             self.open = None;
-            let stamp = line
-                .split_whitespace()
-                .find_map(|token| token.strip_prefix("gen="))
-                .and_then(|value| value.parse().ok());
-            if let Some(stamp) = stamp {
-                self.seed = Some((std::mem::take(&mut self.body), stamp));
+            if closing_flag(&line, "gen").is_some() {
+                self.seed = Some((std::mem::take(&mut self.body), line));
             } else if self.body.len() == 1 {
                 self.size = self.row_size.take();
             }
