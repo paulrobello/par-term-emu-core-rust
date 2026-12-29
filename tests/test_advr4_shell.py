@@ -24,6 +24,7 @@ from test_advr3_shell import (
     ZSH,
     Shell,
     _bash_rc,
+    _Fish,
     _major_minor,
     _zsh_rc,
 )
@@ -809,3 +810,36 @@ def test_zsh_prompt_set_by_a_widget_survives_enter(tmp_path: Path) -> None:
     assert b"(v)" + PROMPT_START + b"NEW> " in third, third
     for out in (first, second, third):
         _one_of_each_per_prompt(out)
+
+
+# r4-embed-05
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    "mode",
+    ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
+    ids=["no-mode-prompt", "mode-prompt"],
+)
+def test_fish_syntax_error_does_not_finish_a_command_again(
+    mode: str, tmp_path: Path
+) -> None:
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(f"{mode}\nsource '{SCRIPTS['fish']}'\n")
+    sh = _Fish(tmp_path)
+    try:
+        sh.settle()
+        failed = sh.send(b"false\r")
+        error = sh.send(b"echo )\r")
+        # Ctrl-U drops the refused line.
+        sh.send(b"\x15")
+        after = sh.send(b"true\r")
+    finally:
+        sh.close()
+
+    assert re.findall(rb"133;D;(\d+)", failed) == [b"1"], failed
+    assert failed.index(b"133;D") < failed.rindex(PROMPT_START), failed
+    assert b"133;D" not in error, error
+    assert re.findall(rb"133;D;(\d+)", after) == [b"0"], after
