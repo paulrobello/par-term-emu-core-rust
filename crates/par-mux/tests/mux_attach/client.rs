@@ -2091,3 +2091,180 @@ fn passthrough_host_resize_keeps_the_panes_modes_as_they_were() {
     assert_eq!(resized.mouse_mode(), exited.mouse_mode());
     host.killer.kill().ok();
 }
+
+/// A passthrough client on a pty that takes `rate` bytes a second, as a slow
+/// link does.
+#[cfg(unix)]
+fn spawn_slow_attach(fixture: &MuxFixture, pane: &str, rate: u64) -> AttachHost {
+    std::fs::write(fixture.client_config_path(), DEFAULT_CLIENT_CONFIG).expect("client config");
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_par-mux"));
+    cmd.args(["attach", "--socket"]);
+    cmd.arg(fixture.socket());
+    cmd.args(["--mode", "passthrough", "-t", pane]);
+    cmd.env("PAR_MUX_CONFIG", fixture.client_config_path());
+    let child = pair.slave.spawn_command(cmd).expect("spawn attach");
+    let killer = child.clone_killer();
+    let writer = std::sync::Arc::new(std::sync::Mutex::new(
+        pair.master.take_writer().expect("master writer"),
+    ));
+    let mut from_child = pair.master.try_clone_reader().expect("reader");
+    let (tx, rx) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = from_child.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+            // The link's pace, not a wait for anything.
+            std::thread::sleep(Duration::from_micros(n as u64 * 1_000_000 / rate));
+        }
+    });
+    AttachHost {
+        child,
+        killer,
+        to_child: SharedWriter(writer),
+        output_rx: rx,
+        master: pair.master,
+    }
+}
+
+/// While the pane prints faster than the host takes it, prefix d and a
+/// SIGTERM still end the client at once, and no output is skipped
+/// (r4-new-code-07).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_slow_host_under_a_printing_pane_can_still_detach_and_terminate() {
+    for (tag, detach) in [("slowdet", true), ("slowterm", false)] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        // About 1.5 MB/s: faster than the host, and slow enough that the
+        // client's queue stays under its budget for the test's length.
+        let flood = fixture.client_config_path().with_extension("flood");
+        std::fs::write(
+            &flood,
+            "exec awk 'BEGIN{for(i=0;;i++){printf \"r%08d\\n\",i; \
+             if(i%2000==1999){fflush(); system(\"sleep 0.01\")}}}'\n",
+        )
+        .expect("flood script");
+        let mut host = spawn_slow_attach(&fixture, &pane, 400_000);
+        let mut seen = expect_output(&host, b"att", common::CEILING, "no status row");
+        common::send(
+            &mut client,
+            &format!("send-keys -t {pane} -l \"sh {}\"", flood.display()),
+        )
+        .expect("send-keys");
+        common::send(&mut client, &format!("send-keys -t {pane} Enter")).expect("Enter");
+        // Far enough that the pane is well ahead of the host.
+        seen.extend(expect_output(
+            &host,
+            b"r00040000",
+            common::CEILING,
+            "no flood",
+        ));
+        let asked = Instant::now();
+        if detach {
+            host.to_child.write_all(b"\x02d").expect("detach");
+        } else {
+            let pid = host.child.process_id().expect("pid") as libc::pid_t;
+            // SAFETY: signals the client this test started.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        }
+        let ended = loop {
+            seen.extend(host.output_rx.try_iter().flatten());
+            if host.child.try_wait().expect("try_wait").is_some() {
+                break asked.elapsed();
+            }
+            assert!(asked.elapsed() < common::CEILING, "{tag}: never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            ended < Duration::from_secs(2),
+            "{tag}: ended after {ended:?}"
+        );
+        while let Ok(bytes) = host.output_rx.recv_timeout(Duration::from_millis(500)) {
+            seen.extend(bytes);
+        }
+        let mut lines = host_lines(&seen);
+        let rows: Vec<u64> = lines
+            .drain(..)
+            .filter_map(|line| line.trim_end().strip_prefix('r')?.parse().ok())
+            .collect();
+        assert!(rows.len() > 10_000, "{tag}: {} rows", rows.len());
+        let gap = rows.windows(2).find(|w| w[1] != w[0] + 1);
+        assert_eq!(gap, None, "{tag}: rows skipped");
+    }
+}
+
+/// The host's scrollback and screen lines.
+#[cfg(unix)]
+fn host_lines(bytes: &[u8]) -> Vec<String> {
+    let mut term = par_term_emu_core::terminal::Terminal::with_scrollback(80, 24, 200_000);
+    term.process(bytes);
+    use par_term_emu_core::terminal::ExportFormat;
+    // The export is newest-first.
+    let older = term.export_scrollback(ExportFormat::Plain, None);
+    older
+        .lines()
+        .rev()
+        .chain(term.content().lines())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A pane far ahead of the host overflows the client's queue, which closes its
+/// connection: a Ctrl-C typed then still reaches the pane at once, while the
+/// queued output is printing (r4-new-code-07).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_key_reaches_the_pane_after_the_slow_hosts_connection_closed() {
+    let (fixture, _daemon, mut client) = fixture_with_session("slowkey");
+    let pane = session_first_pane(&mut client, "$0");
+    let flood = fixture.client_config_path().with_extension("flood");
+    let mark = fixture.client_config_path().with_extension("mark");
+    std::fs::write(
+        &flood,
+        format!(
+            "trap ': >\"{}\"; exit' INT\nawk 'BEGIN{{for(i=0;;i++) printf \"r%08d %060d\\n\",i,0}}'\n",
+            mark.display()
+        ),
+    )
+    .expect("flood script");
+    let mut host = spawn_slow_attach(&fixture, &pane, 400_000);
+    expect_output(&host, b"att", common::CEILING, "no status row");
+    common::send(
+        &mut client,
+        &format!("send-keys -t {pane} -l \"sh {}\"", flood.display()),
+    )
+    .expect("send-keys");
+    common::send(&mut client, &format!("send-keys -t {pane} Enter")).expect("Enter");
+    // Three seconds of the host's pace: the queue has overflowed long before.
+    let mut taken = 0;
+    while taken < 1_200_000 {
+        taken += host
+            .output_rx
+            .recv_timeout(common::CEILING)
+            .expect("the flood")
+            .len();
+    }
+    let asked = Instant::now();
+    host.to_child.write_all(b"\x03").expect("ctrl-c");
+    while !mark.exists() {
+        host.output_rx.try_iter().for_each(drop);
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "the pane never got the Ctrl-C"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    host.killer.kill().ok();
+}

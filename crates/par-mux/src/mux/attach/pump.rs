@@ -583,8 +583,11 @@ impl Session {
                     Stopped::End => return PumpOutcome::Detached,
                 }
             }
-            // 1. Drain daemon pushes.
-            loop {
+            // 1. Drain daemon pushes, for one poll at most: the host writes
+            //    block, and a pane that prints faster than the host takes it
+            //    must not keep stdin and the signals waiting.
+            let drain_until = std::time::Instant::now() + POLL;
+            while std::time::Instant::now() < drain_until {
                 match self.conn.try_recv() {
                     Ok(event) => {
                         if !self.handle_event(&event, &mut status_dirty) {

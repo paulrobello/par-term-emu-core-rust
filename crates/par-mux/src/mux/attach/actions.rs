@@ -331,20 +331,30 @@ impl Session {
     }
 
     /// Forward bytes to the pane in ~512-byte `send-keys -H` chunks. A
-    /// send failure means the daemon is gone; the pump's next poll
+    /// send failure means the connection is gone; the pump's next poll
     /// observes the close.
     pub(super) fn send_chunked(&mut self, bytes: &[u8]) {
         for chunk in bytes.chunks(CHUNK) {
-            if self
-                .conn
-                .send_checked(&format!(
-                    "send-keys -t {} -H {}",
-                    self.pane,
-                    hex_byte_list(chunk)
-                ))
-                .is_err()
-            {
-                return;
+            let command = format!("send-keys -t {} -H {}", self.pane, hex_byte_list(chunk));
+            match self.conn.send_checked(&command) {
+                Ok(_) => {}
+                // The write failed, so the daemon never had the command. It
+                // drops a client that takes output too slowly, and the pump
+                // sees that only after it has printed what is queued: the
+                // keys, a Ctrl-C among them, cannot wait that long.
+                Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                    let sent = crate::mux::client::MuxClient::connect_within(
+                        &self.socket_path,
+                        conn::INTERACTIVE_TIMEOUT,
+                    )
+                    .and_then(|mut fresh| {
+                        fresh.send_checked_timeout(&command, conn::INTERACTIVE_TIMEOUT)
+                    });
+                    if sent.is_err() {
+                        return;
+                    }
+                }
+                Err(_) => return,
             }
         }
     }
