@@ -179,15 +179,16 @@ impl KittyParser {
         if free_data {
             affected.sort_unstable();
             affected.dedup();
+            // Collected once: a scan per id is quadratic in the image count.
+            let held: std::collections::HashSet<u32> = store
+                .placements
+                .iter()
+                .filter_map(|g| g.kitty_image_id)
+                .chain(store.virtual_placements.keys().map(|(iid, _)| *iid))
+                .collect();
             let orphans: Vec<u32> = affected
                 .into_iter()
-                .filter(|id| {
-                    !store
-                        .placements
-                        .iter()
-                        .any(|g| g.kitty_image_id == Some(*id))
-                        && !store.virtual_placements.keys().any(|(iid, _)| iid == id)
-                })
+                .filter(|id| !held.contains(id))
                 .collect();
             store.free_kitty_data(orphans);
         }

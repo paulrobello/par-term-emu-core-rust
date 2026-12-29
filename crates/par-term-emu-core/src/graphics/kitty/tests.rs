@@ -3328,3 +3328,23 @@ fn deletes_by_screen_position_keep_virtual_placements_and_their_data() {
         assert!(store.get_kitty_image(7).is_none(), "{delete}");
     }
 }
+
+#[test]
+fn delete_all_with_many_virtual_placements_is_quick() {
+    let mut store = GraphicsStore::new();
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    for i in 1..=4096 {
+        kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i={i};{b64}")).unwrap();
+        kitty_command(&mut store, &format!("a=p,i={i},p=1,U=1")).unwrap();
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..300 {
+        kitty_command(&mut store, "a=d,d=A").unwrap();
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "300 deletes took {elapsed:?}"
+    );
+    assert!((1..=4096).all(|i| store.get_kitty_image(i).is_some()));
+}
