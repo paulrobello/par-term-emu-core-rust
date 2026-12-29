@@ -461,7 +461,7 @@ print(f"Restored {count} graphics")
 1. **Sixel, iTerm2, Kitty** - All protocols working
 2. **Scrollback persistence** - Graphics saved in scrollback
 3. **Animation playback** - Fully integrated in backend and frontend
-4. **Unicode placeholders** - Virtual placements insert placeholder characters into grid
+4. **Unicode placeholders** - The program prints the placeholder cells for a virtual placement; the terminal inserts none
 5. **Session persistence** - JSON export/import for graphics state
 6. **Performance optimization** - Consider texture caching, frame pooling for large animations
 

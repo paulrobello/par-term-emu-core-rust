@@ -274,7 +274,7 @@ stateDiagram-v2
 
     note right of Stopped
         Loop counter reset
-        Frame reset to 1
+        Current frame stays
     end note
 ```
 
@@ -367,7 +367,7 @@ tail -f "${TMPDIR:-/tmp}"/par_term_emu_core_rust_debug_rust_*.log
 2. Check animation state is `Playing` (not `Stopped` or `Paused`)
    - State should show `Playing` after `s=3` (EnableLooping) command
 3. Ensure frame delays are reasonable (> 0ms)
-   - Default delay of 100ms is used if frame delay is not specified
+   - Default delay of 40ms is used if frame delay is not specified
 4. Look for log messages showing frame advances with timing information
 
 #### Issue: Animation frames not displaying
