@@ -1363,3 +1363,31 @@ fn a_start_command_pane_reruns_its_command_after_the_agent_ended() {
     agents.stop();
 }
 
+/// r4-attach-06: a transient window does not come back.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_transient_window_does_not_survive_a_restart() {
+    let mut agents = Agents::new("transient");
+    agents.start();
+    agents.cmd("new-session -s s -n first -- sleep 300");
+    agents.cmd("new-window -t s -n pop --transient -- sleep 300");
+    agents.cmd("new-window -t s -n last -- sleep 300");
+    agents.cmd("select-window -t last");
+    // A second session whose only window is transient.
+    agents.cmd("new-session -s only -n gone -- sleep 300");
+    agents.cmd("new-window -t only -n pop2 --transient -- sleep 300");
+    agents.cmd("kill-window -t gone");
+    // A user's pane in a transient window keeps the window.
+    agents.cmd("new-window -t s -n joined --transient -- sleep 300");
+    agents.cmd("split-window -t joined -- sleep 300");
+    agents.cmd("select-window -t last");
+    agents.restart();
+    let windows = agents.cmd("list-windows -a").join("\n");
+    assert!(!windows.contains("pop"), "{windows}");
+    assert!(windows.contains("joined"), "{windows}");
+    let sessions = agents.cmd("list-sessions").join("\n");
+    assert!(!sessions.contains("only"), "{sessions}");
+    let shown = agents.cmd("list-windows -t s -F '#{window_name}:#{window_active}'");
+    assert!(shown.contains(&"last:1".to_string()), "{shown:?}");
+    agents.stop();
+}

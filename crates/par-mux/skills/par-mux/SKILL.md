@@ -123,7 +123,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | New workspace | `new-workspace [-d] [-n name]` → replies `+N`, becomes active (not with `-d`), lands with its first session |
 | Switch workspace | `select-workspace -t +N` — resumes its active session |
 | New session | `new-session [-d] [-s name] [-e KEY=VALUE]… [-n window] [-c dir] [-x W -y H] [--] [command]` → replies `$N` (lands in the active workspace and becomes the displayed session, so attached viewers switch to it; `-d` leaves the display alone) |
-| New window | `new-window -t $N [-n name] [-c dir] [--] [command]` → replies `@N` (the displayed session stays where it is) |
+| New window | `new-window -t $N [--transient] [-n name] [-c dir] [--] [command]` → replies `@N` (the displayed session stays where it is; `--transient` marks a scratch window that is not saved across a daemon restart) |
 | Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
 | Split a pane | `split-window [-d] -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N`; the new pane takes the focus unless `-d` |
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |

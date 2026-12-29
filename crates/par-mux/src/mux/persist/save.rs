@@ -552,6 +552,9 @@ impl MuxTree {
             .windows
             .get(&window_id)
             .expect("session window lists only hold live windows");
+        if self.is_transient(window_id) {
+            return None;
+        }
         let mut layout = window.layout.clone();
         for pane_id in window.panes() {
             if !self.panes.contains_key(&pane_id) {

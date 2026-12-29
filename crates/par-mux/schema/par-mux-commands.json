@@ -313,7 +313,8 @@
     {
       "name": "new-window",
       "features": [
-        "detached"
+        "detached",
+        "transient"
       ],
       "flags": [
         "-c",

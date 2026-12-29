@@ -118,6 +118,7 @@ FOREIGN_FLAGS: dict[str, str] = {
     "since": "events --since (wire command flag: the replay watermark)",
     "mesh": "agent-prompt --mesh (wire command flag: deliver via par-mesh, card 01a192b57)",
     "restore": "new-session --restore start-command (wire command flag: the pane keeps its start command across restarts)",
+    "transient": "new-window --transient (wire command flag: a scratch window that is not saved)",
     "session-name": "new-workspace --session-name (wire command flag: the first session's exact name)",
     "model": "claude --model (agent CLI argv, restore start-command example)",
     "plugin-dir": "claude --plugin-dir (agent CLI argv, restore start-command example)",

@@ -273,6 +273,9 @@ pub enum MuxCommand {
     },
     /// Add a window to a session, optionally named.
     NewWindow {
+        /// `--transient`: a scratch window, left out of saved state while
+        /// its first pane is its only one.
+        transient: bool,
         /// Target session (`$N` or name, appending), or window/pane (`@N`
         /// and `%N`, inserting right after that window) — see [`AnyTarget`].
         /// `None` means the most-recently-created one (the bare
@@ -1818,7 +1821,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
         &["cell-pixels", "chrome", "history", "tui"],
     ),
     ("send-keys", parse_send_keys, &[]),
-    ("new-window", parse_new_window, &["detached"]),
+    ("new-window", parse_new_window, &["detached", "transient"]),
     ("select-window", parse_select_window, &[]),
     ("kill-window", parse_kill_window, &[]),
     ("rename-window", parse_rename_window, &[]),
