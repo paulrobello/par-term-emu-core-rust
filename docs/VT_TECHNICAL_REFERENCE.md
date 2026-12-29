@@ -614,7 +614,7 @@ CSI 65 " p        # Set to VT520 (long form)
 - Values above 8 are clamped to 8
 - Default volume is 4 (moderate)
 
-**Implementation:** `handle_csi_cursor()` in `crates/par-term-emu-core/src/terminal/sequences/csi/cursor.rs` (dispatched from `csi_dispatch_impl()` in `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs`)
+**Implementation:** `handle_xtwinops()` in `crates/par-term-emu-core/src/terminal/sequences/csi/window.rs`. Without the space, `CSI Ps t` is a window operation and leaves the volume.
 
 **Example:**
 ```text

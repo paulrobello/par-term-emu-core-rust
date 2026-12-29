@@ -296,18 +296,15 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
     } = ctx;
     let (pixel_width, pixel_height) = pixel_size;
     let (cols, rows) = size;
-    // Window manipulation (XTWINOPS) or DECSWBV (Set Warning Bell Volume)
+    // With a space this is DECSWBV (Set Warning Bell Volume), CSI Ps SP t,
+    // never a window operation; without one it is XTWINOPS only.
     let mut iter = params.iter();
     let n = iter.next().and_then(|p| p.first()).copied().unwrap_or(0);
-
-    // DECSWBV - Set Warning Bell Volume: CSI Ps t or CSI Ps SP t
-    if params.iter().count() == 1 && (n <= 8 || intermediates.contains(&b' ')) {
-        *warning_bell_volume = n.min(8) as u8;
-        // If it was just a bell volume sequence, we can return early
-        // unless it's a value that overlaps with XTWINOPS (unlikely for n > 8)
-        if n > 8 {
-            return;
+    if intermediates.contains(&b' ') {
+        if params.iter().count() == 1 {
+            *warning_bell_volume = n.min(8) as u8;
         }
+        return;
     }
 
     match n {
@@ -397,9 +394,8 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
                 title_state.title = title;
             }
         }
-        0..=8 => {
-            // Remaining values (0, 7, 8) already handled above, but
-            // kept for match exhaustiveness/structure
+        0 | 7 | 8 | 12 | 15 | 17 | 20 | 21 => {
+            // Refresh, resize in characters and the rest: no-op.
         }
         _ => {
             // Ps >= 24: "resize to Ps lines" (DECSLPP) - no-op; a

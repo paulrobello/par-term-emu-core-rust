@@ -301,3 +301,37 @@ fn test_vt520_conformance_level_ordering() {
     assert!(ConformanceLevel::VT320 < ConformanceLevel::VT420);
     assert!(ConformanceLevel::VT420 < ConformanceLevel::VT520);
 }
+
+#[test]
+fn test_window_commands_and_cursor_commands_leave_the_bell_volumes() {
+    let mut term = Terminal::new(20, 4);
+    term.process(b"\x1b[7 t\x1b[6 u");
+    for seq in [
+        "\x1b[t",
+        "\x1b[1t",
+        "\x1b[2t",
+        "\x1b[5t",
+        "\x1b[6t",
+        "\x1b[8;4;20t",
+    ] {
+        term.process(seq.as_bytes());
+        assert_eq!(term.warning_bell_volume(), 7, "{seq:?}");
+    }
+    term.process(b"\x1b[2 q\x1b[0 q");
+    assert_eq!(term.warning_bell_volume(), 7);
+    // Restore cursor, with and without a parameter, and CSI Ps u with one.
+    term.process(b"\x1b[2;3H\x1b[s\x1b[4;5H\x1b[u");
+    assert_eq!((term.cursor().col, term.cursor().row), (2, 1));
+    term.process(b"\x1b[4;5H\x1b[0u");
+    assert_eq!((term.cursor().col, term.cursor().row), (2, 1));
+    term.process(b"\x1b[4;5H\x1b[3u");
+    assert_eq!((term.cursor().col, term.cursor().row), (4, 3));
+    assert_eq!(term.margin_bell_volume(), 6);
+    // DECSMBV with the space sets the volume and restores nothing.
+    term.process(b"\x1b[0 u");
+    assert_eq!(term.margin_bell_volume(), 0);
+    assert_eq!((term.cursor().col, term.cursor().row), (4, 3));
+    // A warning volume above the range runs no window operation.
+    term.process(b"\x1b]2;kept\x07\x1b[22 t\x1b]2;new\x07\x1b[23t");
+    assert_eq!(term.title(), "new");
+}
