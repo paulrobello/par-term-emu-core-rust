@@ -135,7 +135,7 @@ fn test_bookmark_leaves_a_full_history_with_its_line() {
     assert!(rows(&term).is_empty());
 
     let mut term = marked();
-    term.set_max_scrollback(2);
+    term.set_max_scrollback(1);
     assert!(rows(&term).is_empty());
 
     // A bookmark made on the alternate screen is not the history's.
