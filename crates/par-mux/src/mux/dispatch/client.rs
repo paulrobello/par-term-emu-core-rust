@@ -330,7 +330,22 @@ fn badge_user_vars(terminal: &par_term_emu_core::terminal::Terminal) -> Vec<Stri
     lines
 }
 
-/// The seed's `%graphics` section: `%badge <base64>` and `%pointer <base64>`
+/// `%modes` for the set modes that change what later output does to a mirror
+/// and that the replay body leaves out: Sixel display mode (`sdm=1`) and the
+/// stream extent of DECSACE (`sace=1`).
+fn modes_line(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
+    let modes: String = [
+        (terminal.sixel_display_mode(), " sdm=1"),
+        (terminal.attribute_change_extent_is_stream(), " sace=1"),
+    ]
+    .iter()
+    .filter_map(|&(set, token)| set.then_some(token))
+    .collect();
+    (!modes.is_empty()).then(|| format!("%modes{modes}"))
+}
+
+/// The seed's `%graphics` section: `%modes` (see [`modes_line`]),
+/// `%badge <base64>` and `%pointer <base64>`
 /// when the pane has them set, the badge after its user variables
 /// (`%uservar`), then its graphics placements, newest
 /// first, bounded like the streaming connect replay (frame count,
@@ -377,7 +392,8 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     use base64::Engine as _;
     use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
-    let mut lines = badge_user_vars(terminal);
+    let mut lines: Vec<String> = modes_line(terminal).into_iter().collect();
+    lines.extend(badge_user_vars(terminal));
     // Values a program chooses, so encoded: a line break would end the line.
     for (name, value) in [
         ("%badge", terminal.badge_format()),
@@ -1044,6 +1060,23 @@ mod graphics_seed_tests {
         terminal.set_user_var("branch".into(), "v".repeat(70_000));
         let section = graphics_seed_section(&terminal).expect("a badge");
         assert!(!section.contains("%uservar"), "over the size cap");
+    }
+
+    /// r4-mirror-06: the modes a mirror's later output depends on are named
+    /// while set.
+    #[test]
+    fn a_seed_names_sixel_display_and_attribute_extent() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        assert_eq!(graphics_seed_section(&terminal), None);
+        for (keys, want) in [
+            (&b"\x1b[?80h"[..], "%modes sdm=1"),
+            (b"\x1b[1*x", "%modes sdm=1 sace=1"),
+            (b"\x1b[?80l", "%modes sace=1"),
+        ] {
+            terminal.process(keys);
+            let section = graphics_seed_section(&terminal).expect("a mode");
+            assert_eq!(section.lines().nth(1), Some(want), "{section}");
+        }
     }
 
     /// R3-038: a placement's source crop is what the pane shows.

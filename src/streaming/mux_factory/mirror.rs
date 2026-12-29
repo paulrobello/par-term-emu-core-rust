@@ -607,7 +607,7 @@ fn seed_colors(closing: &str) -> Option<String> {
 }
 
 /// The sequences that set what `closing` (`mok=`, `colors=`) and the graphics
-/// section (`%uservar`, `%badge`, `%pointer`, base64) name. A program chooses
+/// section (`%modes`, `%uservar`, `%badge`, `%pointer`, base64) name. A program chooses
 /// the section values, so one that could end its sequence early is dropped.
 fn seed_state(lines: &[String], closing: &str) -> String {
     use base64::Engine as _;
@@ -631,7 +631,15 @@ fn seed_state(lines: &[String], closing: &str) -> String {
         String::from_utf8(bytes).ok()
     };
     for line in section {
-        if let Some((name, value)) = line
+        if let Some(modes) = line.strip_prefix("%modes ") {
+            for mode in modes.split_whitespace() {
+                match mode {
+                    "sdm=1" => state += "\x1b[?80h",
+                    "sace=1" => state += "\x1b[1*x",
+                    _ => {}
+                }
+            }
+        } else if let Some((name, value)) = line
             .strip_prefix("%uservar ")
             .and_then(|rest| rest.split_once(' '))
         {
@@ -2518,6 +2526,38 @@ mod retarget_tests {
             message,
             ServerMessage::BadgeChanged { badge: Some(text) } if text == "on dev"
         )));
+    }
+
+    /// r4-mirror-06: with the modes seeded, the program's later output lands
+    /// on the mirror where it does in the pane.
+    #[test]
+    fn a_seeded_mirror_has_the_sixel_display_and_extent_modes() {
+        let mut pane = Terminal::new(80, 24);
+        pane.process(b"\x1b[?80h\x1b[1*xone\r\ntwo\r\nthree");
+        let mut reply: Vec<String> = pane
+            .export_screen_restore_sequence()
+            .split('\n')
+            .map(str::to_string)
+            .collect();
+        reply.extend([
+            GRAPHICS_SEED_BEGIN.to_string(),
+            "%modes sdm=1 sace=1 later=9".to_string(),
+            GRAPHICS_SEED_END.to_string(),
+        ]);
+        let link = buffering_link();
+        apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2");
+        let (mut viewer, _) = viewer_after(&link, b"");
+        let later = b"\x1bPq#0;2;100;0;0#0!40~-!40~-!40~-!40~-\x1b\\AFTER\x1b[1;2;2;2;1$r";
+        pane.process(later);
+        let shown = |term: &Terminal| {
+            let images: Vec<_> = term.all_graphics().iter().map(|g| g.position).collect();
+            (images, term.export_screen_restore_sequence())
+        };
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            term.process(later);
+            assert_eq!(shown(term), shown(&pane), "{who}");
+        }
     }
 
     /// r4-mirror-11: a seeded relative placement goes and moves with its
