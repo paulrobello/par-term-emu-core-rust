@@ -1964,10 +1964,6 @@ impl Serving {
         // lock past the successor's wait (see `try_run_persisting_in_place`).
         let server = std::mem::ManuallyDrop::new(server);
         let served = server.try_run_persisting_in_place(state_path);
-        if served.is_err() {
-            // Nothing was served, so nothing killed the restored panes.
-            drop(std::mem::ManuallyDrop::into_inner(server));
-        }
         par_mux::mux::plugins::kill_running_hooks();
         // PM-041: a clean stop leaves no endpoint sockets behind — a
         // connected endpoint client can hold a PaneEndpoint clone past the
