@@ -287,28 +287,28 @@ fn test_parse_output_single_space_crlf() {
 fn test_unescape_output() {
     // Test newline escape
     assert_eq!(
-        TmuxControlParser::unescape_output("Hello\\012World"),
+        TmuxControlParser::unescape_output(b"Hello\\012World"),
         b"Hello\nWorld"
     );
 
     // Test backslash escape
     assert_eq!(
-        TmuxControlParser::unescape_output("Path\\134file"),
+        TmuxControlParser::unescape_output(b"Path\\134file"),
         b"Path\\file"
     );
 
     // Test tab escape
-    assert_eq!(TmuxControlParser::unescape_output("A\\011B"), b"A\tB");
+    assert_eq!(TmuxControlParser::unescape_output(b"A\\011B"), b"A\tB");
 
     // Test multiple escapes
     assert_eq!(
-        TmuxControlParser::unescape_output("\\033[32mGreen\\033[0m"),
+        TmuxControlParser::unescape_output(b"\\033[32mGreen\\033[0m"),
         b"\x1b[32mGreen\x1b[0m"
     );
 
     // Test no escapes
     assert_eq!(
-        TmuxControlParser::unescape_output("Plain text"),
+        TmuxControlParser::unescape_output(b"Plain text"),
         b"Plain text"
     );
 }
@@ -1195,7 +1195,7 @@ fn par_mux_extension_optional_fields_decode() {
 /// never eaten.
 #[test]
 fn unescape_output_keeps_invalid_escapes_literal() {
-    let decode = |s: &str| TmuxControlParser::unescape_output(s);
+    let decode = |s: &str| TmuxControlParser::unescape_output(s.as_bytes());
     assert_eq!(decode("\\101\\102"), b"AB");
     assert_eq!(decode("\\400"), b"\\400", "past 0o377 is not a byte");
     assert_eq!(decode("\\189"), b"\\189", "8 and 9 are not octal digits");
@@ -1361,4 +1361,34 @@ fn control_output_split_anywhere_gives_the_same_notifications() {
             assert_eq!(format!("{got:?}"), whole, "{at} {second}");
         }
     }
+}
+
+/// tmux sends bytes from 0x80 raw and may split a character over two lines
+/// (r4-clients-02): each line keeps its bytes, for the consumer's terminal
+/// to join.
+#[test]
+fn output_keeps_raw_bytes_of_a_split_character() {
+    let mut parser = TmuxControlParser::new(true);
+    let got = parser.parse(
+        b"%output %0 A\xe2\x94\n%output %0 \x82B\n%output %0 gen=3 \xff\n\
+          %extended-output %0 5 : A\xe2\x94\n%extended-output %0 5 : \x82B\n\
+          %extended-output %0 5 x : \xff\n",
+    );
+    let data: Vec<&[u8]> = got
+        .iter()
+        .map(|n| match n {
+            TmuxNotification::Output { data, .. }
+            | TmuxNotification::ExtendedOutput { data, .. } => data.as_slice(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let want: [&[u8]; 6] = [
+        b"A\xe2\x94",
+        b"\x82B",
+        b"\xff",
+        b"A\xe2\x94",
+        b"\x82B",
+        b"\xff",
+    ];
+    assert_eq!(data, want);
 }

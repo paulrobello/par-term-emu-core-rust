@@ -225,7 +225,7 @@ impl TmuxControlParser {
             let line = line.strip_prefix(DCS_OPENER).unwrap_or(line);
 
             // Parse the line
-            if let Some(notification) = super::line::parse_line(&String::from_utf8_lossy(line)) {
+            if let Some(notification) = super::line::parse_line(line) {
                 notifications.push(notification);
             }
             start = newline + 1;
@@ -245,7 +245,7 @@ impl TmuxControlParser {
 
     /// Unescape tmux output data (octal escape sequences)
     #[cfg(test)]
-    pub(super) fn unescape_output(s: &str) -> Vec<u8> {
+    pub(super) fn unescape_output(s: &[u8]) -> Vec<u8> {
         super::line::unescape_output(s)
     }
 
