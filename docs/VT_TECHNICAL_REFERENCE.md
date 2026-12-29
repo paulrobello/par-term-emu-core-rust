@@ -521,7 +521,7 @@ All other mode numbers return state `0` (not recognized).
 | Other | No-op | None | Window manipulation (1-6, 9, 10) and resize (≥24) accepted as no-ops (headless core has no window to act on) |
 
 **Notes:**
-- A single title stack is used for both icon and window titles (no distinction)
+- A single title stack is used for both icon and window titles (no distinction). It holds 10 titles, and a further push drops the oldest
 - Window manipulation commands are accepted as no-ops because the library core has no window
 - Pixel dimensions default to 0 if not configured via `set_pixel_size`
 
