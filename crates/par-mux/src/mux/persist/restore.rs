@@ -834,7 +834,12 @@ fn spawn_restored_pane(
     // next save re-persists them and composition survives a second restart
     // (the same verbatim passthrough the claim's resume argv uses — a
     // malformed string stays raw rather than being silently dropped).
-    if let Some(raw) = pane.agent_launch_argv.as_deref() {
+    // Without a claim the pane comes back without that agent.
+    if let Some(raw) = pane
+        .agent_launch_argv
+        .as_deref()
+        .filter(|_| pane.agent_session.is_some())
+    {
         created.set_metadata("agent_launch_argv", raw);
     }
     // Without a command (a superseded or generated one was dropped) the

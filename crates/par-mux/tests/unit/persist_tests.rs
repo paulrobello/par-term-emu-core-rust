@@ -6361,3 +6361,81 @@ fn a_restored_dead_pane_follows_its_workspace_exit_action() {
         assert!(factory.command_for(pane_id).is_none(), "no process: {case}");
     }
 }
+
+/// r3-daemon-03: the words agent-start recorded leave with the claim, so a
+/// later agent in the pane is not resumed with them.
+#[test]
+#[cfg(unix)]
+fn the_launch_words_of_a_departed_agent_are_not_given_to_the_next_one() {
+    const WORDS: &str = r#"["claude","--dangerously-skip-permissions"]"#;
+    for sweep in [false, true] {
+        let (tree, pane_id) = tree_with_metadata(&[
+            ("agent", "claude"),
+            ("agent_session_id", "s-1"),
+            ("agent_launch_argv", WORDS),
+        ]);
+        let tree = std::sync::Arc::new(parking_lot::Mutex::new(tree));
+        let report = |method: &str, extra: &str| {
+            let (reply, _) = crate::mux::hooks::handle_report(
+                &format!(
+                    r#"{{"id":"1","method":"{method}","params":{{"pane_id":"{pane_id}","source":"t","agent":"claude"{extra}}}}}"#
+                ),
+                &tree,
+            );
+            assert!(reply.contains("\"ok\""), "{reply}");
+        };
+        if sweep {
+            crate::mux::hooks::clear_agent_claim(tree.lock().pane_mut(pane_id).unwrap());
+        } else {
+            report("pane.release_agent", r#","seq":1"#);
+        }
+        report(
+            "pane.report_agent_session",
+            r#","seq":2,"agent_session_id":"s-2","session_start_source":"startup""#,
+        );
+        let state = capture_with_alive_agent(&tree.lock(), pane_id);
+        let factory = RecordingFactory::default();
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).unwrap();
+        let command = factory.command_for(pane_id).expect("the resume argv");
+        assert!(command.contains("s-2"), "{command}");
+        assert!(
+            !command.contains("--dangerously-skip-permissions"),
+            "sweep={sweep}: {command}"
+        );
+    }
+}
+
+/// A save that finds the agent dead drops its launch words with its claim,
+/// and a saved pane without a claim does not get words back.
+#[test]
+#[cfg(unix)]
+fn launch_words_do_not_outlive_a_dead_or_absent_claim() {
+    const WORDS: &str = r#"["pi","--yolo"]"#;
+    let (mut tree, pane_id) = tree_with_agent_pane();
+    tree.pane_mut(pane_id)
+        .unwrap()
+        .set_metadata("agent_launch_argv", WORDS);
+    let child = tree.pane(pane_id).unwrap().child_pid().expect("child");
+    let table = crate::mux::foreground::ProcessTable::with_fixed_argv(&[(
+        child as i32,
+        1,
+        Some(vec!["bash".to_string()]),
+    )]);
+    let mut state = tree
+        .collect_persist_capture()
+        .capture_with_table(Some(table));
+    let pane = &mut state.sessions[0].windows[0].panes[0];
+    assert_eq!(pane.agent_launch_argv, None, "the save drops them");
+
+    pane.agent_launch_argv = Some(WORDS.to_string());
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default())).unwrap();
+    assert_eq!(
+        restored
+            .pane(pane_id)
+            .unwrap()
+            .metadata()
+            .get("agent_launch_argv"),
+        None
+    );
+}

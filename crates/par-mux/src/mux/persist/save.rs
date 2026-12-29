@@ -319,6 +319,7 @@ impl PersistCapture {
                                             }
                                             if dead {
                                                 pane.agent_session = None;
+                                                pane.agent_launch_argv = None;
                                             }
                                         }
                                         if let Some(agent) = &mut pane.agent_session {
