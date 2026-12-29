@@ -15,6 +15,16 @@ pub enum TmuxNotification {
         flags: String,
     },
 
+    /// One line of a command's output, between its `%begin` and the `%end`
+    /// or `%error` with the same command number. Never read as a
+    /// notification, whatever it looks like.
+    ReplyBody {
+        /// Command sequence number of the open block.
+        command_number: u32,
+        /// The line's raw bytes, without the line end.
+        data: Vec<u8>,
+    },
+
     /// Command output block ended successfully
     /// Arguments: timestamp, command_number, flags
     End {
@@ -298,7 +308,8 @@ pub enum TmuxNotification {
     /// A pane's agent reported a state change (par-mux hook-fed agent
     /// layer, Phase 5 seam S3; real tmux never emits this).
     /// Arguments: pane_id, agent_label, state, then trailing `key=value`
-    /// tokens: `source` (`hook` or `scrape`) and `ws` (the owning
+    /// tokens: `source` (`hook`, `scrape`, or `self` for the pane's own
+    /// report through `report-state`) and `ws` (the owning
     /// workspace, ENH-061; unknown keys are ignored).
     AgentStateChanged {
         /// Pane id (e.g. `%1`).
@@ -431,6 +442,7 @@ impl TmuxNotification {
     pub fn notification_type(&self) -> &'static str {
         match self {
             Self::Begin { .. } => "begin",
+            Self::ReplyBody { .. } => "reply-body",
             Self::End { .. } => "end",
             Self::Error { .. } => "error",
             Self::Output { .. } => "output",

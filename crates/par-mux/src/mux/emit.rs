@@ -322,7 +322,8 @@ pub fn emit(notification: &TmuxNotification) -> String {
         // maps them to `Unknown`, which still reaches the client), so a
         // custom variant like `%agent-state-changed` is backward compatible
         // by construction.
-        TmuxNotification::UnlinkedWindowAdd { .. }
+        TmuxNotification::ReplyBody { .. }
+        | TmuxNotification::UnlinkedWindowAdd { .. }
         | TmuxNotification::UnlinkedWindowRenamed { .. }
         | TmuxNotification::ClientDetached { .. }
         | TmuxNotification::Pause { .. }

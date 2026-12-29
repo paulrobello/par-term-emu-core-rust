@@ -28,6 +28,9 @@ enum Opener {
 pub struct TmuxControlParser {
     /// Buffer for accumulating incomplete lines
     line_buffer: Vec<u8>,
+    /// The command number of the reply block the stream is inside: every
+    /// line up to its `%end` or `%error` is the command's output.
+    reply: Option<u32>,
     /// How much of `line_buffer` is known to hold no newline.
     searched: usize,
     /// Whether the rest of an over-long line is being thrown away.
@@ -49,6 +52,7 @@ impl TmuxControlParser {
     pub fn new(control_mode: bool) -> Self {
         Self {
             line_buffer: Vec::new(),
+            reply: None,
             searched: 0,
             skipping: false,
             control_mode,
@@ -61,6 +65,9 @@ impl TmuxControlParser {
     /// Enable or disable control mode
     pub fn set_control_mode(&mut self, enabled: bool) {
         self.control_mode = enabled;
+        if !enabled {
+            self.reply = None;
+        }
         self.at_line_start = true;
         // When explicitly enabling control mode, also enable auto-detect
         // so we catch the %begin even if there's a race condition
@@ -222,11 +229,26 @@ impl TmuxControlParser {
             // Without the newline, and without the \r tmux sends before it
             let line = &self.line_buffer[start..newline];
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let line = line.strip_prefix(DCS_OPENER).unwrap_or(line);
 
-            // Parse the line
-            if let Some(notification) = super::line::parse_line(line) {
-                notifications.push(notification);
+            if let Some(open) = self.reply {
+                match closing_line(line, open) {
+                    Some(closing) => {
+                        self.reply = None;
+                        notifications.push(closing);
+                    }
+                    None => notifications.push(TmuxNotification::ReplyBody {
+                        command_number: open,
+                        data: line.to_vec(),
+                    }),
+                }
+            } else {
+                let line = line.strip_prefix(DCS_OPENER).unwrap_or(line);
+                if let Some(notification) = super::line::parse_line(line) {
+                    if let TmuxNotification::Begin { command_number, .. } = notification {
+                        self.reply = Some(command_number);
+                    }
+                    notifications.push(notification);
+                }
             }
             start = newline + 1;
             from = start;
@@ -249,8 +271,9 @@ impl TmuxControlParser {
         super::line::unescape_output(s)
     }
 
-    /// Clear the internal line buffer
+    /// Clear the internal line buffer and forget an open reply block
     pub fn clear_buffer(&mut self) {
+        self.reply = None;
         self.line_buffer.clear();
         self.searched = 0;
         self.skipping = false;
@@ -261,4 +284,19 @@ impl TmuxControlParser {
     pub fn buffer_len(&self) -> usize {
         self.line_buffer.len()
     }
+}
+
+/// `line` as the `%end` or `%error` that closes reply block `open`.
+fn closing_line(line: &[u8], open: u32) -> Option<TmuxNotification> {
+    if !line.starts_with(b"%end ") && !line.starts_with(b"%error ") {
+        return None;
+    }
+    super::line::parse_line(line).filter(|closing| {
+        matches!(
+            closing,
+            TmuxNotification::End { command_number, .. }
+            | TmuxNotification::Error { command_number, .. }
+                if *command_number == open
+        )
+    })
 }

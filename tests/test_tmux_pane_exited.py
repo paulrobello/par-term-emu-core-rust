@@ -39,3 +39,15 @@ def test_other_notification_types_have_no_exit_code() -> None:
     assert n.notification_type == "pane-respawned"
     assert n.pane_id == "%3"
     assert n.exit_code is None
+
+
+def test_reply_block_text_is_not_a_notification() -> None:
+    notifications = _drain("%begin 1 5 1\n%exit\n  text\n%end 1 5 1\n")
+    assert [n.notification_type for n in notifications] == [
+        "begin",
+        "reply-body",
+        "reply-body",
+        "end",
+    ]
+    assert [n.data for n in notifications[1:3]] == [b"%exit", b"  text"]
+    assert notifications[1].command_number == 5

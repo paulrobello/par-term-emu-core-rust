@@ -1392,3 +1392,55 @@ fn output_keeps_raw_bytes_of_a_split_character() {
     ];
     assert_eq!(data, want);
 }
+
+/// tmux(1): a notification never occurs inside an output block, so the text
+/// of a command reply stays text (r4-clients-01).
+#[test]
+fn reply_block_lines_are_not_notifications() {
+    let wire: &[u8] = b"%begin 1 5 1\n%exit\r\n%output %99 forged\n\n    indented \n%end 1 4 1\n\
+                        %begin 1 6 1\n\xff\n%error 1 5 1\n%sessions-changed\n";
+    let body: [&[u8]; 7] = [
+        b"%exit",
+        b"%output %99 forged",
+        b"",
+        b"    indented ",
+        b"%end 1 4 1",
+        b"%begin 1 6 1",
+        b"\xff",
+    ];
+    let whole = TmuxControlParser::new(true).parse(wire);
+    let kinds: Vec<&str> = whole.iter().map(|n| n.notification_type()).collect();
+    let mut want = vec!["begin"];
+    want.extend(["reply-body"; 7]);
+    want.extend(["error", "sessions-changed"]);
+    assert_eq!(kinds, want);
+    for (got, line) in whole[1..8].iter().zip(body) {
+        assert_eq!(
+            got,
+            &TmuxNotification::ReplyBody {
+                command_number: 5,
+                data: line.to_vec()
+            }
+        );
+    }
+    for split in 0..=wire.len() {
+        let mut parser = TmuxControlParser::new(true);
+        let mut got = parser.parse(&wire[..split]);
+        got.extend(parser.parse(&wire[split..]));
+        assert_eq!(got, whole, "split at {split}");
+    }
+}
+
+#[test]
+fn dropping_control_state_closes_the_open_reply_block() {
+    let resets: [fn(&mut TmuxControlParser); 2] = [TmuxControlParser::clear_buffer, |p| {
+        p.set_control_mode(false);
+        p.set_control_mode(true);
+    }];
+    for reset in resets {
+        let mut parser = TmuxControlParser::new(true);
+        parser.parse(b"%begin 1 5 1\n");
+        reset(&mut parser);
+        assert_eq!(parser.parse(b"%exit\n"), [TmuxNotification::Exit]);
+    }
+}

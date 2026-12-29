@@ -213,6 +213,7 @@ impl From<&crate::tmux_control::TmuxNotification> for PyTmuxNotification {
 
         tmux_to_py!(notif, kind; [
             Begin { timestamp => timestamp: copy, command_number => command_number: copy, flags => flags: own };
+            ReplyBody { command_number => command_number: copy, data => data: own };
             End { timestamp => timestamp: copy, command_number => command_number: copy, flags => flags: own };
             Error { timestamp => timestamp: copy, command_number => command_number: copy, flags => flags: own };
             Output { pane_id => pane_id: own, data => data: own,
@@ -482,6 +483,7 @@ mod tests {
 
     const GOLDEN: &str = concat!(
         "begin | None | None | None | None | None | None | None | None | Some(101) | Some(201) | Some(\"flags-begin\") | None | None | None | None | None | None | None | None | None | None | None\n",
+        "reply-body | None | None | None | None | None | None | None | Some([98, 111, 100, 121]) | None | Some(7) | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "end | None | None | None | None | None | None | None | None | Some(102) | Some(202) | Some(\"flags-end\") | None | None | None | None | None | None | None | None | None | None | None\n",
         "error | None | None | None | None | None | None | None | None | Some(103) | Some(203) | Some(\"flags-error\") | None | None | None | None | None | None | None | None | None | None | None\n",
         "output | None | Some(\"p-output\") | None | None | None | None | None | Some([111, 117, 116, 45, 100, 97, 116, 97]) | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
@@ -532,6 +534,10 @@ mod tests {
                 timestamp: 101,
                 command_number: 201,
                 flags: "flags-begin".to_string(),
+            },
+            TmuxNotification::ReplyBody {
+                command_number: 7,
+                data: b"body".to_vec(),
             },
             TmuxNotification::End {
                 timestamp: 102,
@@ -739,6 +745,7 @@ mod tests {
         for notif in all_variants() {
             match &notif {
                 TmuxNotification::Begin { .. } => (),
+                TmuxNotification::ReplyBody { .. } => (),
                 TmuxNotification::End { .. } => (),
                 TmuxNotification::Error { .. } => (),
                 TmuxNotification::Output { .. } => (),
