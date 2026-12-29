@@ -966,14 +966,18 @@ mod tests {
         let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
         let session = StreamSessionState::new("s".into(), Arc::clone(&terminal), None, true);
         terminal.write().process(b"\x1b]0;TITLE\x07");
-        session.output_producer().queue_events(&mut terminal.write());
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
         let only_output = Some([EventType::Output].into_iter().collect());
         let kept: Vec<_> = session
             .lag_resync_frames()
             .into_iter()
             .filter(|frame| resync_frame_wanted(frame, &only_output))
             .collect();
-        assert!(kept.iter().any(|f| matches!(f, ServerMessage::Output { .. })));
+        assert!(kept
+            .iter()
+            .any(|f| matches!(f, ServerMessage::Output { .. })));
         assert!(!kept.iter().any(|f| matches!(
             f,
             ServerMessage::Title { .. }
