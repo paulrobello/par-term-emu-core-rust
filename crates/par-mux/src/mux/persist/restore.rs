@@ -208,6 +208,7 @@ impl MuxTree {
                             return Err(err);
                         }
                     };
+                    let mut held_because = None;
                     if let Some(error) = created.restore_error.take() {
                         failures += 1;
                         let error = error.to_string();
@@ -218,18 +219,27 @@ impl MuxTree {
                         );
                         let mut record = pane.clone();
                         record.terminal = None;
+                        held_because = Some(error);
                         created.pane.unrestored = Some(std::sync::Arc::new(record));
-                        cwd_fallbacks.entry(pane.id).or_default().push_str(&format!(
-                            "\r\npar-mux: this pane could not be restored ({}); its saved \
-                             state is kept and the next daemon start retries it\r\n",
-                            crate::mux::strip_controls(&error)
-                        ));
                     }
                     if let Some((_, note)) = demoted {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
                     if let Some(note) = superseded_note {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
+                    }
+                    // The failure notice goes last: a screen that already
+                    // ends with it gets no second copy of any note.
+                    if let Some(error) = held_because {
+                        if ends_with_retry_notice(pane) {
+                            cwd_fallbacks.remove(&pane.id);
+                        } else {
+                            cwd_fallbacks.entry(pane.id).or_default().push_str(&format!(
+                                "\r\npar-mux: this pane could not be restored ({}); its saved \
+                                 state is kept and {RETRY_NOTICE_END}\r\n",
+                                crate::mux::strip_controls(&error)
+                            ));
+                        }
                     }
                     if let Some(batches) = created.seeded.take() {
                         seeded.insert(PaneId(pane.id), batches);
@@ -418,6 +428,24 @@ impl MuxTree {
             }
         }
     }
+}
+
+/// The last words of the notice on a pane that could not be restored.
+const RETRY_NOTICE_END: &str = "the next daemon start retries it";
+
+/// Whether the saved screen of `pane` already ends with that notice. Rows are
+/// joined, so a notice that wrapped still matches.
+fn ends_with_retry_notice(pane: &PersistPane) -> bool {
+    pane.terminal.as_ref().is_some_and(|snapshot| {
+        let grid = if snapshot.alt_screen_active {
+            &snapshot.alt_grid
+        } else {
+            &snapshot.grid
+        };
+        let text: String = grid.cells.iter().map(|cell| cell.c()).collect();
+        text.trim_end_matches([' ', '\0'])
+            .ends_with(RETRY_NOTICE_END)
+    })
 }
 
 /// The highest saved id counter a restore resumes from.

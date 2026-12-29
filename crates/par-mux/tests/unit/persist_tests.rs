@@ -6537,3 +6537,70 @@ fn a_save_that_keeps_lastgood_keeps_its_env_sidecars() {
     assert!(!store.exists(), "a closed session's secrets are gone");
 }
 
+/// A factory that can start no program.
+struct NoSpawnFactory;
+
+impl PaneFactory for NoSpawnFactory {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        _cols: u16,
+        _rows: u16,
+        _command: Option<&str>,
+        _context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        Err(MuxError::NoSuchPane(id))
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// Every retained character of `%id`, rows joined.
+fn pane_text(tree: &MuxTree, id: PaneId) -> String {
+    history_and_screen(tree, id).replace('\n', "")
+}
+
+/// r4-daemon-08: a pane that cannot be started keeps one copy of the notice.
+#[test]
+fn a_pane_that_keeps_failing_collects_one_notice() {
+    const WORDS: &str = "the next daemon start retries it";
+    for cols in [80u16, 20] {
+        let mut original = quiet_tree();
+        original.new_session("s", cols, 24).unwrap();
+        let id = *original.panes.keys().next().unwrap();
+        original
+            .pane_mut(id)
+            .unwrap()
+            .with_terminal_mut(|terminal| terminal.process(b"saved text\r\n"));
+        let mut state = original.to_persist_state();
+        let notices = |tree: &MuxTree| {
+            let text = pane_text(tree, id);
+            assert!(text.contains("saved text"), "{cols}: {text}");
+            text.matches(WORDS).count()
+        };
+        for _ in 0..6 {
+            let tree = MuxTree::from_persist_state(&state, Box::new(NoSpawnFactory)).unwrap();
+            assert_eq!(notices(&tree), 1, "{cols} columns");
+            state = tree.to_persist_state();
+        }
+        // It runs again, prints, and fails later: a new notice.
+        let mut tree =
+            MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default())).unwrap();
+        tree.pane_mut(id)
+            .unwrap()
+            .with_terminal_mut(|terminal| terminal.process(b"newer\r\n"));
+        state = tree.to_persist_state();
+        let tree = MuxTree::from_persist_state(&state, Box::new(NoSpawnFactory)).unwrap();
+        assert_eq!(notices(&tree), 2, "{cols} columns");
+    }
+}
+
