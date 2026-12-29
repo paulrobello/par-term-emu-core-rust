@@ -733,8 +733,9 @@ struct CopyBudget {
 }
 
 /// Copy a plugin source tree into the state tree with the owner-only
-/// posture (PM-028): directories 0700 whatever the umask, files 0600 —
-/// a plain `fs::copy` preserves the source's mode instead.
+/// posture (PM-028): directories 0700 whatever the umask, files 0600, or 0700
+/// when the source has the owner execute bit. No group, other, setuid or
+/// setgid bit is copied; a plain `fs::copy` preserves the source's mode.
 ///
 /// The source is third-party content, so only regular files and directories
 /// are copied, streamed, within the entry and byte limits. A symlink is
@@ -806,7 +807,9 @@ fn copy_file(from: &Path, to: &Path, budget: &mut CopyBudget) -> Result<(), Stri
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = source.metadata().map_err(|err| err.to_string())?;
+        options.mode(0o600 | (metadata.permissions().mode() & 0o100));
     }
     let mut target = options.open(to).map_err(|err| err.to_string())?;
     // One byte past the budget tells a file that fits from one that does not.
@@ -1435,6 +1438,33 @@ mod tests {
         let (result, target) = case("inside", &link("ok.txt"));
         result.expect("a link within the source copies");
         assert_eq!(std::fs::read(target.join("data")).unwrap(), b"ok");
+    }
+
+    /// r3-daemon-08: a script a hook runs keeps its owner execute bit, and
+    /// gains no group, other or special bit.
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_plugin_tree_keeps_the_owner_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source");
+        std::fs::create_dir_all(source.join("lib")).unwrap();
+        for (file, mode) in [("lib/run.sh", 0o6755), ("data.txt", 0o644)] {
+            std::fs::write(source.join(file), b"x").unwrap();
+            std::fs::set_permissions(source.join(file), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("lib/run.sh", source.join("run.sh")).unwrap();
+        let target = base.path().join("target");
+        copy_tree_private(&source, &target).unwrap();
+        for (file, mode) in [
+            ("lib/run.sh", 0o700),
+            ("run.sh", 0o700),
+            ("data.txt", 0o600),
+        ] {
+            let got = std::fs::metadata(target.join(file)).unwrap().permissions();
+            assert_eq!(got.mode() & 0o7777, mode, "{file}");
+        }
     }
 
     /// PM-028: a copied plugin tree lands owner-only whatever the umask —
