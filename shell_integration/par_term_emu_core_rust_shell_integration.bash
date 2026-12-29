@@ -281,8 +281,10 @@ __bp_preexec_invoke_exec() {
 
     # An entry added since the last prompt: not the user's command. PS0 runs
     # for every command entered, so until it has, none was. That covers the
-    # pipes and lists the line match below cannot.
-    if (( ${#__bp_trailing[@]} > 0 )) && [[ -z "${__par_term_emu_ps0_status-}" &&
+    # pipes and lists the line match below cannot. ble.sh runs commands of its
+    # own here too, added entries or not.
+    if { [[ -n "${BLE_VERSION-}" ]] || (( ${#__bp_trailing[@]} > 0 )); } &&
+        [[ -z "${__par_term_emu_ps0_status-}" &&
         "${PS0-}" == *"$__par_term_emu_ps0_prefix"* ]]; then
         __bp_preexec_interactive_mode="on"
         return

@@ -592,3 +592,51 @@ def test_bash_first_prompt_is_marked_after_a_theme_hook(
     assert b"\x1b]133;D" not in first, seen
     functions = re.search(rb"F=([^\r\n]*)\r\n", seen)
     assert functions and b"__par_term_emu_first_prompt" not in functions[1], seen
+
+
+# r2-embed-10
+BLE_SH = os.environ.get("BLE_SH", "/opt/blesh/ble.sh")
+
+
+def _until_prompt(sh: Shell, line: str) -> bytes:
+    """What the line produced, up to the end mark behind its exit status."""
+    os.write(sh.fd, line.encode() + b"\r")
+    seen = b""
+    while True:
+        seen += sh.read_until(PROMPT_END)
+        status = seen.find(b"\x1b]133;D")
+        if status >= 0 and PROMPT_END in seen[status:]:
+            return seen
+
+
+@pytest.mark.skipif(not os.path.exists(BLE_SH), reason="needs ble.sh")
+@pytest.mark.timeout(90)  # ble.sh builds its cache on the first load
+@pytest.mark.parametrize("bash", BASH4)
+@pytest.mark.parametrize("order", ["ble-first", "ble-last", "noattach"])
+def test_bash_blesh_empty_line_is_not_a_command(
+    bash: str, order: str, tmp_path: Path
+) -> None:
+    ble = f'source "{BLE_SH}"'
+    hook = 'preexec() { echo "$1" >>"$HOME/ran"; }'
+    if order == "ble-first":
+        rc = _bash_rc(f"{ble}\n{hook}")
+    elif order == "ble-last":
+        rc = _bash_rc(hook, ble)
+    else:
+        rc = _bash_rc(f"{ble} --noattach\n{hook}", "ble-attach")
+    lines = ["echo hi", "(exit 3)", "", "false", ""]
+    sh = Shell(bash, tmp_path, rc)
+    try:
+        # ble.sh can still be drawing its first prompts, marks and all.
+        os.write(sh.fd, b"echo EN''D\r")
+        started = sh.read_until(b"END\r\n")
+        if PROMPT_END not in started.rsplit(b"END\r\n", 1)[1]:
+            sh.read_until(PROMPT_END)
+        outs = [_until_prompt(sh, line) for line in lines]
+    finally:
+        sh.close()
+
+    names = [_marks(o, b"C") for o in outs]
+    assert names == [[b"echo hi"], [b"(exit 3)"], [b""], [b"false"], [b""]], outs
+    ran = (tmp_path / "ran").read_text().splitlines()
+    assert ran == ["echo EN''D", "echo hi", "(exit 3)", "false"], ran
