@@ -116,6 +116,7 @@ impl Daemon {
         self.connection.layouts_dir = Some(dir.to_path_buf());
         let config = crate::mux::config::EffectiveConfig {
             remain_on_exit: true,
+            exit_action: crate::mux::config::ExitAction::Hold,
             ..Default::default()
         };
         self.connection.config = Some(Arc::new(Mutex::new(config)));

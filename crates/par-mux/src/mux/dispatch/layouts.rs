@@ -80,10 +80,13 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     // Lock order: the config lock is taken and released on its own, then
     // the tree lock. The two are never held together here, so no ordering
     // against the other handlers can invert.
-    let (remain_on_exit, agent_append) = match ctx.config {
+    let (keeps_dead_panes, agent_append) = match ctx.config {
         Some(config) => {
             let config = config.lock();
-            (config.remain_on_exit, config.agent_append.clone())
+            (
+                config.exit_action != crate::mux::config::ExitAction::Remove,
+                config.agent_append.clone(),
+            )
         }
         None => (false, crate::mux::config::AgentAppend::default()),
     };
@@ -102,7 +105,7 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     let mut fresh = match MuxTree::from_persist_state_with_policy(
         &state,
         Box::new(SharedFactory(factory)),
-        remain_on_exit,
+        keeps_dead_panes,
         &agent_append,
         &crate::mux::config::daemon_agent_resume_prompt(),
     ) {
