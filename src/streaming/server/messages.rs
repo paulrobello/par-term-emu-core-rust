@@ -1394,10 +1394,10 @@ impl StreamingServer {
                     None
                 }
             } else {
-                let sel_mode = match mode.as_str() {
-                    "block" => SelectionMode::Block,
-                    "line" => SelectionMode::Line,
-                    _ => SelectionMode::Character,
+                // The client's word is not broadcast: it has no length limit.
+                let (sel_mode, word) = match mode.as_str() {
+                    "block" => (SelectionMode::Block, "block"),
+                    _ => (SelectionMode::Character, "chars"),
                 };
                 terminal.set_selection(
                     (start_col as usize, start_row as usize),
@@ -1411,7 +1411,7 @@ impl StreamingServer {
                     Some(end_col),
                     Some(end_row),
                     text,
-                    mode,
+                    word.to_string(),
                     false,
                 ))
             }

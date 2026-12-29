@@ -3084,3 +3084,47 @@ async fn a_dial_that_misses_the_session_it_waited_for_opens_another() {
         .await
         .expect("the dial opens a new mirror");
 }
+
+// =========================================================================
+// A Leaving Owner's Upload, And Selection Modes
+// =========================================================================
+
+/// A mode the server does not know selects by character, and its text is not
+/// sent on to the viewers.
+#[tokio::test]
+async fn a_selection_mode_is_broadcast_as_a_known_word() {
+    use crate::streaming::protocol::ClientMessage;
+
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    let session = server.get_session("default").expect("default session");
+    let mut rx = session.broadcast_tx.subscribe();
+    for (sent, broadcast) in [("banana", "chars"), ("chars", "chars"), ("block", "block")] {
+        server
+            .handle_client_message(
+                &session,
+                super::ConnCtx {
+                    transport_label: "ws-test",
+                    client_id: uuid::Uuid::new_v4(),
+                    read_only: false,
+                },
+                &mut None,
+                &mut None,
+                &mut super::ConnNotices::default(),
+                ClientMessage::SelectionRequest {
+                    start_col: 0,
+                    start_row: 0,
+                    end_col: 3,
+                    end_row: 0,
+                    mode: sent.to_string(),
+                },
+            )
+            .await;
+        match rx.try_recv() {
+            Ok(ServerMessage::SelectionChanged { mode, .. }) => assert_eq!(mode, broadcast),
+            other => panic!("{sent}: {other:?}"),
+        }
+    }
+}
