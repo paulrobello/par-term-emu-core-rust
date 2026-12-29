@@ -674,3 +674,36 @@ fn a_flag_on_the_row_changes_no_other_cell() {
         assert!(changed.is_empty(), "{line:?}: cells {changed:?}");
     }
 }
+
+/// A font whose GSUB table points its feature list elsewhere in the table
+/// makes a shaper run practically without end.
+#[test]
+fn a_damaged_main_font_is_not_shaped_on_a_flag_row() {
+    let system = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    let mut font = std::fs::read(system)
+        .unwrap_or_else(|_| include_bytes!("JetBrainsMono-Regular.ttf").to_vec());
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let entry = (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|&at| &font[at..at + 4] == b"GSUB")
+        .expect("a GSUB table");
+    let gsub = u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    font[gsub + 6] = 172;
+    let path = std::env::temp_dir().join(format!("par-gsub-{}.ttf", std::process::id()));
+    std::fs::write(&path, font).unwrap();
+
+    let (done, rendered) = std::sync::mpsc::channel();
+    let config = ScreenshotConfig {
+        font_path: Some(path.clone()),
+        ..ScreenshotConfig::default()
+    };
+    std::thread::spawn(move || {
+        let term = term_with("H \u{1F1FA}\u{1F1F8}");
+        done.send(render_terminal(&term, config, 0).map(|_| ()))
+    });
+    let result = rendered.recv_timeout(std::time::Duration::from_secs(20));
+    std::fs::remove_file(path).ok();
+    result
+        .expect("the render did not finish")
+        .expect("the screenshot renders");
+}
