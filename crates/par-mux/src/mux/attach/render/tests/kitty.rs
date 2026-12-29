@@ -512,7 +512,10 @@ fn copy_and_resize_mode_keep_the_images() {
     assert!(!out.contains("a=d"), "copy mode: {out:?}");
     session.route_plain(&[b'k'; 25], &mut conn);
     let out = graphics_bytes(&mut session);
-    assert!(out.contains("a=p,") && !out.contains("a=d"), "moved: {out:?}");
+    assert!(
+        out.contains("a=p,") && !out.contains("a=d"),
+        "moved: {out:?}"
+    );
     session.route_plain(b"q", &mut conn);
     graphics_bytes(&mut session);
 

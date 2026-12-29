@@ -1,9 +1,9 @@
 //! How a pane's cells reach the host: the colours its program set (OSC 4,
 //! 10, 11), its underlines, and the two halves of a wide character.
 
-use crate::mux::popup::CellRect;
 use super::super::popup::PopupView;
 use super::*;
+use crate::mux::popup::CellRect;
 use ratatui::style::Color as RtColor;
 
 const TEXT: RtColor = RtColor::Rgb(200, 200, 200);
@@ -62,7 +62,11 @@ fn program_colours_paint_and_reset_to_the_theme() {
     let (fg, bg) = (RtColor::Rgb(0, 255, 0), RtColor::Rgb(48, 0, 0));
     assert_eq!(colors(&renderer, 0, 0), (fg, bg), "default cell");
     assert_eq!(colors(&renderer, 1, 0).0, RtColor::Rgb(0, 0, 255), "SGR 31");
-    assert_eq!(colors(&renderer, 2, 0).0, RtColor::Rgb(1, 2, 3), "entry 200");
+    assert_eq!(
+        colors(&renderer, 2, 0).0,
+        RtColor::Rgb(1, 2, 3),
+        "entry 200"
+    );
     assert_eq!(colors(&renderer, 3, 0), (fg, bg), "a marker is no entry");
     assert_eq!(colors(&renderer, 10, 3), (fg, bg), "a blank cell");
 
@@ -76,9 +80,8 @@ fn program_colours_paint_and_reset_to_the_theme() {
 /// r4-attach-05: the popup paints its mirror's colours the same way.
 #[test]
 fn the_popup_paints_program_colours() {
-    let mut renderer = popup_with(
-        b"d\x1b[31mr\x1b[0m\x1b]4;1;#0000ff\x07\x1b]10;#00ff00\x07\x1b]11;#300000\x07",
-    );
+    let mut renderer =
+        popup_with(b"d\x1b[31mr\x1b[0m\x1b]4;1;#0000ff\x07\x1b]10;#00ff00\x07\x1b]11;#300000\x07");
     renderer.set_text(Some(TEXT));
     renderer.set_background(Some(BG));
     renderer.render_frame();
@@ -133,10 +136,16 @@ fn underline_styles_and_colours_reach_the_host() {
         let mut renderer = one_pane();
         renderer.feed_output(1, format!("{sgr}u\x1b[0mp").as_bytes());
         let out = encoded(&mut renderer);
-        assert!(out.contains(&format!("{want}u\x1b[0m\x1b[38;5;7mp")), "{sgr:?}: {out:?}");
+        assert!(
+            out.contains(&format!("{want}u\x1b[0m\x1b[38;5;7mp")),
+            "{sgr:?}: {out:?}"
+        );
         let mut popup = popup_with(format!("{sgr}u\x1b[0mp").as_bytes());
         let out = encoded(&mut popup);
-        assert!(out.contains(&format!("{want}u\x1b[0m\x1b[38;5;7mp")), "popup {sgr:?}: {out:?}");
+        assert!(
+            out.contains(&format!("{want}u\x1b[0m\x1b[38;5;7mp")),
+            "popup {sgr:?}: {out:?}"
+        );
     }
 }
 
@@ -161,7 +170,11 @@ fn a_change_of_underline_alone_re_emits_the_cell() {
     let mut popup = popup_with(b"");
     popup.feed_output(1, b"\x1b[3;1H\x1b[4:3mcurly-under-the-popup");
     let out = encoded(&mut popup);
-    assert_eq!(out.matches("\x1b[4:3m").count(), 2, "left and right of the box: {out:?}");
+    assert_eq!(
+        out.matches("\x1b[4:3m").count(),
+        2,
+        "left and right of the box: {out:?}"
+    );
 }
 
 fn reversed(renderer: &PaneRenderer, x: u16) -> bool {
@@ -241,7 +254,11 @@ fn focus_reports_follow_the_host_and_the_focused_pane() {
     assert_eq!(keys_sent(&rx, &mut session, &mut conn), into);
 
     session.renderer.focus(2);
-    assert_eq!(keys_sent(&rx, &mut session, &mut conn), out, "no mode in %2");
+    assert_eq!(
+        keys_sent(&rx, &mut session, &mut conn),
+        out,
+        "no mode in %2"
+    );
     session.renderer.focus(1);
     assert_eq!(keys_sent(&rx, &mut session, &mut conn), into);
 

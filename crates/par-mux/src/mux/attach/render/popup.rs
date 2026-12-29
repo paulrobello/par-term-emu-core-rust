@@ -15,8 +15,8 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
-use super::underline::Underline;
 use super::paint::{map_flags, pane_bg, pane_fg};
+use super::underline::Underline;
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::settings_write::{edit_popups, PopupEdit, PopupError};

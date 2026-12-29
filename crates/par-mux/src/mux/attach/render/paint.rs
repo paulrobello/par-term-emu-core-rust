@@ -64,7 +64,11 @@ pub(super) fn pane_fg(color: CoreColor, term: &Terminal, text: Option<RtColor>) 
 
 /// A pane cell's background, `None` for the fill under it: the default
 /// takes the program's (OSC 11), else `theme`.
-pub(super) fn pane_bg(color: CoreColor, term: &Terminal, theme: Option<RtColor>) -> Option<RtColor> {
+pub(super) fn pane_bg(
+    color: CoreColor,
+    term: &Terminal,
+    theme: Option<RtColor>,
+) -> Option<RtColor> {
     let marker = CoreColor::Named(NamedColor::Black);
     if color != marker {
         return Some(program_color(color, term));
