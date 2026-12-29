@@ -6,7 +6,8 @@
 const KEYBOARD_OFF: &[u8] = b"\x1b[<99u\x1b[=0u";
 
 /// Puts back the palette, the default and cursor colors and the pointer
-/// shape, and closes an open hyperlink. A replay carries none of them.
+/// shape, and closes an open hyperlink. A replay restores none of the colors
+/// or the pointer shape, and ends inside the link the pane still has open.
 pub(crate) const PANE_LOOKS_OFF: &[u8] =
     b"\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b]22;text\x1b\\\x1b]8;;\x1b\\";
 

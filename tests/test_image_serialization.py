@@ -394,3 +394,15 @@ def test_imported_stopped_or_paused_animation_stays_still(control):
     term = Terminal(80, 24)
     term.import_graphics_json(json.dumps(data))
     assert _ticks(term, 0.2) == []
+
+
+def test_export_graphics_json_keeps_kitty_loading_mode():
+    """An animation started with s=2 still waits for frames after a restore."""
+    term = Terminal(10, 4)
+    term.process(b"\x1b_Ga=T,f=32,i=1,s=1,v=1,q=2;/wAA/w==\x1b\\")
+    term.process(b"\x1b_Ga=f,f=32,i=1,s=1,v=1,q=2;AP8A/w==\x1b\\")
+    term.process(b"\x1b_Ga=a,i=1,s=2,q=2\x1b\\")
+    restored = Terminal(10, 4)
+    restored.import_graphics_json(term.export_graphics_json())
+    [animation] = json.loads(restored.export_graphics_json())["animations"]
+    assert (animation["state"], animation["loading"]) == ("Playing", True)

@@ -71,19 +71,21 @@ pub(super) fn cmd_capture_pane(
     end_line: Option<i64>,
     escape: bool,
 ) -> Outcome {
-    let guard = ctx.tree.lock();
-    let pane = match guard.resolve_pane_target(pane) {
-        Ok(id) => id,
-        Err(err) => return Outcome::err(ctx, &err.to_string()),
-    };
-    match guard.pane(pane) {
-        Some(target) => {
-            let terminal = target.terminal();
-            let body = capture_text(&terminal.read(), start_line, end_line, escape);
-            Outcome::ok(ctx, &body)
+    // The read can wait behind a busy pane's parser, so it takes the pane's
+    // terminal handle and not the tree lock, which every other command needs.
+    let terminal = {
+        let guard = ctx.tree.lock();
+        let pane = match guard.resolve_pane_target(pane) {
+            Ok(id) => id,
+            Err(err) => return Outcome::err(ctx, &err.to_string()),
+        };
+        match guard.pane(pane) {
+            Some(target) => target.terminal(),
+            None => return Outcome::err(ctx, &format!("no such pane: {pane}")),
         }
-        None => Outcome::err(ctx, &format!("no such pane: {pane}")),
-    }
+    };
+    let body = capture_text(&terminal.read(), start_line, end_line, escape);
+    Outcome::ok(ctx, &body)
 }
 
 /// The one content source `capture-pane` replies with and `wait-output`
@@ -585,5 +587,58 @@ mod hangup_probe_tests {
         // leaves behind (its command line was already consumed).
         drop(theirs);
         assert!(client_socket_hung_up(fd), "a closed peer is detected");
+    }
+}
+
+#[cfg(test)]
+mod capture_lock_tests {
+    use super::*;
+    use crate::mux::command::parse_command;
+    use crate::mux::test_wait::CEILING;
+
+    /// A capture waiting for a busy pane's terminal holds no other client up.
+    #[test]
+    fn list_sessions_answers_while_a_capture_waits_for_the_terminal() {
+        let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+            crate::mux::pane::ShellPaneFactory::default(),
+        ))));
+        let clients: crate::mux::server::Clients = Arc::new(Mutex::new(Vec::new()));
+        let run = |line: &str| {
+            let output_epoch: crate::mux::server::OutputEpoch = Arc::default();
+            let ctx = Ctx {
+                layouts_dir: None,
+                output_epoch: &output_epoch,
+                tree: &tree,
+                clients: &clients,
+                command_number: 1,
+                shutdown: None,
+                config: None,
+                client_id: None,
+                in_flight: None,
+                client_fd: None,
+            };
+            dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
+        };
+        let reply = run("new-session -s busy -- sleep 300");
+        assert!(reply.contains("%end"), "{reply}");
+        let terminal = tree.lock().pane(PaneId(0)).unwrap().terminal();
+        let held = terminal.write();
+        let idle = Arc::strong_count(&terminal);
+        std::thread::scope(|scope| {
+            let capture = scope.spawn(|| run("capture-pane -p -t %0"));
+            // The capture holds the terminal handle: it is at the read.
+            let deadline = Instant::now() + CEILING;
+            while Arc::strong_count(&terminal) == idle {
+                assert!(Instant::now() < deadline, "capture-pane never started");
+                std::thread::yield_now();
+            }
+            let free = tree.try_lock_for(Duration::from_secs(5)).is_some();
+            let listed = free.then(|| run("list-sessions"));
+            // Released before any assert, so a failure cannot hang the scope.
+            drop(held);
+            assert!(capture.join().unwrap().contains("%end"));
+            let listed = listed.expect("the capture waits while it holds the tree lock");
+            assert!(listed.contains("busy"), "{listed}");
+        });
     }
 }

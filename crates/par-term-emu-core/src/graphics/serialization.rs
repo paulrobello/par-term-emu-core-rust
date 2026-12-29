@@ -94,6 +94,9 @@ pub struct SerializableAnimation {
     pub loop_count: u32,
     /// Loops completed so far.
     pub loops_completed: u32,
+    /// Waiting at the last frame for more frames (kitty `s=2`).
+    #[serde(default)]
+    pub loading: bool,
 }
 
 /// Serializable representation of a terminal graphic
@@ -512,6 +515,7 @@ impl GraphicsStore {
                 current_frame: anim.current_frame,
                 loop_count: anim.loop_count,
                 loops_completed: anim.loops_completed,
+                loading: anim.loading,
             })
             .collect();
 
@@ -668,6 +672,7 @@ impl GraphicsStore {
         anim.current_frame = sa.current_frame;
         anim.loop_count = sa.loop_count;
         anim.loops_completed = sa.loops_completed;
+        anim.loading = sa.loading;
         // The frame's time is not saved, and playback never advances without one.
         if anim.state == AnimationState::Playing {
             anim.frame_start_time = Some(std::time::Instant::now());

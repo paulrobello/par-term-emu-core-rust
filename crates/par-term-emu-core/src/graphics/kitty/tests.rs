@@ -3487,3 +3487,29 @@ fn an_open_upload_keeps_only_what_it_uses() {
     assert!(format!("{parser:?}").len() < 8192, "upload keeps its input");
     assert_eq!(parser.get_data().unwrap().len(), 1001);
 }
+
+#[test]
+fn test_loading_mode_survives_export_and_import() {
+    let mut store = GraphicsStore::new();
+    let mut anim = crate::graphics::Animation::new(1, 100);
+    anim.apply_control(crate::graphics::AnimationControl::LoadingMode);
+    anim.add_frame(crate::graphics::AnimationFrame::new(1, vec![0; 4], 1, 1));
+    store.animations.insert(1, anim);
+    let mut snapshot = store.export_snapshot();
+    let json = serde_json::to_string(&snapshot).unwrap();
+    let mut restored = GraphicsStore::new();
+    restored
+        .import_snapshot(&serde_json::from_str(&json).unwrap())
+        .unwrap();
+    assert!(restored.get_animation(1).unwrap().loading);
+    // A snapshot from before the field loads as not loading.
+    snapshot.animations[0].loading = false;
+    let old = serde_json::to_string(&snapshot)
+        .unwrap()
+        .replace(",\"loading\":false", "");
+    assert!(!old.contains("loading"), "{old}");
+    restored
+        .import_snapshot(&serde_json::from_str(&old).unwrap())
+        .unwrap();
+    assert!(!restored.get_animation(1).unwrap().loading);
+}
