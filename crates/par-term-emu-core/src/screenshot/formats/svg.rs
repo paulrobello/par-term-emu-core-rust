@@ -67,13 +67,10 @@ pub fn encode(
     // All backgrounds come before any text, so that no row's rectangles
     // cover the descenders of the row above.
     for row in 0..rows {
-        // The background a cell paints over the canvas. As in the raster
-        // formats, a wide character's spacer paints none.
+        // The background a cell paints over the canvas; a wide character's
+        // spacer carries the colours of its base.
         let painted = |col: usize| {
             let cell = grid.get(col, row)?;
-            if cell.flags.wide_char_spacer() {
-                return None;
-            }
             Some(colors(cell, defaults, background).1.to_rgb()).filter(|&rgb| rgb != background)
         };
         let mut col = 0;

@@ -267,9 +267,7 @@ impl Renderer {
                 } else {
                     // Use normal character-by-character rendering
                     for col in 0..grid.cols() {
-                        if let Some(cell) = grid.get(col, row) {
-                            self.render_cell(&mut image, cell, col, row)?;
-                        }
+                        self.render_cell(&mut image, grid, col, row)?;
                     }
                 }
             }
@@ -305,8 +303,9 @@ impl Renderer {
 
     /// The exclusive right edge a glyph at `col` may paint to, in canvas
     /// pixels. In the per-cell order the next cell that paints a background
-    /// covers whatever a glyph spills into it, a wide glyph's spacers paint
-    /// none, and the last cell on the row spills into the padding; a glyph
+    /// covers whatever a glyph spills into it, a wide glyph's spacers are
+    /// painted before it, and the last cell on the row spills into the
+    /// padding; a glyph
     /// clipped here draws the same pixels without the backgrounds between.
     fn glyph_right_edge(&self, grid: &Grid, col: usize, row: usize) -> u32 {
         (col + 1..grid.cols())
@@ -340,9 +339,7 @@ impl Renderer {
     /// Paint one row's cell backgrounds.
     fn render_row_backgrounds(&self, image: &mut RgbaImage, grid: &Grid, row: usize) {
         for col in 0..grid.cols() {
-            if let Some(cell) = grid.get(col, row) {
-                self.render_cell_background(image, cell, col, row);
-            }
+            self.render_cell_background(image, grid, col, row);
         }
     }
 
@@ -459,24 +456,37 @@ impl Renderer {
     fn render_cell(
         &mut self,
         image: &mut RgbaImage,
-        cell: &Cell,
+        grid: &Grid,
         col: usize,
         row: usize,
     ) -> ScreenshotResult<()> {
-        self.render_cell_background(image, cell, col, row);
+        self.render_cell_background(image, grid, col, row);
+        let Some(cell) = grid.get(col, row) else {
+            return Ok(());
+        };
         self.render_cell_text(image, cell, col, row, self.canvas_width, self.canvas_height)
     }
 
-    /// Paint a cell's background. Wide character spacers paint none: the
-    /// base cell's background does not extend into them.
-    fn render_cell_background(&self, image: &mut RgbaImage, cell: &Cell, col: usize, row: usize) {
-        if cell.flags.wide_char_spacer() {
-            return;
-        }
-        let x = col as u32 * self.cell_width + self.config.padding_px;
+    /// Paint a cell's background, and that of the spacer after a wide
+    /// character, from the spacer's own colours. A spacer paints nothing in
+    /// its own turn, which would erase the right half of the glyph.
+    fn render_cell_background(&self, image: &mut RgbaImage, grid: &Grid, col: usize, row: usize) {
         let y = row as u32 * self.cell_height + self.config.padding_px;
-        let (_, bg) = self.resolve_colors(cell);
-        self.render_background(image, x, y, bg);
+        let spacer = grid
+            .get(col + 1, row)
+            .filter(|c| c.flags.wide_char_spacer());
+        let cell = grid.get(col, row).filter(|c| !c.flags.wide_char_spacer());
+        let Some(cell) = cell else {
+            return;
+        };
+        for (col, cell) in [Some((col, cell)), spacer.map(|c| (col + 1, c))]
+            .into_iter()
+            .flatten()
+        {
+            let x = col as u32 * self.cell_width + self.config.padding_px;
+            let (_, bg) = self.resolve_colors(cell);
+            self.render_background(image, x, y, bg);
+        }
     }
 
     /// Paint a cell's glyph and text decorations, over its background.
@@ -494,8 +504,10 @@ impl Renderer {
         let x = col as u32 * self.cell_width + self.config.padding_px;
         let y = row as u32 * self.cell_height + self.config.padding_px;
 
-        // Skip wide character spacers
+        // A wide character spacer has no glyph, only its decorations.
         if cell.flags.wide_char_spacer() {
+            let (fg, _) = self.resolve_colors(cell);
+            self.render_decorations(image, cell, x, y, fg);
             return Ok(());
         }
 
@@ -891,6 +903,11 @@ impl Renderer {
                 continue;
             };
             if cell.flags.wide_char_spacer() {
+                // An emoji's spacer is drawn with its run.
+                if col == 0 || run.last() != Some(&(col - 1)) {
+                    let (right, bottom) = (self.canvas_width, clip_bottom);
+                    self.render_cell_text(image, cell, col, row, right, bottom)?;
+                }
                 continue;
             }
             if Self::is_emoji_cell(cell) {
@@ -924,6 +941,13 @@ impl Renderer {
                 let x = col as u32 * self.cell_width + self.config.padding_px;
                 let (fg, _) = self.resolve_colors(cell);
                 self.render_decorations(image, cell, x, y, fg);
+                if let Some(spacer) = grid
+                    .get(col + 1, row)
+                    .filter(|c| c.flags.wide_char_spacer())
+                {
+                    let (fg, _) = self.resolve_colors(spacer);
+                    self.render_decorations(image, spacer, x + self.cell_width, y, fg);
+                }
                 cell.push_grapheme(&mut text);
                 byte_to_col.resize(text.len(), col);
             }
@@ -3033,8 +3057,8 @@ mod tests {
 
     /// A wide glyph spans its spacer and the last cell on a row spills into
     /// the padding, in both orders: the per-cell order's next background
-    /// begins at the next cell that paints one, which a spacer does not and
-    /// the padding never does. With no padding the canvas ends the spill.
+    /// begins at the next cell, a spacer's being painted before the glyph,
+    /// and the padding never has one. With no padding the canvas ends the spill.
     #[test]
     fn borders_layered_order_spans_a_wide_glyph_and_the_last_column_spill() {
         let mut r = border_renderer(3, 6);
@@ -3331,8 +3355,8 @@ mod tests {
     /// text decorations, a shaped Regional Indicator row and a wide cell
     /// over its spacer. The last two hide their fallback glyphs, because the
     /// renderer takes CJK and emoji from system fonts and the bytes would
-    /// differ per machine; what they pin is the row's backgrounds and the
-    /// spacer's lack of one. A digest that moves means the per-cell pixels
+    /// differ per machine; what they pin is the row's backgrounds, the
+    /// spacer's included. A digest that moves means the per-cell pixels
     /// moved, and the layered order's clip ([`Renderer::glyph_right_edge`])
     /// must be revisited with them.
     #[test]
@@ -3459,8 +3483,8 @@ mod tests {
                 g.set(1, 0, spacer);
                 g.set(2, 0, cover());
             }),
-            "bf034afb770328649c506059f6942a34766f9f6ab3a19e5d3eae686deb15ac2e",
-            "a wide cell over its spacer: the spacer paints no background"
+            "30e2a779ffc920a451b85d871d5a897a3b3c08286e2f88f4bfc43a2e4d5e1e5e",
+            "a wide cell and its spacer, which both paint their background"
         );
     }
 

@@ -744,3 +744,66 @@ fn overlapping_pixel_images_blend_in_z_order() {
         );
     }
 }
+
+#[test]
+fn a_wide_character_is_painted_on_both_its_cells() {
+    // A plain row, a row with a flag, and the layered draw order.
+    for (what, flag, image_under) in [
+        ("plain", "", false),
+        ("flag row", "\x1b[1;5H\u{1F1FA}\u{1F1F8}", false),
+        ("layered", "", true),
+    ] {
+        for text in ["\u{4E2D}", "\u{1F600}"] {
+            let take = |sgr: &str| {
+                let mut term = term_with(&format!("\x1b[?25l\x1b[{sgr}m{text}\x1b[0m{flag}"));
+                if image_under {
+                    add_image(&mut term, (0, 2), (1, 1), -1, solid(GREEN));
+                }
+                Shot::take(&term, exact_colours())
+            };
+            let edge = |sgr: &str, dy: fn(u32) -> u32| {
+                let shot = take(sgr);
+                let dy = dy(shot.ch);
+                [shot.at(0, 0, 0, dy), shot.at(1, 0, shot.cw - 1, dy)]
+            };
+            let what = format!("{what} {text:?}");
+            assert_eq!(edge("48;2;255;0;0", |_| 0), [RED; 2], "{what} background");
+            assert_eq!(
+                edge("7;38;2;255;0;0", |_| 0),
+                [RED; 2],
+                "{what} reverse video"
+            );
+            let underline = "4;58;2;0;255;0";
+            assert_eq!(edge(underline, |ch| ch - 2), [GREEN; 2], "{what} underline");
+            let line = "38;2;0;0;255";
+            assert_eq!(
+                edge(&format!("9;{line}"), |ch| ch / 2)[1],
+                BLUE,
+                "{what} strikethrough"
+            );
+            assert_eq!(
+                edge(&format!("53;{line}"), |_| 1),
+                [BLUE; 2],
+                "{what} overline"
+            );
+            // The background of the second cell does not erase the glyph.
+            let shot = take("48;2;255;0;0");
+            assert!(
+                pixels_of(&shot, 1).iter().any(|&p| p != RED),
+                "{what}: right half of the glyph"
+            );
+        }
+    }
+}
+
+#[test]
+fn svg_background_of_a_wide_character_is_two_cells_wide() {
+    let rects = |input: &str| {
+        let svg = svg_of(&term_with(input), ScreenshotConfig::default());
+        svg.lines()
+            .filter(|l| l.starts_with("<rect x="))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rects("\x1b[41m\u{4E2D}"), rects("\x1b[41mab"));
+}
