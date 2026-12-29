@@ -193,7 +193,8 @@ impl Terminal {
     /// a `g` event carrying a JSON object per graphic that entered the store
     /// during the recording window (live placements plus scrollback
     /// promotions), letting replay clients repaint graphics the text-only
-    /// stream cannot convey.
+    /// stream cannot convey. For a finished session, graphics that arrived
+    /// after its end are left out.
     pub fn export_asciicast_v3(&self, session: &RecordingSession) -> String {
         let mut output = String::new();
 
@@ -238,6 +239,21 @@ impl Terminal {
             .chain(self.graphics.graphics_store.scrollback_entries().iter())
             .collect();
         graphics.sort_by_key(|g| g.id);
+
+        // A running session has no end yet. `created_at` is wall clock and
+        // `duration` comes from an `Instant`, hence the tolerance.
+        let running = self
+            .recording_state
+            .recording_session
+            .as_ref()
+            .is_some_and(|current| current.id == session.id);
+        if !running {
+            let end = session
+                .created_at
+                .saturating_add(session.duration)
+                .saturating_add(2);
+            graphics.retain(|g| g.added_at <= end);
+        }
 
         for g in graphics {
             let rel_ms = g.added_at.saturating_sub(session.created_at);
@@ -447,6 +463,43 @@ mod tests {
         term.record_output(b"b");
         let session = term.stop_recording().unwrap();
         assert!(session.duration < 5_000, "{}", session.duration);
+    }
+
+    fn exported_images(term: &Terminal, session: &RecordingSession) -> usize {
+        term.export_asciicast_v3(session)
+            .lines()
+            .skip(1)
+            .filter(|line| line.contains(",\"g\","))
+            .count()
+    }
+
+    const SIXEL: &[u8] = b"\x1bPq#0;2;100;0;0#0~~~~\x1b\\";
+
+    #[test]
+    fn asciicast_v3_holds_images_up_to_the_end_of_the_recording() {
+        let mut term = Terminal::new(20, 8);
+        term.start_recording(None);
+        term.process(SIXEL);
+        let mut session = term.stop_recording().unwrap();
+        assert_eq!(exported_images(&term, &session), 1);
+
+        // Move the recording into the past, so the next image is later than it.
+        session.created_at -= 60_000;
+        session.duration += 60_000;
+        assert_eq!(exported_images(&term, &session), 1);
+        session.duration -= 60_000;
+        assert_eq!(exported_images(&term, &session), 0);
+    }
+
+    #[test]
+    fn asciicast_v3_of_a_running_recording_holds_every_image() {
+        let mut term = Terminal::new(20, 8);
+        term.start_recording(None);
+        term.process(SIXEL);
+        let mut running = term.get_recording_session().unwrap().clone();
+        running.created_at -= 60_000;
+        assert_eq!(running.duration, 0);
+        assert_eq!(exported_images(&term, &running), 1);
     }
 
     #[test]
