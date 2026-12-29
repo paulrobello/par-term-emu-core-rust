@@ -778,3 +778,34 @@ def test_bash_readonly_histtimeformat(
 
     assert marks["readonly HISTTIMEFORMAT"] == marks[""], marks
     assert marks[""][0] == [b"echo one"], marks
+
+
+# r4-embed-01
+@pytest.mark.skipif(ZSH is None, reason="needs zsh")
+def test_zsh_prompt_set_by_a_widget_survives_enter(tmp_path: Path) -> None:
+    assert ZSH
+    widget = (
+        "retitle() { PS1='NEW> '; zle reset-prompt; }\n"
+        'prepend() { PS1="(v)$PS1"; zle reset-prompt; }\n'
+        "zle -N retitle\nzle -N prepend\n"
+        "bindkey '^T' retitle\nbindkey '^Y' prepend"
+    )
+    sh = Shell(ZSH, tmp_path, _zsh_rc("PS1='OLD> '", widget))
+    try:
+        sh.read_until(PROMPT_END)
+        os.write(sh.fd, b"\x14")
+        sh.read_until(b"NEW> ")
+        first = sh.run("true")
+        second = sh.run("print -r -- ${PS1%% *}")
+        os.write(sh.fd, b"\x19")
+        sh.read_until(b"(v)")
+        third = sh.run("true")
+    finally:
+        sh.close()
+
+    assert b"NEW> " in first.split(PROMPT_START)[-1], first
+    # Unchanged since the last prompt: the command reads the raw PS1.
+    assert b"NEW>\r\n" in second, second
+    assert b"(v)" + PROMPT_START + b"NEW> " in third, third
+    for out in (first, second, third):
+        _one_of_each_per_prompt(out)
