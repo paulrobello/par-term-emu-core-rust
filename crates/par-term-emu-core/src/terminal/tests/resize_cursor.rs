@@ -3,6 +3,7 @@
 //! stays on its own text.
 
 use crate::grid::Grid;
+use crate::terminal::search::DetectedItem;
 use crate::terminal::Terminal;
 
 fn screen(grid: &Grid) -> Vec<String> {
@@ -301,4 +302,116 @@ fn a_cursor_right_of_the_text_on_a_coloured_row_gets_no_pending_wrap() {
     assert!(!term.pending_wrap);
     term.process(b"Q");
     assert_eq!(screen(term.grid())[0], "abcdefgh  Q");
+}
+
+#[test]
+fn text_on_a_row_a_reflow_added_reads_back_unchanged() {
+    let text = format!("{}日本", "x".repeat(99));
+    let url = format!("https://e.example/{}日本/end", "x".repeat(81));
+    for printed in [&text, &url] {
+        let mut term = Terminal::with_scrollback(80, 24, 100);
+        term.resize(100, 30);
+        term.process("\r\n".repeat(24).as_bytes());
+        term.process(printed.as_bytes());
+        assert_eq!(term.content().trim(), printed);
+        if printed == &url {
+            let found: Vec<_> = term
+                .detect_urls()
+                .into_iter()
+                .map(|item| match item {
+                    DetectedItem::Url(url, ..) => url,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(found, std::slice::from_ref(&url));
+        }
+        term.resize(200, 30);
+        assert_eq!(term.content().trim(), printed, "widened");
+    }
+}
+
+/// Every line of the screen plus history, joined for `contains` checks.
+fn everything(term: &Terminal) -> String {
+    term.export_text().trim_end().to_string()
+}
+
+#[test]
+fn a_narrowing_keeps_the_cursor_below_the_output() {
+    for (cols, rows, new_cols, new_rows) in [(80, 24, 60, 24), (120, 40, 80, 40), (80, 24, 60, 30)]
+    {
+        for cap in [100, 0] {
+            for alternate in [false, true] {
+                let case = format!("{cols}x{rows} to {new_cols}x{new_rows} cap {cap} {alternate}");
+                let mut term = Terminal::with_scrollback(cols, rows, cap);
+                let lines: Vec<String> = (0..rows + 5)
+                    .map(|i| format!("line{i:02} {}", "abcdefghij".repeat(20)))
+                    .map(|line| line[..cols - 10].to_string())
+                    .collect();
+                for line in &lines {
+                    term.process(format!("{line}\r\n").as_bytes());
+                }
+                if alternate {
+                    term.process(b"\x1b[?1049h");
+                }
+                term.resize(new_cols, new_rows);
+                if alternate {
+                    term.process(b"\x1b[?1049l");
+                }
+                term.process(b"NEXT");
+                let row = cursor(&term).1;
+                assert_eq!(screen(term.grid())[row], "NEXT", "{case}");
+                // Without history the rows that leave the top are gone.
+                let kept = everything(&term);
+                let from = if cap > 0 { 0 } else { lines.len() - 3 };
+                for line in &lines[from..] {
+                    assert!(kept.contains(line.as_str()), "{case}: {line}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrowing_keeps_a_prompt_on_the_last_row() {
+    let mut term = Terminal::with_scrollback(40, 4, 100);
+    term.process(format!("{}\r\nb\r\nc\r\n$ ", "a".repeat(30)).as_bytes());
+    term.resize(20, 4);
+    assert_eq!(screen(term.grid()), ["aaaaaaaaaa", "b", "c", "$"]);
+    assert_eq!(cursor(&term), (2, 3));
+}
+
+/// At one column a wide character takes one row, without a spacer.
+#[test]
+fn a_round_trip_through_one_column_keeps_wide_lines_whole() {
+    for text in ["a日b", "ab日cd", "日本語", "a 日"] {
+        for (cap, rows) in [(100, 20), (100, 2), (0, 20)] {
+            let case = format!("{text:?} cap {cap} rows {rows}");
+            let mut term = Terminal::with_scrollback(10, 20, cap);
+            term.process(text.as_bytes());
+            let end = cursor(&term);
+            term.resize(1, 20);
+            let narrow = everything(&term);
+            assert_eq!(narrow, text, "{case} at one column");
+            term.resize(10, rows);
+            assert_eq!(everything(&term), text, "{case}");
+            assert_eq!(cursor(&term), (end.0, 0), "{case}");
+        }
+    }
+}
+
+/// A cursor on a character behind wide ones comes back to it, and an image
+/// under a wide line stays under it.
+#[test]
+fn a_round_trip_through_one_column_keeps_cursor_and_image_places() {
+    let mut term = Terminal::with_scrollback(10, 20, 100);
+    term.process("日本語x\r\n".as_bytes());
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2,C=1;/wAA/w==\x1b\\");
+    term.process(b"\x1b[1;7H");
+    term.resize(1, 20);
+    assert_eq!(cursor(&term), (0, 3));
+    assert_eq!(term.all_graphics()[0].position, (0, 4));
+    term.resize(10, 20);
+    assert_eq!(screen(term.grid())[0], "日本語x");
+    assert_eq!(cursor(&term), (6, 0));
+    assert_eq!(term.all_graphics()[0].position, (0, 1));
 }
