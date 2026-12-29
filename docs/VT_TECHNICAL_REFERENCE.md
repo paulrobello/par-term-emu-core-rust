@@ -1112,11 +1112,11 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 
 **Resource Limits:**
 - Sixel graphics are subject to per-terminal limits to prevent pathological memory usage:
-  - Default: 1024x1024 pixels, max repeat count 10,000, max 256 graphics
+  - Default: 1024x1024 pixels, max repeat count 10,000, max 1,000 graphics
   - Hard ceilings: 4096x4096 pixels, repeat count ≤ 10,000, max 1024 graphics
 - Limits can be tuned via:
-  - Rust: `Terminal::set_sixel_limits(max_width, max_height, max_repeat)` and `Terminal::set_max_sixel_graphics(max_count)`
-  - Python: `Terminal.set_sixel_limits(...)` and `Terminal.set_max_sixel_graphics(...)`
+  - Rust: `Terminal::set_sixel_limits(max_width, max_height, max_repeat)` and `Terminal::set_max_sixel_graphics(max_count)` (clamped to 1024)
+  - Python: `Terminal.set_sixel_limits(...)` and `Terminal.set_sixel_graphics_limit(...)`
 
 **Security:** Can be blocked via `disable_insecure_sequences`
 
@@ -1446,7 +1446,7 @@ APC G i=<id>;OK ST
 ```
 
 **Resource Limits:**
-- Maximum image dimensions enforced by `GraphicsLimits`
+- A decoded image is at most 16,384 pixels on a side (`MAX_IMAGE_DIMENSION`) and 64 Mi pixels (`MAX_IMAGE_PIXELS`); the `max_width`, `max_height` and `max_pixels` fields of `GraphicsLimits` are not enforced
 - Graphics count limited to prevent memory exhaustion
 - Oldest graphics dropped when limit reached
 - See `GraphicsLimits` in `crates/par-term-emu-core/src/graphics/mod.rs`
