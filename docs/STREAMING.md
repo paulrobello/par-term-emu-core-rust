@@ -1753,7 +1753,7 @@ The streaming server supports hosting multiple independent terminal sessions sim
 - **Named Session:** Connect to `ws://host:port/ws?session=my-dev-session` (joins or creates session "my-dev-session")
 - **Shell Presets:** Connect to `ws://host:port/ws?preset=python`. Each connection without `session` gets its own new session running the preset, which counts toward `--max-sessions` until it is reaped. To rejoin it, connect with `?preset=python&session=<id>`, using `session_id` from the `Connected` message. The web page does this on automatic reconnects; a reload starts a new session. An unknown preset is refused by name. An invalid `session` id alongside `preset` is ignored, so the connection gets its own preset session.
 
-**Configuration:** session limits and presets are `par-term-streamer` flags (`StreamingConfig` fields of the same names in Rust). The Python `StreamingConfig` does not accept them.
+**Configuration:** session limits and presets are `par-term-streamer` flags (`StreamingConfig` fields of the same names in Rust). The Python `StreamingConfig` accepts `max_clients_per_session`, which limits the viewers of the Python server's one session, and `max_sessions` and `session_idle_timeout`, which have no effect on that single session. Presets are not available in Python.
 ```bash
 par-term-streamer --max-sessions 10 --session-idle-timeout 900 \
   --preset python=python3 --preset top=htop

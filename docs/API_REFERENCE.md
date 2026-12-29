@@ -2297,8 +2297,8 @@ StreamingConfig(
 - `web_root: str` - Web root directory for static files
 - `initial_cols: int` - Initial terminal columns (0=use terminal's current size)
 - `initial_rows: int` - Initial terminal rows (0=use terminal's current size)
-- `max_sessions: int` - Maximum concurrent terminal sessions (default 10; assign directly: `config.max_sessions = 10`)
-- `session_idle_timeout: int` - Idle session timeout in seconds (default 900; assign directly: `config.session_idle_timeout = 900`)
+- `max_sessions: int` - Maximum concurrent terminal sessions (default 10; assign directly: `config.max_sessions = 10`). No effect with the Python `StreamingServer`, which serves only the `default` session
+- `session_idle_timeout: int` - Idle session timeout in seconds (default 900; assign directly: `config.session_idle_timeout = 900`). No effect with the Python `StreamingServer`, which never reaps its `default` session
 - `max_clients_per_session: int` - Maximum clients per session (0=unlimited)
 - `input_rate_limit_bytes_per_sec: int` - Input rate limit in bytes/sec (default 1048576; 0=unlimited)
 - `api_key: str | None` - API key for authenticating API routes (masked in `__repr__`)
