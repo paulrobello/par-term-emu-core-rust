@@ -50,6 +50,10 @@ fn export_line_to_html(cells: &[Cell], html: &mut String) {
     let mut span_open = false;
 
     for cell in cells {
+        // The right half of a wide character is no character of its own.
+        if cell.flags.wide_char_spacer() {
+            continue;
+        }
         let cell_style = build_style_string(cell);
 
         // Close previous span if style changed
@@ -456,5 +460,18 @@ mod tests {
 
         let html = export_html(&grid, false);
         assert!(html.contains("animation: blink"));
+    }
+
+    #[test]
+    fn test_wide_and_combined_characters_are_not_padded() {
+        let mut term = crate::terminal::Terminal::with_scrollback(20, 1, 10);
+        let text = "\u{65e5}\u{672c}a e\u{301}\u{8a9e}b";
+        term.process(format!("{text}\r\n\x1b[31m{text}\x1b[0m").as_bytes());
+        assert_eq!(term.grid().scrollback_len(), 1);
+        for styles in [false, true] {
+            let html = export_html(term.grid(), styles);
+            assert_eq!(html.matches(text).count(), 2, "{html}");
+            assert!(!html.contains("></span>"), "{html}");
+        }
     }
 }
