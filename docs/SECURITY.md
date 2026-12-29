@@ -1649,8 +1649,8 @@ sections; the numbers live here.
 | `MAX_RESTORED_COLS` | 1,000 | `crates/par-mux/src/mux/persist/format.rs:61` | Columns one restored window may claim from an untrusted state file. |
 | `MAX_RESTORED_ROWS` | 500 | `crates/par-mux/src/mux/persist/format.rs:63` | Rows one restored window may claim from an untrusted state file. |
 | `MAX_STATE_NESTING` | 2,048 | `crates/par-mux/src/mux/persist/read.rs:10` | JSON nesting a saved state may reach, about a thousand nested splits. |
-| `MAX_SEED_TAIL_UPDATE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/broadcast.rs:345` | Bytes of an open synchronized update that a seed tail carries. |
-| `MAX_OUTPUT_LINE_DATA_BYTES` | 16 KiB | `crates/par-mux/src/mux/server/broadcast.rs:349` | Raw bytes in one `%output` line that carries a seed tail. |
+| `MAX_SEED_TAIL_UPDATE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/broadcast.rs:377` | Bytes of an open synchronized update that a seed tail carries. |
+| `MAX_OUTPUT_LINE_DATA_BYTES` | 16 KiB | `crates/par-mux/src/mux/server/broadcast.rs:381` | Raw bytes in one `%output` line that carries a seed tail. |
 | `CLIENT_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/server/mod.rs:108` | Bytes of broadcast lines queued per control-socket client before the daemon evicts it. |
 | `CLIENT_QUEUE_AGGREGATE_BYTES` | `CLIENT_QUEUE_BYTES * 2` | `crates/par-mux/src/mux/server/mod.rs:120` | Bytes of broadcast lines queued across all control-socket clients before the daemon evicts the deepest queue. |
 | `CLIENT_QUEUE_MAX_ITEMS` | `CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES` | `crates/par-mux/src/mux/server/mod.rs:137` | Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget). |
@@ -1743,9 +1743,9 @@ sections; the numbers live here.
 | `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:88` | Client input bytes queued per session pending write to the PTY. |
 | `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:97` | Graphics frames replayed to one client in the connect handshake. |
 | `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:103` | Aggregate replay payload bytes carried in one connect handshake. |
-| `MAX_IDENTITY_CHANGES` | 4 | `src/streaming/session.rs:154` | viewer_identity changes accepted from one connection. |
-| `RING_IMAGE_BYTES` | 256 KiB | `src/streaming/session.rs:159` | Largest image payload held in a session's broadcast ring itself. |
-| `PARKED_IMAGE_BYTES` | 64 MiB | `src/streaming/session.rs:162` | Image bytes a session keeps for viewers that have not read them yet. |
+| `MAX_IDENTITY_CHANGES` | 4 | `src/streaming/session.rs:157` | viewer_identity changes accepted from one connection. |
+| `RING_IMAGE_BYTES` | 256 KiB | `src/streaming/session.rs:162` | Largest image payload held in a session's broadcast ring itself. |
+| `PARKED_IMAGE_BYTES` | 64 MiB | `src/streaming/session.rs:165` | Image bytes a session keeps for viewers that have not read them yet. |
 
 <!-- caps-table:end -->
 
