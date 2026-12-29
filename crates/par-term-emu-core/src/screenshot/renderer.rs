@@ -313,14 +313,14 @@ impl Renderer {
 
     /// Draw graphics in the order given, in the configured mode.
     fn render_graphics(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
-        for &(row, graphic, skip) in graphics {
-            match self.config.sixel_render_mode {
-                SixelRenderMode::Disabled => {}
-                SixelRenderMode::Pixels => self.render_sixel_pixels(image, graphic, row, skip),
-                SixelRenderMode::HalfBlocks => {
-                    self.render_sixel_halfblocks(image, graphic, row, skip)
+        match self.config.sixel_render_mode {
+            SixelRenderMode::Disabled => {}
+            SixelRenderMode::Pixels => {
+                for &(row, graphic, skip) in graphics {
+                    self.render_sixel_pixels(image, graphic, row, skip);
                 }
             }
+            SixelRenderMode::HalfBlocks => self.render_halfblocks(image, graphics),
         }
     }
 
@@ -1355,96 +1355,72 @@ impl Renderer {
         }
     }
 
-    /// Render Sixel graphic using half-block characters (matches TUI appearance)
-    fn render_sixel_halfblocks(
-        &self,
-        image: &mut RgbaImage,
-        graphic: &TerminalGraphic,
-        base_row: i64,
-        skip: usize,
-    ) {
-        let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
-            return;
-        };
-        // Calculate cell position from terminal position
-        let base_col = graphic.position.0;
-
-        // Get how many terminal cells this graphic spans
-        // This uses the original terminal's cell dimensions if available,
-        // otherwise falls back to the screenshot's cell dimensions
-        let (cells_wide, cells_high) = graphic.cell_span(self.cell_width, self.cell_height);
-
+    /// Draw graphics, bottom first in the order given, as half blocks
+    /// (matches TUI appearance): each half of a cell takes one colour from
+    /// each image covering it.
+    ///
+    /// The colours of a half cell are combined from the top image down and
+    /// reach the canvas once, so an image hidden under opaque ones costs a
+    /// test per half cell rather than a blend per pixel.
+    fn render_halfblocks(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
         // A placement can span billions of cells; visit only those that
-        // start inside the canvas. The full span still drives the pixel
-        // mapping below.
+        // start inside the canvas.
         let pad = self.config.padding_px;
-        let visible = |canvas: u32, cell: u32, base: usize| {
-            (canvas.saturating_sub(pad).div_ceil(cell) as usize).saturating_sub(base)
-        };
-        let shown_wide = cells_wide.min(visible(self.canvas_width, self.cell_width, base_col));
+        let cols = self
+            .canvas_width
+            .saturating_sub(pad)
+            .div_ceil(self.cell_width) as usize;
         let rows = self
             .canvas_height
             .saturating_sub(pad)
-            .div_ceil(self.cell_height);
-        let below = i64::from(rows).saturating_sub(base_row).max(0) as usize;
-        let shown_high = cells_high.min(below);
-        let above = (base_row.saturating_neg().max(0) as usize).max(skip);
+            .div_ceil(self.cell_height) as usize;
+        let images: Vec<HalfBlockImage> = graphics
+            .iter()
+            .filter_map(|&(base_row, graphic, skip)| {
+                let source = graphic.source_rect()?;
+                // How many terminal cells this graphic spans: by the
+                // original terminal's cell dimensions if available,
+                // otherwise by the screenshot's.
+                let cells = graphic.cell_span(self.cell_width, self.cell_height);
+                let below = (rows as i64).saturating_sub(base_row).max(0) as usize;
+                Some(HalfBlockImage {
+                    graphic,
+                    source,
+                    cells,
+                    base_row,
+                    shown_wide: cells.0.min(cols.saturating_sub(graphic.position.0)),
+                    above: (base_row.saturating_neg().max(0) as usize).max(skip),
+                    shown_high: cells.1.min(below),
+                })
+            })
+            .collect();
 
-        for cell_row in above..shown_high {
-            for cell_col in 0..shown_wide {
-                let col = base_col + cell_col;
-                let row = base_row + cell_row as i64;
-
-                // Map this cell position to Sixel pixels
-                // The Sixel spans cells_wide x cells_high cells
-                // Each cell represents (src_w / cells_wide) x (src_h / cells_high) pixels
-                let pixels_per_cell_x = src_w as f32 / cells_wide as f32;
-                let pixels_per_cell_y = src_h as f32 / cells_high as f32;
-
-                // Sample at the center horizontally, and at 1/4 and 3/4 vertically
-                let sixel_x =
-                    (cell_col as f32 * pixels_per_cell_x + pixels_per_cell_x / 2.0) as usize;
-                let sixel_y_top =
-                    (cell_row as f32 * pixels_per_cell_y + pixels_per_cell_y / 4.0) as usize;
-                let sixel_y_bottom =
-                    (cell_row as f32 * pixels_per_cell_y + 3.0 * pixels_per_cell_y / 4.0) as usize;
-
-                // Get top and bottom pixel colors
-                let top_color = if sixel_x < src_w && sixel_y_top < src_h {
-                    graphic.get_pixel(src_x + sixel_x, src_y + sixel_y_top)
-                } else {
-                    None
-                };
-
-                let bottom_color = if sixel_x < src_w && sixel_y_bottom < src_h {
-                    graphic.get_pixel(src_x + sixel_x, src_y + sixel_y_bottom)
-                } else {
-                    None
-                };
-
-                // A half outside the image leaves the canvas as it is, and
-                // so do its transparent pixels.
-                let x = col as u32 * self.cell_width + self.config.padding_px;
-                let y = row as u32 * self.cell_height + self.config.padding_px;
-                let split = self.cell_height / 2;
-                for (color, rows) in [
-                    (top_color, 0..split),
-                    (bottom_color, split..self.cell_height),
-                ] {
-                    let Some((r, g, b, a)) = color else {
+        let split = self.cell_height / 2;
+        // The top and bottom half of every cell of one row.
+        let mut halves = vec![[HalfCell::default(); 2]; cols];
+        for row in 0..rows {
+            halves.fill(Default::default());
+            for shown in images.iter().rev() {
+                shown.cover_row(row as i64, &mut halves);
+            }
+            let y = row as u32 * self.cell_height + pad;
+            for (col, cell) in halves.iter().enumerate() {
+                let x = col as u32 * self.cell_width + pad;
+                for (half, dys) in cell.iter().zip([0..split, split..self.cell_height]) {
+                    // No image reached this half: leave the canvas as it is.
+                    if half.through == 1.0 {
                         continue;
-                    };
-                    for dy in rows {
+                    }
+                    for dy in dys {
                         for dx in 0..self.cell_width {
-                            blend_rgba_pixel(
-                                image,
-                                x + dx,
-                                y + dy,
-                                (r, g, b),
-                                a,
-                                self.canvas_width,
-                                self.canvas_height,
-                            );
+                            let (px, py) = (x + dx, y + dy);
+                            if px < self.canvas_width && py < self.canvas_height {
+                                let under = image.get_pixel(px, py);
+                                let [r, g, b] = std::array::from_fn(|i| {
+                                    (half.color[i] + f32::from(under[i]) * half.through) as u8
+                                });
+                                image.put_pixel(px, py, Rgba([r, g, b, 255]));
+                            }
                         }
                     }
                 }
@@ -1512,6 +1488,89 @@ impl Renderer {
                     }
                 }
             }
+        }
+    }
+}
+
+/// One graphic as [`Renderer::render_halfblocks`] samples it.
+struct HalfBlockImage<'a> {
+    graphic: &'a TerminalGraphic,
+    /// Its source rectangle: x, y, width, height.
+    source: (usize, usize, usize, usize),
+    /// Cells it spans, which the pixel mapping is scaled to.
+    cells: (usize, usize),
+    base_row: i64,
+    /// Columns that start inside the canvas.
+    shown_wide: usize,
+    /// The first and the end of its cell rows that are drawn.
+    above: usize,
+    shown_high: usize,
+}
+
+impl HalfBlockImage<'_> {
+    /// Put this image under what `halves` already holds for the image row
+    /// `row`.
+    fn cover_row(&self, row: i64, halves: &mut [[HalfCell; 2]]) {
+        let cell_row = row.saturating_sub(self.base_row);
+        if cell_row < self.above as i64 || cell_row >= self.shown_high as i64 {
+            return;
+        }
+        let (src_x, src_y, src_w, src_h) = self.source;
+        // Each cell covers this many source pixels.
+        let per_x = src_w as f32 / self.cells.0 as f32;
+        let per_y = src_h as f32 / self.cells.1 as f32;
+        // Sample at the center horizontally, and at 1/4 and 3/4 vertically.
+        let top = cell_row as f32 * per_y;
+        let sample_y = [
+            (top + per_y / 4.0) as usize,
+            (top + 3.0 * per_y / 4.0) as usize,
+        ];
+        let cells = halves.iter_mut().skip(self.graphic.position.0);
+        for (cell_col, cell) in cells.take(self.shown_wide).enumerate() {
+            let x = (cell_col as f32 * per_x + per_x / 2.0) as usize;
+            if x >= src_w {
+                continue;
+            }
+            // A half outside the image takes nothing from it.
+            for (half, &y) in cell.iter_mut().zip(&sample_y) {
+                if half.through == 0.0 || y >= src_h {
+                    continue;
+                }
+                if let Some((r, g, b, a)) = self.graphic.get_pixel(src_x + x, src_y + y) {
+                    half.put_under((r, g, b), a);
+                }
+            }
+        }
+    }
+}
+
+/// The images over one half of a cell, combined: the colour they add and the
+/// share of the canvas colour that still shows through them.
+#[derive(Debug, Clone, Copy)]
+struct HalfCell {
+    color: [f32; 3],
+    through: f32,
+}
+
+impl Default for HalfCell {
+    fn default() -> Self {
+        Self {
+            color: [0.0; 3],
+            through: 1.0,
+        }
+    }
+}
+
+impl HalfCell {
+    fn put_under(&mut self, (r, g, b): (u8, u8, u8), alpha: u8) {
+        let alpha = f32::from(alpha) / 255.0;
+        for (sum, value) in self.color.iter_mut().zip([r, g, b]) {
+            *sum += f32::from(value) * alpha * self.through;
+        }
+        self.through *= 1.0 - alpha;
+        // Too little shows through to move a channel: stop sampling below.
+        if self.through < 1.0 / 1024.0 {
+            self.through = 0.0;
         }
     }
 }

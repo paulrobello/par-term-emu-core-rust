@@ -411,3 +411,57 @@ fn a_flag_leaves_the_rest_of_its_row_at_its_columns() {
         assert_eq!(after(&flagged), after(&line), "{before:?}");
     }
 }
+
+#[test]
+fn overlapping_half_block_images_blend_in_z_order() {
+    // (colour, alpha, z), added in this order; the last two tie on z.
+    let layers: [([u8; 3], u8, i32); 5] = [
+        (GREEN, 128, 2),
+        (RED, 255, 0),
+        (BLUE, 128, 1),
+        (GREEN, 0, 3),
+        (RED, 64, 2),
+    ];
+    for under_text in [false, true] {
+        let shift = if under_text { -10 } else { 0 };
+        let mut term = white_screen();
+        for ([r, g, b], a, z) in layers {
+            add_image(&mut term, (0, 0), (2, 2), z + shift, move |_, _| {
+                [r, g, b, a]
+            });
+        }
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::HalfBlocks));
+        let mut stacked = layers;
+        stacked.sort_by_key(|&(_, _, z)| z);
+        let mut want = WHITE;
+        for (colour, a, _) in stacked {
+            let a = f32::from(a) / 255.0;
+            want = std::array::from_fn(|i| {
+                (f32::from(colour[i]) * a + f32::from(want[i]) * (1.0 - a)) as u8
+            });
+        }
+        for got in [shot.top(0, 0), shot.bottom(1, 1)] {
+            assert!(
+                (0..3).all(|i| got[i].abs_diff(want[i]) <= 2),
+                "under text {under_text}: {got:?}, one blend per image gives {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "load-sensitive: a wall-clock bound"]
+fn a_thousand_placements_in_half_blocks_render_quickly() {
+    // One 2x2 half-transparent red image, placed 1,000 times over the screen.
+    let mut term = Terminal::new(200, 60);
+    term.process(b"\x1b_Ga=t,i=1,s=2,v=2,q=2;/wAAgP8AAID/AACA/wAAgA==\x1b\\\x1b[H");
+    for p in 1..=1000 {
+        let place = format!("\x1b_Ga=p,i=1,p={p},C=1,q=2,c=200,r=60\x1b\\");
+        term.process(place.as_bytes());
+    }
+    assert_eq!(term.graphics_store().graphics_count(), 1000);
+    let start = std::time::Instant::now();
+    Shot::take(&term, mode_config(SixelRenderMode::HalfBlocks));
+    let took = start.elapsed();
+    assert!(took.as_secs_f32() < 2.0, "took {took:?}");
+}
