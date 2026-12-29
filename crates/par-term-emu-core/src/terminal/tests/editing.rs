@@ -141,36 +141,54 @@ fn an_insert_or_delete_leaves_the_wrap_column_free() {
     }
 }
 
+/// A line emptied by a deletion or a rectangle erase has no printed text left,
+/// so a wide character that wraps on it leaves no space behind.
+#[test]
+fn a_deletion_or_rectangle_erase_leaves_the_wrap_column_free() {
+    let url = "https://e.example/a\u{65e5}\u{672c}/end";
+    for edit in ["\x1b[20P", "\x1b[1;1;1;20$z", "\x1b[1;1;1;20${"] {
+        let mut term = Terminal::new(20, 5);
+        term.process(format!("abcdefghijklmnopqrst\r{edit}\x1b[H{url}").as_bytes());
+        assert_eq!(term.export_text().trim_end(), url, "{edit:?}");
+    }
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(500))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(1000))]
 
     #[test]
-    fn inserts_and_deletes_keep_cells_past_the_written_part_blank(
+    fn edits_keep_cells_past_the_written_part_blank(
         edits in proptest::collection::vec(
-            (0usize..4, 0usize..12, 0usize..14, 0usize..14, proptest::prelude::any::<bool>(), 0u32..2),
+            (0usize..6, 0usize..12, 0usize..14, 0usize..14, proptest::prelude::any::<bool>(),
+             0u32..2, proptest::prelude::any::<bool>()),
             1..24,
         ),
     ) {
         use crate::color::{Color, NamedColor};
         let mut grid = crate::grid::Grid::new(12, 1, 0);
-        for (op, col, n, end, coloured, border) in edits {
+        for (op, col, n, end, coloured, border, guarded) in edits {
             let bg = Color::Named(if coloured { NamedColor::Red } else { NamedColor::Black });
-            let printed = crate::cell::Cell { c: 'a', ..Default::default() };
+            let mut printed = crate::cell::Cell {
+                c: 'a',
+                ..Default::default()
+            };
+            printed.flags.set_guarded(guarded);
             match op {
-                0 => grid.set(col, 0, printed),
+                0 => grid.set(col, 0, printed.clone()),
                 1 => {
-                    let mut wide = printed;
+                    let mut wide = printed.clone();
                     wide.c = '\u{65e5}';
                     wide.flags.set_wide_char(true);
-                    let mut spacer = crate::cell::Cell::default();
-                    spacer.flags.set_wide_char_spacer(true);
+                    let spacer = wide.spacer_after(0);
                     if col + 1 < 12 {
                         grid.set(col, 0, wide);
                         grid.set(col + 1, 0, spacer);
                     }
                 }
                 2 => grid.insert_chars_before(col, 0, n, end, bg, border),
-                _ => grid.delete_chars_before(col, 0, n, end, bg, border),
+                3 => grid.delete_chars_before(col, 0, n, end, bg, border),
+                4 => grid.erase_rectangle_unconditional_with_pen(0, col, 0, end, border),
+                _ => grid.erase_span_unprotected(0, col, end, bg, border),
             }
             proptest::prop_assert!(grid.blank_past_written_part());
         }

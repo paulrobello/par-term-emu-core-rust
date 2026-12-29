@@ -497,9 +497,13 @@ fn copy_cells(
 /// wide character that did not fit.
 pub(crate) fn wrapped_line_trimmed_len(lines: &[Line], index: usize, cols: usize) -> usize {
     if index + 1 == lines.len() {
-        return lines[index].trimmed_len();
+        // A wide character alone in a row of one column counts as two cells.
+        let len = lines[index].trimmed_len();
+        return if cols == 1 { len.min(1) } else { len };
     }
-    if lines[index].full {
+    // At one column no wide character leaves a column free: every row of a
+    // wrapped line holds a character, a blank one too.
+    if lines[index].full || cols == 1 {
         return cols;
     }
     let ends_in_null = !lines[index].has_content(cols - 1) && lines[index].width(cols - 1) == 1;
@@ -573,6 +577,41 @@ fn each_non_spacer_cell(lines: &[Line], cols: usize) -> Vec<Cell> {
         }
     }
     content
+}
+
+/// Lay the one-column rows of a wrapped line out again at `new_cols`, which is
+/// at least 2, each wide character with its spacer. Returns the row and column
+/// behind the last character, and adds to `moved_from` the rows a wide
+/// character did not fit on. A row never takes less than one old row, so the
+/// group is long enough.
+fn lay_out_one_column_line(
+    group: &mut [Line],
+    new_cols: usize,
+    moved_from: &mut Vec<usize>,
+) -> (usize, usize) {
+    let content = each_non_spacer_cell(group, 1);
+    for line in group.iter_mut() {
+        line.cells.clear();
+    }
+    let (mut row, mut col) = (0, 0);
+    for cell in content {
+        let width = if cell.flags.wide_char() { 2 } else { 1 };
+        if col + width > new_cols {
+            moved_from.push(row);
+            (row, col) = (row + 1, 0);
+        }
+        // The border pen of a spacer is its own, not the base cell's.
+        let spacer = (width == 2).then(|| cell.spacer_after(0));
+        group[row].set_cell(col, cell);
+        if let Some(spacer) = spacer {
+            group[row].set_cell(col + 1, spacer);
+        }
+        col += width;
+        if col == new_cols {
+            (row, col) = (row + 1, 0);
+        }
+    }
+    (row, col)
 }
 
 /// Where the cursor stands in its wrapped line, in characters: columns move
@@ -863,8 +902,7 @@ impl XtermBuffer {
             .count();
         let past = if row < rows { past } else { new_cols };
         row = row.min(rows - 1);
-        // Read the column off the row itself: a line that was one column wide
-        // comes back without its spacer cells.
+        // Read the column off the row itself, counting characters.
         let line = &self.lines[start + row];
         let col = (0..line.len)
             .filter(|&cell| line.width(cell) > 0)
@@ -927,10 +965,19 @@ impl XtermBuffer {
         let old_cols = self.cols;
         let mut to_remove = Vec::new();
         let mut y = 0;
-        while y + 1 < self.lines.len() {
+        // At one column the last line is visited too: alone, it may still need
+        // its spacer back.
+        while y + usize::from(old_cols > 1) < self.lines.len() {
             // Check whether this row is wrapped, and for how many rows.
             let mut next = y + 1;
-            if !self.lines[next].wrapped {
+            // A line of one column holds its wide characters without their
+            // spacer cells, so one with any is laid out again, however many
+            // rows it takes.
+            let relay = old_cols == 1
+                && (y..self.lines.len())
+                    .take_while(|&row| row == y || self.lines[row].wrapped)
+                    .any(|row| self.lines[row].width(0) == 2);
+            if !self.lines.get(next).is_some_and(|line| line.wrapped) && !relay {
                 y += 1;
                 continue;
             }
@@ -952,6 +999,10 @@ impl XtermBuffer {
             let mut dest_col = old_lengths[0];
             let mut src = 1;
             let mut src_col = 0;
+            if relay {
+                (dest, dest_col) = lay_out_one_column_line(&mut group, new_cols, &mut moved_from);
+                src = group.len();
+            }
             while src < group.len() && dest < group.len() {
                 let src_trimmed = old_lengths[src];
                 let src_remaining = src_trimmed.saturating_sub(src_col);

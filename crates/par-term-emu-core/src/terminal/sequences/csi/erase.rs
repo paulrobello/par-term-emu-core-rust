@@ -5,7 +5,6 @@
 //! 2/3 — the graphics store and event broker, not `&mut Terminal`.
 
 use super::window::RectArea;
-use crate::cell::PackedColor;
 use crate::color::Color;
 use crate::debug;
 use crate::graphics::GraphicsStore;
@@ -222,56 +221,15 @@ pub(super) fn handle_decsera(
     let [top, left, bottom, right] = area.bounds(&params_vec, 0);
 
     // An empty or off-grid rectangle (left/top beyond the grid, or inverted
-    // bounds) erases nothing; the pair-edge pass below indexes `cells[left]`.
+    // bounds) erases nothing.
     if top > bottom || left > right {
         return;
     }
 
-    // First pass: collect which cells to erase (unprotected only)
-    let mut to_erase: Vec<(usize, usize)> = Vec::new();
     for row in top..=bottom {
-        if let Some(cells) = grid.row(row) {
-            for (col, cell) in cells.iter().enumerate().take(right + 1).skip(left) {
-                if !cell.flags.guarded() {
-                    to_erase.push((col, row));
-                }
-            }
-        }
-    }
-    // Second pass: erase the collected cells with BCE and the border pen
-    for (col, row) in to_erase {
-        if let Some(cells) = grid.row_mut(row) {
-            cells[col].reset();
-            cells[col].bg = PackedColor::pack(bg);
-            cells[col].border_id = border_id;
-        }
-    }
-
-    // Pair edges: erasing an unprotected half of a wide pair orphans its
-    // partner just outside the rectangle; blank that partner when it is
-    // unprotected too (a protected half stays, selective-erase semantics).
-    let packed = PackedColor::pack(bg);
-    for row in top..=bottom {
-        if let Some(cells) = grid.row_mut(row) {
-            if left > 0
-                && cells[left - 1].flags.wide_char()
-                && !cells[left - 1].flags.guarded()
-                && !cells[left].flags.wide_char_spacer()
-            {
-                cells[left - 1].reset();
-                cells[left - 1].bg = packed;
-                cells[left - 1].border_id = border_id;
-            }
-            if right + 1 < cells.len()
-                && cells[right + 1].flags.wide_char_spacer()
-                && !cells[right + 1].flags.guarded()
-                && !cells[right].flags.wide_char()
-            {
-                cells[right + 1].reset();
-                cells[right + 1].bg = packed;
-                cells[right + 1].border_id = border_id;
-            }
-        }
+        // BCE and the border pen; a wide pair cut by an edge is blanked whole
+        // unless one of its halves is protected.
+        grid.erase_span_unprotected(row, left, right + 1, bg, border_id);
         // As selective ED does, protected cells or not.
         grid.end_replaced_wraps(row, left, right);
     }

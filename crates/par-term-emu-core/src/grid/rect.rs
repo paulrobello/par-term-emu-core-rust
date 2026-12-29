@@ -1,7 +1,7 @@
 //! Rectangular operations for the terminal grid
 
-use crate::cell::{Cell, PackedColor};
-use crate::color::{Color, NamedColor};
+use crate::cell::Cell;
+use crate::grid::erase::DEFAULT_BG;
 use crate::grid::Grid;
 
 impl Grid {
@@ -192,19 +192,7 @@ impl Grid {
         for row in top..=bottom {
             // Same edge rule as the fill: halves just outside the rectangle
             // lose their overwritten partners.
-            self.split_wide_chars_with_pen(
-                row,
-                left,
-                right + 1,
-                PackedColor::pack(Color::Named(NamedColor::Black)),
-                border_id,
-            );
-            for col in left..=right {
-                if let Some(cell) = self.get_mut(col, row) {
-                    cell.reset();
-                    cell.border_id = border_id;
-                }
-            }
+            self.erase_span(row, left, right + 1, DEFAULT_BG, border_id);
             self.end_replaced_wraps(row, left, right);
         }
     }
