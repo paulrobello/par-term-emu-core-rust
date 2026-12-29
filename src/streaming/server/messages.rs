@@ -557,7 +557,10 @@ impl StreamingServer {
                 let _ = pipe.abort();
             }
             match pipe.begin(&filename, total_bytes) {
-                Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
+                Ok(upload_id) => {
+                    session_for_op.upload_opened(client_id);
+                    vec![ServerMessage::UploadStarted { upload_id }]
+                }
                 Err(err) => {
                     crate::debug_error!(
                         "STREAMING",

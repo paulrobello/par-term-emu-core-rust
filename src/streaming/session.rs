@@ -974,6 +974,16 @@ impl StreamSessionState {
         }
     }
 
+    /// The daemon answered `client_id`'s begin.
+    /// The daemon's idle limit runs from that answer, so the claim's age does
+    /// too. A claim that is gone or another's stays as it is.
+    pub(crate) fn upload_opened(&self, client_id: uuid::Uuid) {
+        let mut claim = self.upload_owner.lock();
+        if claim.is_some_and(|held| held.owner == client_id) {
+            *claim = Some(UploadClaim::new(client_id));
+        }
+    }
+
     /// Release the upload claim if `client_id` holds it: a settled (or
     /// failed) begin/commit/abort, or the owner's disconnect.
     pub(crate) fn release_upload(&self, client_id: uuid::Uuid) {
@@ -4688,6 +4698,39 @@ mod review_tests {
 mod upload_claim_tests {
     use super::*;
     use crate::streaming::protocol::{UPLOAD_CLAIM_IDLE_TIMEOUT, UPLOAD_CLAIM_TOTAL_TIMEOUT};
+
+    /// The daemon's idle limit starts at its answer to the begin, not at the
+    /// claim.
+    #[test]
+    fn an_opened_upload_restarts_the_claims_age() {
+        let server = crate::streaming::server::StreamingServer::new(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+        );
+        let session = server.get_session("default").expect("default session");
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let age = || {
+            let past = std::time::Instant::now()
+                .checked_sub(UPLOAD_CLAIM_TOTAL_TIMEOUT + Duration::from_secs(1))
+                .expect("clock");
+            let mut claim = session.upload_owner.lock();
+            let claim = claim.as_mut().expect("claimed");
+            (claim.began, claim.last_chunk) = (past, past);
+        };
+
+        assert_eq!(session.claim_upload(a), Some(UploadClaimed::Free));
+        age();
+        session.upload_opened(a);
+        assert_eq!(session.claim_upload(b), None);
+
+        // Only the owner's begin counts, and it brings no claim back.
+        age();
+        session.upload_opened(b);
+        assert_eq!(session.claim_upload(b), Some(UploadClaimed::TakenOver));
+        session.release_upload(b);
+        session.upload_opened(a);
+        assert_eq!(session.upload_owner(), None);
+    }
 
     /// A claim the daemon has dropped is taken over; a live one never is.
     #[test]
