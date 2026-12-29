@@ -4806,3 +4806,71 @@ fn a_hostile_seed_value_is_not_fed_to_the_mirror() {
     assert_eq!(term.pointer_shape(), None);
     assert_eq!(term.evaluate_badge(), None);
 }
+
+/// [`scripted`] that never answers about pane `%9`, and a flag set once it
+/// was asked.
+fn stalls_on_pane_9() -> (tempfile::TempDir, PathBuf, Arc<AtomicBool>) {
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&asked);
+    let (dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-info -t %9 ") {
+            seen.store(true, Ordering::SeqCst);
+            String::new()
+        } else {
+            answer_for(line)
+        }
+    });
+    (dir, socket, asked)
+}
+
+fn dial(factory: &MuxSessionFactory, id: &str) -> Result<(), String> {
+    factory
+        .create_session(id, 80, 24, None)
+        .map(drop)
+        .map_err(|err| err.to_string())
+}
+
+/// A dial waiting behind a stalled one spends its own deadline there, and
+/// does not start another; a dial of another id does not wait at all.
+#[test]
+fn a_stalled_handshake_delays_only_its_own_id_and_only_once() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, asked) = stalls_on_pane_9();
+    let (factory, _server) = scripted_factory(&socket);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| dial(&factory, "pane-9"));
+        wait("the first dial's handshake", || {
+            (!asked.load(Ordering::SeqCst)).then(String::new)
+        });
+        let started = Instant::now();
+        let second = scope.spawn(|| dial(&factory, "pane-9"));
+        dial(&factory, "pane-1").expect("another pane's dial");
+        assert!(!first.is_finished(), "pane-1 waited for the stalled dial");
+
+        for dialed in [first, second] {
+            let err = dialed.join().expect("dial").expect_err("no reply");
+            assert!(err.contains("no reply to"), "{err}");
+        }
+        let limit = MUX_CONNECT_DEADLINE + MUX_CONNECT_DEADLINE / 2;
+        assert!(started.elapsed() < limit, "{:?}", started.elapsed());
+    });
+    assert!(factory.handshakes.lock().is_empty(), "unused entries");
+}
+
+#[test]
+fn two_dials_of_one_id_build_one_mirror() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(answer_for);
+    let (factory, _server) = scripted_factory(&socket);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let dials: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| dial(&factory, "pane-1")))
+            .collect();
+        dials.into_iter().map(|d| d.join().expect("dial")).collect()
+    });
+    let built = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(built, 1, "{results:?}");
+    assert_eq!(factory.mirror_link_count(), 1);
+}

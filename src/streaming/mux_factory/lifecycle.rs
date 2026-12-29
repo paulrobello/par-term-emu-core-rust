@@ -43,7 +43,7 @@ impl MuxSessionFactory {
             scrollback: 10_000,
             reply_timeout: MUX_REPLY_TIMEOUT,
             sessions: RwLock::new(HashMap::new()),
-            handshake_lock: Mutex::new(()),
+            handshakes: Mutex::default(),
             pipes: RwLock::new(HashMap::new()),
             streaming_server: RwLock::new(None),
         }
@@ -118,6 +118,36 @@ impl MuxSessionFactory {
                     .find_map(|l| l.trim().strip_prefix('%').and_then(|n| n.parse().ok()))
                     .ok_or_else(|| io::Error::other("the daemon has no panes"))
             }
+        }
+    }
+}
+
+/// One dial's hold on its session id's handshake lock; the last holder
+/// removes the entry.
+struct HandshakeSlot<'a> {
+    factory: &'a MuxSessionFactory,
+    session_id: &'a str,
+    lock: Arc<Mutex<()>>,
+}
+
+impl<'a> HandshakeSlot<'a> {
+    fn claim(factory: &'a MuxSessionFactory, session_id: &'a str) -> Self {
+        let mut slots = factory.handshakes.lock();
+        let lock = Arc::clone(slots.entry(session_id.to_string()).or_default());
+        Self {
+            factory,
+            session_id,
+            lock,
+        }
+    }
+}
+
+impl Drop for HandshakeSlot<'_> {
+    fn drop(&mut self) {
+        let mut slots = self.factory.handshakes.lock();
+        // The map's and this one.
+        if Arc::strong_count(&self.lock) == 2 {
+            slots.remove(self.session_id);
         }
     }
 }
@@ -253,21 +283,27 @@ impl SessionFactory for MuxSessionFactory {
                 self.socket.display()
             ))
         };
-        let stream =
-            connect_local_stream_bounded(&self.socket, Instant::now() + MUX_CONNECT_DEADLINE)
-                .map_err(|e| fail("cannot connect", e))?;
-        // Serialize handshakes (ARC-003): a simultaneous connect to the
-        // same new id re-checks below and joins via the fast path instead
-        // of building a second mirror. This lock is factory-local — the
-        // server's admission lock is NOT held here.
-        let _handshake = self.handshake_lock.lock();
+        // One overall deadline (ARC-003) for the connect, the wait for
+        // another dial of this id and every daemon round trip below: each
+        // waits at most the remaining time.
+        let deadline = Instant::now() + MUX_CONNECT_DEADLINE;
+        let stream = connect_local_stream_bounded(&self.socket, deadline)
+            .map_err(|e| fail("cannot connect", e))?;
+        // A simultaneous connect to the same new id re-checks below and
+        // joins via the fast path instead of building a second mirror.
+        let slot = HandshakeSlot::claim(self, session_id);
+        let _handshake = slot.lock.try_lock_until(deadline).ok_or_else(|| {
+            // Worded as a missed reply: the client is told the daemon is
+            // unresponsive.
+            let err = io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no reply to the dial that holds this session id",
+            );
+            fail("handshake", err)
+        })?;
         if self.sessions.read().contains_key(session_id) {
             return Err(StreamingError::SessionExists(session_id.to_string()));
         }
-        // One overall deadline (ARC-003) shared by every daemon round trip
-        // below: each waits at most the remaining time, so the handshake
-        // is bounded once, not per round trip.
-        let deadline = Instant::now() + MUX_CONNECT_DEADLINE;
         let timeout = || {
             self.reply_timeout
                 .min(deadline.saturating_duration_since(Instant::now()))

@@ -85,12 +85,10 @@ pub struct MuxSessionFactory {
     scrollback: usize,
     reply_timeout: Duration,
     sessions: RwLock<HashMap<String, Arc<MirrorLink>>>,
-    /// Serializes `create_session` handshakes (ARC-003): two simultaneous
-    /// connects to one new session id must not build two mirror links for
-    /// it. Held only across the daemon handshake — never the server's
-    /// admission lock — so a slow handshake queues other mux creates but
-    /// not the fast-path admissions.
-    handshake_lock: Mutex<()>,
+    /// One lock per session id being created (ARC-003): two simultaneous
+    /// connects to one new id must not build two mirror links for it. Held
+    /// only across the daemon handshake, never the server's admission lock.
+    handshakes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// One client-upload pipe per session (the upload verbs' own daemon
     /// connection); registered at session creation, removed at teardown.
     pipes: RwLock<HashMap<String, Arc<MuxUploadPipe>>>,
