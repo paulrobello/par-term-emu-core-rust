@@ -4959,3 +4959,85 @@ fn a_failed_create_leaves_the_workspaces_as_they_were() {
     run("new-session -s s");
     assert_eq!(workspaces(), (vec![first, second], Some(second)));
 }
+
+fn extent_of(h: &Harness, window: crate::mux::ids::WindowId) -> (u16, u16) {
+    let guard = h.tree.lock();
+    let window = guard.window(window).unwrap();
+    (window.cols, window.rows)
+}
+
+/// A harness with sessions `a` (two windows) and `b` in a second workspace,
+/// and connection 1 mirroring `a`'s first pane at 50x10.
+fn mirrored_harness() -> (Harness, [crate::mux::ids::WindowId; 3], [PaneId; 3]) {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s a"));
+    let a = h.session_named("a");
+    assert_ok(&h.run("new-window -t a"));
+    assert_ok(&h.run("new-workspace -n other"));
+    assert_ok(&h.run("new-session -s b -t other"));
+    let b = h.session_named("b");
+    let windows = [h.windows_of(a)[0], h.windows_of(a)[1], h.windows_of(b)[0]];
+    let panes = windows.map(|w| h.panes_of(w)[0]);
+    assert_ok(&h.run(&format!("switch-client -t {a}")));
+    assert_ok(&h.run(&format!("select-window -t {}", windows[0])));
+    assert_ok(&h.run_as(Some(1), &format!("pane-info -t {} -M", panes[0])));
+    assert_ok(&h.run_as(Some(1), &format!("refresh-client -t {} -C 50x10", panes[0])));
+    assert_eq!(extent_of(&h, windows[0]), (50, 10));
+    h.drain();
+    (h, windows, panes)
+}
+
+/// The select commands leave a mirror's size with the pane it names.
+#[test]
+fn a_streaming_mirror_stays_across_the_select_commands() {
+    let (h, [w1, w2, w3], _) = mirrored_harness();
+    let a = h.session_named("a");
+    let b = h.session_named("b");
+    let other = h.tree.lock().workspace_of_session(b).unwrap();
+    for line in [
+        format!("select-window -t {w2}"),
+        format!("select-window -t {w1}"),
+        format!("select-workspace -t {other}"),
+        format!("switch-client -t {a}"),
+        format!("switch-client -t {b}"),
+    ] {
+        assert_ok(&h.run(&line));
+        assert_eq!(extent_of(&h, w1), (50, 10), "{line}");
+        assert_eq!(extent_of(&h, w2), (80, 24), "{line}");
+        assert_eq!(extent_of(&h, w3), (80, 24), "{line}");
+    }
+}
+
+/// `pane-info -M` naming a pane of another window moves the mirror's size
+/// there and announces the windows it resized; the repeat of the poll says
+/// nothing.
+#[test]
+fn pane_info_m_moves_a_mirrors_view_to_the_named_pane() {
+    let (h, [w1, w2, _], [_, p2, _]) = mirrored_harness();
+    assert_ok(&h.run_as(Some(1), &format!("pane-info -t {p2} -M")));
+    assert_eq!(extent_of(&h, w1), (80, 24), "the window left is re-fitted");
+    assert_eq!(extent_of(&h, w2), (50, 10));
+    let sent = h.drain();
+    for window in [w1, w2] {
+        assert!(
+            sent.iter()
+                .any(|l| l.starts_with(&format!("%layout-change {window} "))),
+            "{window}: {sent:?}"
+        );
+    }
+    assert_ok(&h.run_as(Some(1), &format!("pane-info -t {p2} -M")));
+    assert_eq!(h.drain(), Vec::<String>::new());
+    // A connection with no size report gains none.
+    assert_ok(&h.run_as(Some(2), &format!("pane-info -t {p2} -M")));
+    assert_eq!(h.drain(), Vec::<String>::new());
+}
+
+/// After the mirrored pane's window is gone, naming the next pane hands it
+/// the size.
+#[test]
+fn a_mirrors_size_reaches_the_pane_it_names_after_a_kill() {
+    let (h, [w1, w2, _], [_, p2, _]) = mirrored_harness();
+    assert_ok(&h.run(&format!("kill-window -t {w1}")));
+    assert_ok(&h.run_as(Some(1), &format!("pane-info -t {p2} -M")));
+    assert_eq!(extent_of(&h, w2), (50, 10));
+}
