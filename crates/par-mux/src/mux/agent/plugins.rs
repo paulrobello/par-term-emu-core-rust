@@ -42,10 +42,11 @@ pub const HOOK_EVENTS: &[&str] = &[
 /// The default and maximum hook timeout.
 const HOOK_TIMEOUT_MS: u64 = 3_000;
 
-/// At most this many hook processes run at once, and each loaded plugin holds
-/// at most an equal share of them (at least one); beyond either the event
-/// drops with a warning — a flooding plugin loses its own events, the daemon
-/// keeps serving. With more plugins than slots the total still limits.
+/// At most this many hook processes run at once, and each loaded plugin is
+/// guaranteed an equal share of them (at least one). A plugin goes beyond its
+/// share only into slots no other plugin's unused share claims; past that the
+/// event drops with a warning — a flooding plugin loses its own events, the
+/// daemon keeps serving. With more plugins than slots the total still limits.
 const MAX_RUNNING_HOOKS: usize = 8;
 
 /// `par-mux-plugin.toml`.
@@ -344,14 +345,20 @@ impl PluginEngine {
                 Ok(None) | Err(_) => true,
             });
             let share = (MAX_RUNNING_HOOKS / self.plugins.len().max(1)).max(1);
-            let own = running
+            let held = |name: &str| running.iter().filter(|hook| hook.plugin == name).count();
+            let own = held(&plugin.manifest.name);
+            let owed: usize = self
+                .plugins
                 .iter()
-                .filter(|running| running.plugin == plugin.manifest.name)
-                .count();
-            if running.len() >= MAX_RUNNING_HOOKS || own >= share {
+                .filter(|other| other.manifest.name != plugin.manifest.name)
+                .map(|other| share.saturating_sub(held(&other.manifest.name)))
+                .sum();
+            if running.len() >= MAX_RUNNING_HOOKS
+                || (own >= share && running.len() + owed >= MAX_RUNNING_HOOKS)
+            {
                 log::warn!(
-                    "par-mux: plugin {} dropped a {:?} event: {own} of its {share} hooks and \
-                     {} of {MAX_RUNNING_HOOKS} in all already running",
+                    "par-mux: plugin {} dropped a {:?} event: it runs {own} hooks (share {share}) \
+                     and {} of {MAX_RUNNING_HOOKS} run in all, {owed} of the rest held for others",
                     plugin.manifest.name,
                     hook.event,
                     running.len()
@@ -1147,6 +1154,38 @@ mod tests {
         for _ in 0..MAX_RUNNING_HOOKS + 2 {
             engine.dispatch("pane-exited", "%pane-exited %1");
         }
+        assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS);
+    }
+
+    /// r3-new-code-05: with more plugins than the share rounds to, a plugin
+    /// still runs both of its hooks while the others' slots stay free.
+    #[test]
+    #[cfg(unix)]
+    fn a_plugin_borrows_slots_the_others_are_not_promised() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let hook = |event: &str| format!("[[hook]]\nevent = \"{event}\"\ncommand = \"sleep 20\"\n");
+        for (name, hooks) in [
+            ("two", hook("pane-exited").repeat(10)),
+            ("idle0", hook("config-changed")),
+            ("idle1", hook("config-changed")),
+            ("idle2", hook("config-changed")),
+            ("idle3", hook("config-changed")),
+        ] {
+            let plugin_dir = dir.path().join(name);
+            std::fs::create_dir_all(&plugin_dir).unwrap();
+            std::fs::write(
+                plugin_dir.join(MANIFEST_NAME),
+                format!("name = \"{name}\"\nversion = \"1\"\n{hooks}"),
+            )
+            .unwrap();
+            trust(dir.path(), name, true);
+        }
+        let engine = PluginEngine::load(dir.path());
+        assert_eq!(engine.plugins().len(), 5);
+        engine.dispatch("pane-exited", "%pane-exited %1");
+        // Each of the four idle plugins keeps its one slot.
+        assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS - 4);
+        engine.dispatch("config-changed", "%config-changed");
         assert_eq!(engine.hooks_running(), MAX_RUNNING_HOOKS);
     }
 
