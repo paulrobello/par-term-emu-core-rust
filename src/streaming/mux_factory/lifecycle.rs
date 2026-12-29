@@ -4,7 +4,7 @@
 
 use super::control::{
     command, negotiate_version, pane_title, parse_cell_token, parse_cwd_token, parse_cwdhost_token,
-    parse_pane_info, parse_reflow_token, MuxLines,
+    parse_label_token, parse_pane_info, parse_reflow_token, MuxLines,
 };
 use super::mirror::{
     history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
@@ -379,6 +379,8 @@ impl SessionFactory for MuxSessionFactory {
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
         terminal.process(seed.pushed_state().as_bytes());
+        let label = (info.first().is_some_and(|l| parse_label_token(l)) && !title.is_empty())
+            .then(|| title.clone());
         terminal.set_title(title);
         // The daemon's pane answers terminal queries itself; the mirror's
         // copies would double every reply.
@@ -444,6 +446,7 @@ impl SessionFactory for MuxSessionFactory {
             session: RwLock::new(None),
             output_fence: Mutex::new(seed.generation),
             output_applied: Arc::new(AtomicU64::new(0)),
+            label: Mutex::new(label),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(seeded_on_alt),
         });

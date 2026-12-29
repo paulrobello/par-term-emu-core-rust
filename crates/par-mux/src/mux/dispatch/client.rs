@@ -210,25 +210,40 @@ fn replay_pane_screen(
     }
 }
 
-/// [`replay_reply_flags`], with no keyboard state for a finished process: it
-/// asked for nothing.
+/// [`replay_reply_flags`], with no keyboard state or colours for a finished
+/// process: it asked for nothing.
 fn pane_replay_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
     dead: bool,
 ) -> String {
-    let (keyboard, modify_other_keys) = if dead {
-        (0, 0)
+    let (colors, stack, keyboard, modify_other_keys) = if dead {
+        (String::new(), String::new(), 0, 0)
     } else {
-        (terminal.keyboard_flags(), terminal.modify_other_keys_mode())
+        (
+            program_colors(terminal),
+            keyboard_stack_token(terminal),
+            terminal.keyboard_flags(),
+            terminal.modify_other_keys_mode(),
+        )
     };
-    closing_line_flags(terminal, generation, keyboard, modify_other_keys)
+    closing_line_flags(
+        terminal,
+        generation,
+        &colors,
+        &stack,
+        keyboard,
+        modify_other_keys,
+    )
 }
 
 /// The closing line's flag space of a pane replay reply: the export-time
 /// apply stamp `gen=<N>`, the client's replay fence (card 01a205ba);
 /// `reflow=1` when the pane's terminal resizes the xterm.js way (ENH-045);
-/// and the keyboard state the body does not carry, the pane's Kitty keyboard
+/// the colours the program set, which the body leaves out (`colors=<base64>`,
+/// see [`program_colors`]); and the keyboard state the body does not carry, the
+/// pane's Kitty keyboard
+/// flag stack (`kbdstack=`, see [`keyboard_stack_token`]),
 /// flags (`kbd=<flags>`) and modifyOtherKeys level (`mok=<level>`). A client
 /// that mirrors the pane's bytes reads `reflow=1` to resize its own terminal
 /// the same way (card 01a22d75): a refit replays no pane that is already on
@@ -246,14 +261,43 @@ pub(crate) fn replay_reply_flags(
     closing_line_flags(
         terminal,
         generation,
+        &program_colors(terminal),
+        &keyboard_stack_token(terminal),
         terminal.keyboard_flags(),
         terminal.modify_other_keys_mode(),
     )
 }
 
+/// The `colors=` value of a replay: the base64 of
+/// [`Terminal::program_color_sequences`](par_term_emu_core::terminal::Terminal::program_color_sequences),
+/// empty when the program set no colour.
+pub(crate) fn program_colors(terminal: &par_term_emu_core::terminal::Terminal) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(terminal.program_color_sequences())
+}
+
+/// ` kbdstack=<n,n,...>`: the newest entries of the pane's keyboard flag
+/// stack, oldest first. Empty when the stack is empty or holds one 0, which
+/// `kbd=` alone rebuilds.
+fn keyboard_stack_token(terminal: &par_term_emu_core::terminal::Terminal) -> String {
+    let stack = terminal.keyboard_stack();
+    let newest = &stack[stack.len().saturating_sub(MAX_SEEDED_KEYBOARD_ENTRIES)..];
+    if matches!(newest, [] | [0]) {
+        return String::new();
+    }
+    let entries: Vec<String> = newest.iter().map(u16::to_string).collect();
+    format!(" kbdstack={}", entries.join(","))
+}
+
+/// The most keyboard stack entries a replay names.
+/// cap: Kitty keyboard stack entries a pane replay names.
+const MAX_SEEDED_KEYBOARD_ENTRIES: usize = 16;
+
 fn closing_line_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
+    colors: &str,
+    stack: &str,
     keyboard: u16,
     modify_other_keys: u8,
 ) -> String {
@@ -261,7 +305,9 @@ fn closing_line_flags(
     if terminal.xterm_resize() {
         flags.push_str(" reflow=1");
     }
-    flags.push_str(&format!(" kbd={keyboard} mok={modify_other_keys}"));
+    flags.push_str(&format!(
+        " colors={colors}{stack} kbd={keyboard} mok={modify_other_keys}"
+    ));
     // 1x2 is the placeholder of a terminal no client has told a size: a
     // mirror keeps its own then.
     let (width, height) = terminal.cell_dimensions();
@@ -283,8 +329,53 @@ const SEED_GRAPHICS_MAX_BYTES: usize = 8 * 1024 * 1024;
 const GRAPHICS_SEED_BEGIN: &str = "%graphics-begin";
 const GRAPHICS_SEED_END: &str = "%graphics-end";
 
-/// The seed's `%graphics` section: `%badge <base64>` and `%pointer <base64>`
-/// when the pane has them set, then its graphics placements, newest
+/// The longest user variable names and values one seed carries together.
+/// cap: Bytes of user variable names and values a pane replay sends for the badge.
+const SEED_USER_VAR_MAX_BYTES: usize = 64 * 1024;
+
+/// One `%uservar <base64 name> <base64 value>` line for each user variable the
+/// badge format names: a mirror evaluates the format itself.
+fn badge_user_vars(terminal: &par_term_emu_core::terminal::Terminal) -> Vec<String> {
+    use base64::Engine as _;
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let Some(format) = terminal.badge_format() else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    let mut lines = Vec::new();
+    for name in par_term_emu_core::badge::badge_format_variables(format) {
+        let Some(value) = terminal.get_user_var(&name) else {
+            continue;
+        };
+        let size = name.len() + value.len();
+        if total + size > SEED_USER_VAR_MAX_BYTES || !seen.insert(name.clone()) {
+            continue;
+        }
+        total += size;
+        lines.push(format!("%uservar {} {}", encode(&name), encode(value)));
+    }
+    lines
+}
+
+/// `%modes` for the set modes that change what later output does to a mirror
+/// and that the replay body leaves out: Sixel display mode (`sdm=1`) and the
+/// stream extent of DECSACE (`sace=1`).
+fn modes_line(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
+    let modes: String = [
+        (terminal.sixel_display_mode(), " sdm=1"),
+        (terminal.attribute_change_extent_is_stream(), " sace=1"),
+    ]
+    .iter()
+    .filter_map(|&(set, token)| set.then_some(token))
+    .collect();
+    (!modes.is_empty()).then(|| format!("%modes{modes}"))
+}
+
+/// The seed's `%graphics` section: `%modes` (see [`modes_line`]),
+/// `%badge <base64>` and `%pointer <base64>`
+/// when the pane has them set, the badge after its user variables
+/// (`%uservar`), then its graphics placements, newest
 /// first, bounded like the streaming connect replay (frame count,
 /// aggregate bytes, per-frame payload), `None` when there is none of these
 /// so such a pane seeds byte-identical to before.
@@ -297,7 +388,10 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// A Kitty placement is also followed by `%gfxkitty <id> <image-id>
 /// <placement-id or -> <z>`, and after all placements each stored Kitty
 /// image is one `%gfximage <image-id> <width> <height> <base64-rgba>`,
-/// newest first, inside the same caps. Older streamers skip both.
+/// newest first, inside the same caps. A placement relative to another one of
+/// the section has `%gfxchild <id> <image-id> <placement-id or -> <z>
+/// <parent-image> <parent-placement or -> <dx> <dy>` in place of `%gfxkitty`.
+/// Older streamers skip all three.
 pub(crate) fn replay_reply_body_with_history(
     terminal: &par_term_emu_core::terminal::Terminal,
     history: Option<usize>,
@@ -326,7 +420,8 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     use base64::Engine as _;
     use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = modes_line(terminal).into_iter().collect();
+    lines.extend(badge_user_vars(terminal));
     // Values a program chooses, so encoded: a line break would end the line.
     for (name, value) in [
         ("%badge", terminal.badge_format()),
@@ -339,6 +434,10 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     }
     let mut images = 0usize;
     let mut aggregate = 0usize;
+    // The relative placements sent, each with the line its own goes after.
+    let mut children = Vec::new();
+    // The sent placements a child can follow: the mirror knows them by id.
+    let mut named = std::collections::HashSet::new();
     for graphic in store.iter().rev() {
         // The line has no field for a source crop or for rows above the
         // screen: send only the pixels the pane shows.
@@ -363,20 +462,55 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         if let Some((cols, rows)) = sized_span(graphic, terminal.cell_dimensions()) {
             lines.push(format!("%gfxcells {} {cols} {rows}", graphic.id));
         }
-        // A relative placement is not carried as one.
-        if let (GraphicProtocol::Kitty, Some(image), None) = (
-            graphic.protocol,
-            graphic.kitty_image_id,
-            graphic.parent_image_id,
-        ) {
-            let placement = graphic
-                .kitty_placement_id
-                .map_or_else(|| "-".to_string(), |id| id.to_string());
-            lines.push(format!(
-                "%gfxkitty {} {image} {placement} {}",
-                graphic.id, graphic.placement.z_index
-            ));
+        if let (GraphicProtocol::Kitty, Some(image)) = (graphic.protocol, graphic.kitty_image_id) {
+            if graphic.parent_image_id.is_some() {
+                children.push((lines.len(), graphic));
+            } else {
+                named.insert(graphic.id);
+                lines.push(format!(
+                    "%gfxkitty {} {image} {} {}",
+                    graphic.id,
+                    id_or_dash(graphic.kitty_placement_id),
+                    graphic.placement.z_index
+                ));
+            }
         }
+    }
+    // A child is sent as one only when the placement it follows is sent with
+    // its ids: a mirror deletes a child without a parent. Whole passes, since
+    // a parent can itself be a child.
+    let mut child_lines = Vec::new();
+    let mut found = true;
+    while std::mem::take(&mut found) {
+        children.retain(|&(at, child)| {
+            let Some(parent) = parent_of(store, child).filter(|p| named.contains(&p.id)) else {
+                return true;
+            };
+            // Between the positions sent: rows scrolled off are cut already.
+            let offset = |from: usize, to: usize| to as i64 - from as i64;
+            child_lines.push((
+                at,
+                format!(
+                    "%gfxchild {} {} {} {} {} {} {} {}",
+                    child.id,
+                    child.kitty_image_id.unwrap_or_default(),
+                    id_or_dash(child.kitty_placement_id),
+                    child.placement.z_index,
+                    child.parent_image_id.unwrap_or_default(),
+                    id_or_dash(child.parent_placement_id.filter(|&p| p != 0)),
+                    offset(parent.position.0, child.position.0),
+                    offset(parent.position.1, child.position.1),
+                ),
+            ));
+            named.insert(child.id);
+            found = true;
+            false
+        });
+    }
+    // From the back, so that the earlier places stay right.
+    child_lines.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
+    for (at, line) in child_lines {
+        lines.insert(at, line);
     }
     for (id, width, height, pixels) in terminal.graphics_store().kitty_images() {
         if images >= SEED_GRAPHICS_MAX_FRAMES || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
@@ -401,6 +535,24 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     section.push('\n');
     section.push_str(GRAPHICS_SEED_END);
     Some(section)
+}
+
+fn id_or_dash(id: Option<u32>) -> String {
+    id.map_or_else(|| "-".to_string(), |id| id.to_string())
+}
+
+/// The placement `child` follows: the first of its screen that the `P=`/`Q=`
+/// pair names, `Q=0` naming any placement of the image.
+fn parent_of<'a>(
+    store: &'a [par_term_emu_core::graphics::TerminalGraphic],
+    child: &par_term_emu_core::graphics::TerminalGraphic,
+) -> Option<&'a par_term_emu_core::graphics::TerminalGraphic> {
+    let placement = child.parent_placement_id.unwrap_or(0);
+    store.iter().find(|g| {
+        g.placement.buffer == child.placement.buffer
+            && g.kitty_image_id == child.parent_image_id
+            && (placement == 0 || g.kitty_placement_id == Some(placement))
+    })
 }
 
 /// The cells a placement with a display size still shows, as `(cols, rows)`.
@@ -889,6 +1041,72 @@ mod graphics_seed_tests {
         assert_eq!(sent, &pixels[20 * 40..]);
     }
 
+    /// r4-mirror-11: a relative placement names its parent and the offset
+    /// between the positions sent, unless the frame cap left the parent out.
+    #[test]
+    fn a_relative_placement_is_seeded_with_its_parent() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 8);
+        terminal.process(
+            b"\x1b_Ga=T,f=24,s=1,v=1,i=5,p=1,C=1;AAAA\x1b\\\
+              \x1b_Ga=t,f=24,s=1,v=1,i=6;AAAA\x1b\\\
+              \x1b_Ga=p,i=6,p=2,P=5,Q=1,H=4,V=1\x1b\\\
+              \x1b_Ga=p,i=6,p=3,P=6,Q=2,H=-1,V=2\x1b\\",
+        );
+        let children = |section: &str| -> Vec<String> {
+            let lines = section.lines().filter(|l| l.starts_with("%gfxchild "));
+            lines
+                .map(|l| l.splitn(3, ' ').nth(2).unwrap().to_string())
+                .collect()
+        };
+        let section = graphics_seed_section(&terminal).expect("images");
+        assert_eq!(
+            children(&section),
+            ["6 3 0 6 2 -1 2", "6 2 0 5 1 4 1"],
+            "{section}"
+        );
+        for _ in 0..SEED_GRAPHICS_MAX_FRAMES - 1 {
+            terminal.process(b"\x1b_Ga=T,f=24,s=1,v=1,C=1;AAAA\x1b\\");
+        }
+        // The newest frames fill the cap: one child is in, its parent is not.
+        let section = graphics_seed_section(&terminal).expect("images");
+        assert_eq!(children(&section), Vec::<String>::new(), "{section}");
+    }
+
+    /// r4-mirror-04: the user variables a badge format names are seeded ahead
+    /// of it, and no other.
+    #[test]
+    fn a_seed_names_the_user_variables_of_the_badge() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        terminal.set_user_var("branch".into(), "main".into());
+        terminal.set_user_var("other".into(), "x".into());
+        terminal.set_badge_format(Some("on \\(session.branch) \\(branch) \\(unset)".into()));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        let lines: Vec<&str> = section.lines().collect();
+        assert_eq!(lines[1], "%uservar YnJhbmNo bWFpbg==", "{section}");
+        assert!(lines[2].starts_with("%badge "), "{section}");
+        assert_eq!(lines.len(), 4, "{section}");
+        terminal.set_user_var("branch".into(), "v".repeat(70_000));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        assert!(!section.contains("%uservar"), "over the size cap");
+    }
+
+    /// r4-mirror-06: the modes a mirror's later output depends on are named
+    /// while set.
+    #[test]
+    fn a_seed_names_sixel_display_and_attribute_extent() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        assert_eq!(graphics_seed_section(&terminal), None);
+        for (keys, want) in [
+            (&b"\x1b[?80h"[..], "%modes sdm=1"),
+            (b"\x1b[1*x", "%modes sdm=1 sace=1"),
+            (b"\x1b[?80l", "%modes sace=1"),
+        ] {
+            terminal.process(keys);
+            let section = graphics_seed_section(&terminal).expect("a mode");
+            assert_eq!(section.lines().nth(1), Some(want), "{section}");
+        }
+    }
+
     /// R3-038: a placement's source crop is what the pane shows.
     #[test]
     fn a_seed_holds_the_placements_source_crop() {
@@ -994,13 +1212,56 @@ mod replay_flag_tests {
         let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
         assert_eq!(
             pane_replay_flags(&terminal, 4, false),
-            "1 gen=4 kbd=0 mok=0"
+            "1 gen=4 colors= kbd=0 mok=0"
         );
         terminal.process(b"\x1b[>5u\x1b[>4;2m");
         assert_eq!(
             pane_replay_flags(&terminal, 4, false),
-            "1 gen=4 kbd=5 mok=2"
+            "1 gen=4 colors= kbd=5 mok=2"
         );
-        assert_eq!(pane_replay_flags(&terminal, 4, true), "1 gen=4 kbd=0 mok=0");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
+    }
+
+    /// r4-mirror-05: a stack that says more than one push over nothing is
+    /// named, its newest entries only.
+    #[test]
+    fn replay_flags_name_a_deeper_keyboard_stack() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        terminal.process(b"\x1b[=1u\x1b[>5u");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            "1 gen=4 colors= kbdstack=1 kbd=5 mok=0"
+        );
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
+        for flags in 2..20 {
+            terminal.process(format!("\x1b[>{flags}u").as_bytes());
+        }
+        let flags = pane_replay_flags(&terminal, 4, false);
+        let want = " kbdstack=3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 kbd=19 ";
+        assert!(flags.contains(want), "{flags}");
+    }
+
+    /// The replay body leaves program colours out, so the closing line names
+    /// them, and names none for a finished process.
+    #[test]
+    fn replay_flags_carry_the_programs_colors() {
+        use base64::Engine as _;
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        terminal.process(b"\x1b]11;#102030\x07");
+        let named = base64::engine::general_purpose::STANDARD.encode("\x1b]11;#102030\x07");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            format!("1 gen=4 colors={named} kbd=0 mok=0")
+        );
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
     }
 }

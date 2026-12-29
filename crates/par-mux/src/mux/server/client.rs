@@ -1446,22 +1446,23 @@ impl Connection {
             // carry it, and an escape there would reach observers' terminals.
             // A finished process asked for nothing.
             let dead = pane.dead();
-            let seed_item = |seed: &str,
-                             cols: usize,
-                             rows: usize,
-                             generation: u64,
-                             (keyboard, modify_other_keys): (u16, u8)| {
-                let body = format!(
-                    "pane {pane_id} {cols}x{rows}{} gen={generation} kbd={keyboard} \
-                     mok={modify_other_keys}\n{seed}",
-                    exited.as_deref().unwrap_or_default()
-                );
-                format!(
-                    "{}{}",
-                    stream_marker(pane_id),
-                    emit_block(command_number, &body, true)
-                )
-            };
+            let seed_item =
+                |seed: &str,
+                 cols: usize,
+                 rows: usize,
+                 generation: u64,
+                 (colors, keyboard, modify_other_keys): &(String, u16, u8)| {
+                    let body = format!(
+                        "pane {pane_id} {cols}x{rows}{} gen={generation} colors={colors} \
+                     kbd={keyboard} mok={modify_other_keys}\n{seed}",
+                        exited.as_deref().unwrap_or_default()
+                    );
+                    format!(
+                        "{}{}",
+                        stream_marker(pane_id),
+                        emit_block(command_number, &body, true)
+                    )
+                };
             // The seed must reach this client BEFORE any %output the seed
             // does not already reflect, and every %output enqueue needs
             // the clients lock — so the ORDERING needs the lock, not the
@@ -1492,9 +1493,13 @@ impl Connection {
                     broadcast::seed_tail(&term),
                     self.output_epoch.breaks(pane_id),
                     if dead {
-                        (0, 0)
+                        (String::new(), 0, 0)
                     } else {
-                        (term.keyboard_flags(), term.modify_other_keys_mode())
+                        (
+                            program_colors(&term),
+                            term.keyboard_flags(),
+                            term.modify_other_keys_mode(),
+                        )
                     },
                 )
             };
@@ -1513,7 +1518,7 @@ impl Connection {
             let (seed, (cols, rows), generation, tail, breaks, keys) = seed;
             self.output_epoch
                 .owe(&clients, self.client_id, pane_id, breaks, generation, tail);
-            let item = seed_item(&seed, cols, rows, generation, keys);
+            let item = seed_item(&seed, cols, rows, generation, &keys);
             match self.enqueue(item) {
                 Ok(()) => pane_id,
                 Err(()) => return Flow::Close,

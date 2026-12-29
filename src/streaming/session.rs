@@ -15,7 +15,7 @@ use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{
     CellBorderUpdate, DamageRange, InlineImageFrame, ServerMessage, ThemeInfo,
 };
-use crate::terminal::Terminal;
+use crate::terminal::{keyboard_push_sequences, Terminal};
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -635,17 +635,18 @@ fn opens_with_reset(data: &str) -> bool {
     data.starts_with(SCREEN_RESET) || data.starts_with("\x1bc")
 }
 
-/// The keyboard protocol state a screen restore leaves to its caller. The
-/// flags are pushed over a zero entry, so the program's own pop clears them.
+/// The keyboard protocol state a screen restore leaves to its caller: the
+/// flag stack, so the viewer follows a program's pop, and the current flags.
 pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
-    let mut out = String::from("\x1b[=0u");
-    let flags = terminal.keyboard_flags();
-    if flags != 0 {
-        out.push_str(&format!("\x1b[>{flags}u"));
-    }
+    let stack = terminal.keyboard_stack();
+    // Bounds what one program's pushes can add to a frame.
+    let newest = &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..];
+    let mut out = keyboard_push_sequences(newest, terminal.keyboard_flags());
     out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
     out
 }
+
+const MAX_REPLAYED_KEYBOARD_ENTRIES: usize = 16;
 
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
@@ -3128,6 +3129,32 @@ mod tests {
         for osc in ["]4;", "]10;", "]11;", "]12;"] {
             assert!(!screen.contains(osc), "{screen:?}");
         }
+    }
+
+    /// A viewer gets the whole keyboard stack, so it follows a nested
+    /// program's pop back to the shell's flags. Only the newest 16 entries
+    /// are sent.
+    #[test]
+    fn a_viewer_follows_a_keyboard_pop() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(b"\x1b[>5u\x1b[>7u");
+        let mut viewer = Terminal::new(80, 24);
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                viewer.process(data.as_bytes());
+            }
+        }
+        assert_eq!(viewer.keyboard_flags(), 7);
+        viewer.process(b"\x1b[<1u");
+        assert_eq!(viewer.keyboard_flags(), 5);
+
+        for flags in 1..=20 {
+            terminal.write().push_keyboard_flags(flags);
+        }
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(keyboard_state_sequences(&terminal.read()).as_bytes());
+        assert_eq!(viewer.keyboard_flags(), 20);
+        assert_eq!(viewer.keyboard_stack().len(), 16);
     }
 
     /// A join, a refresh and a lag resync show the program's colors, also on
