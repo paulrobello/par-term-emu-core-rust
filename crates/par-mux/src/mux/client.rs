@@ -843,7 +843,9 @@ fn reader_loop(
                 // A replay reply names the daemon's cell size. It reaches the
                 // consumer as the broadcast of a change does, ahead of the
                 // pane output that follows the reply.
-                if let Some(size) = closing_cell_size(&line).filter(|s| Some(*s) != cell_size) {
+                let told = closing_cell_size(&line)
+                    .filter(|s| Some(*s) != cell_size && !discard.load(Ordering::Relaxed));
+                if let Some(size) = told {
                     let (width, height) = size;
                     let notification = TmuxNotification::CellSize { width, height };
                     ledger.sync(notification_tx.len());
