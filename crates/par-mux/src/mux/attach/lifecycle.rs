@@ -39,48 +39,79 @@ static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// failed because the client was stopped.
 static RESUMES: AtomicU32 = AtomicU32::new(0);
 
-/// From a SIGTSTP until the terminal is ours again, neither using it nor
+/// From a stop request until the terminal is ours again, neither using it nor
 /// setting its modes may stop the process: a wrapper in the same group stops
 /// at once and gives the shell the terminal while the client is still
 /// handing it back. A read then fails instead, and a pending TERM or HUP
 /// still gets acted on.
 static HOLDING: AtomicBool = AtomicBool::new(false);
 
-/// The dispositions SIGTTIN and SIGTTOU had before being held.
+/// The terminal is in raw mode for this client. Only then are SIGTTIN and
+/// SIGTTOU caught: a client started in the background must be stopped by
+/// them before it sets the terminal up.
+static OWNED: AtomicBool = AtomicBool::new(false);
+
+/// The parent had SIGTTIN, SIGTTOU set to be ignored.
 #[cfg(unix)]
-static HELD: [std::sync::atomic::AtomicUsize; 2] = [
-    std::sync::atomic::AtomicUsize::new(0),
-    std::sync::atomic::AtomicUsize::new(0),
-];
+static IGNORED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// Whether a stop is being handled.
 pub(crate) fn stopping() -> bool {
     HOLDING.load(Ordering::SeqCst)
 }
 
-/// Async-signal-safe: atomics and `signal` only.
+/// The handler for SIGTSTP, and for SIGTTIN and SIGTTOU while the terminal
+/// is ours. Their default action would stop the process with the terminal
+/// still raw, and a background read or mode change can raise them ahead of
+/// the SIGTSTP.
 #[cfg(unix)]
-fn hold_background_stops() {
-    if HOLDING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    for (held, signal) in HELD.iter().zip([libc::SIGTTIN, libc::SIGTTOU]) {
-        // SAFETY: installs no handler code.
-        let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
-        held.store(previous, Ordering::SeqCst);
+extern "C" fn record_stop(_: std::ffi::c_int) {
+    HOLDING.store(true, Ordering::SeqCst);
+    set_background_stops();
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// Set SIGTTIN and SIGTTOU to what the flags call for. Async-signal-safe:
+/// atomics and `sigaction` only. [`record_stop`] calls it every time: a
+/// handler that runs between another caller's load and its `sigaction` is
+/// overwritten, and the next signal has to ignore them again.
+#[cfg(unix)]
+fn set_background_stops() {
+    use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+
+    for (ignored, signal) in IGNORED.iter().zip([Signal::SIGTTIN, Signal::SIGTTOU]) {
+        let handler = if ignored.load(Ordering::SeqCst) || HOLDING.load(Ordering::SeqCst) {
+            SigHandler::SigIgn
+        } else if OWNED.load(Ordering::SeqCst) {
+            SigHandler::Handler(record_stop)
+        } else {
+            SigHandler::SigDfl
+        };
+        let action = SigAction::new(handler, SaFlags::SA_RESTART, SigSet::empty());
+        // SAFETY: the one handler is async-signal-safe.
+        let _ = unsafe { sigaction(signal, &action) };
     }
 }
 
+#[cfg(not(unix))]
+fn set_background_stops() {}
+
+/// Raw mode is up: from here a stop has a terminal to give back.
+pub(crate) fn own_terminal() {
+    OWNED.store(true, Ordering::SeqCst);
+    set_background_stops();
+}
+
+/// Raw mode is over.
+pub(crate) fn disown_terminal() {
+    OWNED.store(false, Ordering::SeqCst);
+    set_background_stops();
+}
+
 fn release_background_stops() {
-    if !HOLDING.load(Ordering::SeqCst) {
-        return;
+    if HOLDING.swap(false, Ordering::SeqCst) {
+        set_background_stops();
     }
-    #[cfg(unix)]
-    for (held, signal) in HELD.iter().zip([libc::SIGTTIN, libc::SIGTTOU]) {
-        // SAFETY: restores the disposition read when it was held.
-        unsafe { libc::signal(signal, held.load(Ordering::SeqCst)) };
-    }
-    HOLDING.store(false, Ordering::SeqCst);
 }
 
 pub(crate) fn resumes() -> u32 {
@@ -113,14 +144,25 @@ pub(crate) enum Stopped {
 pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     use std::io::IsTerminal as _;
     if orphaned_group() {
+        // The kernel's own answer may differ, and in the background a caught
+        // signal would then be raised again and again.
+        if !in_foreground() {
+            disown_terminal();
+        }
         release_background_stops();
         return Stopped::CarryOn;
     }
     // Without a terminal on stdin nothing was set up, and entering raw mode
     // would reach for the controlling terminal instead.
     let terminal = std::io::stdin().is_terminal();
+    // A request can get here with no hold: one that arrived while the last
+    // stop was being released.
+    HOLDING.store(true, Ordering::SeqCst);
+    set_background_stops();
     if terminal {
         leave();
+        // Raw mode is over: the hold's release must not catch these again.
+        disown_terminal();
         SUSPENDED.store(true, Ordering::SeqCst);
     }
     loop {
@@ -133,6 +175,8 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         // just found able to be continued.
         #[cfg(unix)]
         let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+        // One Ctrl-Z can bring two of these signals: this stop answers both.
+        STOP.store(false, Ordering::Relaxed);
         if pending_signal().is_some() {
             return Stopped::End;
         }
@@ -243,9 +287,13 @@ fn install_signal_handlers() {
     // SAFETY: the handler only stores to an atomic.
     let _ = unsafe { sigaction(Signal::SIGWINCH, &resize) };
 
-    extern "C" fn record_stop(_: std::ffi::c_int) {
-        hold_background_stops();
-        STOP.store(true, Ordering::Relaxed);
+    for (ignored, signal) in IGNORED.iter().zip([libc::SIGTTIN, libc::SIGTTOU]) {
+        // SAFETY: an all-zero sigaction is valid, and this only reads into it.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new action changes nothing.
+        if unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) } == 0 {
+            ignored.store(current.sa_sigaction == libc::SIG_IGN, Ordering::SeqCst);
+        }
     }
 
     let stop = SigAction::new(
@@ -253,7 +301,7 @@ fn install_signal_handlers() {
         SaFlags::SA_RESTART,
         SigSet::empty(),
     );
-    // SAFETY: the handler only stores to an atomic.
+    // SAFETY: the handler uses atomics and `sigaction` only.
     if let Ok(previous) = unsafe { sigaction(Signal::SIGTSTP, &stop) } {
         if matches!(previous.handler(), SigHandler::SigIgn) {
             // SAFETY: restores the disposition read just above.

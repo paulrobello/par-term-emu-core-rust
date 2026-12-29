@@ -290,7 +290,8 @@ impl PickerGuard {
     }
 
     fn take() -> std::io::Result<()> {
-        crossterm::terminal::enable_raw_mode()?;
+        super::enable_raw_mode()?;
+        super::lifecycle::own_terminal();
         let mut out = std::io::stdout().lock();
         let _ = super::write_all_blocking(&mut out, b"\x1b[?25l");
         let _ = out.flush();
@@ -310,6 +311,7 @@ impl Drop for PickerGuard {
         if !super::lifecycle::suspended() {
             Self::give_back();
         }
+        super::lifecycle::disown_terminal();
     }
 }
 

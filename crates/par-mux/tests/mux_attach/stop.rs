@@ -55,7 +55,7 @@ impl Drop for Job {
 const WRAPPER: &str = "#!/bin/sh\n\"$@\"\n:\n";
 
 fn spawn_job(fixture: &MuxFixture, extra: &[&str], mode: &str, config: &str) -> Job {
-    spawn_job_under(fixture, extra, mode, config, false)
+    spawn_job_under(fixture, extra, mode, config, None)
 }
 
 fn spawn_job_under(
@@ -63,7 +63,18 @@ fn spawn_job_under(
     extra: &[&str],
     mode: &str,
     config: &str,
-    wrapped: bool,
+    wrapper: Option<&str>,
+) -> Job {
+    spawn_script(fixture, SHELL_JOB, extra, mode, config, wrapper)
+}
+
+fn spawn_script(
+    fixture: &MuxFixture,
+    script: &str,
+    extra: &[&str],
+    mode: &str,
+    config: &str,
+    wrapper_script: Option<&str>,
 ) -> Job {
     std::fs::write(fixture.client_config_path(), config).expect("write client config");
     let pid_file = fixture.client_config_path().with_extension("pid");
@@ -79,7 +90,7 @@ fn spawn_job_under(
     // dash takes the terminal back from a stopped job in a script; the bash
     // 3.2 that macOS ships does not.
     let mut cmd = CommandBuilder::new("/bin/dash");
-    cmd.args(["-c", SHELL_JOB]);
+    cmd.args(["-c", script]);
     cmd.arg(&pid_file);
     cmd.arg(env!("CARGO_BIN_EXE_par-mux"));
     cmd.args(["attach", "--socket"]);
@@ -88,9 +99,9 @@ fn spawn_job_under(
     cmd.args(extra);
     cmd.env("PAR_MUX_CONFIG", fixture.client_config_path());
     let wrapper = fixture.client_config_path().with_extension("wrap");
-    if wrapped {
+    if let Some(body) = wrapper_script {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::write(&wrapper, WRAPPER).expect("write wrapper");
+        std::fs::write(&wrapper, body).expect("write wrapper");
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         cmd.env("WRAP", &wrapper);
     } else {
@@ -128,6 +139,13 @@ fn spawn_job_under(
         master: pair.master,
     };
     Job { host, pid }
+}
+
+/// The client as `attach &` of that shell.
+fn spawn_background_job(fixture: &MuxFixture, extra: &[&str], mode: &str) -> Job {
+    let script = SHELL_JOB.replace("\"$@\"\necho STOPPED''JOB", "\"$@\" &");
+    assert_ne!(script, SHELL_JOB);
+    spawn_script(fixture, &script, extra, mode, DEFAULT_CLIENT_CONFIG, None)
 }
 
 fn cooked(host: &AttachHost) -> bool {
@@ -188,7 +206,11 @@ fn mouse_on(term: &par_term_emu_core::terminal::Terminal) -> bool {
 
 /// Stop the job and check what the shell gets.
 fn stop(job: &Job, seen: &mut Vec<u8>) {
-    signal(job.pid, libc::SIGTSTP);
+    stop_by(job, seen, libc::SIGTSTP);
+}
+
+fn stop_by(job: &Job, seen: &mut Vec<u8>, stopping: libc::c_int) {
+    signal(job.pid, stopping);
     read_until(&job.host, seen, "the shell did not get the job back", |b| {
         String::from_utf8_lossy(b).contains("STOPPEDJOB")
     });
@@ -265,7 +287,8 @@ fn resume(
     input_reaches(&mut job.host, client, pane, marker);
 }
 
-fn stops_and_resumes(tag: &str, mode: &str) {
+/// Stop with each signal in turn, and `fg` after both.
+fn stops_and_resumes(tag: &str, mode: &str, [first, second]: [libc::c_int; 2]) {
     let (fixture, _daemon, mut client) = fixture_with_session(tag);
     let pane = session_first_pane(&mut client, "$0");
     let mut job = spawn_job(&fixture, &["-t", &pane], mode, DEFAULT_CLIENT_CONFIG);
@@ -276,9 +299,9 @@ fn stops_and_resumes(tag: &str, mode: &str) {
         seen.clear();
         // The shell loop prints the marker only once per stop from here on.
         if marker == "AFTERONE" {
-            stop(&job, &mut seen);
+            stop_by(&job, &mut seen, first);
         } else {
-            signal(job.pid, libc::SIGTSTP);
+            signal(job.pid, second);
             read_until(&job.host, &mut seen, "no second stop", |b| {
                 String::from_utf8_lossy(b).contains("STEPDONE")
             });
@@ -300,13 +323,111 @@ fn stops_and_resumes(tag: &str, mode: &str) {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn passthrough_stops_clean_and_repaints_on_fg() {
-    stops_and_resumes("ptstop", "passthrough");
+    stops_and_resumes("ptstop", "passthrough", [libc::SIGTSTP; 2]);
 }
 
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn render_stops_clean_and_repaints_on_fg() {
-    stops_and_resumes("rdstop", "render");
+    stops_and_resumes("rdstop", "render", [libc::SIGTSTP; 2]);
+}
+
+/// A wrapper that stops first leaves the client's next read or mode change
+/// to raise these, ahead of or instead of its SIGTSTP.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_background_access_signal_stops_clean_and_repaints_on_fg() {
+    let signals = [libc::SIGTTIN, libc::SIGTTOU];
+    stops_and_resumes("ptttin", "passthrough", signals);
+    stops_and_resumes("rdttin", "render", signals);
+}
+
+/// One Ctrl-Z can bring both signals: it is still one stop.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn both_stop_signals_together_stop_once() {
+    let (fixture, _daemon, mut client) = fixture_with_session("bothstop");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_job(
+        &fixture,
+        &["-t", &pane],
+        "passthrough",
+        DEFAULT_CLIENT_CONFIG,
+    );
+    let mut seen = Vec::new();
+    turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+    signal(job.pid, libc::SIGTTIN);
+    stop(&job, &mut seen);
+    resume(&mut job, &mut seen, &mut client, &pane, "AFTERBOTH");
+    input_reaches(&mut job.host, &mut client, &pane, "STILLHERE");
+    assert!(!state(job.pid).starts_with('T'));
+}
+
+/// A client started in the background has no claim on the terminal: it stops
+/// by the kernel's rule and sets nothing up until `fg`.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_client_started_in_the_background_leaves_the_terminal_alone() {
+    let (fixture, _daemon, mut client) = fixture_with_session("bgstart");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_background_job(&fixture, &["-t", &pane], "passthrough");
+    let mut seen = Vec::new();
+    wait_state(job.pid, "not stopped", |s| s.starts_with('T'));
+    drain(&job.host, &mut seen);
+    assert!(
+        !seen.contains(&0x1b),
+        "{:?}",
+        String::from_utf8_lossy(&seen)
+    );
+    assert!(cooked(&job.host));
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "not set up", |_| !cooked(&job.host));
+    input_reaches(&mut job.host, &mut client, &pane, "AFTERSTART");
+}
+
+/// `kill %1` of that client: a TERM and a continue end it, still in the
+/// background.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_termination_ends_a_client_started_in_the_background() {
+    for (tag, mode) in [("bgtermpt", "passthrough"), ("bgtermrd", "render")] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let mut job = spawn_background_job(&fixture, &["-t", &pane], mode);
+        let mut seen = Vec::new();
+        wait_state(job.pid, "not stopped", |s| s.starts_with('T'));
+        signal(job.pid, libc::SIGTERM);
+        signal(job.pid, libc::SIGCONT);
+        wait_state(job.pid, mode, |s| s.is_empty() || s.starts_with('Z'));
+        assert!(cooked(&job.host), "{mode}");
+        step(&mut job, "wait %1; echo CODE=$?");
+        read_until(&job.host, &mut seen, "exit code", |b| {
+            String::from_utf8_lossy(b).contains("CODE=143")
+        });
+    }
+}
+
+/// A client whose parent ignores these signals goes on ignoring them.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_ignored_background_access_signal_stays_ignored() {
+    let (fixture, _daemon, mut client) = fixture_with_session("ttignored");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_job_under(
+        &fixture,
+        &["-t", &pane],
+        "passthrough",
+        DEFAULT_CLIENT_CONFIG,
+        Some("#!/bin/sh\ntrap '' TTIN TTOU\nexec \"$@\"\n"),
+    );
+    let mut seen = Vec::new();
+    turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+    signal(job.pid, libc::SIGTTIN);
+    signal(job.pid, libc::SIGTTOU);
+    input_reaches(&mut job.host, &mut client, &pane, "STILLONE");
+    input_reaches(&mut job.host, &mut client, &pane, "STILLTWO");
+    assert!(!state(job.pid).starts_with('T'));
+    assert!(!cooked(&job.host));
 }
 
 /// `bg` gives the client no terminal: it stops again without writing. A
@@ -475,7 +596,12 @@ fn a_termination_while_stopped_writes_nothing() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn the_session_picker_stops_clean_and_redraws() {
-    let (fixture, _daemon, mut client) = fixture_with_session("pickstop");
+    picker_stops_and_redraws("pickstop", libc::SIGTSTP);
+    picker_stops_and_redraws("pickttin", libc::SIGTTIN);
+}
+
+fn picker_stops_and_redraws(tag: &str, stopping: libc::c_int) {
+    let (fixture, _daemon, mut client) = fixture_with_session(tag);
     common::send(&mut client, "new-session -s other").expect("second session");
     let config = "[client]\nsidebar-on-launch = false\nsession-picker = true\n";
     let mut job = spawn_job(&fixture, &[], "passthrough", config);
@@ -484,7 +610,7 @@ fn the_session_picker_stops_clean_and_redraws() {
         String::from_utf8_lossy(b).contains("other")
     });
     drain(&job.host, &mut seen);
-    stop(&job, &mut seen);
+    stop_by(&job, &mut seen, stopping);
     assert!(host_terminal(&seen).cursor().visible);
     let from = seen.len();
     step(&mut job, "fg");
@@ -499,14 +625,19 @@ fn the_session_picker_stops_clean_and_redraws() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn an_orphaned_client_ignores_a_stop() {
-    for (tag, mode) in [("orphpt", "passthrough"), ("orphrd", "render")] {
+    for (tag, mode, stopping) in [
+        ("orphpt", "passthrough", libc::SIGTSTP),
+        ("orphrd", "render", libc::SIGTSTP),
+        ("orphin", "passthrough", libc::SIGTTIN),
+        ("orphou", "render", libc::SIGTTOU),
+    ] {
         let (fixture, _daemon, mut client) = fixture_with_session(tag);
         let pane = session_first_pane(&mut client, "$0");
         let (mut host, _stderr) = spawn_attach_mode(&fixture, &["-t", &pane], mode);
         let mut seen = Vec::new();
         turn_modes_on(&host, &mut seen, &mut client, &pane);
         let pid = host.child.process_id().expect("pid");
-        signal(pid, libc::SIGTSTP);
+        signal(pid, stopping);
         // Input typed after the signal, twice: the pump has been round.
         input_reaches(&mut host, &mut client, &pane, "STILLONE");
         input_reaches(&mut host, &mut client, &pane, "STILLTWO");
@@ -532,7 +663,7 @@ fn a_client_under_a_wrapper_script_stops_with_its_job() {
         &["-t", &pane],
         "passthrough",
         DEFAULT_CLIENT_CONFIG,
-        true,
+        Some(WRAPPER),
     );
     let mut seen = Vec::new();
     turn_modes_on(&job.host, &mut seen, &mut client, &pane);

@@ -330,6 +330,11 @@ fn run_inner(
     // every exit path — including error/panic unwind. The chords were
     // resolved (and any malformed one reported) before this point.
     let guard = TerminalGuard::enter();
+    // Told to end before the terminal was ours: reading it from the
+    // background would only stop the client again.
+    if lifecycle::pending_signal().is_some() {
+        return Ok(());
+    }
     // Pane bytes reach the host, titles included.
     if guard.entered() {
         write_host(TITLE_SAVE);
@@ -1427,6 +1432,21 @@ pub(crate) fn keyboard_restore(
     out.into_bytes()
 }
 
+/// Enter raw mode. From the background this stops the client, and macOS
+/// then fails the interrupted call instead of restarting it. A client told to
+/// end must not try again: the retry would stop it once more.
+fn enable_raw_mode() -> std::io::Result<()> {
+    loop {
+        if lifecycle::pending_signal().is_some() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        match crossterm::terminal::enable_raw_mode() {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            done => return done,
+        }
+    }
+}
+
 /// RAII raw-mode guard: enters raw mode on construction, restores on drop —
 /// including on error/panic unwind, so a failed attach never leaves the
 /// host terminal in raw mode.
@@ -1444,8 +1464,7 @@ impl TerminalGuard {
         // tcsetattr stops the client with SIGTTOU instead of returning.
         // Without a terminal on stdin this is a no-op so the scaffolding
         // stays exercisable headless.
-        let entered =
-            std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok();
+        let entered = std::io::stdin().is_terminal() && enable_raw_mode().is_ok();
         // NO alternate screen here: a pane app's own 1049h/1049l pair (htop,
         // vim, …) would be the SECOND entry, and its leave pops the host
         // back to its main screen — the app-exit screen replaces the pane,
@@ -1456,6 +1475,7 @@ impl TerminalGuard {
         // host's scrollback), and detach clears again so nothing we or the
         // pane apps painted outlives the session.
         if entered {
+            lifecycle::own_terminal();
             Self::set_up_host();
         }
         Self { entered }
@@ -1486,7 +1506,9 @@ impl TerminalGuard {
 
     /// Take the terminal again after a stop.
     fn resume() {
-        let _ = crossterm::terminal::enable_raw_mode();
+        if enable_raw_mode().is_ok() {
+            lifecycle::own_terminal();
+        }
         Self::set_up_host();
     }
 
@@ -1498,8 +1520,11 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        if self.entered && !lifecycle::suspended() {
-            Self::give_back_host();
+        if self.entered {
+            if !lifecycle::suspended() {
+                Self::give_back_host();
+            }
+            lifecycle::disown_terminal();
         }
     }
 }
