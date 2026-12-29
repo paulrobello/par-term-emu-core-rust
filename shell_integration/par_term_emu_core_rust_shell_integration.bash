@@ -265,6 +265,13 @@ __bp_preexec_invoke_exec() {
         return
     fi
 
+    # Under set -T a RETURN trap of the user's runs as __bp_interactive_mode
+    # returns, with the mode already on. Below 4.4 nothing else tells its
+    # commands from the user's.
+    if [[ " ${FUNCNAME[*]-} " == *" __bp_interactive_mode "* ]]; then
+        return
+    fi
+
     if [[ -z "${__bp_preexec_interactive_mode:-}" ]]; then
         return
     else
@@ -300,8 +307,8 @@ __bp_preexec_invoke_exec() {
     # Empty without a history: after `set +o history` the last entry is stale
     local entry="" this_command=""
     if [[ -o history ]]; then
-        entry=$(__bp_history_entry)
-        this_command=$(__bp_history_command "$entry")
+        entry=$(trap - RETURN; __bp_history_entry)
+        this_command=$(trap - RETURN; __bp_history_command "$entry")
     fi
 
     # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
@@ -358,7 +365,7 @@ __bp_install_trap() {
     unset __bp_saved_trap
     __bp_trap_installed="yes"
     # Loaded from HISTFILE by now; none of it ran in this shell
-    __bp_last_history=$(__bp_history_entry)
+    __bp_last_history=$(trap - RETURN; __bp_history_entry)
     trap "$ours" DEBUG
 }
 
@@ -506,6 +513,10 @@ __par_term_emu_mark_executed() {
 # the DEBUG trap only sees afterwards or not at all. It runs in a subshell, and
 # its status tells the shell whether the mark has been sent.
 __par_term_emu_ps0() {
+    # Under set -T a RETURN trap of the user's runs in this subshell, and what
+    # it prints would be part of the text. Each $( ) that calls one of our
+    # functions clears it.
+    trap - RETURN
     local entry="" text=""
     if [[ -o history ]]; then
         entry=$(__bp_history_entry)
@@ -526,7 +537,10 @@ __par_term_emu_ps0_prefix='$(__par_term_emu_ps0)${__par_term_emu_empty:$((__par_
 # $( ) in the prefix leaves $? at the helper's status. This piece puts the old
 # one back for the user's PS0.
 __par_term_emu_ps0_restore='$(__par_term_emu_return "${__bp_last_ret_value-0}")'
-__par_term_emu_return() { return "$1"; }
+__par_term_emu_return() {
+    trap - RETURN
+    return "$1"
+}
 # bash 5.2 runs a due signal trap while it parses a $( ) in PS0, and that ends
 # the shell. This prefix has none: status 1 leaves the mark to the DEBUG trap.
 __par_term_emu_ps0_plain='${__par_term_emu_empty:$((__par_term_emu_ps0_status=1,0)):0}'
@@ -618,7 +632,7 @@ function __par_term_emu_prompt_command () {
     fi
 
     # The history as it is before the next command
-    __bp_last_history=$(__bp_history_entry)
+    __bp_last_history=$(trap - RETURN; __bp_history_entry)
 
     # Save original PS1 on first run
     if [ -z "${PAR_TERM_EMU_ORIG_PS1+xxx}" ]; then
@@ -638,13 +652,13 @@ function __par_term_emu_prompt_command () {
     # Add prompt mark unless PS1 already contains it
     local mark=""
     if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_mark)'* &&
-          $PAR_TERM_EMU_ORIG_PS1 != *"$(par_term_emu_prompt_mark)"* ]]; then
-      mark="$(par_term_emu_prompt_mark)"
+          $PAR_TERM_EMU_ORIG_PS1 != *"$(trap - RETURN; par_term_emu_prompt_mark)"* ]]; then
+      mark="$(trap - RETURN; par_term_emu_prompt_mark)"
     fi
     local suffix=""
     if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_suffix)'* &&
-          $PAR_TERM_EMU_ORIG_PS1 != *"$(par_term_emu_prompt_suffix)"* ]]; then
-      suffix="$(par_term_emu_prompt_suffix)"
+          $PAR_TERM_EMU_ORIG_PS1 != *"$(trap - RETURN; par_term_emu_prompt_suffix)"* ]]; then
+      suffix="$(trap - RETURN; par_term_emu_prompt_suffix)"
     fi
 
     # Send state data (directory, etc.)

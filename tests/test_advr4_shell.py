@@ -732,3 +732,24 @@ def test_bash_trap_at_the_prompt_is_not_a_command(
         sh.close()
 
     assert b"echo one" not in _marks(seen, b"C"), seen
+
+
+# r4-embed-04
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("cmdhist", ["-s", "-u"], ids=["cmdhist", "no-cmdhist"])
+def test_bash_return_trap_stays_out_of_names_and_prompt(
+    bash: str, cmdhist: str, tmp_path: Path
+) -> None:
+    before = f"shopt {cmdhist} cmdhist\nset -T\nmine() {{ :; }}\ntrap 'echo RT' RETURN"
+    _, (ran, sub, user, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["echo hi", "(echo sub)", "mine"]
+    )
+
+    assert _marks(ran, b"C") == [b"echo hi"], ran
+    # Below 4.4 there is no PS0 to name a ( ) command from.
+    if _major_minor(bash) >= (4, 4):
+        assert _marks(sub, b"C") == [b"(echo sub)"], sub
+    for out in (ran, sub, user):
+        assert b"RT" not in out.split(PROMPT_START)[-1], out
+    # The user's own functions still run it.
+    assert b"RT\r\n" in user.split(b"\x1b]133;D")[0], user
