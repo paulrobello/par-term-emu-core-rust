@@ -2431,7 +2431,7 @@ Encode a client message to the binary protobuf wire format the server accepts on
 
 **Args:**
 - `message_type`: Client message type string (e.g. `"input"`, `"resize"`, `"subscribe"`). Unknown types raise `RuntimeError` listing the valid types.
-- `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize).
+- `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize). The `data` of `"input"` takes `bytes` or `bytearray`, sent unchanged, or `str`, sent as UTF-8.
 
 **Returns:** The protobuf-encoded bytes.
 

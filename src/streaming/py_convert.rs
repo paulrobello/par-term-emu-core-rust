@@ -11,7 +11,7 @@
 //! pinned behavior).
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList};
 
 use super::protocol::{EventType, MouseEventType, ServerMessage, ThemeInfo};
 
@@ -127,12 +127,23 @@ pub fn input_data_to_py<'py>(
     Ok(pyo3::types::PyString::new(py, &String::from_utf8_lossy(data)).into_any())
 }
 
-/// `data` kwarg -> `Input.data` field; absent or not a `str` is empty.
+/// `data` kwarg -> `Input.data` field: `bytes` and `bytearray` unchanged, a
+/// `str` as UTF-8; absent or any other type is empty.
 pub fn input_data_from_py(value: Option<&Bound<'_, pyo3::types::PyAny>>) -> Vec<u8> {
-    value
-        .and_then(|v| v.extract::<String>().ok())
-        .map(String::into_bytes)
-        .unwrap_or_default()
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    // Not `extract::<Vec<u8>>`, which also takes a list of ints.
+    if let Ok(bytes) = value.cast::<PyBytes>() {
+        bytes.as_bytes().to_vec()
+    } else if let Ok(bytes) = value.cast::<PyByteArray>() {
+        bytes.to_vec()
+    } else {
+        value
+            .extract::<String>()
+            .map(String::into_bytes)
+            .unwrap_or_default()
+    }
 }
 
 /// Whole-variant encode for `ServerMessage::SystemStats` (`#[pydict(from)]`).

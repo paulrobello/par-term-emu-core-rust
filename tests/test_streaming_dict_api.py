@@ -690,3 +690,12 @@ def test_decode_garbage_raises() -> None:
         decode_server_message(b"\xff\xff\xff\xff")
     with pytest.raises(RuntimeError, match="Decoding error"):
         decode_client_message(b"\xff\xff\xff\xff")
+
+
+@pytest.mark.parametrize(
+    "data", [b"\x1b[M \xf0\xf1", bytearray(b"\x1b[M \xf0\xf1"), "ls\r"]
+)
+def test_input_data_reaches_the_wire(data: bytes | bytearray | str) -> None:
+    """bytes and bytearray go unchanged, str as UTF-8."""
+    want = data.encode() if isinstance(data, str) else bytes(data)
+    assert want in encode_client_message("input", data=data)

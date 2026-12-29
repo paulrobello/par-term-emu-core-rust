@@ -2150,7 +2150,9 @@ pub fn decode_server_message<'py>(
 ///     message_type: Type of message (the `type` tag of the decoded dict,
 ///         e.g. "input", "resize", "subscribe")
 ///     **kwargs: Message-specific fields (one per decoded dict key; missing
-///         or wrong-typed values fall back to per-field defaults)
+///         or wrong-typed values fall back to per-field defaults). The `data`
+///         of "input" takes `bytes` or `bytearray`, sent unchanged, or `str`,
+///         sent as UTF-8
 ///
 /// Returns:
 ///     bytes: Binary protobuf encoded message
