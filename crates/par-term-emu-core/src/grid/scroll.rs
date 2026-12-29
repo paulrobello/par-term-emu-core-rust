@@ -426,14 +426,23 @@ impl Grid {
     /// same bookkeeping as a scroll: every pushed row advances
     /// `total_lines_scrolled`, and zones that fall below the new scrollback
     /// floor are evicted into the evicted buffer for `ZoneScrolledOut`.
-    fn reflow_push_lines(&mut self, cells: &[Cell], wrapped: &[bool], cols: usize, count: usize) {
+    fn reflow_push_lines(
+        &mut self,
+        rows: &[Vec<Cell>],
+        wrapped: &[bool],
+        cols: usize,
+        count: usize,
+    ) {
         if self.max_scrollback == 0 || count == 0 {
             return;
         }
-        for line_idx in 0..count {
-            let start = line_idx * cols;
+        let mut full = Vec::with_capacity(cols);
+        for (line_idx, row) in rows.iter().take(count).enumerate() {
             let is_wrapped = wrapped.get(line_idx).copied().unwrap_or(false);
-            let line = self.copy_line_or_empty(&cells[start..start + cols]);
+            full.clear();
+            full.extend_from_slice(row);
+            full.resize(cols, Cell::default());
+            let line = self.copy_line_or_empty(&full);
             let _evicted = self.push_scrollback_row(line, is_wrapped);
         }
         self.total_lines_scrolled += count;
@@ -474,7 +483,10 @@ impl Grid {
         let (logical_lines, row_starts) = self.extract_main_grid_logical_lines(old_cols, old_rows);
         let mut moved_rows = Vec::with_capacity(old_rows);
         let mut moved_ends = Vec::with_capacity(old_rows);
-        let mut all_cells = Vec::new();
+        // The reflowed rows without their blank padding: a tall screen made
+        // wide holds far more lines than either size, so a row is padded only
+        // where it is copied to.
+        let mut all_cells: Vec<Vec<Cell>> = Vec::new();
         let mut all_wrapped = Vec::new();
         let mut all_used = Vec::new();
         // Each tracked position's row and column in the reflowed buffer.
@@ -523,36 +535,27 @@ impl Grid {
             }
 
             if cells.is_empty() {
-                for _ in 0..new_cols {
-                    all_cells.push(Cell::default());
-                }
+                all_cells.push(Vec::new());
                 all_wrapped.push(false);
                 all_used.push(0);
                 continue;
             }
 
             for (i, row_cells) in cells.chunks(new_cols).enumerate() {
-                all_cells.extend(row_cells.iter().cloned());
-                while all_cells.len() % new_cols != 0 {
-                    all_cells.push(Cell::default());
-                }
+                all_cells.push(row_cells.to_vec());
                 let (wrapped, used) = rows.get(i).copied().unwrap_or((false, new_cols));
                 all_wrapped.push(wrapped);
                 all_used.push(used);
             }
         }
 
-        let mut last_content_line = 0;
-        for (line_idx, _) in all_wrapped.iter().enumerate() {
-            let start = line_idx * new_cols;
-            let end = (start + new_cols).min(all_cells.len());
-            if all_cells[start..end]
-                .iter()
-                .any(|c| c.c != ' ' || !c.is_empty() || c.has_combining_chars())
-            {
-                last_content_line = line_idx + 1;
-            }
-        }
+        let last_content_line = all_cells
+            .iter()
+            .rposition(|row| {
+                row.iter()
+                    .any(|c| c.c != ' ' || !c.is_empty() || c.has_combining_chars())
+            })
+            .map_or(0, |line_idx| line_idx + 1);
 
         // A blank last row that says it wraps belongs to no line.
         moved_rows.resize(old_rows, all_wrapped.len() as isize);
@@ -568,7 +571,7 @@ impl Grid {
         });
         // A span or the cursor can reach past the last reflowed line.
         if effective_lines > all_wrapped.len() {
-            all_cells.resize(effective_lines * new_cols, Cell::default());
+            all_cells.resize_with(effective_lines, Vec::new);
             all_wrapped.resize(effective_lines, false);
             all_used.resize(effective_lines, 0);
         }
@@ -580,9 +583,8 @@ impl Grid {
         }
         if excess_lines > 0 {
             self.reflow_push_lines(&all_cells, &all_wrapped, new_cols, excess_lines);
-            let keep_start = excess_lines * new_cols;
-            all_cells = all_cells[keep_start..].to_vec();
-            all_wrapped = all_wrapped[excess_lines..].to_vec();
+            all_cells.drain(..excess_lines);
+            all_wrapped.drain(..excess_lines);
             all_used.drain(..excess_lines);
             if self.max_scrollback == 0 {
                 self.drop_unkept_lines(excess_lines);
@@ -633,14 +635,15 @@ impl Grid {
         let mut new_wrapped = vec![false; new_rows];
         let lines_to_copy = all_wrapped.len().min(new_rows);
         new_wrapped[..lines_to_copy].copy_from_slice(&all_wrapped[..lines_to_copy]);
-        // Only whole rows of the reflowed buffer carry over (a partial last
-        // row stays blank, as before).
-        let whole = (all_cells.len() / new_cols).min(lines_to_copy);
-        all_cells.truncate(whole * new_cols);
-
         self.cols = new_cols;
         self.rows = new_rows;
-        self.screen = super::rows_from_cells(&all_cells, new_cols, new_rows);
+        all_cells.truncate(new_rows);
+        self.screen = all_cells
+            .into_iter()
+            .map(|row| padded_row(row, new_cols))
+            .collect();
+        self.screen
+            .resize_with(new_rows, || super::blank_row(new_cols));
         all_used.resize(new_rows, 0);
         self.row_used = all_used;
         self.wrapped = new_wrapped;
@@ -842,6 +845,12 @@ impl<'a> LinePlacer<'a> {
         let past = logical_col.saturating_sub(self.columns);
         (self.row, self.col + past)
     }
+}
+
+/// A reflowed row as a screen row of `cols` cells.
+fn padded_row(mut row: Vec<Cell>, cols: usize) -> Box<[Cell]> {
+    row.resize(cols, Cell::default());
+    row.into_boxed_slice()
 }
 
 /// The column behind the last character of a screen row, by the rule of
