@@ -1034,10 +1034,10 @@ The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one li
 - `select_word_at(col: int, row: int)`: Select word at position
 - `select_line(row: int)`: Select entire line
 
-#### Rectangle Operations (DECCRA/DECERA)
+#### Rectangle Operations (DECFRA/DECERA)
 - `get_rectangle(top: int, left: int, bottom: int, right: int) -> list[list[dict]]`: Get the cells of a rectangle (inclusive bounds) as rows of `{"char", "width"}` dicts, both values strings
-- `fill_rectangle(top: int, left: int, bottom: int, right: int, ch: str)`: Fill rectangular region with character (DECERA)
-- `erase_rectangle(top: int, left: int, bottom: int, right: int)`: Erase rectangular region (DECERA with space)
+- `fill_rectangle(top: int, left: int, bottom: int, right: int, ch: str)`: Fill rectangular region with character, as DECFRA does: wide characters cut by the edges and the soft wraps of the replaced text end. A control character, or a character that is not one column wide under the terminal's width settings, changes nothing
+- `erase_rectangle(top: int, left: int, bottom: int, right: int)`: Erase rectangular region, as DECERA does: the cells become default blanks, without the current background color
 
 ### Content Search
 

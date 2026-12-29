@@ -2759,3 +2759,23 @@ def test_screenshot_leaves_the_terminal_usable_from_other_threads(method, tmp_pa
 
     assert not errors, errors
     assert calls
+
+
+def test_fill_and_erase_rectangle_match_the_sequences():
+    """fill_rectangle/erase_rectangle handle wide and wrapped rows as DECFRA/DECERA."""
+    for op, sequence in (
+        (lambda t: t.fill_rectangle(0, 1, 0, 2, "X"), "\x1b[88;1;2;1;3$x"),
+        (lambda t: t.erase_rectangle(0, 0, 0, 9), "\x1b[1;1;1;10$z"),
+    ):
+        for text in ("日本語", "abcdefghijkl"):
+            api, seq = Terminal(10, 3), Terminal(10, 3)
+            api.process_str(text)
+            seq.process_str(text)
+            op(api)
+            seq.process_str(sequence)
+            assert api.content() == seq.content()
+
+    term = Terminal(10, 3)
+    for ch in ("日", "\x1b"):
+        term.fill_rectangle(0, 0, 0, 5, ch)
+    assert term.content().strip() == ""

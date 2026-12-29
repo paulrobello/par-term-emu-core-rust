@@ -5469,7 +5469,9 @@ class Terminal:
             ```
         """
     def erase_rectangle(self, top: Any, left: Any, bottom: Any, right: Any) -> Any:
-        """Erase a rectangle
+        """Erase a rectangle, as DECERA does
+
+        The cells become default blanks, without the current background color.
 
         Args:
             top: First row (0-indexed, inclusive)
@@ -5593,7 +5595,11 @@ class Terminal:
     def fill_rectangle(
         self, top: Any, left: Any, bottom: Any, right: Any, ch: Any
     ) -> Any:
-        """Fill a rectangle with a character
+        """Fill a rectangle with a character, as DECFRA does
+
+        Wide characters cut by the edges and the soft wraps of the replaced
+        text end. A control character, or a character that is not one column
+        wide under the terminal's width settings, changes nothing.
 
         Args:
             top: First row (0-indexed, inclusive)
