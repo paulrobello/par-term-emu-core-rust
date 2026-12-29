@@ -36,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PtyTerminal.paste` removes every bracketed paste end marker (`ESC[201~` and
   its U+009B form) from the text, also one that a removal joins together, so
   pasted text cannot end the paste and run as typed input. par-mux
-  `agent-prompt` and file uploads do the same. (`2ffe61d9`)
+  `agent-prompt` and file uploads, which removed the plain form once, now do
+  the same. (`2ffe61d9`)
 - par-mux: a bracketed machine target that begins with `-` once the brackets
   are gone is refused, by `machine add` and by the `--machine` relay.
   (`f943860f`)
@@ -251,7 +252,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so text a program conceals is no longer readable on the host, and it plays
   running Kitty animations. A passthrough attach takes reverse video back from
   the host on a pane switch and on detach. A terminal resized and restored
-  within one poll is repainted. (`e564ccda`, `c347a242`, `03cce99b`, `ee5f3b97`,
+  within one poll is repainted, and a resize while
+  attaching no longer cuts the host probe short. (`e564ccda`, `c347a242`, `03cce99b`, `ee5f3b97`,
   `a4e636f7`)
 - par-mux attach: a popup relays its program's OSC 52 clipboard writes to the
   host and shows its pane's screen after a resize, also with
