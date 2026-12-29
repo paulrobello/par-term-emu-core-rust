@@ -2667,17 +2667,16 @@ fn install_daemon_panic_hook() {
 
 /// Install the daemon's signal dispositions. SIGTERM requests the clean
 /// shutdown (it wakes the accept loop through the server's wake pipe, so
-/// no SA_RESTART subtleties are involved); the terminal-generated set is
-/// ignored, because a daemon whose clients and panes outlive any one
-/// terminal must survive that terminal's hangup and stray Ctrl-C/Ctrl-Z —
-/// tmux installs the same ignore set on its server. SIGHUP: closing
-/// terminal; SIGINT/SIGQUIT: Ctrl-C / Ctrl-\; SIGPIPE: a client socket
-/// closing mid-write; SIGALRM: unused. portable-pty resets these for a pane.
-/// SIGTSTP (Ctrl-Z), SIGUSR1, SIGUSR2 and SIGXFSZ are caught and dropped
-/// rather than ignored: the daemon survives them (the default ended or
-/// stopped it, and a save past `RLIMIT_FSIZE` then fails with `EFBIG`), while
-/// exec returns a caught signal to its default, so pane and hook processes
-/// keep theirs. A signal ignored at a shell's start cannot be trapped.
+/// no SA_RESTART subtleties are involved). A daemon whose clients and panes
+/// outlive any one terminal must survive that terminal's signals. SIGHUP:
+/// closing terminal; SIGINT/SIGQUIT: Ctrl-C / Ctrl-\; SIGTSTP: Ctrl-Z;
+/// SIGALRM, SIGUSR1 and SIGUSR2: unused; SIGXFSZ: a save past `RLIMIT_FSIZE`
+/// then fails with `EFBIG`. All of these are caught and dropped rather than
+/// ignored: exec returns a caught signal to its default, so pane, hook and
+/// helper processes keep theirs, while a signal ignored at a shell's start
+/// cannot be trapped. Only SIGPIPE (a client socket closing mid-write) is
+/// ignored: the daemon needs `EPIPE`, and the standard library resets it in
+/// a child.
 #[cfg(unix)]
 fn install_signal_handlers() -> std::io::Result<()> {
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler};
@@ -2694,17 +2693,9 @@ fn install_signal_handlers() -> std::io::Result<()> {
         SaFlags::empty(),
         signal::SigSet::empty(),
     );
-    for discarded in [
-        signal::SIGHUP,
-        signal::SIGINT,
-        signal::SIGQUIT,
-        signal::SIGPIPE,
-        signal::SIGALRM,
-    ] {
-        // SAFETY: SIG_IGN runs no handler code, so no signal-safety
-        // requirement applies.
-        unsafe { signal::sigaction(discarded, &ignore) }.map_err(std::io::Error::other)?;
-    }
+    // SAFETY: SIG_IGN runs no handler code, so no signal-safety requirement
+    // applies.
+    unsafe { signal::sigaction(signal::SIGPIPE, &ignore) }.map_err(std::io::Error::other)?;
     extern "C" fn discard(_: libc::c_int) {}
     let caught = SigAction::new(
         SigHandler::Handler(discard),
@@ -2712,6 +2703,10 @@ fn install_signal_handlers() -> std::io::Result<()> {
         signal::SigSet::empty(),
     );
     for dropped in [
+        signal::SIGHUP,
+        signal::SIGINT,
+        signal::SIGQUIT,
+        signal::SIGALRM,
         signal::SIGTSTP,
         signal::SIGUSR1,
         signal::SIGUSR2,
@@ -2948,6 +2943,35 @@ mod signal_tests {
     /// closing the ssh session that started the daemon must not kill it.
     /// The user and alarm signals are discarded too: each used to
     /// terminate the daemon outright, with no final save.
+    /// r4-daemon-06: a hook can trap the terminal signals the daemon
+    /// survives. A signal ignored at a shell's start cannot be trapped.
+    #[test]
+    fn a_child_of_the_daemon_can_trap_the_terminal_signals() {
+        install_signal_handlers().expect("install the daemon dispositions");
+        let script = "trap 'echo HUP' HUP; trap 'echo INT' INT; trap 'echo QUIT' QUIT; \
+                      trap 'echo ALRM' ALRM; \
+                      kill -HUP $$; kill -INT $$; kill -QUIT $$; kill -ALRM $$; \
+                      grep SigIgn /proc/$$/status 2>/dev/null || true";
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .output()
+            .expect("sh runs");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.get(..4),
+            Some(&["HUP", "INT", "QUIT", "ALRM"][..]),
+            "{text}"
+        );
+        if cfg!(target_os = "linux") {
+            let mask = lines[4].split_whitespace().nth(1).expect("mask");
+            let mask = u64::from_str_radix(mask, 16).expect("hex");
+            for signum in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGALRM] {
+                assert_eq!(mask & (1 << (signum - 1)), 0, "{signum} ignored: {text}");
+            }
+        }
+    }
+
     #[test]
     fn terminal_generated_signals_are_ignored_and_sigterm_shuts_down() {
         use nix::sys::signal;
