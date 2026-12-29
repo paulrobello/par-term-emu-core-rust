@@ -3089,6 +3089,92 @@ async fn a_dial_that_misses_the_session_it_waited_for_opens_another() {
 // A Leaving Owner's Upload, And Selection Modes
 // =========================================================================
 
+/// Records who held the session's upload claim when the abort ran.
+struct AbortProbe {
+    session: Arc<StreamSessionState>,
+    seen: Mutex<Vec<Option<uuid::Uuid>>>,
+}
+
+impl super::UploadForwarder for AbortProbe {
+    fn begin(&self, _: &str, _: u64) -> std::io::Result<u64> {
+        unreachable!()
+    }
+    fn chunk(&self, _: &[u8]) -> std::io::Result<()> {
+        unreachable!()
+    }
+    fn commit(&self, _: Option<(u16, u16)>) -> std::io::Result<String> {
+        unreachable!()
+    }
+    fn abort(&self) -> std::io::Result<()> {
+        self.seen.lock().push(self.session.upload_owner());
+        Err(std::io::Error::other("refused"))
+    }
+    fn upload_id(&self) -> Option<u64> {
+        None
+    }
+}
+
+struct AbortProbeFactory(Arc<AbortProbe>);
+
+impl SessionFactory for AbortProbeFactory {
+    fn create_session(
+        &self,
+        _session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        _shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        unreachable!()
+    }
+    fn setup_session(
+        &self,
+        _session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        Ok(())
+    }
+    fn teardown_session(&self, _session_id: &str) {}
+    fn upload_pipe(&self, _: &str) -> Option<Arc<dyn super::UploadForwarder>> {
+        Some(self.0.clone())
+    }
+}
+
+/// The pipe still holds the leaver's connection until the abort, so no other
+/// begin may reach it before then.
+#[tokio::test]
+async fn a_leaving_owner_keeps_the_claim_until_the_pipe_is_aborted() {
+    let session = Arc::new(StreamSessionState::new(
+        "s".to_string(),
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        None,
+        false,
+    ));
+    let probe = Arc::new(AbortProbe {
+        session: Arc::clone(&session),
+        seen: Mutex::new(Vec::new()),
+    });
+    let server = StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig::default(),
+        Arc::new(AbortProbeFactory(Arc::clone(&probe))),
+    );
+    let owner = uuid::Uuid::new_v4();
+    session.claim_upload(owner).expect("free");
+
+    server
+        .abort_leaving_upload(&session, owner)
+        .expect("an abort")
+        .await
+        .expect("cleanup");
+
+    assert_eq!(*probe.seen.lock(), [Some(owner)]);
+    assert_eq!(
+        session.upload_owner(),
+        None,
+        "released, abort refused or not"
+    );
+}
+
 /// A mode the server does not know selects by character, and its text is not
 /// sent on to the viewers.
 #[tokio::test]
