@@ -164,7 +164,23 @@ impl WindowSession {
                 self.arm_prefix(false);
                 match self.chords.prefix_chord(byte) {
                     PrefixChord::Reload => self.reload_config(conn),
-                    PrefixChord::Management(key) => self.management_chord(key, conn),
+                    PrefixChord::Management(key) => {
+                        if matches!(
+                            key,
+                            ManagementKey::SplitRight
+                                | ManagementKey::SplitDown
+                                | ManagementKey::KillPane
+                                | ManagementKey::BreakPane
+                                | ManagementKey::JoinPane
+                                | ManagementKey::NewWindow
+                                | ManagementKey::WorkspaceNext
+                                | ManagementKey::WorkspacePrev
+                                | ManagementKey::NotifyJump
+                        ) {
+                            self.leave_copy_mode_for(None);
+                        }
+                        self.management_chord(key, conn);
+                    }
                     PrefixChord::Resize => self.enter_resize(),
                     PrefixChord::Help => self.enter_help(),
                     PrefixChord::Picker => self.enter_picker(conn),
@@ -487,6 +503,9 @@ impl WindowSession {
         key: u8,
         conn: &mut crate::mux::attach::conn::AttachConn,
     ) {
+        if matches!(key, b'o' | b'n' | b'p' | b'(' | b')') {
+            self.leave_copy_mode_for(None);
+        }
         match key {
             b'o' => self.cycle_pane(conn),
             b'n' => self.switch_window(conn, 1),
@@ -567,6 +586,7 @@ impl WindowSession {
         };
         // The daemon unzooms on the select of a different pane; the
         // broadcast re-seeds the view.
+        self.leave_copy_mode_for(Some(next));
         self.renderer.focus(next);
         let _ = conn.send_forget(&format!("select-pane -t %{next}"));
     }

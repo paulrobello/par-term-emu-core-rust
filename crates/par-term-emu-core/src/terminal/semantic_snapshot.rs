@@ -402,8 +402,10 @@ impl Terminal {
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
     /// differently), protected cells, an open hyperlink, a half-received
-    /// escape sequence, and a saved pending wrap at a right margin inside the
-    /// screen.
+    /// escape sequence, a saved pending wrap at a right margin inside the
+    /// screen, and the character `CSI b` (REP) would repeat, so a repeat
+    /// sent before the replay target prints again does not repeat the source
+    /// terminal's last character.
     ///
     /// Modes left out, and why:
     /// - Kitty keyboard flags and modifyOtherKeys: a consumer that draws over

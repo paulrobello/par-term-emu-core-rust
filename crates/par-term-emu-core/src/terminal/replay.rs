@@ -45,6 +45,7 @@ pub struct ReplaySession {
 /// into a fresh manager with the same configuration.
 fn clone_manager(mgr: &SnapshotManager) -> SnapshotManager {
     let mut new_mgr = SnapshotManager::new(mgr.max_memory(), mgr.snapshot_interval());
+    new_mgr.copy_host_settings(mgr);
     for i in 0..mgr.entry_count() {
         if let Some(entry) = mgr.get_entry(i) {
             new_mgr.push_entry(entry.clone());
@@ -136,16 +137,21 @@ impl ReplaySession {
             self.current_index = clamped_index;
             self.current_byte_offset = clamped_offset;
             self.current_frame = frame;
-
-            if clamped_index == 0 && clamped_offset == 0 {
-                SeekResult::AtStart
-            } else if clamped_index == self.total_entries - 1 && clamped_offset == max_bytes {
-                SeekResult::AtEnd
-            } else {
-                SeekResult::Ok
-            }
+            self.position_result()
         } else {
             SeekResult::Empty
+        }
+    }
+
+    /// What a navigation that ended at the current position reports.
+    fn position_result(&self) -> SeekResult {
+        let at_last_byte = self.current_byte_offset == self.entry_metadata[self.current_index].1;
+        if self.current_index == 0 && self.current_byte_offset == 0 {
+            SeekResult::AtStart
+        } else if self.current_index == self.total_entries - 1 && at_last_byte {
+            SeekResult::AtEnd
+        } else {
+            SeekResult::Ok
         }
     }
 
@@ -185,6 +191,9 @@ impl ReplaySession {
     /// If the step overflows the current entry's input bytes, it continues
     /// into the next entry. Returns [`SeekResult::AtEnd`] if already at
     /// or reaching the end of the timeline.
+    ///
+    /// A step that stays inside the current entry applies only the new bytes
+    /// to the current frame.
     pub fn step_forward(&mut self, n_bytes: usize) -> SeekResult {
         if self.total_entries == 0 {
             return SeekResult::Empty;
@@ -212,6 +221,15 @@ impl ReplaySession {
                     offset = entry_len;
                     remaining = 0;
                 }
+            }
+        }
+
+        if index == self.current_index {
+            if let Some(entry) = self.manager.get_entry(index) {
+                self.current_frame
+                    .process(&entry.input_bytes[self.current_byte_offset..offset]);
+                self.current_byte_offset = offset;
+                return self.position_result();
             }
         }
 
@@ -647,5 +665,69 @@ mod tests {
         // next_entry at last entry should return AtEnd
         let result = session.next_entry();
         assert_eq!(result, SeekResult::AtEnd);
+    }
+
+    /// Two entries holding escape sequences and multi-byte characters.
+    fn make_split_prone_manager() -> SnapshotManager {
+        let mut term = make_terminal();
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(0));
+        for input in [
+            "ab\x1b[31mr\u{e9}d \u{4e16}\u{1f468}\u{200d}\u{1f469}\r\n\x1b]2;t\x07\x1b[5b"
+                .as_bytes(),
+            "\x1bP1$qm\x1b\\\x1b[2;3Hz\u{301}\x1b[0m!\r\n\r\n\r\n\r\nend".as_bytes(),
+        ] {
+            mgr.take_snapshot(&term);
+            term.process(input);
+            mgr.record_input(input);
+        }
+        mgr
+    }
+
+    #[test]
+    fn small_forward_steps_give_the_same_frames_as_seeking() {
+        let mgr = make_split_prone_manager();
+        let state = |t: &Terminal| {
+            (
+                t.export_screen_restore_sequence(),
+                t.title().to_string(),
+                t.cursor().col,
+                t.cursor().row,
+            )
+        };
+        for step in 1..=5 {
+            let mut walker = ReplaySession::new(&mgr).unwrap();
+            let mut seeker = ReplaySession::new(&mgr).unwrap();
+            walker.seek_to_start();
+            loop {
+                let walked = walker.step_forward(step);
+                let at = (walker.current_index(), walker.current_byte_offset());
+                let sought = seeker.seek_to(at.0, at.1);
+                assert_eq!(walked, sought, "step {step} at {at:?}");
+                assert_eq!(
+                    state(walker.current_frame()),
+                    state(seeker.current_frame()),
+                    "step {step} at {at:?}"
+                );
+                if walked == SeekResult::AtEnd {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_forward_step_inside_an_entry_keeps_the_frame() {
+        let mgr = make_split_prone_manager();
+        let mut session = ReplaySession::new(&mgr).unwrap();
+        session.seek_to(0, 0);
+        // A mark that a rebuild from the snapshot would lose.
+        session.current_frame.set_title("kept".to_string());
+        session.step_forward(1);
+        assert_eq!(session.current_frame().title(), "kept");
+        let len = mgr.get_entry(0).unwrap().input_bytes.len();
+        session.seek_to(0, len - 1);
+        session.current_frame.set_title("kept".to_string());
+        assert_eq!(session.step_forward(1), SeekResult::Ok);
+        assert_eq!(session.current_byte_offset(), len);
     }
 }

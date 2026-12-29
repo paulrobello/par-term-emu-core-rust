@@ -69,9 +69,8 @@ impl Terminal {
     /// client pixels advance the cursor a different number of rows after an
     /// image than the client-side mirror rendering it does.
     pub fn set_pixel_size(&mut self, width_px: usize, height_px: usize) {
-        self.pixels.width = width_px;
-        self.pixels.height = height_px;
         let (cols, rows) = self.size();
+        self.pixels = crate::terminal::state::PixelSizeState::new(width_px, height_px, cols, rows);
         if cols > 0 && rows > 0 && width_px > 0 && height_px > 0 {
             // A window smaller than one pixel per cell still has cells.
             self.graphics.cell_dimensions = (

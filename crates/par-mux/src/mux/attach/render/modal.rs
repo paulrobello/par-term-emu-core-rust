@@ -4,6 +4,7 @@
 
 use super::renderer::{cols_overlap, rows_overlap};
 use super::row_text::RowText;
+use super::selection::shift_line;
 use super::{copy_mode, Modal, Selection, TextDrag, WindowSession};
 use par_term_emu_core::keyboard::TermKey;
 use par_term_emu_core::keyboard::TermKeyEvent;
@@ -42,7 +43,7 @@ const COPY_LINE_MOTIONS: &[(char, CopyLineMotion)] = &[
 
 impl WindowSession {
     /// Make `modal` the one that owns input, replacing any other. A
-    /// replaced copy mode releases its hold on the focused pane
+    /// replaced copy mode releases its hold on its pane
     /// (snapping it to live), since nothing would be left to exit it.
     pub(super) fn open_modal(&mut self, modal: Modal) {
         if matches!(self.modals.current, Modal::Copy(_)) && !matches!(modal, Modal::Copy(_)) {
@@ -133,23 +134,33 @@ impl WindowSession {
 
     /// Release copy mode's pane plumbing without touching `self.modals.current`:
     /// clear the selection and painted cursor, drop the match list, and
-    /// snap the focused pane's viewport to live (the hold drops).
+    /// show the pane's live screen again. Without copy mode up there is
+    /// nothing to release.
     pub(super) fn exit_copy_state(&mut self) {
+        let Some(pane) = self.modals.copy_pane() else {
+            return;
+        };
         self.renderer.set_selection(None);
         self.renderer.set_copy_cursor(None);
         self.modals.scroll_matches.clear();
         self.modals.scroll_match_ix = 0;
-        if let Some(id) = self.renderer.focused() {
-            self.renderer.exit_scroll_mode(id);
-        }
+        self.renderer.exit_scroll_mode(pane);
     }
 
-    /// The pane's feed pushed `pushed` lines into scrollback while copy
-    /// mode is open on it: rebase every absolute-line coordinate by the
-    /// push (the frozen screen rides along, tmux's frozen-view rule).
-    pub(super) fn rebase_copy_state(&mut self, pane: u32, pushed: usize) {
-        if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
-            self.modals.with_copy_state(|s| s.rebase(pushed));
+    /// The pane's full history evicted `evicted` lines: move everything that
+    /// holds a line number of it. `base` is the pane's first frozen line
+    /// before the eviction, `usize::MAX` without one.
+    pub(super) fn shift_copy_state(&mut self, pane: u32, base: usize, evicted: usize) {
+        if let Some(TextDrag::Pending { pane: p, anchor }) = &mut self.text_drag {
+            if *p == pane {
+                anchor.0 = shift_line(anchor.0, base, evicted);
+            }
+        }
+        if self.modals.copy_pane() == Some(pane) {
+            self.modals.with_copy_state(|s| s.shift(evicted));
+            for (line, _) in &mut self.modals.scroll_matches {
+                *line = shift_line(*line, base, evicted);
+            }
         }
     }
 
@@ -160,32 +171,48 @@ impl WindowSession {
         if matches!(&self.text_drag, Some(TextDrag::Pending { pane: p, .. }) if *p == pane) {
             self.text_drag = None;
         }
-        let copying =
-            matches!(self.modals.current, Modal::Copy(_)) && self.renderer.focused() == Some(pane);
-        if copying {
+        if self.modals.copy_pane() == Some(pane) {
             self.modals.with_copy_state(|s| s.drop_history());
             self.modals.scroll_matches.clear();
             self.modals.scroll_match_ix = 0;
+            self.renderer.drop_frozen_history(pane);
         } else {
             // A wheel-scrolled view has nothing left to hold.
             self.renderer.exit_scroll_mode(pane);
         }
     }
 
-    /// Repaint copy mode's cursor and selection after its lines moved.
+    /// Repaint copy mode's cursor and selection after its lines moved. The
+    /// view stays where it is.
     pub(super) fn sync_copy_view(&mut self, pane: u32) {
-        if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
-            self.after_copy_motion();
+        if self.modals.copy_pane() != Some(pane) {
+            return;
+        }
+        if let Some((line, col)) = self
+            .modals
+            .with_copy_state(|s| (s.cursor_absolute_line, s.cursor_col))
+        {
+            self.renderer.set_copy_cursor(Some((pane, line, col)));
+        }
+        let selection = self.modals.with_copy_state(|s| s.selection(pane));
+        self.renderer.set_selection(selection.flatten());
+    }
+
+    /// Leave copy mode: show its pane's live screen.
+    pub(super) fn leave_copy_mode(&mut self) {
+        let open = matches!(self.modals.current, Modal::Copy(_));
+        self.exit_copy_state();
+        if open {
+            self.modals.close();
         }
     }
 
-    /// Leave copy mode: clear the hold and snap the focused pane to
-    /// live.
-    pub(super) fn leave_copy_mode(&mut self) {
-        if matches!(self.modals.current, Modal::Copy(_)) {
-            self.modals.close();
+    /// The user's own action is about to focus `pane` (`None`: a pane not
+    /// yet known): copy mode on any other pane ends first.
+    pub(super) fn leave_copy_mode_for(&mut self, pane: Option<u32>) {
+        if self.modals.copy_pane().is_some_and(|on| Some(on) != pane) {
+            self.leave_copy_mode();
         }
-        self.exit_copy_state();
     }
 
     /// prefix-[: enter copy mode on the focused pane. Every pane has
@@ -197,8 +224,10 @@ impl WindowSession {
             return;
         };
         // Re-entering replaces the state; drop the previous mode's
-        // pane plumbing first.
-        self.exit_copy_state();
+        // pane plumbing first, and a wheel-scrolled view of this pane.
+        self.leave_copy_mode();
+        self.renderer.set_selection(None);
+        self.renderer.exit_scroll_mode(pane);
         if !self.renderer.enter_copy_mode(pane) {
             return;
         }
@@ -207,11 +236,16 @@ impl WindowSession {
         };
         let grid = term.active_grid();
         let (cols, rows) = (grid.cols(), grid.rows());
-        let sb_len = grid.scrollback_len();
         let mut state = CopyModeState::new();
-        state.enter(term.cursor().col, term.cursor().row, cols, rows, sb_len);
-        // The frozen screen: the visible live rows at entry.
-        state.live_rows = (0..rows).map(|row| RowText::screen(grid, row)).collect();
+        state.pane = pane;
+        state.enter(
+            term.cursor().col,
+            term.cursor().row,
+            cols,
+            rows,
+            grid.scrollback_len(),
+        );
+        state.live_rows = self.renderer.frozen_text(pane);
         self.open_modal(Modal::Copy(state));
         self.draw_status_row();
     }
@@ -228,15 +262,7 @@ impl WindowSession {
         let Modal::Copy(state) = &self.modals.current else {
             return RowText::default();
         };
-        let Some(pane) = self.renderer.focused() else {
-            return RowText::default();
-        };
-        let renderer = &self.renderer;
-        let grid_row = |grid_line: usize| -> Option<RowText> {
-            renderer
-                .pane_terminal(pane)
-                .and_then(|term| RowText::scrollback(term.active_grid(), grid_line))
-        };
+        let grid_row = |grid_line: usize| Some(self.renderer.line_text(state.pane, grid_line));
         state.line_row(grid_row, line)
     }
 
@@ -520,7 +546,7 @@ impl WindowSession {
     /// H/M/L: jump to the viewport's top/middle/bottom line — vi's
     /// screen-relative jumps, the viewport follows.
     fn copy_viewport_jump(&mut self, offset_rows: usize) {
-        let Some(pane) = self.renderer.focused() else {
+        let Some(pane) = self.modals.copy_pane() else {
             return;
         };
         let Some(top) = self.renderer.viewport_top_line(pane) else {
@@ -583,17 +609,16 @@ impl WindowSession {
     /// selection and cursor, follow the cursor with the viewport, and
     /// redraw the status row (the mode badge's position moved).
     fn after_copy_motion(&mut self) {
-        let Some(pane) = self.renderer.focused() else {
+        let Some(pane) = self.modals.copy_pane() else {
             return;
         };
         // A concurrent refit may have resized the pane; keep the state's
         // dimensions current so clamps stay exact.
+        let history = self.renderer.history_len(pane);
         if let Some(term) = self.renderer.pane_terminal(pane) {
-            let grid = term.active_grid();
-            let (cols, rows) = (grid.cols(), grid.rows());
-            let sb_len = grid.scrollback_len();
+            let (cols, rows) = term.size();
             self.modals
-                .with_copy_state(|s| s.update_dimensions(cols, rows, sb_len));
+                .with_copy_state(|s| s.update_dimensions(cols, rows, history));
         }
         let Some((line, col)) = self
             .modals
@@ -606,7 +631,7 @@ impl WindowSession {
         let offset = self.renderer.scroll_offset_of(pane);
         let follow = self
             .modals
-            .with_copy_state(|s| s.required_scroll_offset(offset));
+            .with_copy_state(|s| s.required_scroll_offset(offset, history));
         self.renderer.set_selection(selection.flatten());
         if let Some(new_offset) = follow.flatten() {
             let current = self.renderer.scroll_offset_of(pane) as isize;
@@ -649,7 +674,7 @@ impl WindowSession {
     /// The yank payload: the highlighted selection, or the cursor line
     /// without one, read through the frozen-aware line accessor.
     fn copy_yank_text(&mut self) -> Option<(String, bool)> {
-        let pane = self.renderer.focused()?;
+        let pane = self.modals.copy_pane()?;
         let selection = self.modals.with_copy_state(|s| {
             let line = s.cursor_absolute_line;
             s.selection(pane).unwrap_or(Selection::Lines {

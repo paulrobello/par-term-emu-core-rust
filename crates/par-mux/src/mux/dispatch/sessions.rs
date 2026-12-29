@@ -193,6 +193,15 @@ pub(super) fn cmd_show_options(ctx: &Ctx<'_>) -> Outcome {
         format!("pane-endpoints={}", on(guard.pane_endpoints)),
         format!("expose-control-socket={}", on(guard.expose_control_socket)),
     ];
+    // What an empty `state-dir` stands for in THIS daemon's environment,
+    // which a later `--restart` need not share. One line per value, so a
+    // directory with a control character is left out.
+    if let Some(dir) = crate::mux::config::EffectiveConfig::startup_platform_state_dir()
+        .and_then(std::path::Path::to_str)
+        .filter(|dir| !dir.chars().any(char::is_control))
+    {
+        body.push(format!("platform-state-dir={dir}"));
+    }
     // Present only while saves fail.
     if let Some(reason) = save_error {
         body.push(format!(

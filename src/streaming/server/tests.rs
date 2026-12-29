@@ -2956,3 +2956,131 @@ async fn clipboard_set_over_the_cap_is_refused() {
         }
     }
 }
+
+/// A factory whose first session is closed before its dial can claim a
+/// viewer slot, as when another viewer leaves in that instant.
+struct VanishingFactory {
+    server: std::sync::OnceLock<std::sync::Weak<StreamingServer>>,
+    spawns: AtomicUsize,
+    viewer_only: bool,
+}
+
+impl SessionFactory for VanishingFactory {
+    fn create_session(
+        &self,
+        _session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        _shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        self.spawns.fetch_add(1, Ordering::SeqCst);
+        Ok(SessionFactoryResult {
+            terminal: Arc::new(RwLock::new(Terminal::new(80, 24))),
+            pty_writer: None,
+        })
+    }
+    fn setup_session(
+        &self,
+        session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        if self.spawns.load(Ordering::SeqCst) == 1 {
+            let server = self.server.get().unwrap().upgrade().unwrap();
+            assert!(server.close_session(session_id, "the last viewer left".to_string()));
+        }
+        Ok(())
+    }
+    fn teardown_session(&self, _session_id: &str) {}
+    fn close_on_last_disconnect(&self) -> bool {
+        self.viewer_only
+    }
+}
+
+fn vanishing(viewer_only: bool) -> (Arc<StreamingServer>, Arc<VanishingFactory>) {
+    let factory = Arc::new(VanishingFactory {
+        server: Default::default(),
+        spawns: AtomicUsize::new(0),
+        viewer_only,
+    });
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig::default(),
+        factory.clone(),
+    ));
+    factory.server.set(Arc::downgrade(&server)).unwrap();
+    (server, factory)
+}
+
+#[tokio::test]
+async fn a_dial_whose_session_closes_before_its_claim_opens_another() {
+    let (server, factory) = vanishing(true);
+    let session = server
+        .resolve_session_off_runtime(&params_for("pane-0"))
+        .await
+        .expect("the dial opens a new mirror");
+    let registered = server.get_session("pane-0").unwrap();
+    assert!(Arc::ptr_eq(&session, &registered));
+    assert_eq!(factory.spawns.load(Ordering::SeqCst), 2);
+}
+
+/// A shell that exits at once must not be started again and again.
+#[tokio::test]
+async fn a_dial_does_not_start_a_closed_shell_again() {
+    let (server, factory) = vanishing(false);
+    let result = server
+        .resolve_session_off_runtime(&params_for("pane-0"))
+        .await;
+    assert!(matches!(result, Err(StreamingError::SessionNotFound(_))));
+    assert_eq!(factory.spawns.load(Ordering::SeqCst), 1);
+}
+
+/// The session a dial waits to join can come and go unseen: the factory says
+/// it exists, and it is never found in the registry.
+struct GoneBeforeJoinFactory {
+    creates: AtomicUsize,
+}
+
+impl SessionFactory for GoneBeforeJoinFactory {
+    fn create_session(
+        &self,
+        session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        _shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        // Twice: the second miss must still leave time for a third ask.
+        if self.creates.fetch_add(1, Ordering::SeqCst) < 2 {
+            return Err(StreamingError::SessionExists(session_id.to_string()));
+        }
+        Ok(SessionFactoryResult {
+            terminal: Arc::new(RwLock::new(Terminal::new(80, 24))),
+            pty_writer: None,
+        })
+    }
+    fn setup_session(
+        &self,
+        _session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        Ok(())
+    }
+    fn teardown_session(&self, _session_id: &str) {}
+    fn close_on_last_disconnect(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_dial_that_misses_the_session_it_waited_for_opens_another() {
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig::default(),
+        Arc::new(GoneBeforeJoinFactory {
+            creates: AtomicUsize::new(0),
+        }),
+    ));
+    server
+        .resolve_session_off_runtime(&params_for("pane-0"))
+        .await
+        .expect("the dial opens a new mirror");
+}

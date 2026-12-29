@@ -339,16 +339,30 @@ fn a_default_resize_moves_an_image_on_a_continuation_row() {
 /// those its line loses to the reflow.
 #[test]
 fn a_default_resize_moves_a_partly_scrolled_image() {
-    let mut term = Terminal::with_scrollback(8, 4, 50);
-    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,r=3,c=1,q=2,C=1;/wAA/w==\x1b\\");
-    term.process(b"\r\nabcdefgh\r\nabcdefgh\x1b[4;1H\n");
-    assert_eq!(spots(&term), [(0, 1)]);
-    // Each full row splits in two, pushing the image's line off.
+    let scrolled = || {
+        let mut term = Terminal::with_scrollback(8, 4, 50);
+        term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,r=3,c=1,q=2,C=1;/wAA/w==\x1b\\");
+        term.process(b"\r\nabcdefgh\r\nabcdefgh\x1b[4;1H\n");
+        assert_eq!(spots(&term), [(0, 1)]);
+        term
+    };
+    // The cursor on the last text row: each full row splits in two, pushing
+    // the image's line off.
+    let mut term = scrolled();
+    term.process(b"\x1b[2;1H");
     term.resize(4, 3);
     assert_eq!(spots(&term), [(0, 2)]);
     term.resize(3, 2);
     assert!(term.all_graphics().is_empty());
     assert_eq!(term.scrollback_graphics_count(), 1);
+
+    // The cursor two blank rows below the text: it takes three rows with it,
+    // which is all the image had left.
+    let mut term = scrolled();
+    term.resize(4, 3);
+    assert!(term.all_graphics().is_empty());
+    assert_eq!(term.scrollback_graphics_count(), 1);
+    assert_eq!(term.cursor().row, 2);
 }
 
 /// An image cut at a scroll region's top margin keeps its cut.
@@ -383,7 +397,8 @@ fn a_default_resize_moves_each_screens_images_with_its_own_lines() {
 }
 
 /// Without images, a default-mode reflow gives the cursor, saved cursor,
-/// history length and text it gave before images counted as content.
+/// history length and text it gave before images counted as content, the
+/// cursor's row counted as content.
 #[test]
 fn a_default_reflow_without_images_is_unchanged() {
     const TEXTS: &[&str] = &[
@@ -424,7 +439,7 @@ fn a_default_reflow_without_images_is_unchanged() {
             }
         }
     }
-    assert_eq!(hash, 0x39b1_59ef_e73d_e1c3, "{hash:#x}");
+    assert_eq!(hash, 0xcdd4_304d_ec45_a1c8, "{hash:#x}");
 }
 
 const FULL: &str = "0123456789";
@@ -456,7 +471,8 @@ fn a_default_reflow_keeps_a_covered_blank_row_on_screen() {
     for (input, cols, rows, spot, history, widened) in [
         (&cursor_on_it, 5, 4, (3, 0), 1, 3),
         (&two_lines, 5, 4, (3, 0), 2, 2),
-        (&normal, 5, 4, (3, 0), 1, 2),
+        // The cursor is on the row under the image, which counts too.
+        (&normal, 5, 4, (2, 0), 2, 1),
         (&three, 5, 4, (1, 0), 1, 1),
         (&three, 5, 2, (0, 1), 3, 0),
     ] {

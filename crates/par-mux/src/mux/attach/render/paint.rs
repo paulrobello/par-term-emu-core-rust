@@ -3,7 +3,7 @@
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
 use super::{PaneRect, PaneRenderer};
-use par_term_emu_core::cell::CellFlags;
+use par_term_emu_core::cell::{Cell, CellFlags};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
 use ratatui::buffer::CellDiffOption;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
@@ -89,7 +89,7 @@ impl PaneRenderer {
         let (inset_x, inset_y, view_w, view_h) = self.content_view(rect);
         let grid = emulator.terminal().active_grid();
         let scroll = emulator.scroll_offset();
-        let scrollback_len = grid.scrollback_len() as isize;
+        let scrollback_len = emulator.history_len();
         // Clamped to the frame: a layout broadcast racing a host shrink
         // (or a test fixture) can carry rects past the buffer's edge,
         // and painting would panic on the index.
@@ -107,26 +107,18 @@ impl PaneRenderer {
                 .saturating_sub(rect.x + self.geometry.sidebar_w + inset_x),
         );
         let mut grapheme = String::new();
+        let blank = Cell::default();
         for row in 0..max_rows {
-            // View row r: live grid row r - S when r >= S; otherwise the
-            // scrollback line S_len - S + r (newest history first).
-            let scrollback_row: isize = scrollback_len - scroll as isize + row as isize;
-            let in_history = (row as usize) < scroll;
-            // The painted cell's ABSOLUTE line (the selection's
-            // coordinate): scrollback lines first, then live rows.
-            let abs_line = if in_history {
-                scrollback_row.max(0) as usize
-            } else {
-                scrollback_len.max(0) as usize + (row as usize - scroll)
+            // View row r is absolute line len - S + r: the history first
+            // (the selection's coordinate), then the screen.
+            let abs_line = scrollback_len.saturating_sub(scroll) + usize::from(row);
+            let Some((line, ids_live)) = emulator.view_line(abs_line) else {
+                continue;
             };
-            let line = if in_history {
-                grid.scrollback_line(abs_line)
-            } else {
-                grid.row(row as usize - scroll)
-            };
-            let Some(line) = line else { continue };
-            for (col, core_cell) in line.iter().take(usize::from(max_cols)).enumerate() {
-                let col = col as u16;
+            // Past a frozen row's end (the pane grew under copy mode) the
+            // cells are blank.
+            for col in 0..max_cols {
+                let core_cell = line.get(usize::from(col)).unwrap_or(&blank);
                 let (x, y) = (
                     rect.x + self.geometry.sidebar_w + inset_x + col,
                     rect.y + inset_y + row,
@@ -138,7 +130,7 @@ impl PaneRenderer {
                     y,
                     BorderRef {
                         pane: rect.pane,
-                        id: core_cell.border_id(),
+                        id: if ids_live { core_cell.border_id() } else { 0 },
                     },
                 );
                 // The wide base already marked this spacer skip; painting
@@ -146,7 +138,7 @@ impl PaneRenderer {
                 if core_cell.flags().wide_char_spacer() {
                     continue;
                 }
-                if let Some(id) = core_cell.flags().hyperlink_id {
+                if let Some(id) = core_cell.flags().hyperlink_id.filter(|_| ids_live) {
                     self.frames.set_link(
                         x,
                         y,

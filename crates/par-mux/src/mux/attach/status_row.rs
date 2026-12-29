@@ -3,10 +3,10 @@
 
 use super::*;
 
-/// The pane's grid for a `(cols, rows)` host grid: the host minus the
-/// reserved status row. The ONE source of the passthrough pane geometry —
-/// the size report [`Session::resync`] sends and the shadow emulator's
-/// size must agree, or the shadow tracks a scrolled pane's cursor onto the
+/// The most a pane can show of a `(cols, rows)` host grid: the host minus the
+/// reserved status row. It is the size report [`Session::resync`] sends, and
+/// [`Session::pane_grid`] starts from it: the shadow emulator must not be
+/// taller, or the shadow tracks a scrolled pane's cursor onto the
 /// status row (outside the `1;rows-1` scroll region) and every status draw
 /// parks the host cursor where line feeds never scroll (card 01a11d62).
 pub(super) fn pane_grid(cols: u16, rows: u16) -> (u16, u16) {
@@ -34,6 +34,17 @@ impl RowGate {
 }
 
 impl Session {
+    /// The pane's grid on a `(cols, rows)` host: what the host can show, or
+    /// less when the daemon keeps the pane smaller. The scroll region, the
+    /// shadow emulator and the output filter all follow it.
+    pub(super) fn pane_grid(&self, cols: u16, rows: u16) -> (u16, u16) {
+        let (cols, rows) = pane_grid(cols, rows);
+        match self.pane_size {
+            Some((pane_cols, pane_rows)) => (cols.min(pane_cols), rows.min(pane_rows)),
+            None => (cols, rows),
+        }
+    }
+
     /// Whether the pane's bytes stopped inside an escape sequence, a control
     /// string, a character or a synchronized update: anything written to the
     /// host now would land inside it. In an update the shadow only buffers,
@@ -125,6 +136,13 @@ impl Session {
             line.push_str(" |");
         }
         line.push_str(&format!(" {session} | {title}"));
+        // The host wraps a narrower pane's lines at its own width, so say
+        // which width the pane has.
+        if let (Some((cols, rows)), Some((host_cols, _))) = (self.pane_size, self.drawn_size) {
+            if cols < host_cols {
+                line.push_str(&format!(" | pane {cols}x{rows}"));
+            }
+        }
         if self.agents > 0 {
             line.push_str(&format!(" | {} agent(s)", self.agents));
         }
@@ -202,7 +220,7 @@ impl Session {
         }
         // Re-fits the shadow, so it comes before reading its margins.
         let (tracked_col, tracked_row) = self.tracked_cell(rows, cols);
-        let pane_rows = usize::from(pane_grid(cols, rows).1);
+        let pane_rows = usize::from(self.pane_grid(cols, rows).1);
         // Without scrollback: the modes, the pen and the saved slots.
         let Ok(pane) = self.emulator.terminal().try_capture_snapshot_capped(0) else {
             return Vec::new();
@@ -263,13 +281,12 @@ impl Session {
     }
 
     /// The pane's tracked cursor cell, `(col, row)`, 0-based, clamped into
-    /// the pane's content region (the host grid minus the status row). The
-    /// shadow emulator is re-fit to the pane grid when the host size
-    /// changed; its tracked cursor is the pane's truth — including over a
+    /// the pane's content region ([`Session::pane_grid`]). The shadow
+    /// emulator is re-fit to the pane grid when that changed; its tracked cursor is the pane's truth — including over a
     /// held-dead pane, where the frozen screen's cell is the right place
     /// to put the cursor.
     pub(super) fn tracked_cell(&mut self, rows: u16, cols: u16) -> (u16, u16) {
-        let (pane_cols, pane_rows) = pane_grid(cols, rows);
+        let (pane_cols, pane_rows) = self.pane_grid(cols, rows);
         let (ecols, erows) = self.emulator.terminal().size();
         if (ecols as u16, erows as u16) != (pane_cols, pane_rows) {
             // Re-fit to the pane grid; the tracked cursor survives the

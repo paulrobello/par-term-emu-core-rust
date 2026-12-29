@@ -83,10 +83,18 @@ pub(crate) fn terminal_notification(title: &str, body: &str, kitty: bool) -> Vec
                 .map(|c| if c.is_ascii() { c } else { '?' })
                 .collect()
         };
-        if body.is_empty() {
-            return format!("\x1b]9;{}\x07", ascii(&title)).into_bytes();
+        let mut text = ascii(&title);
+        if !body.is_empty() {
+            text = format!("{text}: {}", ascii(&body));
         }
-        format!("\x1b]9;{}: {}\x07", ascii(&title), ascii(&body)).into_bytes()
+        // A leading number is an OSC 9 subcommand (`4;1;50` sets a progress
+        // bar), and hosts trim the field, so a space would not stop it.
+        let rest = text.trim();
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() < rest.len() && (after.is_empty() || after.starts_with(';')) {
+            text.insert_str(0, "par-mux: ");
+        }
+        format!("\x1b]9;{text}\x07").into_bytes()
     }
 }
 
@@ -475,6 +483,33 @@ mod tests {
             Some(NotifyDelivery::System)
         );
         assert_eq!(NotifyDelivery::parse("toast"), None);
+    }
+
+    /// r2-attach-11: a title that starts with a number is no OSC 9
+    /// subcommand.
+    #[test]
+    fn a_numeric_title_stays_a_notification() {
+        use par_term_emu_core::terminal::Terminal;
+        let idle = format!("{:?}", Terminal::new(80, 24).progress_bar());
+        for title in ["4;1;50", "4;0", "9;x", " 4;1", "4"] {
+            let mut host = Terminal::new(80, 24);
+            host.process(&terminal_notification(title, "", false));
+            let shown: Vec<String> = host
+                .take_notifications()
+                .into_iter()
+                .map(|n| n.message)
+                .collect();
+            assert_eq!(shown, [format!("par-mux: {title}")], "{title:?}");
+            assert_eq!(format!("{:?}", host.progress_bar()), idle, "{title:?}");
+        }
+        assert_eq!(
+            terminal_notification("4 done", "", false),
+            b"\x1b]9;4 done\x07"
+        );
+        assert_eq!(
+            terminal_notification("4;1", "", true),
+            b"\x1b]99;i=1;4;1\x1b\\"
+        );
     }
 
     #[test]

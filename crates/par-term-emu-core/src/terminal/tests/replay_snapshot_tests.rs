@@ -303,3 +303,62 @@ fn a_snapshot_cut_through_a_wide_character_leaves_no_half() {
         }
     }
 }
+
+/// A snapshot is read from disk, so its line counts are not to be trusted.
+#[test]
+fn a_restore_bounds_the_line_counts_to_the_stored_lines() {
+    let mut source = Terminal::with_scrollback(10, 4, 50);
+    source.process(b"\x1b]133;A\x07one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+    let good = source.capture_snapshot();
+    let stored = good.grid.scrollback_lines;
+    assert!(stored > 0);
+    for (lines, total) in [
+        (usize::MAX, usize::MAX),
+        (0, 0),
+        (stored + 1, good.grid.total_lines_scrolled),
+        (stored, usize::MAX),
+    ] {
+        for xterm in [false, true] {
+            let case = format!("{lines} {total} {xterm}");
+            let mut snap = good.clone();
+            snap.grid.scrollback_lines = lines;
+            snap.grid.total_lines_scrolled = total;
+            snap.grid.scrollback_wrapped.clear();
+            for zone in &mut snap.grid.zones {
+                zone.abs_row_start = total;
+                zone.abs_row_end = usize::MAX;
+            }
+            let mut term = Terminal::with_scrollback(10, 4, 50);
+            term.restore_from_snapshot(snap.clone());
+            assert_eq!(term.grid().scrollback_len(), stored, "{case}");
+            assert!(term.grid().total_lines_scrolled() >= stored, "{case}");
+            assert!(
+                term.grid().total_lines_scrolled() <= usize::MAX / 2,
+                "{case}"
+            );
+            term.set_xterm_resize(xterm);
+            assert!(term.export_text().contains("one"), "{case}");
+            term.export_screen_restore_sequence();
+            term.process(b"\r\nseven\r\neight");
+            term.resize(7, 3);
+            term.resize(12, 6);
+            assert!(term.export_text().contains("eight"), "{case}");
+            term.export_screen_restore_sequence();
+        }
+    }
+}
+
+/// The counts of a valid snapshot restore as they were.
+#[test]
+fn a_restore_keeps_the_line_counts_of_a_valid_snapshot() {
+    let mut source = Terminal::with_scrollback(10, 4, 3);
+    source.process("a\r\n".repeat(20).as_bytes());
+    let snap = source.capture_snapshot();
+    let mut term = Terminal::new(10, 4);
+    term.restore_from_snapshot(snap.clone());
+    let again = term.capture_snapshot().grid;
+    assert_eq!(again.scrollback_lines, snap.grid.scrollback_lines);
+    assert_eq!(again.scrollback_wrapped, snap.grid.scrollback_wrapped);
+    assert_eq!(again.total_lines_scrolled, snap.grid.total_lines_scrolled);
+    assert_eq!(again.zones, snap.grid.zones);
+}

@@ -458,8 +458,9 @@ pub(super) fn resolve_cli_socket(cli: &Cli) -> std::path::PathBuf {
 
 /// The `state-dir` the daemon on `socket` runs with, through `show-options`.
 /// `Ok(None)` when no daemon answers the socket; an empty string when one
-/// does and uses the platform default. `Err` when a daemon is there but did
-/// not say.
+/// does and uses the platform default this process resolves too (or is too old
+/// to name its own). A daemon on another platform default names that
+/// directory. `Err` when a daemon is there but did not say.
 pub(super) fn daemon_state_dir(socket: &std::path::Path) -> std::io::Result<Option<String>> {
     let deadline = std::time::Instant::now() + par_mux::mux::client::REPLY_TIMEOUT;
     let mut client = match par_mux::mux::client::MuxClient::connect_bounded(socket, deadline) {
@@ -473,12 +474,24 @@ pub(super) fn daemon_state_dir(socket: &std::path::Path) -> std::io::Result<Opti
     #[cfg(unix)]
     client.close_and_join();
     let reply = reply?;
-    reply
-        .body
-        .iter()
-        .filter(|_| reply.ok)
-        .find_map(|line| line.strip_prefix("state-dir="))
-        .map(|dir| Some(dir.to_string()))
+    let value = |key: &str| {
+        reply
+            .body
+            .iter()
+            .filter(|_| reply.ok)
+            .find_map(|line| line.strip_prefix(key))
+    };
+    value("state-dir=")
+        .map(|dir| match value("platform-state-dir=") {
+            Some(theirs)
+                if dir.is_empty()
+                    && std::path::Path::new(theirs)
+                        != par_mux::mux::persist::platform_state_dir() =>
+            {
+                Some(theirs.to_string())
+            }
+            _ => Some(dir.to_string()),
+        })
         .ok_or_else(|| {
             std::io::Error::other(format!(
                 "show-options gave no state-dir: {}",

@@ -616,6 +616,16 @@ fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>) {
     (generation, reflow, keyboard.zip(modify_other_keys))
 }
 
+/// The `cell=<width>x<height>` token of a replay reply's closing line.
+fn closing_cell_size(line: &str) -> Option<(u16, u16)> {
+    let token = line.split_whitespace().skip(3);
+    let (width, height) = token
+        .filter_map(|t| t.strip_prefix("cell="))
+        .next()?
+        .split_once('x')?;
+    Some((width.parse().ok()?, height.parse().ok()?)).filter(|(w, h)| *w > 0 && *h > 0)
+}
+
 impl Drop for MuxClient {
     fn drop(&mut self) {
         // The reader thread holds the stream this handle was built from, so
@@ -707,6 +717,7 @@ fn notification_bytes(notification: &TmuxNotification) -> usize {
             | N::Pause { pane_id }
             | N::Continue { pane_id }
             | N::PaneRespawned { pane_id } => cap(pane_id),
+            N::CellSize { .. } => 0,
             N::WindowPaneChanged { window_id, pane_id } => cap(window_id) + cap(pane_id),
             N::WindowClose { window_id }
             | N::UnlinkedWindowClose { window_id }
@@ -784,6 +795,8 @@ fn reader_loop(
 ) {
     let mut reader = BufReader::new(stream);
     let mut parser = TmuxControlParser::new(true);
+    // The cell size last handed to the consumer.
+    let mut cell_size = None;
     // The open reply block: its command number and body so far.
     let mut open: Option<(u32, Vec<String>)> = None;
     // The SEC-012 ledger: the sole producer's running total of the queue's
@@ -827,6 +840,23 @@ fn reader_loop(
                 // space: the replay fence and the replayed pane's resize
                 // reflow ride there (cards 01a205ba, 01a22d75).
                 let (generation, reflow, keyboard) = closing_flags(&line);
+                // A replay reply names the daemon's cell size. It reaches the
+                // consumer as the broadcast of a change does, ahead of the
+                // pane output that follows the reply.
+                let told = closing_cell_size(&line)
+                    .filter(|s| Some(*s) != cell_size && !discard.load(Ordering::Relaxed));
+                if let Some(size) = told {
+                    let (width, height) = size;
+                    let notification = TmuxNotification::CellSize { width, height };
+                    ledger.sync(notification_tx.len());
+                    let bytes = notification_bytes(&notification);
+                    if !notification_overflows(ledger.bytes, bytes, notification_tx.len())
+                        && notification_tx.try_send(notification).is_ok()
+                    {
+                        ledger.record_push(bytes);
+                        cell_size = Some(size);
+                    }
+                }
                 let reply = Reply {
                     body,
                     ok: kind == Framing::End,
@@ -872,6 +902,9 @@ fn reader_loop(
                         // fills: try_send only fails when the consumer is
                         // gone, which ends the reader like any other dead
                         // channel.
+                        if let TmuxNotification::CellSize { width, height } = notification {
+                            cell_size = Some((width, height));
+                        }
                         if notification_tx.try_send(notification).is_err() {
                             forwarded = false;
                             break 'notifications;

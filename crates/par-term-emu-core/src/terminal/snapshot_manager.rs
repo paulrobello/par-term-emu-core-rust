@@ -36,6 +36,34 @@ impl SnapshotEntry {
     }
 }
 
+/// Host settings that change how input bytes are applied. A
+/// [`TerminalSnapshot`] does not carry them.
+#[derive(Debug, Clone)]
+struct HostSettings {
+    width_config: crate::unicode_width_config::WidthConfig,
+    normalization_form: crate::unicode_normalization_config::NormalizationForm,
+    codepoint_widths: bool,
+    cell_borders: bool,
+}
+
+impl HostSettings {
+    fn of(terminal: &Terminal) -> Self {
+        Self {
+            width_config: terminal.unicode_state.width_config,
+            normalization_form: terminal.normalization_form(),
+            codepoint_widths: terminal.codepoint_widths(),
+            cell_borders: terminal.cell_borders_enabled(),
+        }
+    }
+
+    fn apply(&self, terminal: &mut Terminal) {
+        terminal.set_width_config(self.width_config);
+        terminal.set_normalization_form(self.normalization_form);
+        terminal.set_codepoint_widths(self.codepoint_widths);
+        terminal.set_cell_borders(self.cell_borders);
+    }
+}
+
 /// Manages a rolling buffer of terminal snapshots with size-based eviction.
 ///
 /// The manager captures periodic snapshots of terminal state and records
@@ -56,6 +84,8 @@ pub struct SnapshotManager {
     last_snapshot_time: Option<Instant>,
     /// Whether the manager is enabled.
     enabled: bool,
+    /// Settings of the terminal last passed to `take_snapshot`.
+    host_settings: Option<HostSettings>,
 }
 
 impl SnapshotManager {
@@ -68,6 +98,7 @@ impl SnapshotManager {
             snapshot_interval,
             last_snapshot_time: None,
             enabled: true,
+            host_settings: None,
         }
     }
 
@@ -97,7 +128,13 @@ impl SnapshotManager {
     ///
     /// Returns the index of the newly added entry. Evicts oldest entries
     /// if the memory budget is exceeded (always keeps at least one entry).
+    ///
+    /// Also notes the terminal's width, normalization and cell-border
+    /// settings, which [`reconstruct_at`](Self::reconstruct_at) applies to
+    /// every frame. The settings of the last call apply to the whole
+    /// timeline.
     pub fn take_snapshot(&mut self, terminal: &Terminal) -> usize {
+        self.host_settings = Some(HostSettings::of(terminal));
         let snapshot = terminal.capture_snapshot();
         let entry = SnapshotEntry {
             snapshot,
@@ -114,6 +151,10 @@ impl SnapshotManager {
     ///
     /// The bytes are appended to the most recent entry's `input_bytes`.
     /// No-op if the manager is disabled or has no entries.
+    ///
+    /// Resizes are not recorded: only bytes are kept. Call
+    /// [`take_snapshot`](Self::take_snapshot) right after each resize, or the
+    /// frames replayed from the current entry keep the old size.
     pub fn record_input(&mut self, bytes: &[u8]) {
         if !self.enabled || self.entries.is_empty() {
             return;
@@ -187,6 +228,12 @@ impl SnapshotManager {
         Some((oldest, newest))
     }
 
+    /// Take over another manager's host settings, which its entries do not
+    /// carry.
+    pub(super) fn copy_host_settings(&mut self, from: &SnapshotManager) {
+        self.host_settings = from.host_settings.clone();
+    }
+
     /// Push a pre-built entry into the buffer.
     ///
     /// Useful for cloning or rebuilding a manager from serialized data.
@@ -210,6 +257,9 @@ impl SnapshotManager {
 
         let mut terminal =
             Terminal::with_scrollback(snap.cols, snap.rows, snap.grid.max_scrollback);
+        if let Some(settings) = &self.host_settings {
+            settings.apply(&mut terminal);
+        }
         terminal.restore_from_snapshot(snap.clone());
 
         let clamped = byte_offset.min(entry.input_bytes.len());
@@ -630,5 +680,81 @@ pub(crate) mod tests {
             mgr.find_entry_for_timestamp(u64::MAX),
             Some(mgr.entry_count() - 1)
         );
+    }
+
+    #[test]
+    fn a_snapshot_after_each_resize_keeps_the_replay_equal_to_live() {
+        let mut live = Terminal::new(20, 5);
+        let mut mgr = SnapshotManager::with_defaults();
+        mgr.take_snapshot(&live);
+        live.process(b"abc\r\n");
+        mgr.record_input(b"abc\r\n");
+        live.resize(40, 10);
+        mgr.take_snapshot(&live);
+        let later = b"\x1b[4;12Hhere 01234567890";
+        live.process(later);
+        mgr.record_input(later);
+
+        let frame = mgr.reconstruct_at(1, later.len()).unwrap();
+        assert_eq!(frame.size(), (40, 10));
+        assert_eq!(frame.content(), live.content());
+    }
+
+    #[test]
+    fn a_frame_applies_bytes_with_the_recorded_terminals_settings() {
+        use crate::unicode_normalization_config::NormalizationForm;
+        use crate::unicode_width_config::AmbiguousWidth;
+
+        type Configure = fn(&mut Terminal);
+        let cases: [(&str, Configure, &[u8]); 4] = [
+            (
+                "code point widths",
+                |t| t.set_codepoint_widths(true),
+                "\u{1f468}\u{200d}\u{1f469}x".as_bytes(),
+            ),
+            (
+                "cell borders",
+                |t| t.set_cell_borders(true),
+                b"\x1bP1+bcell-border;pen;5;8;p3;0;1\x1b\\abc",
+            ),
+            (
+                "ambiguous width",
+                |t| t.set_ambiguous_width(AmbiguousWidth::Wide),
+                "\u{b1}x".as_bytes(),
+            ),
+            (
+                "normalization form",
+                |t| t.set_normalization_form(NormalizationForm::NFD),
+                "\u{e9}x".as_bytes(),
+            ),
+        ];
+        let state = |t: &Terminal| {
+            let cells: Vec<_> = t
+                .grid()
+                .row(0)
+                .unwrap()
+                .iter()
+                .map(|c| (c.get_grapheme(), c.border_id() != 0))
+                .collect();
+            (t.cursor().col, cells)
+        };
+
+        for (name, configure, bytes) in cases {
+            let mut live = Terminal::new(20, 5);
+            configure(&mut live);
+            let mut mgr = SnapshotManager::with_defaults();
+            mgr.take_snapshot(&live);
+            live.process(bytes);
+            mgr.record_input(bytes);
+
+            let frame = mgr.reconstruct_at(0, bytes.len()).unwrap();
+            assert_eq!(state(&frame), state(&live), "{name}");
+            let session = crate::terminal::replay::ReplaySession::new(&mgr).unwrap();
+            assert_eq!(
+                state(session.current_frame()),
+                state(&live),
+                "{name}: session"
+            );
+        }
     }
 }

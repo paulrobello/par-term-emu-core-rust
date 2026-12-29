@@ -44,8 +44,8 @@ pub const SIXEL_DEFAULT_MAX_HEIGHT: usize = 1024;
 /// Default Sixel repeat limit.
 /// cap: Default ceiling on one sixel repeat count from an escape payload.
 pub const SIXEL_DEFAULT_MAX_REPEAT: usize = 10_000;
-/// Default limit on concurrent Sixel graphics.
-/// cap: Default ceiling on sixel graphics retained from escape payloads.
+/// Unused: the default limit on retained graphics is that of
+/// `GraphicsLimits::max_graphics_count`. Kept because it is public.
 pub const SIXEL_DEFAULT_MAX_GRAPHICS: usize = 256;
 
 /// Per-terminal Sixel resource limits

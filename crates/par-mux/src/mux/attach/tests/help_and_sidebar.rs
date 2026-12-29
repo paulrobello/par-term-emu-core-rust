@@ -97,6 +97,8 @@ fn help_chord_advances_the_pane_past_the_dump() {
         agents: 0,
         exited: None,
         drawn_size: None,
+        pane_size: None,
+        layout_changed: false,
         settling: false,
         prefix: 0x02,
         prefix_pending: false,

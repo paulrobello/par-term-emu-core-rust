@@ -34,8 +34,12 @@ pub(crate) fn handle_osc_notify(
                 if param1 == "4" {
                     handle_osc9_progress(progress, &params[2..]);
                 } else {
-                    let notification = Notification::new(String::new(), param1.to_string());
-                    notifications.enqueue(notification);
+                    // The parser split the text at every `;`.
+                    if let Ok(text) = String::from_utf8(params[1..].join(&b';')) {
+                        let notification =
+                            Notification::new(String::new(), text.trim().to_string());
+                        notifications.enqueue(notification);
+                    }
                 }
             }
         }
@@ -44,10 +48,9 @@ pub(crate) fn handle_osc_notify(
                 if action == "notify" {
                     if let (Ok(title), Ok(message)) = (
                         std::str::from_utf8(params[2]),
-                        std::str::from_utf8(params[3]),
+                        String::from_utf8(params[3..].join(&b';')),
                     ) {
-                        let notification =
-                            Notification::new(title.to_string(), message.to_string());
+                        let notification = Notification::new(title.to_string(), message);
                         notifications.enqueue(notification);
                     }
                 }
