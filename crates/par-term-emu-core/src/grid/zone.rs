@@ -32,6 +32,20 @@ impl Grid {
         self.zones.last_mut()
     }
 
+    /// Start the newest zone again at `abs_row`, ending the one before it on
+    /// the row above.
+    pub(crate) fn restart_last_zone(&mut self, abs_row: usize) {
+        let Some(mut zone) = self.zones.pop() else {
+            return;
+        };
+        if let Some(previous) = self.zones.last_mut() {
+            previous.close(abs_row.saturating_sub(1));
+        }
+        zone.abs_row_start = abs_row;
+        zone.abs_row_end = abs_row;
+        self.push_zone(zone);
+    }
+
     /// Push a new zone. At the cap the oldest ones leave as if they had
     /// scrolled out.
     pub fn push_zone(&mut self, zone: Zone) {
