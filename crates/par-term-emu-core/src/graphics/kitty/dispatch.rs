@@ -148,9 +148,7 @@ impl KittyParser {
                 store.retain_placements(|g| {
                     g.protocol != GraphicProtocol::Kitty || !g.kitty_image_id.is_some_and(in_range)
                 });
-                store
-                    .virtual_placements
-                    .retain(|(iid, _), _| !in_range(*iid));
+                store.drop_virtual_placements(|iid, _| in_range(iid));
             }
             KittyDeleteTarget::ByCell(x, y) => {
                 if let Some((col, row)) = one_based_cell(x, y) {
@@ -191,7 +189,6 @@ impl KittyParser {
                 });
             }
         }
-        store.settle_relatives();
         if free_data {
             affected.sort_unstable();
             affected.dedup();
