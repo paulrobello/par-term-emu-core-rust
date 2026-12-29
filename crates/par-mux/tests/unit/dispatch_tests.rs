@@ -632,7 +632,6 @@ impl PaneFactory for SecondSpawnFails {
 /// `respawn-pane -k` has ended the old process when the replacement fails
 /// to start: the pane is held dead with its screen, clients are told, and a
 /// plain `respawn-pane` retries. The replacement's output forwards (ARC-089).
-#[cfg(unix)]
 #[test]
 fn a_failed_respawn_holds_the_pane_dead_for_a_retry() {
     let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(SecondSpawnFails(
