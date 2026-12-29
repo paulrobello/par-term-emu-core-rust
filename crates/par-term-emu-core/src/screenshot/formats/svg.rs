@@ -46,6 +46,11 @@ pub fn encode(
     .italic { font-style: italic; }
     .underline { text-decoration: underline; }
     .strikethrough { text-decoration: line-through; }
+    .overline { text-decoration: overline; }
+    .underline.strikethrough { text-decoration: underline line-through; }
+    .underline.overline { text-decoration: underline overline; }
+    .strikethrough.overline { text-decoration: line-through overline; }
+    .underline.strikethrough.overline { text-decoration: underline line-through overline; }
     .dim { opacity: 0.5; }
 </style>
 "#,
@@ -113,6 +118,10 @@ pub fn encode(
                 }
             };
 
+            // A blank shows its underline, strikethrough and overline.
+            let decorated =
+                cell.flags.underline() || cell.flags.strikethrough() || cell.flags.overline();
+
             // Skip empty cells (spaces with default colors) and the second
             // cell of a wide character, whose text the first one carries. A
             // blank right after a wide character separates it from what
@@ -123,6 +132,7 @@ pub fn encode(
                     .is_some_and(|c| c.flags.wide_char_spacer());
             if cell.flags.wide_char_spacer()
                 || (!after_wide
+                    && !decorated
                     && cell.c == ' '
                     && is_default_color(&colors(cell, None, background).0))
             {
@@ -138,6 +148,7 @@ pub fn encode(
             let italic = cell.flags.italic();
             let underline = cell.flags.underline();
             let strikethrough = cell.flags.strikethrough();
+            let overline = cell.flags.overline();
             let dim = cell.flags.dim();
 
             while col < cols {
@@ -153,6 +164,7 @@ pub fn encode(
                     || current.flags.italic() != italic
                     || current.flags.underline() != underline
                     || current.flags.strikethrough() != strikethrough
+                    || current.flags.overline() != overline
                     || current.flags.dim() != dim
                 {
                     break;
@@ -186,8 +198,8 @@ pub fn encode(
                 }
             }
 
-            // Skip if all spaces
-            if run_text.trim().is_empty() {
+            // Skip spaces that show nothing
+            if !decorated && run_text.trim().is_empty() {
                 continue;
             }
 
@@ -206,6 +218,9 @@ pub fn encode(
             }
             if strikethrough {
                 classes.push("strikethrough");
+            }
+            if overline {
+                classes.push("overline");
             }
             if dim {
                 classes.push("dim");

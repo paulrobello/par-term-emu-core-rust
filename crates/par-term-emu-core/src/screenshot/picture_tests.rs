@@ -980,3 +980,30 @@ fn pixels_mode_starts_an_image_at_its_offset_in_the_cell() {
     assert_eq!(shot.at(0, 0, 3, 5), RED);
     assert_eq!(drawn(&shot), 1);
 }
+
+#[test]
+fn svg_draws_overlines_and_the_decorations_of_blanks() {
+    let svg = |input: &str| svg_of(&term_with(input), ScreenshotConfig::default());
+    assert_ne!(svg("\x1b[53mab"), svg("ab"));
+    for (sgr, class) in [
+        ("4", "underline"),
+        ("9", "strikethrough"),
+        ("53", "overline"),
+    ] {
+        let blanks = svg(&format!("\x1b[{sgr}m   "));
+        assert!(
+            blanks.contains(&format!("class=\"{class}\">   ")),
+            "{blanks}"
+        );
+    }
+    let both = svg("\x1b[4;9;53mab");
+    for rule in [
+        ".underline.strikethrough { text-decoration: underline line-through; }",
+        ".underline.overline { text-decoration: underline overline; }",
+        ".strikethrough.overline { text-decoration: line-through overline; }",
+        ".underline.strikethrough.overline { text-decoration: underline line-through overline; }",
+    ] {
+        assert!(both.contains(rule), "{rule}");
+    }
+    assert!(!svg("").contains("<text"));
+}
