@@ -50,7 +50,13 @@ fn fan_out_each(
     let mut clients = clients.lock();
     let subscribed = |entry: &ClientEntry| match kind {
         BroadcastKind::General => true,
-        BroadcastKind::LivePaneOutput(tally, pane) => entry.5 && tally.sends(entry.0, pane),
+        BroadcastKind::LivePaneOutput(..) => entry.5,
+    };
+    // A mirror is sent its own pane's output only, and still counts toward
+    // the bound below.
+    let delivers = |client: u64| match kind {
+        BroadcastKind::General => true,
+        BroadcastKind::LivePaneOutput(tally, pane) => tally.sends(client, pane),
     };
     // Aggregate byte bound (ARC-008): the per-client budget alone lets K
     // stalled clients pin K x CLIENT_QUEUE_BYTES, so once the summed queue
@@ -82,9 +88,6 @@ fn fan_out_each(
     };
     clients.retain(|entry| {
         let (id, tx, queued, evicted, abort, _) = entry;
-        if skip == Some(*id) || !subscribed(entry) {
-            return true;
-        }
         if victim == Some(*id) {
             log::warn!(
                 "par-mux: evicting client {id}: {aggregate} broadcast bytes queued across \
@@ -94,6 +97,9 @@ fn fan_out_each(
             evicted.store(true, Ordering::Relaxed);
             abort.cancel_blocked_io();
             return false;
+        }
+        if skip == Some(*id) || !subscribed(entry) || !delivers(*id) {
+            return true;
         }
         if tx.len() >= CLIENT_QUEUE_MAX_ITEMS {
             log::warn!(
@@ -703,4 +709,43 @@ pub(crate) fn capture_range(
         return String::new();
     }
     lines[first..=last].join("\n")
+}
+
+#[cfg(test)]
+mod aggregate_bound_tests {
+    use super::*;
+
+    /// Mirrors of other panes are not sent a line, and still count toward the
+    /// aggregate bound.
+    #[test]
+    fn stalled_mirrors_of_other_panes_count_toward_the_aggregate_bound() {
+        let clients: Clients = Arc::default();
+        let epoch: OutputEpoch = Arc::default();
+        let mut entries = Vec::new();
+        for id in 1..=5u64 {
+            let (tx, rx) = client_channel();
+            // Each below the per-client budget, together above the aggregate.
+            let depth = CLIENT_QUEUE_BYTES / 2 + if id == 3 { 4096 } else { 0 };
+            let queued = Arc::new(AtomicUsize::new(depth));
+            let evicted = Arc::new(AtomicBool::new(false));
+            clients.lock().push((
+                id,
+                tx,
+                Arc::clone(&queued),
+                Arc::clone(&evicted),
+                ConnectionAbort::none(),
+                true,
+            ));
+            epoch.show_only(id, PaneId(id as u32));
+            entries.push((rx, evicted));
+        }
+        pane_output_sink(&clients, PaneId(1), &epoch)(b"a", 1, 2, &[]);
+        let evicted: Vec<bool> = entries
+            .iter()
+            .map(|(_, evicted)| evicted.load(Ordering::Relaxed))
+            .collect();
+        assert_eq!(evicted, [false, false, true, false, false]);
+        assert!(!entries[0].0.is_empty(), "the pane's own mirror is sent it");
+        assert!(entries[1].0.is_empty(), "a mirror of another pane is not");
+    }
 }
