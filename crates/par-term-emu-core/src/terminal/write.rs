@@ -334,10 +334,9 @@ impl Terminal {
         let (bg, border_id) = (pattern[0].bg, self.attrs.border_id);
         self.active_grid_mut()
             .split_wide_chars_with_pen(row, col, end, bg, border_id);
-        if let Some(cells) = self.active_grid_mut().row_mut(row) {
-            for pair in cells[col..end].chunks_mut(width) {
-                pair.clone_from_slice(&pattern);
-            }
+        // `set`, not `row_mut`: the row is written only as far as the copies.
+        for (at, cell) in (col..end).zip(pattern.iter().cycle()) {
+            self.active_grid_mut().set(at, row, cell.clone());
         }
         self.triggers.mark_written(row);
         self.cursor.col = end;
