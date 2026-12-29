@@ -979,7 +979,7 @@ The replies to `refresh` and the lag resync replay the stored images the same wa
 | `mouse` | `col: uint32`, `row: uint32`, `button: uint32`, `shift: bool`, `ctrl: bool`, `alt: bool`, `event_type: string` | Mouse input (press/release/move/scroll). `button` is the raw SGR code space — see [Mouse, Focus, and Paste](#mouse-focus-and-paste) |
 | `focus` | `focused: bool` | Window focus change (in/out) |
 | `paste` | `content: string` | Paste content (auto-wrapped in bracketed paste when active) |
-| `selection` | `start_col: uint32`, `start_row: uint32`, `end_col: uint32`, `end_row: uint32`, `mode: string` | Selection request (chars/line/block/word/clear) |
+| `selection` | `start_col: uint32`, `start_row: uint32`, `end_col: uint32`, `end_row: uint32`, `mode: string` | Selection request (chars/line/block/word/clear). Any other mode is treated as `chars`, and `selection_changed` reports `chars` for it |
 | `clipboard` | `operation: string`, `content?: string`, `target?: string` | Clipboard get/set request. A `set` whose text or target is over 1 MiB (`MAX_CLIPBOARD_SET_BYTES`) is dropped with an `error` of code `payload_too_large` |
 | `snapshot_request` | `scope: string`, `max_commands?: uint32` | Request a semantic snapshot (scope: "visible", "recent", "full") |
 | `upload_begin` | `filename: string`, `total_bytes: uint64` | Begin a chunked upload into the session's pane (mux-backed sessions); replies `upload_started`/`upload_finished`. See [MUX.md — Client uploads](MUX.md#client-uploads) |
@@ -1903,6 +1903,8 @@ Three terminal conditions stay distinct, and a client can rely on the difference
 Deletion and disconnect are never reported as lifecycle transitions; the real-daemon suite pins the distinctions in `pane_deletion_and_daemon_disconnect_are_not_lifecycle_transitions`. Badge and auto-respawn behavior are client decisions — the server never restarts a process.
 
 Respawn detail: the daemon gives the pane a fresh terminal, so on `%pane-respawned` the mirror re-seeds in place over a short-lived daemon connection (the same shape the retarget uses) and pushes the fresh screen through a screen-restore frame, then publishes `running` — the exited state clears on the same stream, no reconnect.
+
+A program can exit inside an escape sequence or a synchronized update. The respawn sends viewers the bytes that end it (`CAN`, `ESC \`, `CSI ? 2026 l`) before the new program's output, for in-process PTY sessions as well. A character the exit cut in half is dropped, not sent as `U+FFFD`.
 
 #### Mux tree metadata
 
