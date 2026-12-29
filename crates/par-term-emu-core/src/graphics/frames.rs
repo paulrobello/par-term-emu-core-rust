@@ -10,7 +10,8 @@
 use std::sync::Arc;
 
 use super::{
-    spend_decode_allowance, AnimationFrame, GraphicsError, GraphicsStore, MAX_ANIMATION_FRAMES,
+    spend_decode_allowance, Animation, AnimationFrame, GraphicsError, GraphicsStore,
+    MAX_ANIMATION_FRAMES,
 };
 
 /// One `a=f` command: a rectangle of RGBA pixels for a frame of an image.
@@ -104,27 +105,27 @@ impl GraphicsStore {
 
         if let Some(pixels) = &pixels {
             if number == 1 {
-                self.shared_images
-                    .insert(image_id, (width, height, pixels.clone()));
+                self.settle_ledger();
+                self.ledger.keep(pixels);
+                let images = self.shared_images.recorded();
+                if let Some((_, _, old)) = images.insert(image_id, (width, height, pixels.clone()))
+                {
+                    self.ledger.release(&old);
+                }
                 if let Some(frame) = self
                     .animations
+                    .recorded()
                     .get_mut(&image_id)
                     .and_then(|animation| animation.frames.get_mut(&1))
                 {
+                    self.ledger.keep(pixels);
+                    self.ledger.release(&frame.pixels);
                     frame.pixels = pixels.clone();
                 }
                 self.resync_kitty_entry(image_id);
                 self.sync_shared_budget();
             } else {
-                if !self.animations.contains_key(&image_id) {
-                    // The root frame joins the animation, sharing the image's buffer
-                    // (already counted against the store budget).
-                    let Some((_, _, root)) = self.shared_images.get(&image_id).cloned() else {
-                        return Ok(());
-                    };
-                    self.get_or_create_animation(image_id, 40)
-                        .add_frame(AnimationFrame::new_shared(1, root, width, height));
-                }
+                self.ensure_kitty_animation(image_id, 40);
                 let mut frame = AnimationFrame::new_shared(number, pixels.clone(), width, height);
                 // An edit of the whole frame keeps its gap.
                 if let Some(old) = self
@@ -269,7 +270,7 @@ impl GraphicsStore {
         let Some((_, _, root)) = self.shared_images.get(&image_id).cloned() else {
             return;
         };
-        let Some(animation) = self.animations.get_mut(&image_id) else {
+        let Some(animation) = self.animations.recorded().get_mut(&image_id) else {
             // Without an animation the root frame is the only one, and it shows.
             return;
         };
@@ -301,6 +302,7 @@ impl GraphicsStore {
         self.ensure_kitty_animation(image_id, gap.max(40) as u32);
         if let Some(frame) = self
             .animations
+            .recorded()
             .get_mut(&image_id)
             .and_then(|animation| animation.frames.get_mut(&number))
         {
@@ -319,8 +321,11 @@ impl GraphicsStore {
         let Some((width, height, root)) = self.shared_images.get(&image_id).cloned() else {
             return;
         };
-        self.get_or_create_animation(image_id, default_delay_ms)
-            .add_frame(AnimationFrame::new_shared(1, root, width, height));
+        let mut animation = Animation::new(image_id, default_delay_ms);
+        self.settle_ledger();
+        self.ledger.keep(&root);
+        animation.add_frame(AnimationFrame::new_shared(1, root, width, height));
+        self.animations.recorded().insert(image_id, animation);
     }
 
     /// The stored image as its placements show it: the current frame of its
@@ -372,11 +377,15 @@ impl GraphicsStore {
     /// animation tick path always behaved this way; the scrollback
     /// rewrite here was the divergence).
     fn show_kitty_pixels(&mut self, image_id: u32, pixels: &Arc<Vec<u8>>) {
-        for graphic in self.placements.iter_mut() {
+        self.settle_ledger();
+        for graphic in self.placements.recorded() {
             if graphic.kitty_image_id == Some(image_id) && !graphic.is_virtual {
+                self.ledger.unplace(&graphic.pixels);
                 graphic.pixels = pixels.clone();
+                self.ledger.place(pixels);
             }
         }
+        self.sync_shared_budget();
     }
 }
 

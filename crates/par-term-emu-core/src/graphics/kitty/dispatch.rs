@@ -27,7 +27,7 @@ fn delete_on_screen(
     matches: impl Fn(&TerminalGraphic) -> bool,
 ) {
     let screen = store.active_buffer();
-    store.placements.retain(|g| {
+    store.retain_placements(|g| {
         let deleted =
             g.placement.buffer == screen && g.protocol == GraphicProtocol::Kitty && matches(g);
         if deleted {
@@ -145,7 +145,7 @@ impl KittyParser {
                         .filter(|id| in_range(*id)),
                 );
                 affected.extend(store.animations.keys().copied().filter(|id| in_range(*id)));
-                store.placements.retain(|g| {
+                store.retain_placements(|g| {
                     g.protocol != GraphicProtocol::Kitty || !g.kitty_image_id.is_some_and(in_range)
                 });
                 store
@@ -184,7 +184,7 @@ impl KittyParser {
                         })
                         .filter_map(|g| g.kitty_image_id),
                 );
-                store.placements.retain(|g| {
+                store.retain_placements(|g| {
                     g.placement.buffer != screen
                         || g.protocol != GraphicProtocol::Kitty
                         || g.placement.z_index != z
