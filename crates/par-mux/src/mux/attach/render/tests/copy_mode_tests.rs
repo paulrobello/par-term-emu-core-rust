@@ -833,3 +833,27 @@ fn the_frozen_view_stays_put_after_a_resize() {
     assert_eq!(rows[10], "line 59");
     assert!(rows[11..].iter().all(String::is_empty), "{rows:?}");
 }
+
+/// Copy mode at the buffer top, `keys` typed: the cursor and the status flash.
+fn after_search(keys: &[u8]) -> (usize, String) {
+    let (mut conn, mut session) = copying_numbered("cm-miss");
+    session.route_plain(b"gg", &mut conn);
+    session.route_plain(keys, &mut conn);
+    let flash = session.chrome.flash_text().unwrap_or_default().to_string();
+    (session.copy_state().cursor_absolute_line, flash)
+}
+
+/// r3-attach-06: a search that finds nothing leaves no matches of an earlier
+/// one to walk, and a cancelled one leaves the earlier search as it was.
+#[test]
+fn a_missed_or_cancelled_search_keeps_no_other_searchs_matches() {
+    for walk in ["n", "N"] {
+        let got = after_search(format!("/line 1\r/nothing\r{walk}").as_bytes());
+        assert_eq!(got, (10, "no matches: nothing".to_string()), "{walk}");
+    }
+    for cancel in [&b"?\x1b"[..], b"?x\x1b", b"?\r"] {
+        let keys = [&b"/line 1\r"[..], cancel, b"n"].concat();
+        assert_eq!(after_search(&keys), (11, "match 2 of 10".to_string()));
+    }
+    assert_eq!(after_search(b"/x\x1bn").1, "no search");
+}

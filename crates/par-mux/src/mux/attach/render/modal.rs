@@ -721,12 +721,15 @@ impl WindowSession {
             .with_copy_state(|s| s.search_query.clone())
             .unwrap_or_default();
         if query.is_empty() {
+            self.modals.with_copy_state(|s| s.cancel_search());
             self.chrome.flash("search cancelled".to_string());
             self.draw_status_row();
             return;
         }
         let matches = self.collect_copy_matches(&query);
         if matches.is_empty() {
+            self.modals.scroll_matches.clear();
+            self.modals.scroll_match_ix = 0;
             self.chrome.flash(format!("no matches: {query}"));
             self.draw_status_row();
             return;
@@ -755,7 +758,15 @@ impl WindowSession {
     fn copy_search_walk(&mut self, reverse: bool) {
         let count = self.modals.scroll_matches.len();
         if count == 0 {
-            self.chrome.flash("no search".to_string());
+            let query = self
+                .modals
+                .with_copy_state(|s| s.search_query.clone())
+                .unwrap_or_default();
+            self.chrome.flash(if query.is_empty() {
+                "no search".to_string()
+            } else {
+                format!("no matches: {query}")
+            });
             self.draw_status_row();
             return;
         }
