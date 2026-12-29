@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+use swash::zeno::{Angle, Transform};
 use swash::FontRef;
 
 use super::error::{ScreenshotError, ScreenshotResult};
@@ -33,6 +34,9 @@ const EMOJI_FALLBACK_FONT: &[u8] = include_bytes!("NotoEmoji-Regular.ttf");
 /// Past this limit the least-recently-used glyph is evicted one at a time
 /// instead of clearing the entire cache (which caused re-rasterization spikes).
 const GLYPH_CACHE_CAPACITY: usize = 10_000;
+
+/// The lean of synthetic italic text.
+const ITALIC_SKEW_DEGREES: f32 = 12.0;
 
 /// Bitmap format for cached glyphs
 #[derive(Clone, Debug)]
@@ -319,6 +323,7 @@ impl FontCache {
         c: char,
         font_size: f32,
         bold: bool,
+        italic: bool,
     ) -> ScreenshotResult<(GlyphMetrics, Vec<u8>, BitmapFormat)> {
         let font_ref = font
             .font_ref()
@@ -352,6 +357,13 @@ impl FontCache {
         // Apply synthetic bold via swash emboldening
         if bold {
             render.embolden(font_size * 0.02);
+        }
+
+        // Synthetic italic: skew about the baseline. Box drawing and block
+        // elements stay upright so that lines still join.
+        if italic && !matches!(c, '\u{2500}'..='\u{259F}') {
+            let skew = Angle::from_degrees(ITALIC_SKEW_DEGREES);
+            render.transform(Some(Transform::skew(skew, Angle::ZERO)));
         }
 
         let image = render.render(&mut font_scaler, glyph_id);
@@ -439,21 +451,27 @@ impl FontCache {
         }
 
         // Render new glyph - try main font first
-        let (metrics, bitmap, format) =
-            Self::rasterize_glyph(&mut self.scaler, &self.regular, c, self.font_size, bold)
-                .unwrap_or_else(|_| {
-                    (
-                        GlyphMetrics {
-                            xmin: 0,
-                            ymin: 0,
-                            width: 0,
-                            height: 0,
-                            advance_width: 0.0,
-                        },
-                        vec![],
-                        BitmapFormat::Grayscale,
-                    )
-                });
+        let (metrics, bitmap, format) = Self::rasterize_glyph(
+            &mut self.scaler,
+            &self.regular,
+            c,
+            self.font_size,
+            bold,
+            italic,
+        )
+        .unwrap_or_else(|_| {
+            (
+                GlyphMetrics {
+                    xmin: 0,
+                    ymin: 0,
+                    width: 0,
+                    height: 0,
+                    advance_width: 0.0,
+                },
+                vec![],
+                BitmapFormat::Grayscale,
+            )
+        });
 
         // White space has nothing to draw, so no fallback font can add to it.
         // U+1680 OGHAM SPACE MARK is the white space with a visible mark.
@@ -500,6 +518,7 @@ impl FontCache {
                                 c,
                                 self.font_size,
                                 false,
+                                italic,
                             ) {
                                 if (cjk_metrics.advance_width > 0.0 || cjk_metrics.width > 0)
                                     && !Self::is_bitmap_empty(&cjk_bitmap)
@@ -527,6 +546,7 @@ impl FontCache {
                         c,
                         self.font_size,
                         false,
+                        italic,
                     ) {
                         let is_empty = Self::is_bitmap_empty(&cjk_bitmap);
 
@@ -564,6 +584,7 @@ impl FontCache {
                             emoji_font,
                             c,
                             self.font_size,
+                            false,
                             false,
                         )
                     };

@@ -838,3 +838,39 @@ fn combining_marks_are_drawn() {
     // The diacritics of a Kitty placeholder encode its row and column.
     assert_eq!(cells("\u{10EEEE}\u{305}\u{30D}"), cells("\u{10EEEE}"));
 }
+
+#[test]
+fn italic_text_leans_to_the_right() {
+    let take = |sgr: &str, text: &str| {
+        let term = term_with(&format!("\x1b[?25l\x1b[{sgr}m{text}"));
+        Shot::take(&term, exact_colours())
+    };
+    let cells = |sgr: &str, text: &str| {
+        let shot = take(sgr, text);
+        (0..3).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    let [plain, bold, italic, both] = ["0", "1", "3", "1;3"].map(|sgr| cells(sgr, "l"));
+    assert_ne!(italic, plain);
+    assert_ne!(italic, bold);
+    assert_ne!(both, bold);
+    assert_ne!(both, italic);
+    // The mean x of the ink on the highest and lowest inked rows.
+    let ends = |shot: Shot| {
+        let rows: Vec<f32> = (0..shot.ch)
+            .filter_map(|dy| {
+                let ink = lit(&shot, 0, 0, dy);
+                (!ink.is_empty()).then(|| ink.iter().sum::<u32>() as f32 / ink.len() as f32)
+            })
+            .collect();
+        (rows[0], rows[rows.len() - 1])
+    };
+    let (upright, slanted) = (ends(take("0", "l")), ends(take("3", "l")));
+    assert!(slanted.0 > upright.0 + 0.5, "top: {upright:?} {slanted:?}");
+    assert!(
+        (slanted.1 - upright.1).abs() <= 1.0,
+        "foot: {upright:?} {slanted:?}"
+    );
+    for line in ["\u{2500}\u{253C}\u{2502}", "\u{2588}\u{258C}\u{2592}"] {
+        assert_eq!(cells("3", line), cells("0", line), "{line:?}");
+    }
+}
