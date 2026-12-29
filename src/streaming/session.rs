@@ -437,6 +437,8 @@ pub struct OutputProducer {
     sender: mpsc::Sender<OutputChunk>,
     /// Shared with the session: see `StreamSessionState::images_hidden`.
     images_hidden: Arc<AtomicBool>,
+    /// Shared with the session: see `StreamSessionState::announces_state`.
+    announces_state: Arc<AtomicBool>,
     /// Shared with the session: the text queued so far, for a joiner's cut.
     applied: Arc<AtomicU64>,
     state: Mutex<ProducerState>,
@@ -505,6 +507,7 @@ impl OutputProducer {
     /// them, then its size if that changed. Call with the terminal locked, so
     /// that no later output gets between, then [`Self::pump`] unlocked.
     pub fn queue_events(&self, terminal: &mut Terminal) {
+        self.announces_state.store(true, Ordering::Relaxed);
         let messages: Vec<ServerMessage> = terminal
             .poll_events()
             .into_iter()
@@ -737,6 +740,10 @@ pub struct StreamSessionState {
     /// Images were replayed to a viewer while the alternate screen was up,
     /// so it lacks the main screen's and gets them when that returns.
     images_hidden: Arc<AtomicBool>,
+    /// A producer announces the terminal's title, badge and pointer shape, so
+    /// a lag resync repeats them. An embedder that announces them by hand may
+    /// hold values the terminal does not.
+    announces_state: Arc<AtomicBool>,
     /// Broadcast channel for sending output to all clients in this session
     pub(crate) broadcast_tx: broadcast::Sender<ServerMessage>,
     /// Channel for sending output data into the broadcaster loop (bounded for backpressure)
@@ -935,6 +942,7 @@ impl StreamSessionState {
             send_initial_screen,
             graphics_panes: RwLock::new(None),
             images_hidden: Arc::default(),
+            announces_state: Arc::default(),
             connected_pane: RwLock::new(None),
             mux_cwd: Mutex::new(None),
             drop_cells: AtomicBool::new(false),
@@ -1583,7 +1591,8 @@ impl StreamSessionState {
         let graphics = self.graphics_replay(terminal, MAX_CONNECT_REPLAY_BYTES);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
         // The lost frames may have changed these; no restore names them.
-        if self.graphics_panes.read().is_some() {
+        let mirrored = self.graphics_panes.read().is_some();
+        if mirrored || self.announces_state.load(Ordering::Relaxed) {
             frames.push(ServerMessage::title(terminal.title().to_string()));
             frames.push(ServerMessage::badge_changed(terminal.evaluate_badge()));
             frames.push(ServerMessage::pointer_shape_changed(
@@ -1935,6 +1944,7 @@ impl StreamSessionState {
         Arc::new(OutputProducer {
             sender: self.output_tx.clone(),
             images_hidden: Arc::clone(&self.images_hidden),
+            announces_state: Arc::clone(&self.announces_state),
             applied,
             state: Mutex::new(ProducerState {
                 queue: VecDeque::new(),
@@ -3129,6 +3139,30 @@ mod tests {
         for osc in ["]4;", "]10;", "]11;", "]12;"] {
             assert!(!screen.contains(osc), "{screen:?}");
         }
+    }
+
+    /// A lag resync repeats the title, badge and pointer shape that a
+    /// session announces from its terminal, and only then.
+    #[test]
+    fn a_lag_resync_repeats_the_state_a_producer_announces() {
+        let (session, terminal) = producing_session();
+        terminal
+            .write()
+            .process(b"\x1b]0;TITLE\x07\x1b]1337;SetBadgeFormat=QkFER0U=\x07\x1b]22;pointer\x07");
+        assert_eq!(session.lag_resync_frames().len(), 2, "no producer");
+
+        session.output_producer().queue_events(&mut terminal.write());
+        let frames = session.lag_resync_frames();
+        assert!(frames
+            .iter()
+            .any(|f| matches!(f, ServerMessage::Title { title } if title == "TITLE")));
+        assert!(frames.iter().any(
+            |f| matches!(f, ServerMessage::BadgeChanged { badge: Some(badge) } if badge == "BADGE")
+        ));
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
+        )));
     }
 
     /// A viewer gets the whole keyboard stack, so it follows a nested

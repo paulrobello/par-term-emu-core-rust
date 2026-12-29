@@ -946,7 +946,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 - On mux-backed sessions, output after a layout change waits for the pane's new size. If the reply is lost, it waits about 1 s, or less once 512 lines are held.
 - A mux mirror waits 5 ms for a chunk's damage report. A later report leaves the frame without damage fields, so the client has to scan the whole screen.
 - A screen frame (connect, resync or pane switch) that would be too large for the decoder loses its oldest history. The visible screen stays.
-- A lag resync on a mux-backed session also sends `title`, `badge_changed` and `pointer_shape_changed`.
+- A lag resync on a mux-backed session and on a `par-term-streamer` shell session also sends `title`, `badge_changed` and `pointer_shape_changed`, to a viewer that takes their events.
 - A session keeps at most 64 MiB of large image payloads for viewers that have not read them. A viewer further behind misses the older images.
 
 ### Inline Images
