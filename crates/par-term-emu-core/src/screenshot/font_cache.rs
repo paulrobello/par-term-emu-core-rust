@@ -145,6 +145,13 @@ impl FontCache {
         })
     }
 
+    /// Whether the main font maps `c`.
+    pub(super) fn main_font_has(&self, c: char) -> bool {
+        self.regular
+            .font_ref()
+            .is_some_and(|font| font.charmap().map(c) > 0)
+    }
+
     /// Try to load a system emoji font (lazy-loaded)
     fn try_load_emoji_font(&mut self) {
         if self.emoji_font.is_some() {

@@ -807,3 +807,34 @@ fn svg_background_of_a_wide_character_is_two_cells_wide() {
     };
     assert_eq!(rects("\x1b[41m\u{4E2D}"), rects("\x1b[41mab"));
 }
+
+#[test]
+fn combining_marks_are_drawn() {
+    let take = |text: &str| {
+        let term = term_with(&format!("\x1b[?25l{text}"));
+        Shot::take(&term, exact_colours())
+    };
+    let cells = |text: &str| {
+        let shot = take(text);
+        (0..4).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    for (marked, base) in [
+        ("e\u{301}", "e"),
+        ("n\u{303}", "n"),
+        ("u\u{308}", "u"),
+        ("a\u{338}", "a"),
+        ("x\u{302}", "x"),
+    ] {
+        assert_ne!(cells(marked), cells(base), "{marked:?}");
+    }
+    assert_eq!(cells("e\u{301}"), cells("\u{e9}"));
+    // A mark the font cannot compose inks its own cell, not the one before.
+    let (marked, bare) = (cells("ax\u{302}"), cells("ax"));
+    assert_eq!(marked[0], bare[0], "the cell before");
+    assert_ne!(marked[1], bare[1], "its own cell");
+    assert_eq!(marked[2..], bare[2..]);
+    // Concealed text shows no mark.
+    assert_eq!(cells("\x1b[8mx\u{302}"), cells(""));
+    // The diacritics of a Kitty placeholder encode its row and column.
+    assert_eq!(cells("\u{10EEEE}\u{305}\u{30D}"), cells("\u{10EEEE}"));
+}

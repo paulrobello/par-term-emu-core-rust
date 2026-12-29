@@ -1,4 +1,6 @@
 use image::{Rgba, RgbaImage};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cell::{Cell, UnderlineStyle};
 use crate::cell_borders::{
@@ -515,26 +517,62 @@ impl Renderer {
         let (fg, bg) = self.resolve_colors(cell);
 
         // Render character (if not hidden)
-        if !cell.flags.hidden() && cell.c != ' ' {
-            self.render_char(
-                image,
-                cell.c,
-                GlyphDraw {
-                    x,
-                    y,
-                    fg,
-                    bold: cell.flags.bold(),
-                    clip_right,
-                    clip_bottom,
-                },
-                bg,
-                cell.flags.italic(),
-            )?;
+        if !cell.flags.hidden() {
+            let draw = GlyphDraw {
+                x,
+                y,
+                fg,
+                bold: cell.flags.bold(),
+                clip_right,
+                clip_bottom,
+            };
+            let italic = cell.flags.italic();
+            let (base, marks) = self.compose(cell);
+            if base != ' ' {
+                self.render_char(image, base, draw, bg, italic)?;
+            }
+            // A mark has no advance and sits left of its origin, so its pen
+            // position is where the base glyph ends.
+            let cells = if cell.flags.wide_char() { 2 } else { 1 };
+            let pen = GlyphDraw {
+                x: x + cells * self.cell_width,
+                ..draw
+            };
+            for mark in marks {
+                self.render_char(image, mark, pen, bg, italic)?;
+            }
         }
 
         self.render_decorations(image, cell, x, y, fg);
 
         Ok(())
+    }
+
+    /// The character to draw for a cell and the combining marks to draw
+    /// over it. A base and marks that the main font has composed (NFC) are
+    /// one character. What is left of the marks is drawn only when the main
+    /// font has it, so a selector or a joiner loads no fallback font. The
+    /// diacritics of a Kitty placeholder encode its row and column.
+    fn compose(&self, cell: &Cell) -> (char, Vec<char>) {
+        if cell.combining().is_empty() || cell.c == '\u{10EEEE}' {
+            return (cell.c, Vec::new());
+        }
+        let mut chars = std::iter::once(cell.c)
+            .chain(cell.combining().iter().copied())
+            .nfc();
+        let first = chars.next().unwrap_or(cell.c);
+        let (base, marks) = if first == cell.c || self.font_cache.main_font_has(first) {
+            (first, chars.collect())
+        } else {
+            (cell.c, cell.combining().to_vec())
+        };
+        let drawn = marks
+            .into_iter()
+            .filter(|&m| is_combining_mark(m) && self.font_cache.main_font_has(m))
+            // An enclosing keycap stays as it is.
+            .filter(|&m| m != '\u{20E3}')
+            .collect();
+        (base, drawn)
     }
 
     /// Paint a cell's underline, strikethrough and overline.
