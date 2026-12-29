@@ -1598,9 +1598,11 @@ impl Connection {
             ..
         } = &command
         {
-            if let Ok(id) = self.tree.lock().resolve_pane_target(target.clone()) {
-                self.output_epoch.move_mirror(self.client_id, id);
-            }
+            crate::mux::tree::with_tree(&self.tree, |tree| {
+                if let Ok(id) = tree.resolve_pane_target(target.clone()) {
+                    self.output_epoch.move_mirror(self.client_id, id);
+                }
+            });
         }
         // The epoch baseline is sampled BEFORE the export (the observe-pane
         // seed's lesson: sampling after only covers the lock-acquisition
