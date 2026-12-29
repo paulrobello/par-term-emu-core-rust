@@ -740,13 +740,7 @@ impl Terminal {
 
         // Update pixel dimensions proportionally (10x20 per cell if not explicitly set)
         // This ensures CSI 14 t queries return valid pixel dimensions after resize
-        if self.pixels.width == 0 || self.pixels.height == 0 {
-            self.pixels = PixelSizeState::derived(cols, rows);
-        } else {
-            // Maintain aspect ratio if pixel dimensions were explicitly set
-            self.pixels.width = (self.pixels.width * cols) / old_cols;
-            self.pixels.height = (self.pixels.height * rows) / old_rows;
-        }
+        self.pixels.resize(cols, rows);
 
         // Update session variables for badges
         self.badge_state
@@ -1024,8 +1018,10 @@ impl Terminal {
         }
         for (slot, moved) in self.saved_state.iter_mut().zip([&primary, &alternate]) {
             if let Some(saved) = slot.saved_cursor.as_mut() {
-                slot.saved_dec.pending_wrap &=
-                    (saved.col, saved.row) == (moved.saved_col, moved.saved_row);
+                // A wrap ends if it moved, or a new width leaves it off the edge.
+                slot.saved_dec.pending_wrap &= (saved.col, saved.row)
+                    == (moved.saved_col, moved.saved_row)
+                    && (cols == old_cols || moved.saved_col + 1 == cols);
                 saved.col = moved.saved_col;
                 saved.row = moved.saved_row;
             }

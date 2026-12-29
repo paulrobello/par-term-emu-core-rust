@@ -162,6 +162,16 @@ impl Grid {
         let old_len = scrollback + self.rows;
         let floor = self.oldest_row();
 
+        // A screen row written to its end has no free column.
+        let full: Vec<bool> = (0..self.rows)
+            .map(|row| {
+                self.row_used[row] == self.cols
+                    && self
+                        .row_without_pad(row)
+                        .is_some_and(|cells| cells.len() == self.cols)
+            })
+            .collect();
+
         // One list, xterm.js's way round: a line's flag says it continues the line above.
         let mut lines = Vec::with_capacity(old_len + rows);
         let mut continues = false;
@@ -177,12 +187,14 @@ impl Grid {
             continues = wraps;
         }
         for (row_index, row) in std::mem::take(&mut self.screen).into_iter().enumerate() {
-            lines.push(Line::from_cells(
+            let mut line = Line::from_cells(
                 row.into_vec(),
                 self.cols,
                 continues,
                 Some(scrollback + row_index),
-            ));
+            );
+            line.full = full[row_index];
+            lines.push(line);
             continues = self.wrapped.get(row_index).copied().unwrap_or(false);
         }
 
@@ -242,7 +254,12 @@ impl Grid {
         for (index, line) in lines {
             let mut cells = line.cells;
             cells.resize(cols, Cell::default());
-            row_used.push(super::used_len(&cells));
+            // A printed blank at the end of a wrapped row is part of its text.
+            row_used.push(if line.full && wraps_next[index] {
+                cols
+            } else {
+                super::used_len(&cells)
+            });
             screen.push(cells.into_boxed_slice());
             wrapped.push(wraps_next[index]);
         }
@@ -328,6 +345,9 @@ pub(crate) struct Line {
     pub(crate) origin: Option<usize>,
     /// The first row of the cursor's wrapped line, while a resize reflows.
     holds_cursor_line: bool,
+    /// Written to its end: a blank in the last column is a printed character,
+    /// not the column a wide character left free. Scrollback lines do not say.
+    full: bool,
 }
 
 impl Line {
@@ -338,6 +358,7 @@ impl Line {
             wrapped,
             origin: None,
             holds_cursor_line: false,
+            full: false,
         }
     }
 
@@ -355,6 +376,7 @@ impl Line {
             wrapped,
             origin,
             holds_cursor_line: false,
+            full: false,
         }
     }
 
@@ -476,6 +498,9 @@ fn copy_cells(
 pub(crate) fn wrapped_line_trimmed_len(lines: &[Line], index: usize, cols: usize) -> usize {
     if index + 1 == lines.len() {
         return lines[index].trimmed_len();
+    }
+    if lines[index].full {
+        return cols;
     }
     let ends_in_null = !lines[index].has_content(cols - 1) && lines[index].width(cols - 1) == 1;
     let next_starts_wide = lines[index + 1].width(0) == 2;
@@ -621,7 +646,7 @@ impl XtermBuffer {
     /// `_getCorrectBufferLength`.
     fn correct_buffer_length(&self, rows: usize) -> usize {
         if self.has_scrollback {
-            rows + self.scrollback
+            rows.saturating_add(self.scrollback)
         } else {
             rows
         }
@@ -721,6 +746,10 @@ impl XtermBuffer {
 
         if self.has_scrollback {
             self.reflow(new_cols, new_rows);
+        } else if self.cols < new_cols {
+            for line in &mut self.lines {
+                line.full = false;
+            }
         }
         // Trim the end of the lines off when the columns shrank. (xterm.js leaves the alternate
         // buffer's lines long; the engine's screen rows are exactly as wide as the screen.)
@@ -911,13 +940,20 @@ impl XtermBuffer {
             let count = next - y;
 
             let mut group: Vec<Line> = self.lines[y..next].iter_mut().map(std::mem::take).collect();
+            // Read before the rows' `full` flags are rewritten below.
+            let old_lengths: Vec<usize> = (0..group.len())
+                .map(|index| wrapped_line_trimmed_len(&group, index, old_cols))
+                .collect();
+            // The rows a wide character moved away from.
+            let mut moved_from = Vec::new();
+
             // Copy the cells to their new places.
             let mut dest = 0;
-            let mut dest_col = wrapped_line_trimmed_len(&group, 0, old_cols);
+            let mut dest_col = old_lengths[0];
             let mut src = 1;
             let mut src_col = 0;
             while src < group.len() && dest < group.len() {
-                let src_trimmed = wrapped_line_trimmed_len(&group, src, old_cols);
+                let src_trimmed = old_lengths[src];
                 let src_remaining = src_trimmed.saturating_sub(src_col);
                 let dest_remaining = new_cols - dest_col;
                 let cells = src_remaining.min(dest_remaining);
@@ -945,7 +981,11 @@ impl XtermBuffer {
                     dest_col += 1;
                     // Null out the end of the last row.
                     group[dest - 1].set_cell(new_cols - 1, Cell::default());
+                    moved_from.push(dest - 1);
                 }
+            }
+            for (index, line) in group.iter_mut().enumerate() {
+                line.full = index < dest && !moved_from.contains(&index);
             }
 
             // Clear out the remaining cells or fragments could remain.
@@ -1130,6 +1170,10 @@ impl XtermBuffer {
                         }
                     }
                 }
+            }
+
+            for (index, line) in group.iter_mut().enumerate() {
+                line.full = lengths.get(index) == Some(&new_cols);
             }
 
             let new_lines = group.split_off(count);

@@ -515,3 +515,87 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_unlimited_history_keeps_its_lines_through_resizes() {
+    let mut term = terminal(20, 5, usize::MAX);
+    for line in 0..100 {
+        term.process(format!("line {line:02} abcdefg\r\n").as_bytes());
+    }
+    for (cols, rows) in [(10, 5), (30, 5), (30, 8), (30, 3)] {
+        term.resize(cols, rows);
+        assert_eq!(
+            term.export_text().matches("line ").count(),
+            100,
+            "at {cols}x{rows}"
+        );
+    }
+}
+
+#[test]
+fn a_printed_space_before_a_wrapping_wide_character_survives() {
+    let text = "hello \u{65e5}\u{672c} end";
+    let mut term = terminal(20, 6, 100);
+    term.process(text.as_bytes());
+    for cols in [6, 20] {
+        term.resize(cols, 6);
+        assert_eq!(term.export_text().trim_end(), text, "at {cols} columns");
+    }
+}
+
+#[test]
+fn a_saved_wrap_ends_when_its_column_leaves_the_edge() {
+    // (saved on the alternate screen, new size, the wrap is still pending)
+    for alt in [false, true] {
+        for (cols, rows, kept) in [(14, 4, false), (8, 4, false), (10, 6, true), (10, 3, true)] {
+            let mut source = terminal(10, 4, 50);
+            if alt {
+                source.process(b"\x1b[?1049h\x1b[H");
+            }
+            source.process(b"0123456789\x1b7");
+            source.resize(cols, rows);
+            let mut replay = terminal(cols, rows, 50);
+            replay.process(source.export_screen_restore_sequence().as_bytes());
+            let what = format!("alt {alt}, {cols}x{rows}");
+            for term in [&mut source, &mut replay] {
+                term.process(b"\x1b8");
+            }
+            if (cols, rows) == (10, 6) || (cols, rows) == (10, 3) {
+                assert_eq!(source.pending_wrap, kept, "{what}");
+            }
+            assert_eq!(source.pending_wrap, replay.pending_wrap, "{what}");
+            for term in [&mut source, &mut replay] {
+                term.process(b"X");
+            }
+            assert_eq!(
+                (source.cursor().col, source.cursor().row),
+                (replay.cursor().col, replay.cursor().row),
+                "{what}"
+            );
+            assert_eq!(
+                screen(source.active_grid()),
+                screen(replay.active_grid()),
+                "{what}"
+            );
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// Width changes that lose no rows give the printed text back.
+    #[test]
+    fn printed_spaces_and_wide_characters_round_trip(
+        text in "[a \u{65e5}]{0,40}z",
+        widths in proptest::collection::vec(2usize..24, 1..6),
+    ) {
+        let mut term = terminal(20, 60, 100);
+        term.process(text.as_bytes());
+        for cols in widths.into_iter().chain([20]) {
+            term.resize(cols, 60);
+            let got = term.export_text();
+            prop_assert_eq!(got.trim_end(), text.as_str(), "at {} columns", cols);
+        }
+    }
+}
