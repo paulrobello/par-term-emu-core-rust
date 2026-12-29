@@ -1149,8 +1149,8 @@ pathological memory usage:
 - Default limits per terminal:
   - Max bitmap width and height: 16,384 pixels
   - Max pixels: 67,108,864 (64 Mi)
-  - Max total memory: 256 MB
-  - Max in-memory graphics: 1,000
+  - Max total memory: 256 MB, shared by both screens
+  - Max in-memory graphics: 1,000 per screen (primary and alternate)
   - Max scrollback graphics: 500
 
 ### Use Cases
@@ -2136,6 +2136,7 @@ Scrollback is stored as one boxed row per line, oldest first. Each line keeps th
 - On its own text: the same column of the same logical line, so a shell that redraws its prompt in place rewrites the prompt's row and no other
 - On the screen's first row when the reflow pushed its own row into the scrollback
 - On its line's last row when it stood past the line's text, as far past the text as the row has room
+- On its own row when it stood below the last text: it is not moved back onto the text
 - A pending wrap survives only where the cursor lands in the last column; the saved cursor follows its line the same way, unless an application saved it on the alternate screen
 
 ### Preserved for Retained History
@@ -2744,7 +2745,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `ZoneOpened`: Semantic zone opened (prompt, command, output)
 - `ZoneClosed`: Semantic zone closed
 - `ZoneScrolledOut`: Semantic zone evicted from scrollback
-- `ScreenCleared`: Screen cleared (ED 2J), scrollback cleared with the screen kept (ED 3J), or both (`ESC c`). `include_scrollback` is true for the last two
+- `ScreenCleared`: Screen cleared (ED 2J), scrollback cleared with the screen kept (ED 3J), or both (`ESC c`). `include_scrollback` is true for the last two. ED 3J on the alternate screen clears nothing and raises no event
 - `AgentRoster`: Agent roster updated (par-mux agent integrations)
 - `AgentStateChanged`: Agent state changed (par-mux agent integrations)
 - `PointerShapeChanged`: Pointer shape requested by OSC 22
