@@ -2870,3 +2870,16 @@ fn osc9_notification_text_keeps_its_semicolons() {
     assert!(term.take_notifications().is_empty());
     assert_eq!(term.progress_bar().progress, 50);
 }
+
+#[test]
+fn osc104_restores_the_hosts_palette() {
+    let configured = crate::color::Color::Rgb(0x12, 0x34, 0x56);
+    for reset in [&b"\x1b]104\x07"[..], b"\x1b]104;1\x07"] {
+        let mut term = Terminal::new(20, 5);
+        term.set_ansi_palette_color(1, configured).unwrap();
+        term.process(b"\x1b]4;1;#abcdef\x07");
+        term.process(reset);
+        assert_eq!(term.get_ansi_color(1), Some(configured), "{reset:?}");
+        assert_eq!(term.program_color_sequences(), "", "{reset:?}");
+    }
+}

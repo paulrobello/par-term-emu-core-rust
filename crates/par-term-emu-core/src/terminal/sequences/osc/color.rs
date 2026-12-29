@@ -120,14 +120,15 @@ fn handle_palette_set(theme: &mut ColorThemeState, params: &[&[u8]]) {
 }
 
 /// OSC 104 (reset ANSI palette): no operand or an empty one resets all 16
-/// entries, otherwise only the named index.
+/// entries, otherwise only the named index. Each goes back to the host's
+/// configured colour.
 fn handle_palette_reset(theme: &mut ColorThemeState, params: &[&[u8]]) {
     if params.len() == 1 || (params.len() >= 2 && params[1].is_empty()) {
-        theme.ansi_palette = Terminal::default_ansi_palette();
+        theme.ansi_palette = theme.configured_palette;
         return;
     }
     if let Some(index) = params.get(1).and_then(|p| parse_palette_index(p)) {
-        theme.ansi_palette[index] = Terminal::default_ansi_palette()[index];
+        theme.ansi_palette[index] = theme.configured_palette[index];
     }
 }
 
