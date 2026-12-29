@@ -705,6 +705,7 @@ ESC (Escape) sequences follow the pattern: `ESC final`
 - With nothing saved, the cursor goes home with default rendition and character sets, origin mode off and protection off (VT510, xterm)
 - Cursor style (DECSCUSR) and visibility (DECTCEM) are not saved, so DECRC and leaving the alternate screen keep the current ones
 - RIS empties both slots. DECSTR fills the slot of the screen in use with the home position and defaults
+- A screen replay (`export_screen_restore_sequence`) ends with the current border pen and restores the one that ESC 7 saved
 
 Mode 1049 saves into the primary screen's slot on entry and restores from it on exit, so a save made on the alternate screen does not reach the primary. A second `CSI ? 1049 h` on the alternate screen saves into the alternate slot.
 
