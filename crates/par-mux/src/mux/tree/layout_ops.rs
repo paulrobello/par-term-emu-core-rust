@@ -1148,12 +1148,7 @@ impl MuxTree {
         let bg = self.client_bg;
         for pane in self.panes.values_mut() {
             pane.with_terminal_mut(|term| {
-                if let Some(fg) = fg {
-                    term.set_default_fg(fg);
-                }
-                if let Some(bg) = bg {
-                    term.set_default_bg(bg);
-                }
+                term.set_host_default_colors(fg, bg);
             });
         }
     }
@@ -1236,12 +1231,7 @@ impl MuxTree {
         if fg.is_some() || bg.is_some() {
             if let Some(pane) = self.panes.get(&pane_id) {
                 pane.with_terminal_mut(|term| {
-                    if let Some(fg) = fg {
-                        term.set_default_fg(fg);
-                    }
-                    if let Some(bg) = bg {
-                        term.set_default_bg(bg);
-                    }
+                    term.set_host_default_colors(fg, bg);
                 });
             }
         }
