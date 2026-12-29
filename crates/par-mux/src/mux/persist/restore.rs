@@ -26,10 +26,10 @@ impl MuxTree {
     /// overwritten by it. A pane persisted held-dead gets a processless pane
     /// (ARC-114), restored after it is built.
     ///
-    /// Held-dead entries are honored against the daemon's CURRENT
-    /// `remain-on-exit` setting (`crate::mux::config::daemon_remain_on_exit`):
-    /// a daemon with auto-remove on drops them, one with the hold on
-    /// restores them held-dead — `respawn-pane` available. The
+    /// Held-dead entries are honored against the CURRENT exit action
+    /// (the workspace's own, else `crate::mux::config::daemon_exit_action`):
+    /// `remove` drops them, `hold` and `shell` restore them held-dead —
+    /// `respawn-pane` available. The
     /// [`Self::from_persist_state_with_policy`] form pins the decision for
     /// tests.
     ///
@@ -42,7 +42,7 @@ impl MuxTree {
         Self::from_persist_state_with_policy(
             state,
             factory,
-            crate::mux::config::daemon_remain_on_exit(),
+            crate::mux::config::daemon_exit_action() != crate::mux::config::ExitAction::Remove,
             // Test/embedder form: the resume-append table pins blank here;
             // the daemon boots through `_with_policy` with the resolved
             // table, so no test inherits the host's config entries. The
@@ -52,16 +52,16 @@ impl MuxTree {
         )
     }
 
-    /// [`Self::from_persist_state`] with the held-dead policy pinned: with
-    /// `remain_on_exit` false (the product default) every persisted dead
-    /// entry is dropped — through the kill-pane cascade, so a window whose
-    /// last pane was dead closes and an emptied session (and workspace) go
-    /// with it; with it true the entry is restored held-dead exactly as
-    /// ARC-114 defined.
+    /// [`Self::from_persist_state`] with the daemon's default exit action
+    /// pinned as `default_keeps_dead`. A persisted dead entry whose
+    /// workspace's action (else that default) is `remove` is dropped through
+    /// the kill-pane cascade, so a window whose last pane was dead closes and
+    /// an emptied session (and workspace) go with it; any other entry is
+    /// restored held-dead exactly as ARC-114 defined.
     pub fn from_persist_state_with_policy(
         state: &PersistState,
         factory: Box<dyn PaneFactory>,
-        remain_on_exit: bool,
+        default_keeps_dead: bool,
         agent_append: &crate::mux::config::AgentAppend,
         agent_resume_prompt: &str,
     ) -> Result<MuxTree, PersistError> {
@@ -71,49 +71,7 @@ impl MuxTree {
                 supported: FORMAT_VERSION,
             });
         }
-        // PM-008: a window layout naming a pane absent from `panes[]` (or
-        // the reverse) used to restore fine and then panic every post-
-        // command save (`layout leaf ids are always live panes`), silently
-        // disabling persistence for the daemon's lifetime. Validate the
-        // invariants before anything spawns; a violation quarantines the
-        // file like a parse failure.
-        for window in state
-            .sessions
-            .iter()
-            .flat_map(|session| session.windows.iter())
-        {
-            let leaves = window.layout.pane_ids();
-            let panes: std::collections::HashSet<u32> =
-                window.panes.iter().map(|pane| pane.id).collect();
-            let mut leaf_seen = std::collections::HashSet::new();
-            for id in &leaves {
-                if !panes.contains(&id.0) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!(
-                            "window {} layout names pane {} absent from panes[]",
-                            window.id, id.0
-                        ),
-                    });
-                }
-                if !leaf_seen.insert(id.0) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!("window {} layout duplicates pane {}", window.id, id.0),
-                    });
-                }
-            }
-            for id in &panes {
-                if !leaves.iter().any(|leaf| leaf.0 == *id) {
-                    return Err(PersistError::CorruptTreeState {
-                        detail: format!(
-                            "window {} pane {} is not in the layout tree",
-                            window.id, id
-                        ),
-                    });
-                }
-            }
-        }
-
-        check_unique_ids(state)?;
+        check_tree(state)?;
 
         let mut panes: HashMap<PaneId, crate::mux::pane::MuxPane> = HashMap::new();
         let mut failures = 0;
@@ -358,9 +316,12 @@ impl MuxTree {
         for window_id in tree.windows.keys().copied().collect::<Vec<_>>() {
             tree.sync_pane_sizes(window_id);
         }
-        if !remain_on_exit {
-            tree.drop_restored_dead_entries(state);
-        }
+        let default_exit_action = if default_keeps_dead {
+            crate::mux::config::ExitAction::Hold
+        } else {
+            crate::mux::config::ExitAction::Remove
+        };
+        tree.drop_restored_dead_entries(state, default_exit_action);
         // The tree is still owned here, behind no lock, so the notes' and
         // re-fits' observer events go out now rather than riding into the
         // server.
@@ -426,8 +387,8 @@ impl MuxTree {
         self.active_workspace = active_workspace.or_else(|| self.workspaces.keys().min().copied());
     }
 
-    /// Auto-remove (remain-on-exit = false): a persisted dead entry is
-    /// dropped, honoring the CURRENT setting at restore time. The
+    /// Auto-remove: a persisted dead entry is dropped where the CURRENT exit
+    /// action is `remove` at restore time. The
     /// kill-pane cascade does the pruning — window and session go with a
     /// pane that was their last — so the restored tree is exactly what a
     /// live daemon with the setting off would have held: the reaper's
@@ -436,7 +397,11 @@ impl MuxTree {
     /// held dead only when that workspace opted into keep-one-tab
     /// (`respawn_last`); every other last pane cascades closed. No PTY
     /// concern: a dead entry is processless.
-    fn drop_restored_dead_entries(&mut self, state: &PersistState) {
+    fn drop_restored_dead_entries(
+        &mut self,
+        state: &PersistState,
+        default: crate::mux::config::ExitAction,
+    ) {
         let dead_ids: Vec<PaneId> = state
             .sessions
             .iter()
@@ -446,7 +411,9 @@ impl MuxTree {
             .map(|pane| PaneId(pane.id))
             .collect();
         for pane_id in dead_ids {
-            if !self.respawns_as_workspace_last_pane(pane_id) {
+            let removes = self.workspace_exit_action_of(pane_id, default)
+                == crate::mux::config::ExitAction::Remove;
+            if removes && !self.respawns_as_workspace_last_pane(pane_id) {
                 let _ = self.kill_pane(pane_id);
             }
         }
@@ -459,6 +426,49 @@ const MAX_SAVED_COUNTER: u32 = 1 << 31;
 /// The highest object id a restore accepts: far enough above
 /// [`MAX_SAVED_COUNTER`] that ids handed out after it stay loadable.
 const MAX_OBJECT_ID: u32 = MAX_SAVED_COUNTER + (1 << 30);
+
+/// What a rebuild refuses in a tree, checked before anything spawns and
+/// before a recovery tier is chosen.
+///
+/// PM-008: a window layout naming a pane absent from `panes[]` (or the
+/// reverse) used to restore fine and then panic every post-command save
+/// (`layout leaf ids are always live panes`), silently disabling persistence
+/// for the daemon's lifetime.
+fn check_tree(state: &PersistState) -> Result<(), PersistError> {
+    for window in state
+        .sessions
+        .iter()
+        .flat_map(|session| session.windows.iter())
+    {
+        let leaves = window.layout.pane_ids();
+        let panes: std::collections::HashSet<u32> =
+            window.panes.iter().map(|pane| pane.id).collect();
+        let mut leaf_seen = std::collections::HashSet::new();
+        for id in &leaves {
+            if !panes.contains(&id.0) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!(
+                        "window {} layout names pane {} absent from panes[]",
+                        window.id, id.0
+                    ),
+                });
+            }
+            if !leaf_seen.insert(id.0) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!("window {} layout duplicates pane {}", window.id, id.0),
+                });
+            }
+        }
+        for id in &panes {
+            if !leaves.iter().any(|leaf| leaf.0 == *id) {
+                return Err(PersistError::CorruptTreeState {
+                    detail: format!("window {} pane {} is not in the layout tree", window.id, id),
+                });
+            }
+        }
+    }
+    check_unique_ids(state)
+}
 
 /// Pane, window and session ids are unique across the file, and every
 /// session is in exactly one workspace. The restore keys its maps by these
@@ -672,28 +682,22 @@ fn spawn_restored_pane(
                 });
                 composed
                     .or_else(|| resume_invocation(agent_session))
-                    .map(|argv| {
-                        let argv = crate::mux::agent_resume::argv_with_agent_append(
+                    .map(|mut argv| {
+                        // The continuation turn: a configured, agent-supported
+                        // prompt follows the resume shape, ahead of the append
+                        // words, where a flag that takes many values would read
+                        // it as one of them.
+                        argv.extend(crate::mux::agent_resume::resume_prompt(
+                            agent_session,
+                            agent_resume_prompt,
+                        ));
+                        crate::mux::agent_resume::argv_with_agent_append(
                             argv,
                             &agent_session.agent,
                             agent_append,
                             pane.cwd.as_deref(),
                             pane.id,
-                        );
-                        // The continuation turn: a configured, agent-supported
-                        // prompt rides as the trailing positional so the resumed
-                        // session starts working instead of idling at its prompt.
-                        match crate::mux::agent_resume::resume_prompt(
-                            agent_session,
-                            agent_resume_prompt,
-                        ) {
-                            Some(prompt) => {
-                                let mut argv = argv;
-                                argv.push(prompt);
-                                argv
-                            }
-                            None => argv,
-                        }
+                        )
                     })
             })
             .and_then(|argv| argv)
@@ -824,7 +828,12 @@ fn spawn_restored_pane(
     // next save re-persists them and composition survives a second restart
     // (the same verbatim passthrough the claim's resume argv uses — a
     // malformed string stays raw rather than being silently dropped).
-    if let Some(raw) = pane.agent_launch_argv.as_deref() {
+    // Without a claim the pane comes back without that agent.
+    if let Some(raw) = pane
+        .agent_launch_argv
+        .as_deref()
+        .filter(|_| pane.agent_session.is_some())
+    {
         created.set_metadata("agent_launch_argv", raw);
     }
     // Without a command (a superseded or generated one was dropped) the
@@ -1099,7 +1108,10 @@ fn load_newest_snapshot(target: &Path) -> Option<PersistState> {
         let Ok(state) = parse_state_json::<PersistState>(&bytes) else {
             continue;
         };
-        if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state) {
+        if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version)
+            && state_has_panes(&state)
+            && check_tree(&state).is_ok()
+        {
             log::info!(
                 "par-mux: restoring the newest history snapshot {}",
                 path.display()
@@ -1167,7 +1179,7 @@ pub fn load_or_quarantine(target: &Path) -> Loaded {
     let reason = match parse_state_json::<PersistState>(&bytes) {
         Ok(state) if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) => {
             if !state_has_panes(&state) {
-                if let Some(good) = load_lastgood(target) {
+                if let Some(good) = take_lastgood(target) {
                     log::info!(
                         "par-mux: state {} held no panes; restoring the last-good snapshot",
                         target.display()
@@ -1216,7 +1228,7 @@ fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
             // by earlier saves of this same daemon, so restoring from one
             // loses at most the interval since its last snapshot — far
             // less than a fresh start.
-            if let Some(good) = load_lastgood(target) {
+            if let Some(good) = take_lastgood(target) {
                 log::info!("par-mux: restoring the last-good snapshot after the quarantine");
                 return Loaded::State(Box::new(with_env_sidecars(good, target)));
             }
@@ -1293,8 +1305,26 @@ pub fn preserve_lastgood(target: &Path) {
 
 /// The pane-bearing snapshot beside `target`, if a usable one exists. A
 /// derived cache, not evidence: corrupt or missing degrades to `None`
-/// silently rather than quarantining.
+/// silently rather than quarantining. Read-only.
 fn load_lastgood(target: &Path) -> Option<PersistState> {
+    read_lastgood(target).filter(|state| check_tree(state).is_ok())
+}
+
+/// [`load_lastgood`] for a start: a copy with a tree no rebuild accepts is
+/// set aside, so later saves do not overwrite it.
+fn take_lastgood(target: &Path) -> Option<PersistState> {
+    let state = read_lastgood(target)?;
+    match check_tree(&state) {
+        Ok(()) => Some(state),
+        Err(err) => {
+            log::warn!("par-mux: skipping the last-good state ({err})");
+            preserve_lastgood(target);
+            None
+        }
+    }
+}
+
+fn read_lastgood(target: &Path) -> Option<PersistState> {
     let bytes = read_state_bytes(&lastgood_path(target)).ok()?;
     let state = parse_state_json::<PersistState>(&bytes).ok()?;
     (RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state))

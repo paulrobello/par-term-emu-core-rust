@@ -417,7 +417,7 @@ pub struct PersistPane {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub terminal: Option<TerminalSnapshot>,
-    /// The grid file's revision token — `<daemon-nonce>-<generation>x<cols>x<rows>`,
+    /// The grid file's revision token — `<daemon-nonce>-<pane-instance>-<generation>x<cols>x<rows>`,
     /// the snapshot cache's own validity key under a per-boot nonce. The
     /// writer lands `<grid_store>/pane-<id>-<rev>.grid.json` only when
     /// that exact name does not exist (same rev ⇒ same cached snapshot ⇒

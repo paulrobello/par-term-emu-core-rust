@@ -40,6 +40,9 @@ use std::sync::Arc;
 /// without changing this struct.
 pub struct MuxPane {
     id: PaneId,
+    /// Unique among every pane this process built. A respawn keeps the pane
+    /// id and restarts the PTY generation, so the grid revision needs it.
+    instance: u64,
     /// The saved record of a pane a restore could not spawn. The pane is
     /// held dead, and saves write this record back so a later start retries.
     pub(crate) unrestored: Option<std::sync::Arc<crate::mux::persist::PersistPane>>,

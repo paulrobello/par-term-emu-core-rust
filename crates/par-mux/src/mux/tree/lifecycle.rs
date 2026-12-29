@@ -108,7 +108,7 @@ impl MuxTree {
     /// The effective exit action for `pane`'s workspace: the workspace's
     /// explicit `set-exit-action` choice, else `default` — the daemon's
     /// folded `[daemon] exit-action` the caller resolves (the reaper
-    /// passes the applied config's value; restore passes `remove`).
+    /// passes the applied config's value, restore the config file's).
     pub fn workspace_exit_action_of(
         &self,
         pane: PaneId,

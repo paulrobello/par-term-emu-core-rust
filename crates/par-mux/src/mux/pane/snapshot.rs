@@ -31,6 +31,7 @@ pub(super) struct SnapshotCacheEntry {
 #[derive(Clone)]
 pub(crate) struct PaneSnapshotParts {
     terminal: Arc<RwLock<Terminal>>,
+    instance: u64,
     generation: u64,
     cache: Arc<Mutex<Option<SnapshotCacheEntry>>>,
     child_pid: Option<u32>,
@@ -93,10 +94,16 @@ impl PaneSnapshotParts {
         self.child_pid.and_then(process_cwd)
     }
 
+    /// The number of the pane these parts came from.
+    pub(crate) fn instance(&self) -> u64 {
+        self.instance
+    }
+
     /// The snapshot cache's validity key — `(generation, cols, rows)`.
-    /// This is the identity the persistence layer's grid revision reuses
-    /// (`persist::grid_store`): while the key holds, the pane's captured
-    /// snapshot is byte-identical, so its grid file need not be rewritten.
+    /// With [`Self::instance`] it is the identity the persistence layer's
+    /// grid revision reuses (`persist::grid_store`): while both hold, the
+    /// pane's captured snapshot is byte-identical, so its grid file need not
+    /// be rewritten.
     pub(crate) fn snapshot_key(&self) -> (u64, usize, usize) {
         let (cols, rows) = self.terminal.read().size();
         (self.generation, cols, rows)
@@ -223,6 +230,7 @@ impl MuxPane {
     pub(crate) fn snapshot_capture_parts(&self) -> PaneSnapshotParts {
         PaneSnapshotParts {
             terminal: self.session.terminal(),
+            instance: self.instance,
             generation: self.session.update_generation(),
             cache: Arc::clone(&self.snapshot_cache),
             child_pid: self.session.child_pid(),
@@ -293,6 +301,7 @@ mod tests {
         }
         PaneSnapshotParts {
             terminal: Arc::new(RwLock::new(term)),
+            instance: 0,
             generation: 1,
             cache: Arc::new(Mutex::new(None)),
             child_pid: None,
@@ -394,6 +403,7 @@ mod tests {
         // with child_pid None, the churn-killed-child shape.
         let parts = PaneSnapshotParts {
             terminal: pane.session.terminal(),
+            instance: 0,
             generation: 0,
             cache: Arc::new(Mutex::new(None)),
             child_pid: None,
