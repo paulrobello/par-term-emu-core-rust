@@ -34,7 +34,7 @@ The library includes two embedded fonts that work without any external dependenc
 
 **Features**:
 
-- Programming ligatures (=>, !=, >=, etc.)
+- Ligatures are not drawn: the main font is rasterized character by character, so `=>` and `!=` show as their two characters
 - Full box drawing character support
 - Excellent Unicode coverage for Latin, Cyrillic, Greek
 - Clean, modern design optimized for code

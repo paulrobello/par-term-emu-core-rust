@@ -13,7 +13,6 @@ use super::utils::{is_cjk, is_emoji};
 
 // Embedded default font (JetBrains Mono Regular)
 // This is a high-quality monospace font with:
-// - Programming ligatures (=>, !=, >=, etc.)
 // - Full box drawing character support
 // - Excellent Unicode coverage
 // - Clean, modern design

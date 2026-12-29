@@ -602,7 +602,6 @@ png_bytes = term.screenshot(sixel_mode="pixels")  # Show actual image data
 - **Embedded fonts**: JetBrains Mono (primary) + Noto Emoji (monochrome)
 - **System fallback**: Automatically uses system emoji and CJK fonts when available
 - **Custom fonts**: Specify via `font_path` parameter (TTF/OTF formats)
-- **Programming ligatures**: Supported in embedded JetBrains Mono font
 
 **Color Processing:**
 - Minimum contrast uses NTSC perceived brightness formula (30% red, 59% green, 11% blue)
