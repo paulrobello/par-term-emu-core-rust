@@ -365,3 +365,123 @@ fn an_image_spans_the_daemons_cells() {
         assert_eq!((geom.x_off, geom.y_off), (4 * own.0 / 10, 8 * own.1 / 20));
     }
 }
+
+/// A popup view holding a mirror, as the renderer keeps it.
+fn popup_view() -> crate::mux::attach::render::popup::PopupView {
+    crate::mux::attach::render::popup::PopupView {
+        outer: crate::mux::popup::CellRect {
+            x: 0,
+            y: 0,
+            width: 42,
+            height: 12,
+        },
+        title: "popup".to_string(),
+        emulator: Some(PaneEmulator::new(40, 10)),
+        pane: None,
+    }
+}
+
+/// r3-attach-04: a cell size report reaches the popup's mirror too.
+#[test]
+fn a_cell_size_report_reaches_the_popup_mirror() {
+    let mut renderer = two_pane_with_sidebar();
+    renderer.set_popup(Some(popup_view()));
+    renderer.set_daemon_cell_px(Some((7, 14)));
+    let term = renderer.popup_terminal().expect("popup");
+    assert_eq!(term.cell_dimensions(), (7, 14));
+}
+
+/// r3-attach-05: forgetting the clipboards forgets the popup's too.
+#[test]
+fn forget_clipboards_clears_the_popup_mirror() {
+    let mut renderer = two_pane_with_sidebar();
+    let mut view = popup_view();
+    let emulator = view.emulator.as_mut().expect("mirror");
+    let _ = emulator.feed(b"\x1b]52;c;aGk=\x07");
+    assert!(emulator.terminal().get_clipboard().is_some());
+    renderer.set_popup(Some(view));
+    renderer.forget_clipboards();
+    assert!(renderer
+        .popup_terminal()
+        .expect("popup")
+        .get_clipboard()
+        .is_none());
+}
+
+/// r3-attach-02: a view below the live screen's top, as a shorter pane gives
+/// copy mode, moves an image up and cuts what is above the view.
+#[test]
+fn a_view_below_the_screens_top_moves_an_image_up() {
+    let mut renderer = two_pane_with_sidebar();
+    renderer.feed_output(1, b"\x1b[5;1H");
+    renderer.feed_output(1, &kitty_image(20, 40, "C=1"));
+    let graphic = renderer.pane_terminal(1).expect("pane").all_graphics()[0].clone();
+    let geom = |scroll| super::super::kitty::clip(&graphic, scroll, 40, 10, (10, 20));
+    let moved = geom(-3).expect("visible");
+    assert_eq!((moved.y, moved.rows, moved.src_y), (1, 2, 0));
+    let cut = geom(-5).expect("half visible");
+    assert_eq!((cut.y, cut.rows, cut.src_y, cut.src_h), (0, 1, 20, 20));
+    assert!(geom(-6).is_none(), "wholly above the view");
+}
+
+/// Draw graphics frames until `done` accepts the bytes written so far.
+fn frames_until(
+    session: &mut WindowSession,
+    sink: &mut RecordingSink,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        session.frame_graphics(sink, false);
+        let out = text(&sink.raw);
+        if done(&out) {
+            return out;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {out:?}");
+        std::thread::yield_now();
+    }
+}
+
+/// r3-attach-11: a running animation plays on the host, each frame uploaded
+/// once, and nothing of it stays there after a delete. A stopped one keeps
+/// only the frame it shows.
+#[test]
+fn a_running_animation_plays_and_uploads_each_frame_once() {
+    use base64::Engine as _;
+    let frame = |control: &str, value: u8| {
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![value; 20 * 20 * 4]);
+        format!("\x1b_G{control},f=32,s=20,v=20,i=5,q=2;{data}\x1b\\").into_bytes()
+    };
+    for stop in [false, true] {
+        let (_rx, _conn, mut session) = two_pane_session("kitty-anim", FakeScript::default());
+        session.set_kitty_supported(true);
+        session.feed_pane("%1", &frame("a=T,c=2,r=1", 10), None);
+        session.feed_pane("%1", &frame("a=f,z=20", 90), None);
+        session.feed_pane("%1", &frame("a=f,z=20", 170), None);
+        session.feed_pane("%1", b"\x1b_Ga=a,i=5,r=1,z=20,s=3,v=1,q=2\x1b\\", None);
+
+        let mut sink = RecordingSink::default();
+        // Nine placements are three loops of three frames.
+        let out = frames_until(&mut session, &mut sink, |out| {
+            out.matches("a=p,").count() >= 9
+        });
+        assert_eq!(out.matches("a=t,").count(), 3, "{out:?}");
+        assert_eq!(out.matches("a=d,d=I").count(), 0, "{out:?}");
+
+        sink.raw.clear();
+        let (control, freed): (&[u8], usize) = if stop {
+            (b"\x1b_Ga=a,i=5,s=1,q=2\x1b\\", 2)
+        } else {
+            (b"\x1b_Ga=d,d=I,i=5,q=2\x1b\\", 3)
+        };
+        session.feed_pane("%1", control, None);
+        session.frame_graphics(&mut sink, false);
+        let out = text(&sink.raw);
+        assert_eq!(
+            out.matches("a=d,d=I").count(),
+            freed,
+            "stop {stop}: {out:?}"
+        );
+        assert_eq!(session.kitty.holds_any(), stop);
+    }
+}

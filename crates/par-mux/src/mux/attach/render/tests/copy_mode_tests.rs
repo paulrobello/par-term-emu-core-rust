@@ -762,3 +762,98 @@ fn the_alternate_screen_leaves_a_scrolled_view_alone() {
         assert_eq!(yanked(&session), [lines(10..=10)], "{writes:?}");
     }
 }
+
+const SHORT_LAYOUT: &str = "0000,80x12,0,0{40x12,0,0,1,40x12,40,0,2}";
+
+/// Whether pane 1 paints a reversed cell: copy mode's cursor, with no selection.
+fn cursor_painted(session: &mut WindowSession) -> bool {
+    session.renderer.render_frame();
+    let rect = session.renderer.pane_rect(1).expect("pane 1");
+    (rect.y..rect.y + rect.height).any(|y| {
+        (rect.x..rect.x + rect.width).any(|x| {
+            session.renderer.frames.buffer[(x, y)]
+                .style()
+                .add_modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        })
+    })
+}
+
+/// r3-attach-02: a pane that gets shorter under copy mode still shows the
+/// whole frozen screen: the view follows the cursor at once and on every
+/// motion, and `y` copies a row that is painted.
+#[test]
+fn copy_mode_follows_the_cursor_in_a_shorter_pane() {
+    for (alt, count, last) in [(false, 60, 59), (false, 23, 22), (true, 23, 22)] {
+        let case = format!("alt {alt}, {count} lines");
+        let mut script = FakeScript::default();
+        // A refused replay keeps the history this mirror holds.
+        script.failing.insert("refresh-client -t %1".to_string());
+        let (_rx, mut conn, mut session) = two_pane_session("cm-short", script);
+        if alt {
+            session.renderer.feed_output(1, b"\x1b[?1049h");
+        }
+        for i in 0..count {
+            let end = if i + 1 < count { "\r\n" } else { "\r\n\x1b[K" };
+            session
+                .renderer
+                .feed_output(1, format!("line {i:02}{end}").as_bytes());
+        }
+        session.renderer.focus(1);
+        chord(&mut session, &mut conn, b'[');
+        session.modals.copy_mode_auto_exit = false;
+        session.install_layout(parse_layout(SHORT_LAYOUT).expect("parses"), &[]);
+        session.replay_panes(&mut conn, &[1]);
+        assert!(cursor_painted(&mut session), "after the resize: {case}");
+        for keys in [&b"gg"[..], b"G"] {
+            session.route_plain(keys, &mut conn);
+            assert!(cursor_painted(&mut session), "{keys:?}: {case}");
+        }
+        session.route_plain(b"ky", &mut conn);
+        let want = format!("line {last:02}");
+        assert_eq!(yanked(&session), [format!("{want}\n")], "{case}");
+        assert!(painted(&mut session).contains(&want), "{case}");
+    }
+}
+
+/// A pane that grows under copy mode shows the frozen rows and then blanks,
+/// and output does not move the view, in a shorter pane either.
+#[test]
+fn the_frozen_view_stays_put_after_a_resize() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-resized", FakeScript::default());
+    session.install_layout(parse_layout(SHORT_LAYOUT).expect("parses"), &[]);
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    let view = painted(&mut session);
+    print(&mut session, 0..5);
+    assert_eq!(painted(&mut session), view, "output");
+    session.install_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"), &[]);
+    let rows = painted(&mut session);
+    assert_eq!(rows[0], "line 49");
+    assert_eq!(rows[10], "line 59");
+    assert!(rows[11..].iter().all(String::is_empty), "{rows:?}");
+}
+
+/// Copy mode at the buffer top, `keys` typed: the cursor and the status flash.
+fn after_search(keys: &[u8]) -> (usize, String) {
+    let (mut conn, mut session) = copying_numbered("cm-miss");
+    session.route_plain(b"gg", &mut conn);
+    session.route_plain(keys, &mut conn);
+    let flash = session.chrome.flash_text().unwrap_or_default().to_string();
+    (session.copy_state().cursor_absolute_line, flash)
+}
+
+/// r3-attach-06: a search that finds nothing leaves no matches of an earlier
+/// one to walk, and a cancelled one leaves the earlier search as it was.
+#[test]
+fn a_missed_or_cancelled_search_keeps_no_other_searchs_matches() {
+    for walk in ["n", "N"] {
+        let got = after_search(format!("/line 1\r/nothing\r{walk}").as_bytes());
+        assert_eq!(got, (10, "no matches: nothing".to_string()), "{walk}");
+    }
+    for cancel in [&b"?\x1b"[..], b"?x\x1b", b"?\r"] {
+        let keys = [&b"/line 1\r"[..], cancel, b"n"].concat();
+        assert_eq!(after_search(&keys), (11, "match 2 of 10".to_string()));
+    }
+    assert_eq!(after_search(b"/x\x1bn").1, "no search");
+}

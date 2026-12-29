@@ -80,6 +80,8 @@ pub(crate) struct CopyModeState {
     pub(crate) search_query: String,
     /// Search direction
     pub(crate) search_direction: SearchDirection,
+    /// The search that was committed before the one being typed.
+    previous_search: (SearchDirection, String),
     /// Whether search input mode is active
     pub(crate) is_searching: bool,
     /// Waiting for second 'g' in 'gg'
@@ -115,6 +117,7 @@ impl CopyModeState {
             live_rows: Vec::new(),
             search_query: String::new(),
             search_direction: SearchDirection::Forward,
+            previous_search: (SearchDirection::Forward, String::new()),
             is_searching: false,
             pending_g: false,
             pending_mark_set: false,
@@ -268,14 +271,16 @@ impl CopyModeState {
     /// Start search input mode
     pub(crate) fn start_search(&mut self, direction: SearchDirection) {
         self.is_searching = true;
+        self.previous_search = (self.search_direction, self.search_query.clone());
         self.search_direction = direction;
         self.search_query.clear();
     }
 
-    /// Cancel search input mode without executing
+    /// Cancel search input mode without executing: the search before it
+    /// stands, its matches included.
     pub(crate) fn cancel_search(&mut self) {
         self.is_searching = false;
-        self.search_query.clear();
+        (self.search_direction, self.search_query) = self.previous_search.clone();
     }
 }
 
