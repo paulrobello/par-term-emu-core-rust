@@ -71,6 +71,7 @@ mod status_patch;
 mod toast;
 mod tooltip;
 mod trace;
+mod underline;
 
 use cell_borders::CellBorder;
 use chord_router::ChordRouter;
@@ -323,6 +324,18 @@ pub(crate) trait FlushSink {
         borders: &[(u32, CellBorder)],
         links: &[(u32, CellLink)],
     );
+    /// [`Self::flush`] for a pane frame, with the cells whose underline is
+    /// not a plain one, by index into `diff`. A sink that cannot draw them
+    /// ignores the list.
+    fn flush_frame(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, CellLink)],
+        _underlines: &[(u32, underline::Underline)],
+    ) {
+        self.flush(diff, borders, links);
+    }
     /// Bracket a full repaint (first frame, resize re-fit): the real sink
     /// clears the screen and hides the cursor here.
     fn repaint_all(&mut self);
@@ -352,6 +365,11 @@ struct WindowSession {
     window: String,
     /// The host was set up again: everything on it has to be drawn.
     repaint_owed: bool,
+    /// Whether the host's window has focus, by its last report.
+    host_focused: bool,
+    /// The pane last reported to as focused (`None` inside: no pane, the
+    /// host having lost focus); `None` until there was one.
+    focus_receiver: Option<Option<u32>>,
     renderer: PaneRenderer,
     /// Work the nonblocking handlers parked for the pump (it needs the
     /// connection or the flush sink): see [`PendingWork`].
@@ -679,6 +697,12 @@ enum Modal {
 }
 
 impl Modal {
+    /// Whether this modal paints over the panes, so their images hide.
+    /// Copy and resize mode leave the panes on screen.
+    fn covers_panes(&self) -> bool {
+        self.hides_cursor() && !matches!(self, Modal::Resize | Modal::Copy(_))
+    }
+
     /// Whether the host cursor hides while this modal is up. Every modal
     /// that paints an overlay or owns the keys hides it; copy mode does
     /// too (its own cursor paints instead), the pane cursor would
@@ -846,6 +870,8 @@ impl WindowSession {
             click_landing: None,
             cursor: CursorState::new(std::time::Instant::now()),
             repaint_owed: false,
+            host_focused: true,
+            focus_receiver: None,
             pointer: pointer::PointerState::default(),
             kitty: kitty::HostGraphics::default(),
             borders: cell_borders::HostBorders::default(),
@@ -987,6 +1013,9 @@ impl WindowSession {
             //    cadence — one resize-pane per unapplied cell.
             self.apply_drag(conn);
 
+            // 8b. Tell the panes' programs where the focus is now.
+            self.report_focus(conn);
+
             // 9. Frame whatever accumulated, then wait for the next push.
             if self.pump_frame(conn, sink, stdin).is_break() {
                 return Ok(());
@@ -1014,6 +1043,9 @@ impl WindowSession {
                 entry::RenderScreenGuard::write_enter();
                 self.pointer = Default::default();
                 self.repaint_owed = true;
+                // The host forgot the mode while stopped; it reports again
+                // only on a change.
+                self.host_focused = true;
                 true
             }
             Stopped::CarryOn => true,
@@ -1731,6 +1763,45 @@ impl WindowSession {
     /// input modes, and route mouse reports (click focus, wheel
     /// scrollback, pane-relative forwarding). Returns true to end the
     /// session.
+    /// Report a change of the focused program to the ones that set mode
+    /// 1004: the popup's pane, else the focused one, none while the host
+    /// has no focus. The first one after attach gets no report.
+    fn report_focus(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        let popup = self
+            .renderer
+            .popup_terminal()
+            .and(self.modals.popup.as_ref())
+            .and_then(|open| open.pane);
+        let shown = popup.or_else(|| self.renderer.focused());
+        let now = shown.filter(|_| self.host_focused);
+        let Some(before) = self.focus_receiver else {
+            self.focus_receiver = now.map(Some);
+            return;
+        };
+        if before == now {
+            return;
+        }
+        self.focus_receiver = Some(now);
+        for (pane, gained) in [(before, false), (now, true)] {
+            let Some(pane) = pane else { continue };
+            let term = self
+                .renderer
+                .popup_terminal()
+                .filter(|_| popup == Some(pane))
+                .or_else(|| self.renderer.pane_terminal(pane));
+            let bytes = term.map_or_else(Vec::new, |term| {
+                if gained {
+                    term.report_focus_in()
+                } else {
+                    term.report_focus_out()
+                }
+            });
+            if !bytes.is_empty() {
+                self.forward_keys(conn, format!("%{pane}"), &bytes);
+            }
+        }
+    }
+
     fn pump_stdin(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
@@ -1777,6 +1848,25 @@ impl WindowSession {
             self.on_host_report(conn, report);
         }
         for token in tokens {
+            // Not input: it leaves the prefix, popups and modals alone.
+            if let Token::Focus(focused) = token {
+                self.host_focused = focused;
+                continue;
+            }
+            // The prefix chord's keys may arrive as key sequences (CSI u,
+            // CSI 27): they are chords all the same.
+            let token = match token {
+                Token::Key(ev) => match legacy_byte(&ev) {
+                    Some(byte)
+                        if byte == self.chords.input_route.prefix
+                            || self.chords.input_route.prefix_pending =>
+                    {
+                        Token::Bytes(vec![byte])
+                    }
+                    _ => Token::Key(ev),
+                },
+                other => other,
+            };
             // A paste already under way keeps its pane, whatever owns the
             // input now.
             if let Token::Paste { body, first, last } = &token {
@@ -1800,7 +1890,7 @@ impl WindowSession {
                     Token::Mouse(_) => {}
                     // An overlay owns the pointer: a drop moves nothing
                     // (the route_mouse-style consumers get nothing).
-                    Token::Drop { .. } => {}
+                    Token::Drop { .. } | Token::Focus(_) => {}
                 }
                 continue;
             }
@@ -1819,9 +1909,27 @@ impl WindowSession {
                 }
                 Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
                 Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
+                Token::Focus(_) => {}
             }
         }
         false
+    }
+}
+
+/// The byte a character key sends without any keyboard protocol: Ctrl+letter
+/// its control byte, unmodified or shifted ASCII itself. `None` for every
+/// other key, Alt chords among them.
+fn legacy_byte(ev: &par_term_emu_core::keyboard::TermKeyEvent) -> Option<u8> {
+    use par_term_emu_core::keyboard::{modifiers, TermKey};
+    if ev.key() != TermKey::Char {
+        return None;
+    }
+    let byte = u8::try_from(ev.codepoint).ok().filter(u8::is_ascii)?;
+    match ev.modifiers {
+        0 => Some(byte),
+        modifiers::SHIFT => Some(byte.to_ascii_uppercase()),
+        modifiers::CTRL if byte.is_ascii_alphabetic() => Some(byte & 0x1f),
+        _ => None,
     }
 }
 

@@ -1209,6 +1209,10 @@ impl WindowSession {
             if dropped || evicted > 0 {
                 self.sync_copy_view(n);
             }
+            // The badge named a selection the history took with it.
+            if dropped && self.modals.copy_pane() == Some(n) {
+                self.draw_status_row();
+            }
         }
     }
 
@@ -1255,6 +1259,7 @@ impl WindowSession {
                         // it on the daemon's base (card 01a22d75).
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
                         self.renderer.set_pane_replay_keyboard(id, reply.keyboard);
+                        self.renderer.set_pane_replay_colors(id, reply.colors);
                         let bytes = reply.body.join("\n").into_bytes();
                         self.renderer.feed_replay(id, &bytes);
                         // The reply's export-time generation fences this
@@ -1547,12 +1552,13 @@ impl WindowSession {
                 // buffers' own coordinates.
                 let borders = self.renderer.frame_borders(&diff);
                 let links = self.renderer.frame_links(&diff);
+                let underlines = self.renderer.frame_underlines(&diff);
                 // Rebase the owned diff in place: no second vector, no
                 // cell clones (ARC-132).
                 for (x, y, _) in &mut diff {
                     (*x, *y) = geometry.frame_to_host(*x, *y);
                 }
-                sink.flush(&diff, &borders, &links);
+                sink.flush_frame(&diff, &borders, &links, &underlines);
                 trace_input(format_args!(
                     "frame painted cells={} borders={}",
                     diff.len(),
@@ -1571,7 +1577,7 @@ impl WindowSession {
             flushed = true;
         }
         let covered = self.renderer.overlay.is_some()
-            || self.modals.current.hides_cursor()
+            || self.modals.current.covers_panes()
             || self.modals.popup_active();
         if self.frame_graphics(sink, covered) {
             flushed = true;

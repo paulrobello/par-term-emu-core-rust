@@ -17,6 +17,7 @@
 use super::super::text_input::cluster_width;
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
+use super::underline::Underline;
 use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
@@ -37,6 +38,15 @@ pub(super) struct FrameBuffers {
     links: Vec<LinkRef>,
     /// The OSC 8 link of each cell in `prev_buffer`.
     prev_links: Vec<LinkRef>,
+    /// The underline of each cell in `buffer` that a plain `SGR 4` does
+    /// not say, row-major beside it.
+    underlines: Vec<Underline>,
+    /// The underline of each cell in `prev_buffer`.
+    prev_underlines: Vec<Underline>,
+    /// Whether `underlines` / `prev_underlines` hold any: the diff skips
+    /// the per-cell scan while neither does.
+    any_underlines: bool,
+    prev_any_underlines: bool,
     /// Whether `links` / `prev_links` hold any link: the diff skips the
     /// per-cell link scan while neither does.
     any_links: bool,
@@ -61,6 +71,10 @@ impl FrameBuffers {
             prev_borders: vec![BorderRef::default(); usize::from(width) * usize::from(height)],
             links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
             prev_links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
+            underlines: vec![Underline::default(); usize::from(width) * usize::from(height)],
+            prev_underlines: vec![Underline::default(); usize::from(width) * usize::from(height)],
+            any_underlines: false,
+            prev_any_underlines: false,
             any_links: false,
             relay_links: true,
             prev_any_links: false,
@@ -95,6 +109,10 @@ impl FrameBuffers {
         self.prev_borders.fill(BorderRef::default());
         self.links.fill(LinkRef::default());
         self.prev_links.fill(LinkRef::default());
+        self.underlines.fill(Underline::default());
+        self.prev_underlines.fill(Underline::default());
+        self.any_underlines = false;
+        self.prev_any_underlines = false;
         self.any_links = false;
         self.prev_any_links = false;
         self.dirty = true;
@@ -142,6 +160,10 @@ impl FrameBuffers {
         std::mem::swap(&mut self.any_links, &mut self.prev_any_links);
         self.links.fill(LinkRef::default());
         self.any_links = false;
+        std::mem::swap(&mut self.underlines, &mut self.prev_underlines);
+        std::mem::swap(&mut self.any_underlines, &mut self.prev_any_underlines);
+        self.underlines.fill(Underline::default());
+        self.any_underlines = false;
         self.buffer.reset();
         if let Some(bg) = bg {
             let bg_style = RtStyle::default().bg(bg);
@@ -166,6 +188,24 @@ impl FrameBuffers {
         if self.relay_links && x < self.width && y < self.height {
             self.links[Self::index(x, y, self.width)] = link;
             self.any_links |= link.id != 0;
+        }
+    }
+
+    /// Record the underline of the pane cell painted into frame cell
+    /// `(x, y)`. Out of range: nothing.
+    pub(super) fn set_underline(&mut self, x: u16, y: u16, underline: Underline) {
+        if x < self.width && y < self.height {
+            self.underlines[Self::index(x, y, self.width)] = underline;
+            self.any_underlines |= underline != Underline::default();
+        }
+    }
+
+    /// The underline recorded for frame cell `(x, y)`.
+    pub(super) fn underline_at(&self, x: u16, y: u16) -> Underline {
+        if x < self.width && y < self.height {
+            self.underlines[Self::index(x, y, self.width)]
+        } else {
+            Underline::default()
         }
     }
 
@@ -213,6 +253,7 @@ impl FrameBuffers {
         let index = Self::index(x, y, self.width);
         self.borders[index] = BorderRef::default();
         self.links[index] = LinkRef::default();
+        self.underlines[index] = Underline::default();
         &mut self.buffer[(x, y)]
     }
 
@@ -268,6 +309,7 @@ impl FrameBuffers {
             positions
         };
         let positions = self.with_link_changes(positions);
+        let positions = self.with_underline_changes(positions);
         positions
             .into_iter()
             .map(|(x, y)| (x, y, self.buffer[(x, y)].clone()))
@@ -278,15 +320,32 @@ impl FrameBuffers {
     /// baseline: ratatui's cell diff cannot see a link on an otherwise
     /// equal cell. A spacer maps to its wide glyph's cell, which carries
     /// the link.
-    fn with_link_changes(&self, mut positions: Vec<(u16, u16)>) -> Vec<(u16, u16)> {
+    fn with_link_changes(&self, positions: Vec<(u16, u16)>) -> Vec<(u16, u16)> {
         if !self.any_links && !self.prev_any_links {
             return positions;
         }
+        self.with_changes(&self.links, &self.prev_links, positions)
+    }
+
+    /// [`Self::with_link_changes`] for the underline style and colour.
+    fn with_underline_changes(&self, positions: Vec<(u16, u16)>) -> Vec<(u16, u16)> {
+        if !self.any_underlines && !self.prev_any_underlines {
+            return positions;
+        }
+        self.with_changes(&self.underlines, &self.prev_underlines, positions)
+    }
+
+    /// `positions` plus every cell where the side table differs.
+    fn with_changes<T: PartialEq>(
+        &self,
+        now: &[T],
+        before: &[T],
+        mut positions: Vec<(u16, u16)>,
+    ) -> Vec<(u16, u16)> {
         let width = usize::from(self.width);
-        let changed = self
-            .links
+        let changed = now
             .iter()
-            .zip(&self.prev_links)
+            .zip(before)
             .enumerate()
             .filter(|(_, (now, old))| now != old)
             .map(|(index, _)| {

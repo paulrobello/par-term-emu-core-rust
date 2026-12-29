@@ -47,6 +47,8 @@ pub struct PaneEmulator {
     /// The keyboard state the next replay's reply names, over the one this
     /// mirror tracked.
     replay_keyboard: Option<(u16, u8)>,
+    /// The program colours the next replay's reply names, as OSC sequences.
+    replay_colors: Option<String>,
     /// Read a `t=t` image file and leave it: another terminal draws it.
     retain_temp_files: bool,
 }
@@ -67,6 +69,7 @@ impl PaneEmulator {
             frozen: None,
             history_dropped: false,
             replay_keyboard: None,
+            replay_colors: None,
             retain_temp_files: false,
         }
     }
@@ -342,10 +345,18 @@ impl PaneEmulator {
             self.term.keyboard_flags(),
             self.term.modify_other_keys_mode(),
         );
+        // A daemon that names no colours leaves the ones tracked here.
+        let colors = self
+            .replay_colors
+            .take()
+            .unwrap_or_else(|| self.term.program_color_sequences());
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         let frozen = self.frozen.take();
         self.feed(bytes);
+        // After the screen: cells with the default colour must keep
+        // following it.
+        self.term.process(colors.as_bytes());
         self.frozen = frozen;
         // A replay rebuilds the history, so it drops none of it.
         self.history_dropped = false;
@@ -378,6 +389,11 @@ impl PaneEmulator {
     /// The keyboard state the replay about to be fed came with.
     pub(crate) fn set_replay_keyboard(&mut self, keyboard: Option<(u16, u8)>) {
         self.replay_keyboard = keyboard;
+    }
+
+    /// The program colours the replay about to be fed came with.
+    pub(crate) fn set_replay_colors(&mut self, colors: Option<String>) {
+        self.replay_colors = colors;
     }
 
     /// Scroll this pane's client-side view by `delta` lines (positive =

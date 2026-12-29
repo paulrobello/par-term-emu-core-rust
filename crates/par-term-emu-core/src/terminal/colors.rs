@@ -79,6 +79,34 @@ impl Terminal {
         });
     }
 
+    /// Take the host's default colours, leaving a colour the program set
+    /// (OSC 10, 11) in force; OSC 110 and 111 then restore these.
+    pub fn set_host_default_colors(&mut self, fg: Option<Color>, bg: Option<Color>) {
+        self.change_defaults(|term| {
+            let theme = &mut term.theme;
+            if let Some(color) = fg {
+                if theme.default_fg
+                    == theme
+                        .configured_fg
+                        .unwrap_or(Color::Named(NamedColor::White))
+                {
+                    theme.default_fg = color;
+                }
+                theme.configured_fg = Some(color);
+            }
+            if let Some(color) = bg {
+                if theme.default_bg
+                    == theme
+                        .configured_bg
+                        .unwrap_or(Color::Named(NamedColor::Black))
+                {
+                    theme.default_bg = color;
+                }
+                theme.configured_bg = Some(color);
+            }
+        });
+    }
+
     /// Run `change`, which may replace the default colours, and move every
     /// pen (live and saved) that holds an old default by value to the new
     /// one. Cells already written keep what they hold.
@@ -132,6 +160,11 @@ impl Terminal {
             set(code, color, configured.unwrap_or(built_in));
         }
         out
+    }
+
+    /// The palette entries a program set with OSC 4, by index.
+    pub fn program_palette(&self) -> &std::collections::BTreeMap<u8, (u8, u8, u8)> {
+        &self.theme.program_palette
     }
 
     /// Get cursor color (OSC 12)
@@ -530,6 +563,18 @@ mod tests {
 
     fn create_test_terminal() -> Terminal {
         Terminal::new(80, 24)
+    }
+
+    #[test]
+    fn host_default_colors_keep_a_programs_own() {
+        let mut term = Terminal::new(10, 2);
+        term.process(b"\x1b]11;#300000\x07");
+        let (fg, bg) = (Color::Rgb(1, 2, 3), Color::Rgb(4, 5, 6));
+        term.set_host_default_colors(Some(fg), Some(bg));
+        assert_eq!(term.default_fg(), fg);
+        assert_eq!(term.default_bg(), Color::Rgb(0x30, 0, 0));
+        term.process(b"\x1b]111\x07");
+        assert_eq!(term.default_bg(), bg);
     }
 
     #[test]

@@ -18,6 +18,7 @@
 //! host output never picks one up.
 
 use super::hyperlinks::{push_link, CellLink};
+use super::underline::Underline;
 use par_term_emu_core::cell_borders::{
     encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen, pen_transition_is_lossy,
     BorderOutside, BorderSet, CellBorderFeatures,
@@ -196,6 +197,16 @@ impl super::WindowSession {
     }
 }
 
+/// [`encode_underlined_frame`] with no underlines.
+#[cfg(test)]
+pub(super) fn encode_frame(
+    diff: &[(u16, u16, RtCell)],
+    borders: &[(u32, CellBorder)],
+    links: &[(u32, CellLink)],
+) -> String {
+    encode_underlined_frame(diff, borders, links, &[])
+}
+
 /// Encode one frame diff for the terminal. The diff arrives row-major, so
 /// a cell adjacent to the last written one rides the cursor's
 /// auto-advance — a CUP goes out only on a jump, and a wide glyph's
@@ -211,10 +222,14 @@ impl super::WindowSession {
 /// a bordered one gets a pen-clear; the frame ends with a pen reset when
 /// the last pen was set. Without `borders` the output is the plain
 /// frame's, byte for byte.
-pub(super) fn encode_frame(
+///
+/// `underlines` lists the cells whose underline is not a plain one, by index
+/// and in order; it is part of the style run.
+pub(super) fn encode_underlined_frame(
     diff: &[(u16, u16, RtCell)],
     borders: &[(u32, CellBorder)],
     links: &[(u32, CellLink)],
+    underlines: &[(u32, Underline)],
 ) -> String {
     let mut out = String::with_capacity(diff.len() * 8);
     // The OSC 8 link open on the host, and the next unread entry of
@@ -225,7 +240,8 @@ pub(super) fn encode_frame(
     // Where the terminal cursor sits after the last emitted cell, in
     // 0-based ratatui coordinates.
     let mut cursor: Option<(u16, u16)> = None;
-    let mut last_style: Option<(RtColor, RtColor, RtModifier)> = None;
+    let mut last_style: Option<(RtColor, RtColor, RtModifier, Underline)> = None;
+    let mut next_underline = 0;
     let mut pen = BorderSet::EMPTY;
     let mut next_border = 0;
     for (index, &(x, y, ref cell)) in diff.iter().enumerate() {
@@ -239,9 +255,18 @@ pub(super) fn encode_frame(
             // ratatui coordinates are 0-based; terminals are 1-based.
             let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
         }
-        let style = (cell.fg, cell.bg, cell.modifier);
+        let underline = underlines
+            .get(next_underline)
+            .filter(|(at, _)| *at as usize == index)
+            .map(|(_, underline)| *underline);
+        if underline.is_some() {
+            next_underline += 1;
+        }
+        let underline = underline.unwrap_or_default();
+        let style = (cell.fg, cell.bg, cell.modifier, underline);
         if last_style != Some(style) {
             super::sink::write_styled(&mut out, cell);
+            underline.write_sgr(&mut out);
             last_style = Some(style);
             pen = BorderSet::EMPTY;
         }
@@ -259,6 +284,7 @@ pub(super) fn encode_frame(
             // is made from the empty set, which is exact.
             if pen_transition_is_lossy(pen, target) {
                 super::sink::write_styled(&mut out, cell);
+                underline.write_sgr(&mut out);
                 pen = BorderSet::EMPTY;
             }
             out.push_str(&encode_pen_transition(pen, target));

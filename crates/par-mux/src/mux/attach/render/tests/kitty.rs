@@ -485,3 +485,47 @@ fn a_running_animation_plays_and_uploads_each_frame_once() {
         assert_eq!(session.kitty.holds_any(), stop);
     }
 }
+
+/// One frame's graphics bytes.
+fn graphics_bytes(session: &mut WindowSession) -> String {
+    let mut sink = RecordingSink::default();
+    session.renderer.invalidate_frame();
+    session.frame(&mut sink);
+    text(&sink.raw)
+}
+
+/// r4-attach-08: copy and resize mode paint over no pane, so the images
+/// stay; in copy mode they move with the view. An overlay still hides them.
+#[test]
+fn copy_and_resize_mode_keep_the_images() {
+    let (_rx, mut conn, mut session) = two_pane_session("kitty-copy", FakeScript::default());
+    session.set_kitty_supported(true);
+    let history: String = (0..40).map(|i| format!("line {i}\r\n")).collect();
+    session.feed_pane("%1", history.as_bytes(), None);
+    let mut image = b"\x1b[4;3H".to_vec();
+    image.extend(kitty_image(20, 40, "C=1"));
+    session.feed_pane("%1", &image, None);
+    assert!(graphics_bytes(&mut session).contains("a=p,"));
+
+    chord(&mut session, &mut conn, b'[');
+    let out = graphics_bytes(&mut session);
+    assert!(!out.contains("a=d"), "copy mode: {out:?}");
+    session.route_plain(&[b'k'; 25], &mut conn);
+    let out = graphics_bytes(&mut session);
+    assert!(
+        out.contains("a=p,") && !out.contains("a=d"),
+        "moved: {out:?}"
+    );
+    session.route_plain(b"q", &mut conn);
+    graphics_bytes(&mut session);
+
+    session.enter_resize();
+    let out = graphics_bytes(&mut session);
+    assert!(!out.contains("a=d"), "resize mode: {out:?}");
+    session.route_plain(b"q", &mut conn);
+    graphics_bytes(&mut session);
+
+    chord(&mut session, &mut conn, b'?');
+    let out = graphics_bytes(&mut session);
+    assert!(out.contains("a=d,d=i"), "an overlay hides them: {out:?}");
+}

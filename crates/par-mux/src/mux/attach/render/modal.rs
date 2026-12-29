@@ -46,11 +46,16 @@ impl WindowSession {
     /// replaced copy mode releases its hold on its pane
     /// (snapping it to live), since nothing would be left to exit it.
     pub(super) fn open_modal(&mut self, modal: Modal) {
-        if matches!(self.modals.current, Modal::Copy(_)) && !matches!(modal, Modal::Copy(_)) {
+        let replaces_copy =
+            matches!(self.modals.current, Modal::Copy(_)) && !matches!(modal, Modal::Copy(_));
+        if replaces_copy {
             self.exit_copy_state();
         }
         self.modals.open(modal);
         self.apply_theme();
+        if replaces_copy {
+            self.draw_status_row();
+        }
     }
 
     /// Enter the sticky resize mode (the `resize` chord): arrows adjust
@@ -204,6 +209,7 @@ impl WindowSession {
         self.exit_copy_state();
         if open {
             self.modals.close();
+            self.draw_status_row();
         }
     }
 

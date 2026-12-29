@@ -1,7 +1,8 @@
 //! The stdout flush sink: run-length frame encoding and the host cursor's DECSCUSR placement.
 
-use super::cell_borders::{encode_frame, CellBorder};
+use super::cell_borders::{encode_underlined_frame, CellBorder};
 use super::hyperlinks::CellLink;
+use super::underline::Underline;
 use super::FlushSink;
 use par_term_emu_core::cursor::CursorStyle;
 use ratatui::buffer::Cell as RtCell;
@@ -21,7 +22,17 @@ impl FlushSink for StdoutSink {
         borders: &[(u32, CellBorder)],
         links: &[(u32, CellLink)],
     ) {
-        let out = encode_frame(diff, borders, links);
+        self.flush_frame(diff, borders, links, &[]);
+    }
+
+    fn flush_frame(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, CellLink)],
+        underlines: &[(u32, Underline)],
+    ) {
+        let out = encode_underlined_frame(diff, borders, links, underlines);
         super::trace_input(format_args!(
             "frame flush {} cells {} bytes",
             diff.len(),
@@ -192,6 +203,7 @@ pub(super) fn write_color(out: &mut String, color: RtColor, fg: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cell_borders::encode_frame;
     use super::*;
 
     fn cell(symbol: &str, fg: RtColor) -> RtCell {

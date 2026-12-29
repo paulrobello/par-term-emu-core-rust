@@ -220,7 +220,9 @@ impl RenderScreenGuard {
         // window as `CSI ? 2032 ; col ; row n` ahead of its normal drop
         // handling (a tracking host like par-term); a host without it
         // ignores the mode and drops keep landing in the focused pane.
-        "\x1b[?2004h\x1b[?2031h\x1b[?2032h"
+        // Mode 1004: the host reports its focus, for the pane programs
+        // that asked for it.
+        "\x1b[?2004h\x1b[?2031h\x1b[?2032h\x1b[?1004h"
     }
 
     /// The bytes [`Drop`] writes on a tty host.
@@ -230,7 +232,7 @@ impl RenderScreenGuard {
         // terminals that scope it to the window, and the host shell
         // should not inherit the theme, paste, or drop-report cues, nor the
         // cursor shape of the last focused pane.
-        "\x1b]22;text\x1b\\\x1b[?2032l\x1b[?2031l\x1b[?2004l\x1b[0 q"
+        "\x1b]22;text\x1b\\\x1b[?1004l\x1b[?2032l\x1b[?2031l\x1b[?2004l\x1b[0 q"
     }
 
     pub(super) fn enter(tty: bool) -> Self {
