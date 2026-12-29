@@ -7,8 +7,8 @@
 #[cfg(unix)]
 use super::super::popup::{PopupControl, PopupLink};
 use super::*;
-#[cfg(unix)]
 use crate::mux::attach::conn::AttachConn;
+#[cfg(unix)]
 use crate::mux::pane_stream::StreamEvent;
 #[cfg(unix)]
 use std::cell::RefCell;
