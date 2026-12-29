@@ -193,6 +193,8 @@ struct SgrState {
     /// The OSC 8 link the export left open. OSC 8 state is independent of
     /// SGR, so a style run neither closes nor reopens it.
     link: Option<NonZeroU32>,
+    /// DECSCA as the export left it; only a replay export writes it.
+    protected: bool,
 }
 
 impl SgrState {
@@ -204,6 +206,7 @@ impl SgrState {
             underline_color: None,
             pen: BorderSet::EMPTY,
             link: None,
+            protected: false,
         }
     }
 
@@ -346,6 +349,7 @@ fn push_styled_cells_inner(
         }
         if let Some(links) = links {
             push_link_transition(result, state, cell.flags.hyperlink_id, links);
+            push_protection(result, state, cell.flags.guarded());
         }
         let kept = keep_widths && changes_width_in_place(row_cells, col, cols);
         if let Some(borders) = borders {
@@ -427,6 +431,14 @@ pub(crate) fn push_open_link(
     links: &HashMap<u32, String>,
 ) {
     push_link_transition(result, &mut SgrState::reset(), id, links);
+}
+
+/// Bring the receiver's DECSCA mode to `want` ahead of a cell being written.
+fn push_protection(result: &mut String, state: &mut SgrState, want: bool) {
+    if state.protected != want {
+        result.push_str(if want { "\x1b[1\"q" } else { "\x1b[0\"q" });
+        state.protected = want;
+    }
 }
 
 /// Close the OSC 8 link the export left open, if any.
@@ -770,6 +782,7 @@ impl Grid {
             false,
         );
         end_link(&mut result, &mut state);
+        push_protection(&mut result, &mut state, false);
         if end_border_pen(&mut result, &mut state) || emitted {
             result.push_str("\x1b[0m");
         }
@@ -822,6 +835,7 @@ impl Grid {
             keep_widths,
         );
         end_link(result, &mut state);
+        push_protection(result, &mut state, false);
         Some(end_border_pen(result, &mut state) || emitted)
     }
 

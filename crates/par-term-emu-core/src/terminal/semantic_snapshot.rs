@@ -402,7 +402,7 @@ impl Terminal {
     ///
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
-    /// differently), protected cells, a half-received
+    /// differently), a half-received
     /// escape sequence, a saved pending wrap at a right margin inside the
     /// screen, and the character `CSI b` (REP) would repeat, so a repeat
     /// sent before the replay target prints again does not repeat the source
@@ -430,7 +430,8 @@ impl Terminal {
     /// rebuilds them; one without the protocol ignores the commands and shows
     /// the text alone. Each saved cursor is planted with its border pen, and
     /// the sequence ends with the current pen, border pen included, and then
-    /// the hyperlink still open, so later output stays inside it.
+    /// the hyperlink still open, so later output stays inside it. Protected
+    /// (DECSCA) cells are written protected.
     pub fn export_screen_restore_sequence(&self) -> String {
         self.export_screen_restore_sequence_with_history(None)
     }
