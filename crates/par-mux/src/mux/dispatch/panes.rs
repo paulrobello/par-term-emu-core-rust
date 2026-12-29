@@ -899,40 +899,43 @@ pub(super) fn cmd_respawn_pane(
 ) -> Outcome {
     let (cwd, note) = resolve_start_dir(start_dir);
     // Phase 1: resolve, refuse a live pane, snapshot the restart plan.
-    let (plan, factory, mut old, kills) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
-        let pane = match guard.resolve_pane_target(pane) {
-            Ok(id) => id,
-            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
+    let (plan, factory, mut old, stand_in, kills) =
+        match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+            let pane = match guard.resolve_pane_target(pane) {
+                Ok(id) => id,
+                Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
+            };
+            let plan = guard
+                .begin_respawn(pane, kill, command, cwd.as_deref())
+                .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
+            let factory = guard.factory();
+            let live = kill && guard.pane(plan.pane_id).is_some_and(|old| !old.dead());
+            let placeholder = live
+                .then(|| {
+                    factory.create_dead_pane(
+                        plan.pane_id,
+                        plan.cols,
+                        plan.rows,
+                        plan.command.as_deref(),
+                        None,
+                    )
+                })
+                .transpose()
+                .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
+            // Nothing the old process still says may mix with the replacement's
+            // output (ARC-089). A failed respawn re-attaches.
+            if let Some(old) = guard.pane_mut(plan.pane_id) {
+                old.detach_output();
+                ctx.output_epoch.cut_output(plan.pane_id);
+            }
+            // The placeholder's terminal says later whether it is still there.
+            let stand_in = placeholder.as_ref().map(|held| held.terminal());
+            let old = placeholder.and_then(|held| guard.panes.insert(plan.pane_id, held));
+            Ok((plan, factory, old, stand_in, Arc::clone(&guard.kills)))
+        }) {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
         };
-        let plan = guard
-            .begin_respawn(pane, kill, command, cwd.as_deref())
-            .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
-        let factory = guard.factory();
-        let live = kill && guard.pane(plan.pane_id).is_some_and(|old| !old.dead());
-        let placeholder = live
-            .then(|| {
-                factory.create_dead_pane(
-                    plan.pane_id,
-                    plan.cols,
-                    plan.rows,
-                    plan.command.as_deref(),
-                    None,
-                )
-            })
-            .transpose()
-            .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
-        // Nothing the old process still says may mix with the replacement's
-        // output (ARC-089). A failed respawn re-attaches.
-        if let Some(old) = guard.pane_mut(plan.pane_id) {
-            old.detach_output();
-            ctx.output_epoch.cut_output(plan.pane_id);
-        }
-        let old = placeholder.and_then(|held| guard.panes.insert(plan.pane_id, held));
-        Ok((plan, factory, old, Arc::clone(&guard.kills)))
-    }) {
-        Ok(v) => v,
-        Err(outcome) => return outcome,
-    };
     let pane_id = plan.pane_id;
     let command = plan.command.clone();
     // Off the tree lock: the kill waits for the process to end.
@@ -952,8 +955,13 @@ pub(super) fn cmd_respawn_pane(
             old.mark_dead();
             let exit_code = old.exit_code();
             crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
-                // Killed meanwhile, or another respawn got there first.
-                if !tree.pane(pane_id).is_some_and(|held| held.dead()) {
+                // Killed, respawned or replaced by a layout meanwhile.
+                let untouched = tree.pane(pane_id).is_some_and(|held| {
+                    stand_in
+                        .as_ref()
+                        .is_some_and(|stand_in| Arc::ptr_eq(stand_in, &held.terminal()))
+                });
+                if !untouched {
                     kills.kill(old);
                     return;
                 }
