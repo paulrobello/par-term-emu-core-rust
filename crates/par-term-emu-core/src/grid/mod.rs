@@ -400,6 +400,24 @@ impl Grid {
         }
     }
 
+    /// Blank the cell a character left to wrap to the next row, keeping only
+    /// its background: nothing was printed there. A default blank that ends
+    /// the row's written part leaves it, so it reads as wrap padding.
+    pub(crate) fn vacate(&mut self, col: usize, row: usize) {
+        let Some(bg) = self.get(col, row).map(|cell| cell.bg) else {
+            return;
+        };
+        let blank = Cell {
+            bg,
+            ..Cell::default()
+        };
+        let unwritten = blank == Cell::default() && self.row_used[row] == col + 1;
+        self.set(col, row, blank);
+        if unwritten {
+            self.row_used[row] = col;
+        }
+    }
+
     /// Set a cell at (col, row)
     pub fn set(&mut self, col: usize, row: usize, cell: Cell) {
         if col < self.cols && row < self.rows {
