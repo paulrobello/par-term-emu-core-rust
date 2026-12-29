@@ -326,6 +326,9 @@ impl PaneRenderer {
         for emulator in self.emulators.values_mut() {
             emulator.term.set_clipboard(None);
         }
+        if let Some(emulator) = self.popup.as_mut().and_then(|p| p.emulator.as_mut()) {
+            emulator.term.set_clipboard(None);
+        }
     }
 
     /// The host's cell size in pixels, as probed (or the default).
