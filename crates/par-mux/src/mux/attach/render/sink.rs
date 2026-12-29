@@ -115,6 +115,15 @@ pub(super) fn write_styled(out: &mut String, cell: &RtCell) {
     if cell.modifier.contains(RtModifier::REVERSED) {
         out.push_str("\x1b[7m");
     }
+    if cell.modifier.contains(RtModifier::SLOW_BLINK) {
+        out.push_str("\x1b[5m");
+    }
+    if cell.modifier.contains(RtModifier::HIDDEN) {
+        out.push_str("\x1b[8m");
+    }
+    if cell.modifier.contains(RtModifier::CROSSED_OUT) {
+        out.push_str("\x1b[9m");
+    }
 }
 
 pub(super) fn write_color(out: &mut String, color: RtColor, fg: bool) {
@@ -218,6 +227,23 @@ mod tests {
                 "ef"                   // the run
             )
         );
+    }
+
+    /// r3-attach-01: a concealed, struck or blinking cell keeps its style,
+    /// and the plain cell after it sheds it.
+    #[test]
+    fn hidden_strikethrough_and_blink_reach_the_host() {
+        for (modifier, sgr) in [
+            (RtModifier::HIDDEN, "\x1b[8m"),
+            (RtModifier::CROSSED_OUT, "\x1b[9m"),
+            (RtModifier::SLOW_BLINK, "\x1b[5m"),
+        ] {
+            let mut styled = cell("s", RtColor::Reset);
+            styled.modifier = modifier;
+            let diff = vec![(0, 0, styled), (1, 0, cell("p", RtColor::Reset))];
+            let out = encode_frame(&diff, &[], &[]);
+            assert_eq!(out, format!("\x1b[1;1H\x1b[0m{sgr}s\x1b[0mp"));
+        }
     }
 
     /// A wide glyph advances the cursor two columns, so the next cell

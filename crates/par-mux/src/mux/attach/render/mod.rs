@@ -869,6 +869,8 @@ impl WindowSession {
         target: Option<&str>,
         sink: &mut dyn FlushSink,
     ) -> Result<(), String> {
+        // The seed draws for the size it reads.
+        crate::mux::attach::lifecycle::take_resize();
         if !self.seed(conn, target, sink)? {
             return Ok(());
         }
@@ -1089,8 +1091,13 @@ impl WindowSession {
     /// emulator's clipboard state, and this re-emits the wire form to the
     /// host, once. A write made in a pane out of focus waits for the focus.
     /// The host's OSC 52 policy applies, the same contract the scroll-mode
-    /// yank rides.
+    /// yank rides. A popup owns the input while it is up, so its writes are
+    /// bridged instead.
     fn bridge_pane_clipboard(&mut self) {
+        if self.renderer.popup.is_some() {
+            self.bridge_popup_clipboard();
+            return;
+        }
         if !self.relay_clipboard {
             return;
         }
@@ -1171,6 +1178,10 @@ impl WindowSession {
         sink: &mut dyn FlushSink,
         current_size: &mut (u16, u16),
     ) -> Result<std::ops::ControlFlow<()>, String> {
+        // Taken before the size is read, so that one resize repaints once.
+        if crate::mux::attach::lifecycle::take_resize() {
+            *current_size = (0, 0);
+        }
         self.refresh_geometry();
         let content = self.geometry.frame_size();
         if content != *current_size {

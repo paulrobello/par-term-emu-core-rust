@@ -826,3 +826,63 @@ fn the_host_state_record_follows_resets() {
     assert_eq!(restored(&[b"\x1b]22;wait\x07\x1b]22;\x07"]), "");
     assert_eq!(restored(&[b"\x1b]4;20;red\x07\x1b]22;wait\x07\x1bc"]), "");
 }
+
+/// r3-attach-10: a shrink undone within one poll leaves the size as drawn,
+/// and only the signal tells that the host cut its screen.
+#[test]
+fn a_resize_signal_with_an_unchanged_size_redraws_once() {
+    let _flag = lifecycle::RESIZE_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (rx, mut session) = scripted_passthrough("pt-winch", &[]);
+    lifecycle::take_resize();
+    let _ = host_bytes();
+    let mut dirty = StatusDirty(false);
+    session.follow_host_resize(&mut dirty);
+    assert_eq!(host_bytes(), "", "nothing moved");
+
+    lifecycle::raise_resize();
+    session.follow_host_resize(&mut dirty);
+    session.follow_host_resize(&mut dirty);
+    assert_eq!(host_bytes().matches("\x1b[2J").count(), 1, "one repaint");
+    assert!(dirty.needs_redraw(), "the status row follows");
+    let replays = rx
+        .try_iter()
+        .filter(|l| l == "refresh-client -t %0")
+        .count();
+    assert_eq!(replays, 1);
+}
+
+/// r3-attach-09: reverse video goes with the pane that set it.
+#[test]
+fn reverse_video_leaves_with_its_pane_and_returns_with_it() {
+    let (_rx, mut session) = scripted_passthrough("pt-decscnm", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(&output("%0", b"\x1b[?5h"), &mut dirty);
+    let _ = host_bytes();
+
+    session.redraw_at_grid((100, 30), true);
+    let resized = host_bytes();
+    assert!(
+        !resized.contains("\x1b[?5l"),
+        "a resize keeps it: {resized:?}"
+    );
+
+    session.switch_to_pane("%1");
+    let left = host_bytes();
+    let replay = left.find("\x1b[2J").expect("a replay");
+    assert!(
+        left.find("\x1b[?5l").is_some_and(|at| at < replay),
+        "%1 is not reversed: {left:?}"
+    );
+    session.switch_to_pane("%0");
+    let back = host_bytes();
+    let replay = back.find("\x1b[2J").expect("a replay");
+    assert!(
+        back.rfind("\x1b[?5h").is_some_and(|at| at > replay),
+        "%0 is again: {back:?}"
+    );
+    session.restore_region();
+    let exit = String::from_utf8_lossy(&passthrough_exit_reset(80, false)).into_owned();
+    assert!(exit.contains("\x1b[?5l"), "a detach turns it off: {exit:?}");
+}

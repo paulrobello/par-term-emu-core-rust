@@ -14,6 +14,7 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
+use crate::mux::client::closing_flags;
 use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream_bounded, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
@@ -86,9 +87,29 @@ pub struct StreamDecoder {
     seeded: bool,
     open: Option<(u32, Vec<String>)>,
     keyboard: Option<(u16, u8)>,
+    /// The export generation of the last replay reply that named one.
+    fence: Option<u64>,
+    /// What the last later reply's closing line said, if it was a replay.
+    replay: Option<ReplayFlags>,
+}
+
+/// What a `refresh-client -t <pane>` reply says about the pane it redraws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplayFlags {
+    /// The pane resizes the xterm.js way.
+    pub(crate) reflow: bool,
+    /// Its Kitty keyboard flags and modifyOtherKeys level.
+    pub(crate) keyboard: Option<(u16, u8)>,
 }
 
 impl StreamReader {
+    /// See [`StreamDecoder::replay_flags`].
+    // The attach popup's, which not every build has.
+    #[cfg_attr(not(feature = "attach"), allow(dead_code))]
+    pub(crate) fn replay_flags(&self) -> Option<ReplayFlags> {
+        self.decoder.replay_flags()
+    }
+
     /// See [`StreamDecoder::keyboard`].
     pub fn keyboard(&self) -> Option<(u16, u8)> {
         self.decoder.keyboard()
@@ -131,6 +152,15 @@ impl StreamDecoder {
         self.keyboard
     }
 
+    /// The flags of the [`StreamEvent::Reply`] just returned, `Some` when
+    /// that reply is a replay: its body is the screen, where the replies to
+    /// size reports and input have none.
+    // The attach popup's, which not every build has.
+    #[cfg_attr(not(feature = "attach"), allow(dead_code))]
+    pub(crate) fn replay_flags(&self) -> Option<ReplayFlags> {
+        self.replay
+    }
+
     /// Decode one line (its `\n` stripped): `Some` when it completes an
     /// event. Seed body lines keep any `\r` — the restore stream's bytes
     /// join back exactly.
@@ -146,6 +176,13 @@ impl StreamDecoder {
                 let (_, body) = self.open.take().expect("guarded open block");
                 let ok = kind == "%end";
                 if self.seeded {
+                    self.replay = None;
+                    if ok && !body.is_empty() {
+                        let (generation, reflow, keyboard) = closing_flags(line);
+                        // Without one, nothing proves what the screen covers.
+                        self.fence = generation;
+                        self.replay = Some(ReplayFlags { reflow, keyboard });
+                    }
                     return Some(StreamEvent::Reply { ok, body });
                 }
                 if !ok {
@@ -172,11 +209,23 @@ impl StreamDecoder {
         match notification {
             // Already in the seed: the daemon queued it ahead of the reply.
             TmuxNotification::Output { .. } if !self.seeded => None,
+            // Already on the replayed screen.
+            TmuxNotification::Output { generation, .. }
+                if generation
+                    .zip(self.fence)
+                    .is_some_and(|(chunk, fence)| chunk <= fence) =>
+            {
+                None
+            }
             TmuxNotification::Output { data, .. } => Some(StreamEvent::Output(data)),
             TmuxNotification::PaneExited { exit_code, .. } if self.seeded => {
                 Some(StreamEvent::Exited(exit_code))
             }
-            TmuxNotification::PaneRespawned { .. } if self.seeded => Some(StreamEvent::Respawned),
+            TmuxNotification::PaneRespawned { .. } if self.seeded => {
+                // A new terminal counts its generations from the start.
+                self.fence = None;
+                Some(StreamEvent::Respawned)
+            }
             TmuxNotification::Exit => Some(StreamEvent::Closed),
             _ => None,
         }
@@ -313,6 +362,13 @@ impl StreamWriter {
     /// when the connection closes.
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
         self.send(&format!("refresh-client -t {} -C {cols}x{rows}", self.pane))
+    }
+
+    /// Ask for the pane's screen again, as it is after the lines before.
+    // The attach popup's, which not every build has.
+    #[cfg_attr(not(feature = "attach"), allow(dead_code))]
+    pub(crate) fn replay(&mut self) -> io::Result<()> {
+        self.send(&format!("refresh-client -t {}", self.pane))
     }
 
     /// Write one command line, flush it, and count it as awaiting a reply.
@@ -1027,6 +1083,40 @@ mod tests {
                 StreamEvent::Closed,
             ]
         );
+    }
+
+    /// r3-attach-03: only a replay reply with `gen=` fences the output that
+    /// follows it, so `observe` and `control` drop nothing.
+    #[test]
+    fn a_replay_reply_fences_the_output_it_covers() {
+        let mut decoder = StreamDecoder::default();
+        feed(
+            &mut decoder,
+            &["%begin 1 1 1", "pane %3 80x24 gen=9", "%end 1 1 1"],
+        );
+        let output = |decoder: &mut StreamDecoder, gen: u64| {
+            !feed(decoder, &[&format!("%output %3 gen={gen} x")]).is_empty()
+        };
+        assert!(output(&mut decoder, 5), "a seed reply fences nothing");
+        feed(&mut decoder, &["%begin 1 2 1", "%end 1 2 1 gen=20"]);
+        assert_eq!(decoder.replay_flags(), None, "an empty reply");
+        assert!(output(&mut decoder, 5));
+        let replay = ["%begin 1 3 1", "screen", "%end 1 3 1 gen=7 reflow=1"];
+        feed(&mut decoder, &replay);
+        assert_eq!(
+            decoder.replay_flags(),
+            Some(ReplayFlags {
+                reflow: true,
+                keyboard: None
+            })
+        );
+        assert!(!output(&mut decoder, 7));
+        assert!(output(&mut decoder, 8));
+        feed(&mut decoder, &["%begin 1 4 1", "screen", "%end 1 4 1"]);
+        assert!(output(&mut decoder, 1), "no gen=, no fence");
+        feed(&mut decoder, &replay);
+        feed(&mut decoder, &["%pane-respawned %3"]);
+        assert!(output(&mut decoder, 1), "a respawn starts over");
     }
 
     #[test]

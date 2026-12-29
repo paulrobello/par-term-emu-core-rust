@@ -6,6 +6,26 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Mutex;
 
+/// SIGWINCH arrived since the flag was last taken.
+static RESIZED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the host was resized since the last call. A size undone within one
+/// poll leaves no other trace, though the terminal has cut its screen. Take it
+/// right before reading the size, so that one resize repaints once.
+pub(crate) fn take_resize() -> bool {
+    RESIZED.swap(false, Ordering::SeqCst)
+}
+
+/// What the SIGWINCH handler does, for a test that stands in for it.
+#[cfg(test)]
+pub(crate) fn raise_resize() {
+    RESIZED.store(true, Ordering::SeqCst);
+}
+
+/// Held by the tests that raise the process-wide flag.
+#[cfg(test)]
+pub(crate) static RESIZE_TESTS: Mutex<()> = Mutex::new(());
+
 /// The termination signal that arrived, 0 while none has.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -208,6 +228,20 @@ fn install_signal_handlers() {
     extern "C" fn record(signal: std::ffi::c_int) {
         SIGNAL.store(signal, Ordering::Relaxed);
     }
+
+    extern "C" fn record_resize(_: std::ffi::c_int) {
+        RESIZED.store(true, Ordering::SeqCst);
+    }
+
+    // Not one-shot: every resize counts. A reader installed later (crossterm,
+    // for the picker) calls this handler too.
+    let resize = SigAction::new(
+        SigHandler::Handler(record_resize),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler only stores to an atomic.
+    let _ = unsafe { sigaction(Signal::SIGWINCH, &resize) };
 
     extern "C" fn record_stop(_: std::ffi::c_int) {
         hold_background_stops();

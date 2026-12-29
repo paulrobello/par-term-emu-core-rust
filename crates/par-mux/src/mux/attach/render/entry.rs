@@ -179,7 +179,7 @@ fn render_session_inner(
     let result = session
         .run(&mut conn, target.as_deref(), &mut StdoutSink)
         .map(|()| session.end_reason);
-    session.popup_teardown(&mut conn);
+    session.popup_teardown(&mut conn, &mut StdoutSink);
     // Host-side images outlive the alternate screen on some terminals:
     // delete them while the screen guard still holds the screen.
     let teardown = session.kitty.clear();

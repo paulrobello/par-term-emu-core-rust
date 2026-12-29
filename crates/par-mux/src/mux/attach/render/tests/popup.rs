@@ -5,7 +5,7 @@
 // The fake-stream helpers serve the unix-only tests (the launcher path
 // is unix-only), so they are compiled there alone.
 #[cfg(unix)]
-use super::super::popup::{PopupControl, PopupLink};
+use super::super::popup::{PopupControl, PopupEvent, PopupLink};
 use super::*;
 use crate::mux::attach::conn::AttachConn;
 #[cfg(unix)]
@@ -22,7 +22,7 @@ type Sizes = std::rc::Rc<RefCell<Vec<(u16, u16)>>>;
 #[cfg(unix)]
 thread_local! {
     /// The fake stream's event sender and the size reports it got.
-    static FAKE: RefCell<Option<(Sender<StreamEvent>, Sizes)>> = const { RefCell::new(None) };
+    static FAKE: RefCell<Option<(Sender<PopupEvent>, Sizes)>> = const { RefCell::new(None) };
 }
 
 #[cfg(unix)]
@@ -55,7 +55,7 @@ fn fake_send(event: StreamEvent) {
             .as_ref()
             .expect("stream opened")
             .0
-            .send(event)
+            .send(event.into())
             .expect("send");
     });
 }
@@ -440,7 +440,8 @@ fn the_popup_mirror_takes_the_keyboard_state_the_seed_names() {
     let event = link
         .events
         .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("seed");
+        .expect("seed")
+        .event;
     daemon.join().expect("daemon");
     let StreamEvent::Seed { seed, .. } = event else {
         panic!("not a seed: {event:?}");
@@ -642,4 +643,254 @@ fn a_popup_write_edits_inline_spellings_in_place() {
         type_and_commit(&mut session, &mut conn, "c three");
         assert_eq!(session.modals.popups.len(), 2, "{}", file());
     }
+}
+
+/// Counts the screen clears and keeps the rows each frame flushed.
+#[derive(Default)]
+struct RepaintSink {
+    repaints: usize,
+    rows: std::collections::BTreeSet<u16>,
+    raw: Vec<u8>,
+}
+
+impl super::super::FlushSink for RepaintSink {
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, ratatui::buffer::Cell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
+    ) {
+        self.rows.extend(diff.iter().map(|(_, y, _)| *y));
+    }
+    fn write_raw(&mut self, bytes: &[u8]) {
+        self.raw.extend_from_slice(bytes);
+    }
+    fn repaint_all(&mut self) {
+        self.repaints += 1;
+        self.rows.clear();
+    }
+    fn anchor_hidden_cursor(&mut self, _x: u16, _y: u16) {}
+    fn place_cursor(
+        &mut self,
+        _cursor: Option<(u16, u16, par_term_emu_core::cursor::CursorStyle)>,
+    ) {
+    }
+}
+
+/// r3-attach-10: a shrink undone within one poll leaves the size on record,
+/// and only the signal tells that the host cut its screen.
+#[test]
+fn a_resize_signal_with_an_unchanged_size_repaints_once() {
+    use crate::mux::attach::lifecycle;
+    let _flag = lifecycle::RESIZE_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (_rx, mut conn, mut session) = two_pane_session("winch", FakeScript::default());
+    let mut sink = RepaintSink::default();
+    let mut size = (0, 0);
+    lifecycle::take_resize();
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 1, "the first tick paints");
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 1, "nothing moved");
+
+    lifecycle::raise_resize();
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    let _ = session.pump_resize(&mut conn, &mut sink, &mut size);
+    assert_eq!(sink.repaints, 2, "one repaint");
+    let last = session.geometry.frame_size().1;
+    assert!(
+        sink.rows.len() >= usize::from(last),
+        "rows: {:?}",
+        sink.rows
+    );
+}
+
+/// A popup open over the fake stream, its mirror seeded with `seed`.
+#[cfg(unix)]
+fn seeded_popup(tag: &str, seed: &[u8]) -> (AttachConn, WindowSession) {
+    let (_rx, mut conn, mut session) = popup_session(tag);
+    chord(&mut session, &mut conn, b't');
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    fake_send(StreamEvent::Seed {
+        pane: "%9".to_string(),
+        size: (46, 9),
+        exited: None,
+        seed: seed.to_vec(),
+    });
+    session.drain_popup(&mut conn);
+    (conn, session)
+}
+
+/// r3-attach-04: an image without `c=`/`r=` moves the cursor by the cells it
+/// covers, so the mirror needs the daemon's cell size, also a later one.
+#[cfg(unix)]
+#[test]
+fn the_popup_mirror_places_text_after_an_image_as_its_pane_does() {
+    // 10x40 pixels, no `c=`/`r=`: two rows of 10x20 cells.
+    let image = {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 10 * 40 * 4]);
+        format!("\x1b_Ga=T,f=32,s=10,v=40;{data}\x1b\\x")
+    };
+    let row_after = |cell_px, late: bool| {
+        let (_rx, mut conn, mut session) = popup_session("popupcells");
+        session.renderer.set_daemon_cell_px(Some((10, 20)));
+        chord(&mut session, &mut conn, b't');
+        settle(&mut session, &mut conn);
+        settle(&mut session, &mut conn);
+        fake_send(StreamEvent::Seed {
+            pane: "%9".to_string(),
+            size: (46, 9),
+            exited: None,
+            seed: Vec::new(),
+        });
+        session.drain_popup(&mut conn);
+        if late {
+            session.renderer.set_daemon_cell_px(Some(cell_px));
+        }
+        fake_send(StreamEvent::Output(image.clone().into_bytes()));
+        session.drain_popup(&mut conn);
+        session
+            .renderer
+            .popup_terminal()
+            .expect("popup")
+            .cursor()
+            .row
+    };
+    assert_eq!(row_after((10, 20), false), 2, "two rows of 20 pixels");
+    assert_eq!(row_after((10, 10), true), 4, "four rows of 10 pixels");
+}
+
+/// What the pump's clipboard step wrote to the host since the last call.
+#[cfg(unix)]
+fn clipboard_writes(session: &mut WindowSession) -> usize {
+    let out = std::mem::take(&mut session.notify.outbox);
+    out.windows(5).filter(|w| w == b"\x1b]52;").count()
+}
+
+#[cfg(unix)]
+const COPY: &[u8] = b"\x1b]52;c;aGk=\x07";
+
+/// r3-attach-05: a popup program's clipboard write reaches the host once,
+/// and not at all with `pane-clipboard` off.
+#[cfg(unix)]
+#[test]
+fn a_popups_clipboard_write_reaches_the_host_once() {
+    for (relay, want) in [(true, 1), (false, 0)] {
+        let (mut conn, mut session) = seeded_popup("popupclip", b"");
+        session.relay_clipboard = relay;
+        fake_send(StreamEvent::Output(COPY.to_vec()));
+        session.drain_popup(&mut conn);
+        session.bridge_pane_clipboard();
+        session.bridge_pane_clipboard();
+        assert_eq!(clipboard_writes(&mut session), want, "relay {relay}");
+        session.close_popup(&mut conn);
+        assert_eq!(clipboard_writes(&mut session), 0, "not again on close");
+    }
+}
+
+/// r3-attach-05: a command that copies and exits at once, in one drain, and
+/// a detach right after the write.
+#[cfg(unix)]
+#[test]
+fn a_popups_clipboard_write_survives_its_close_and_a_detach() {
+    let (mut conn, mut session) = seeded_popup("popupcopyexit", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    fake_send(StreamEvent::Exited(Some(0)));
+    session.drain_popup(&mut conn);
+    assert!(!session.modals.popup_active());
+    assert_eq!(clipboard_writes(&mut session), 1, "bridged before the drop");
+
+    let (mut conn, mut session) = seeded_popup("popupcopydetach", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    session.drain_popup(&mut conn);
+    let mut sink = RepaintSink::default();
+    session.popup_teardown(&mut conn, &mut sink);
+    assert!(sink.raw.starts_with(b"\x1b]52;"), "bridged at the detach");
+
+    // `prefix d` closes the popup first: its write leaves with the teardown.
+    let (mut conn, mut session) = seeded_popup("popupcopyd", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    session.drain_popup(&mut conn);
+    assert!(session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B, b'd']));
+    let mut sink = RepaintSink::default();
+    session.popup_teardown(&mut conn, &mut sink);
+    assert!(sink.raw.starts_with(b"\x1b]52;"), "after prefix d");
+}
+
+/// r3-attach-03: a resize asks for the pane's screen again, and the mirror
+/// takes the reply's reflow mode, keyboard state and fence.
+#[cfg(unix)]
+#[test]
+fn a_popup_resize_replays_the_pane_and_fences_its_output() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut next = move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("a command");
+            line.trim_end().to_string()
+        };
+        assert_eq!(next(), "control-pane -t %9");
+        let seed = crate::mux::emit_block(1, "pane %9 46x9 gen=1 kbd=1 mok=0\nSEED", true);
+        stream.write_all(seed.as_bytes()).expect("seed");
+        assert_eq!(next(), "refresh-client -t %9 -C 46x9");
+        let empty = crate::mux::emit_block(2, "", true);
+        stream.write_all(empty.as_bytes()).expect("size reply");
+        assert_eq!(next(), "refresh-client -t %9");
+        let replay = crate::mux::emit_block_flags(
+            3,
+            "\x1b[H\x1b[2JREPLAYED",
+            true,
+            "1 gen=10 reflow=1 kbd=5 mok=2",
+        );
+        stream.write_all(replay.as_bytes()).expect("replay");
+        stream
+            .write_all(b"%output %9 gen=10 STALE\n%output %9 gen=11 +fresh\n")
+            .expect("output");
+        // Held open until the client has read everything.
+        let _ = next_eof(&stream);
+    });
+    fn next_eof(stream: &std::os::unix::net::UnixStream) -> std::io::Result<usize> {
+        std::io::Read::read(&mut &*stream, &mut [0u8; 64])
+    }
+
+    let (_rx, mut conn, mut session) = popup_session("popupreplay");
+    session.modals.popup_opener = super::super::popup::open_stream;
+    session.modals.socket = Some(socket);
+    chord(&mut session, &mut conn, b't');
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    let screen = |session: &WindowSession| {
+        session
+            .renderer
+            .popup_terminal()
+            .map(|t| t.content())
+            .unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !screen(&session).contains("fresh") && std::time::Instant::now() < deadline {
+        session.drain_popup(&mut conn);
+        std::thread::yield_now();
+    }
+    assert_eq!(screen(&session).trim_end(), "REPLAYED+fresh");
+    let term = session.renderer.popup_terminal().expect("mirror");
+    assert!(term.xterm_resize(), "reflow=1");
+    assert_eq!(
+        (term.keyboard_flags(), term.modify_other_keys_mode()),
+        (5, 2)
+    );
+    session.close_popup(&mut conn);
+    drop(session);
+    daemon.join().expect("daemon");
 }
