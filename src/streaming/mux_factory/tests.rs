@@ -4998,6 +4998,29 @@ fn a_new_mirror_has_the_colours_its_pane_set() {
     assert_eq!(term.default_bg(), crate::color::Color::Rgb(16, 32, 48));
 }
 
+/// r4-mirror-04: a new mirror has the badge's user variable. A name that
+/// would end its sequence early is dropped.
+#[test]
+fn a_new_mirror_has_the_user_variables_of_its_badge() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    // `branch`=`main`, then the names `a=b` and `a;b`.
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            let state = "%uservar YnJhbmNo bWFpbg==\n%uservar YT1i bWFpbg==\n\
+                         %uservar YTti bWFpbg==\n%badge b24gXChicmFuY2gp";
+            replay("", state)
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert_eq!(term.evaluate_badge().as_deref(), Some("on main"));
+    assert_eq!(term.get_user_vars().len(), 1);
+}
+
 /// A program chooses these values: one that would end its sequence early is
 /// not fed to the mirror.
 #[test]

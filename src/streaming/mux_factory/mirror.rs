@@ -573,6 +573,8 @@ impl Seed {
 /// The longest badge and pointer shape a seed may name, as base64.
 const MAX_SEED_BADGE_BYTES: usize = 8 * 1024;
 const MAX_SEED_POINTER_BYTES: usize = 88;
+/// 64 KiB of a user variable's name or value, as base64.
+const MAX_SEED_USER_VAR_BYTES: usize = 88 * 1024;
 
 /// The longest colour list a seed may name, as base64: every palette entry
 /// and the three default colours fit.
@@ -605,8 +607,8 @@ fn seed_colors(closing: &str) -> Option<String> {
 }
 
 /// The sequences that set what `closing` (`mok=`, `colors=`) and the graphics
-/// section (`%badge`, `%pointer`, base64) name. A program chooses the two
-/// section values, so one that could end its sequence early is dropped.
+/// section (`%uservar`, `%badge`, `%pointer`, base64) name. A program chooses
+/// the section values, so one that could end its sequence early is dropped.
 fn seed_state(lines: &[String], closing: &str) -> String {
     use base64::Engine as _;
     let mut state = String::new();
@@ -629,7 +631,17 @@ fn seed_state(lines: &[String], closing: &str) -> String {
         String::from_utf8(bytes).ok()
     };
     for line in section {
-        if let Some(value) = line.strip_prefix("%badge ") {
+        if let Some((name, value)) = line
+            .strip_prefix("%uservar ")
+            .and_then(|rest| rest.split_once(' '))
+        {
+            let name = text(name, MAX_SEED_USER_VAR_BYTES).filter(|name| {
+                !name.is_empty() && !name.contains(|c: char| c.is_control() || c == ';' || c == '=')
+            });
+            if let Some(name) = name.filter(|_| text(value, MAX_SEED_USER_VAR_BYTES).is_some()) {
+                state += &format!("\x1b]1337;SetUserVar={name}={value}\x07");
+            }
+        } else if let Some(value) = line.strip_prefix("%badge ") {
             if text(value, MAX_SEED_BADGE_BYTES).is_some() {
                 state += &format!("\x1b]1337;SetBadgeFormat={value}\x07");
             }
@@ -1423,7 +1435,7 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
         && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
-/// Keyboard flags, modifyOtherKeys level, badge, pointer shape and the
+/// Keyboard flags, modifyOtherKeys level, badge text, pointer shape and the
 /// program's colours.
 type NamedState = (u16, u8, Option<String>, Option<String>, String);
 
@@ -1432,7 +1444,7 @@ fn named_state(term: &Terminal) -> NamedState {
     (
         term.keyboard_flags(),
         term.modify_other_keys_mode(),
-        term.badge_format().map(str::to_string),
+        term.evaluate_badge(),
         term.pointer_shape().map(str::to_string),
         term.program_color_sequences(),
     )
@@ -1568,7 +1580,7 @@ fn named_changes(before: &NamedState, term: &Terminal) -> Vec<OutputChunk> {
     let (_, _, badge, pointer, _) = named_state(term);
     let mut told = Vec::new();
     if badge != before.2 {
-        told.push(ServerMessage::badge_changed(term.evaluate_badge()));
+        told.push(ServerMessage::badge_changed(badge));
     }
     if pointer != before.3 {
         told.push(ServerMessage::pointer_shape_changed(pointer));
@@ -2472,6 +2484,40 @@ mod retarget_tests {
         let huge = "\x1b]11;#010203\x07".repeat(2000);
         assert_eq!(state(&huge), "");
         assert_eq!(Seed::parse(&[], "%end 0 1 1 colors=!!!").pushed_state(), "");
+    }
+
+    /// r4-mirror-04: a badge's user variable survives a resize re-seed, and a
+    /// new value with the same screen is told.
+    #[test]
+    fn a_seed_names_the_badges_user_variables() {
+        let reply = |value: &str| {
+            [
+                GRAPHICS_SEED_BEGIN.to_string(),
+                format!("%uservar YnJhbmNo {value}"),
+                // `on \(branch)`
+                "%badge b24gXChicmFuY2gp".to_string(),
+                GRAPHICS_SEED_END.to_string(),
+            ]
+        };
+        let link = buffering_link();
+        let mut lines = vec!["\x1b[Hseed".to_string()];
+        lines.extend(reply("bWFpbg=="));
+        apply_resize_seed(&link, &lines, "%end 0 1 1 gen=2");
+        let badge = |term: &Terminal| term.evaluate_badge();
+        assert_eq!(badge(&link.terminal.read()).as_deref(), Some("on main"));
+        assert_eq!(
+            badge(&viewer_after(&link, b"").0).as_deref(),
+            Some("on main")
+        );
+        let lines = same_screen_reply(&link, &reply("ZGV2"));
+        apply_resize_seed(&link, &lines, "%end 0 1 1 gen=3");
+        assert_eq!(badge(&link.terminal.read()).as_deref(), Some("on dev"));
+        let (viewer, events) = viewer_after(&link, b"");
+        assert_eq!(badge(&viewer).as_deref(), Some("on dev"));
+        assert!(events.iter().any(|message| matches!(
+            message,
+            ServerMessage::BadgeChanged { badge: Some(text) } if text == "on dev"
+        )));
     }
 
     /// r4-mirror-11: a seeded relative placement goes and moves with its

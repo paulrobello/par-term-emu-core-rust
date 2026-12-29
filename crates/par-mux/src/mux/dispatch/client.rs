@@ -301,8 +301,38 @@ const SEED_GRAPHICS_MAX_BYTES: usize = 8 * 1024 * 1024;
 const GRAPHICS_SEED_BEGIN: &str = "%graphics-begin";
 const GRAPHICS_SEED_END: &str = "%graphics-end";
 
+/// The longest user variable names and values one seed carries together.
+/// cap: Bytes of user variable names and values a pane replay sends for the badge.
+const SEED_USER_VAR_MAX_BYTES: usize = 64 * 1024;
+
+/// One `%uservar <base64 name> <base64 value>` line for each user variable the
+/// badge format names: a mirror evaluates the format itself.
+fn badge_user_vars(terminal: &par_term_emu_core::terminal::Terminal) -> Vec<String> {
+    use base64::Engine as _;
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let Some(format) = terminal.badge_format() else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    let mut lines = Vec::new();
+    for name in par_term_emu_core::badge::badge_format_variables(format) {
+        let Some(value) = terminal.get_user_var(&name) else {
+            continue;
+        };
+        let size = name.len() + value.len();
+        if total + size > SEED_USER_VAR_MAX_BYTES || !seen.insert(name.clone()) {
+            continue;
+        }
+        total += size;
+        lines.push(format!("%uservar {} {}", encode(&name), encode(value)));
+    }
+    lines
+}
+
 /// The seed's `%graphics` section: `%badge <base64>` and `%pointer <base64>`
-/// when the pane has them set, then its graphics placements, newest
+/// when the pane has them set, the badge after its user variables
+/// (`%uservar`), then its graphics placements, newest
 /// first, bounded like the streaming connect replay (frame count,
 /// aggregate bytes, per-frame payload), `None` when there is none of these
 /// so such a pane seeds byte-identical to before.
@@ -347,7 +377,7 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     use base64::Engine as _;
     use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines = badge_user_vars(terminal);
     // Values a program chooses, so encoded: a line break would end the line.
     for (name, value) in [
         ("%badge", terminal.badge_format()),
@@ -996,6 +1026,24 @@ mod graphics_seed_tests {
         // The newest frames fill the cap: one child is in, its parent is not.
         let section = graphics_seed_section(&terminal).expect("images");
         assert_eq!(children(&section), Vec::<String>::new(), "{section}");
+    }
+
+    /// r4-mirror-04: the user variables a badge format names are seeded ahead
+    /// of it, and no other.
+    #[test]
+    fn a_seed_names_the_user_variables_of_the_badge() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        terminal.set_user_var("branch".into(), "main".into());
+        terminal.set_user_var("other".into(), "x".into());
+        terminal.set_badge_format(Some("on \\(session.branch) \\(branch) \\(unset)".into()));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        let lines: Vec<&str> = section.lines().collect();
+        assert_eq!(lines[1], "%uservar YnJhbmNo bWFpbg==", "{section}");
+        assert!(lines[2].starts_with("%badge "), "{section}");
+        assert_eq!(lines.len(), 4, "{section}");
+        terminal.set_user_var("branch".into(), "v".repeat(70_000));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        assert!(!section.contains("%uservar"), "over the size cap");
     }
 
     /// R3-038: a placement's source crop is what the pane shows.
