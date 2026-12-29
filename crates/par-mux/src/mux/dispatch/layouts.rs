@@ -164,10 +164,47 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         }
         std::mem::replace(&mut *guard, fresh)
     };
+    let notifications =
+        crate::mux::tree::with_tree(ctx.tree, |new| replacement_notifications(&old, new));
     kill_replaced(&Arc::clone(&old.kills), old);
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
-    Outcome::ok(ctx, &format!("layout loaded: {name}")).notifying(TmuxNotification::SessionsChanged)
+    let reply = Outcome::ok(ctx, &format!("layout loaded: {name}"));
+    notifications.into_iter().fold(reply, Outcome::notifying)
+}
+
+/// What clients are told after `new` replaced `old`, in an order a viewer can
+/// follow. A pane id in both runs a new program, and its respawn line gives a
+/// mirror its new window before the old window's line arrives. The exits
+/// follow, since a respawn line clears a client's exit cue. A layout change
+/// queues here, not through `with_layout`, which would send it first.
+fn replacement_notifications(old: &MuxTree, new: &MuxTree) -> Vec<TmuxNotification> {
+    let mut panes: Vec<PaneId> = new.panes.keys().copied().collect();
+    panes.sort_unstable();
+    let mut notifications: Vec<_> = panes
+        .iter()
+        .filter(|id| old.panes.contains_key(id))
+        .map(|id| TmuxNotification::PaneRespawned {
+            pane_id: id.to_string(),
+        })
+        .collect();
+    notifications.extend(panes.iter().filter_map(|id| {
+        let pane = new.panes.get(id).filter(|pane| pane.dead())?;
+        Some(TmuxNotification::PaneExited {
+            pane_id: id.to_string(),
+            exit_code: pane.exit_code(),
+        })
+    }));
+    let mut windows: Vec<WindowId> = old.windows.keys().copied().collect();
+    windows.sort_unstable();
+    notifications.extend(windows.into_iter().map(|id| {
+        layout_change_notification(new, id).unwrap_or_else(|| TmuxNotification::WindowClose {
+            window_id: id.to_string(),
+        })
+    }));
+    notifications.push(TmuxNotification::SessionsChanged);
+    notifications.push(TmuxNotification::WorkspacesChanged);
+    notifications
 }
 
 /// Kill the panes of a tree the swap gave up, as `kill-pane` does: their

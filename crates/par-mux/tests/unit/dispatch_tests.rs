@@ -5041,3 +5041,64 @@ fn a_mirrors_size_reaches_the_pane_it_names_after_a_kill() {
     assert_ok(&h.run_as(Some(1), &format!("pane-info -t {p2} -M")));
     assert_eq!(extent_of(&h, w2), (50, 10));
 }
+
+/// `load-layout` says what it replaced, in an order a viewer can follow:
+/// the respawns (they give a mirror its new window), the exits of the panes
+/// loaded dead, then each old window's fate, then the rosters.
+#[test]
+fn load_layout_announces_the_panes_and_windows_it_replaced() {
+    let h = Harness::new();
+    let store = tempfile::tempdir().expect("tempdir");
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let config = Mutex::new(crate::mux::config::EffectiveConfig {
+        exit_action: crate::mux::config::ExitAction::Hold,
+        ..Default::default()
+    });
+    let run = |line: &str| {
+        let ctx = Ctx {
+            layouts_dir: Some(store.path()),
+            output_epoch: &output_epoch,
+            tree: &h.tree,
+            clients: &h.clients,
+            command_number: 1,
+            shutdown: None,
+            config: Some(&config),
+            client_id: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let reply = dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+        assert!(!reply.contains("%error"), "{line}: {reply}");
+    };
+    run("new-session -s a");
+    let a = h.session_named("a");
+    let w1 = h.windows_of(a)[0];
+    let p1 = h.panes_of(w1)[0];
+    run("save-layout l");
+    // One pane more in the surviving window, and one window more.
+    run(&format!("split-window -t {p1}"));
+    run("new-window -t a");
+    let w2 = h.windows_of(a)[1];
+    h.drain();
+
+    run("load-layout -f l");
+
+    let sent = h.drain();
+    let lines: Vec<&str> = sent.iter().map(|l| l.trim_end()).collect();
+    let change = format!("%layout-change {w1} ");
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert_eq!(lines[0], format!("%pane-respawned {p1}"), "{lines:?}");
+    assert_eq!(lines[1], format!("%pane-exited {p1} 0"), "{lines:?}");
+    assert!(lines[2].starts_with(&change), "{lines:?}");
+    assert_eq!(lines[3], format!("%window-close {w2}"), "{lines:?}");
+    assert_eq!(
+        &lines[4..],
+        ["%sessions-changed", "%workspaces-changed"],
+        "{lines:?}"
+    );
+
+    // A refused load announces nothing.
+    let ctx_reply = h.run("load-layout -f no-such-layout");
+    assert!(ctx_reply.contains("%error"), "{ctx_reply}");
+    assert_eq!(h.drain(), Vec::<String>::new());
+}
