@@ -891,7 +891,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content. It restores input modes, origin mode, the scroll region and the cursor, and drops the oldest scrollback lines to keep the snapshot within 1 MiB; the visible screen is always sent whole. It carries the keyboard state: the Kitty keyboard flags with their stack (at most the 16 newest entries), pushed so the program's `CSI < u` brings back the flags below, and `modifyOtherKeys`. A join and a lag resync carry the same. A client resets its terminal before applying the content, and first writes `ESC \` to end an open sequence: `CAN` does not end a Kitty APC. An `inline_image` frame follows for each image stored on the current screen, oldest first and within the connect replay caps, to a viewer that takes the `Graphics` event: the client resets on a refresh, so draw them after the screen |
 | `cursor` | `col: uint32`, `row: uint32`, `visible: bool` | Cursor position |
 | `bell` | (none) | Bell event |
-| `cwd_changed` | `old_cwd?: string`, `new_cwd: string`, `hostname?: string`, `username?: string`, `is_local?: bool`, `timestamp?: uint64` | Working directory changed (OSC 7), sent by mux-backed sessions and by embedders that call `set_accept_osc7(true)`, never by `par-term-streamer` shell sessions; `is_local` is the SEC-128 locality verdict of the reported host, absent on pre-feature servers |
+| `cwd_changed` | `old_cwd?: string`, `new_cwd: string`, `hostname?: string`, `username?: string`, `is_local?: bool`, `timestamp?: uint64` | Working directory changed (OSC 7), sent by mux-backed sessions and by embedders that call `set_accept_osc7(true)`, never by `par-term-streamer` shell sessions; `is_local` is the SEC-128 locality verdict of the reported host, absent on pre-feature servers. A lag resync repeats the current directory without `old_cwd` and `timestamp` |
 | `trigger_matched` | `trigger_id: uint64`, `row: uint32`, `col: uint32`, `end_col: uint32`, `text: string`, `captures: string[]`, `timestamp: uint64` | Trigger pattern matched |
 | `action_notify` | `trigger_id: uint64`, `title: string`, `message: string` | Trigger action: notification |
 | `action_mark_line` | `trigger_id: uint64`, `row: uint32`, `label?: string`, `color?: Color` | Trigger action: mark line |
@@ -946,7 +946,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 - On mux-backed sessions, output after a layout change waits for the pane's new size. If the reply is lost, it waits about 1 s, or less once 512 lines are held.
 - A mux mirror waits 5 ms for a chunk's damage report. A later report leaves the frame without damage fields, so the client has to scan the whole screen.
 - A screen frame (connect, resync or pane switch) that would be too large for the decoder loses its oldest history. The visible screen stays.
-- A lag resync on a mux-backed session and on a `par-term-streamer` shell session also sends `title`, `badge_changed` and `pointer_shape_changed`, to a viewer that takes their events.
+- A lag resync on a mux-backed session and on a `par-term-streamer` shell session also sends `title`, `badge_changed`, `pointer_shape_changed` and, when a directory is known, `cwd_changed`, to a viewer that takes their events.
 - A session keeps at most 64 MiB of large image payloads for viewers that have not read them. A viewer further behind misses the older images.
 
 ### Inline Images

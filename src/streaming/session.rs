@@ -1316,6 +1316,29 @@ impl StreamSessionState {
 
     /// [`Self::build_connect_message`] plus the producer's applied-output
     /// offset read under the same terminal lock as the snapshot.
+    /// The directory a viewer is told, with its OSC 7 host and SEC-128
+    /// locality: the session terminal's own OSC 7 state first, else the mux
+    /// factory's daemon-known pane path (card 01a1ce6a criterion 1 — a
+    /// mirror's screen replay rarely carries an OSC 7). A cwd with no host is
+    /// local by construction.
+    fn directory_locked(
+        &self,
+        terminal: &Terminal,
+    ) -> (Option<String>, Option<String>, Option<bool>) {
+        let (cwd, host) = match terminal.current_directory() {
+            Some(cwd) => (
+                cwd.to_string(),
+                terminal.shell_integration().hostname().map(str::to_string),
+            ),
+            None => match &*self.mux_cwd.lock() {
+                Some(known) => known.clone(),
+                None => return (None, None, None),
+            },
+        };
+        let local = par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
+        (Some(cwd), host, Some(local))
+    }
+
     fn connect_message_at(
         &self,
         client_id: &str,
@@ -1361,28 +1384,7 @@ impl StreamSessionState {
 
         let badge = terminal.evaluate_badge();
         let faint_alpha = Some(terminal.faint_text_alpha());
-        // The cwd in the handshake: the session terminal's own OSC 7 state
-        // first, else the mux factory's daemon-known pane path (card
-        // 01a1ce6a criterion 1 — a mirror's screen replay rarely carries an
-        // OSC 7, so the fallback is the usual mux answer). Locality rides
-        // the OSC 7 hostname under the SEC-128 rule; a cwd with no host is
-        // local by construction.
-        let (cwd, cwd_hostname, cwd_is_local) = match terminal.current_directory() {
-            Some(cwd) => {
-                let host = terminal.shell_integration().hostname().map(str::to_string);
-                let local =
-                    par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
-                (Some(cwd.to_string()), host, Some(local))
-            }
-            None => match &*self.mux_cwd.lock() {
-                Some((cwd, host)) => {
-                    let local =
-                        par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
-                    (Some(cwd.clone()), host.clone(), Some(local))
-                }
-                None => (None, None, None),
-            },
-        };
+        let (cwd, cwd_hostname, cwd_is_local) = self.directory_locked(&terminal);
         let mok_mode = Some(terminal.modify_other_keys_mode() as u32);
 
         let handshake_id = match &*self.connected_pane.read() {
@@ -1598,6 +1600,17 @@ impl StreamSessionState {
             frames.push(ServerMessage::pointer_shape_changed(
                 terminal.pointer_shape().map(str::to_string),
             ));
+            let (cwd, hostname, is_local) = self.directory_locked(terminal);
+            if let Some(new_cwd) = cwd {
+                frames.push(ServerMessage::CwdChanged {
+                    old_cwd: None,
+                    new_cwd,
+                    hostname,
+                    username: None,
+                    timestamp: None,
+                    is_local,
+                });
+            }
         }
         if let Some(borders) = Self::border_snapshot_message_locked(terminal) {
             frames.push(borders);
@@ -3163,6 +3176,43 @@ mod tests {
             f,
             ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
         )));
+    }
+
+    /// A lag resync repeats a mirror's working directory as the handshake
+    /// names it, and nothing when none is known.
+    #[test]
+    fn a_lag_resync_repeats_the_mirrors_directory() {
+        let (session, _) = producing_session();
+        *session.graphics_panes.write() = Some(Default::default());
+        let directory = || {
+            session.lag_resync_frames().into_iter().find_map(|f| match f {
+                ServerMessage::CwdChanged {
+                    old_cwd: None,
+                    new_cwd,
+                    hostname,
+                    username: None,
+                    timestamp: None,
+                    is_local,
+                } => Some((new_cwd, hostname, is_local)),
+                _ => None,
+            })
+        };
+        session.update_mux_cwd("/srv/x".into(), Some("elsewhere.invalid".into()));
+        let ServerMessage::Connected {
+            cwd,
+            cwd_hostname,
+            cwd_is_local,
+            ..
+        } = session.build_connect_message("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let want = (cwd.expect("cwd"), cwd_hostname, cwd_is_local);
+        assert_eq!(want.2, Some(false));
+        assert_eq!(directory(), Some(want));
+
+        session.clear_mux_cwd();
+        assert_eq!(directory(), None);
     }
 
     /// A viewer gets the whole keyboard stack, so it follows a nested
