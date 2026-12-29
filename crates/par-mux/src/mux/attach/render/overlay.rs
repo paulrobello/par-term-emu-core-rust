@@ -54,6 +54,11 @@ impl PaneRenderer {
         Some((x0, y0, inner, height))
     }
 
+    /// The panel rows an overlay can show: the frame less the ring.
+    pub(crate) fn overlay_room(&self) -> usize {
+        usize::from(self.frames.height.saturating_sub(2)).max(1)
+    }
+
     /// Whether HOST cell `(x, y)` lies on the overlay's box, ring
     /// included.
     pub(crate) fn overlay_contains(&self, x: u16, y: u16) -> bool {

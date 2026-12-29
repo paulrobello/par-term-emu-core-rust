@@ -586,3 +586,35 @@ fn an_unknown_theme_with_control_characters_stays_off_the_screen() {
         rig.screen()
     );
 }
+
+/// r2-attach-09: a save writes only the colours the editor changed, so
+/// one added to the file meanwhile survives, also through a rename.
+#[test]
+fn a_save_keeps_colours_added_while_the_editor_was_open() {
+    for rename in [false, true] {
+        let mut rig = Rig::new(
+            "themeforeign",
+            &format!("[client]\ntheme = \"mine\"\n\n{MINE}"),
+        );
+        rig.borders_tab();
+        rig.go("edit theme");
+        rig.keys(b"\r");
+        rig.type_color("green", "#111213");
+        rig.go("bg");
+        rig.keys(b"\r");
+        rig.keys(&[b'k'; 40]);
+        rig.keys(b"\r");
+        if rename {
+            rig.go("rename");
+            rig.keys(b"\r");
+            rig.answer("other");
+        }
+        std::fs::write(&rig.path, format!("{}yellow = \"#212223\"\n", rig.file())).unwrap();
+        rig.go("save");
+        rig.keys(b"\r");
+        let file = rig.file();
+        assert!(file.contains("green = \"#111213\""), "{file}");
+        assert!(file.contains("yellow = \"#212223\""), "{file}");
+        assert!(file.contains("accent = \"#010203\""), "{file}");
+    }
+}

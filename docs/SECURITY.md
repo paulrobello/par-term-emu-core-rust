@@ -770,7 +770,7 @@ Those caps bound one image, not a flood of them: a GIF of a few dozen bytes can 
 
 ### Retained Graphics Memory Budget (SEC-001)
 
-Kitty images transmitted with an image ID (`a=t`/`a=T` with `i=`) and animation frames (`a=f`) are retained in the `GraphicsStore` beyond the placement that displays them. Their decoded pixel bytes count against a store-wide budget, `GraphicsLimits::max_total_memory` (default `DEFAULT_MAX_GRAPHICS_MEMORY_BYTES`), and the number of retained image IDs is capped at `MAX_KITTY_IMAGES`. When an insert would exceed either bound, the oldest image ID (its stored image and animation together) is evicted first, the way kitty itself evicts; an image or frame that cannot fit on its own is dropped. Each animation keeps at most `MAX_ANIMATION_FRAMES` frames, and at most `MAX_VIRTUAL_PLACEMENTS` distinct `U=1` virtual placements are kept (existing keys still update). Evictions and drops increment `GraphicsStore::dropped_count()`. Visible placements already hold their own reference to the pixels, so eviction never blanks an image on screen. Placements are bounded separately: by count (`max_graphics_count` visible, `max_scrollback_graphics` scrollback) and by the same `max_total_memory` byte budget over their pixel buffers (a buffer shared by several placements counts once), evicting the oldest scrollback graphic first, then the oldest visible placement. The store's worst-case retained pixel memory is therefore twice `max_total_memory`. Numbers: [Resource Limits Reference](#resource-limits-reference).
+Kitty images transmitted with an image ID (`a=t`/`a=T` with `i=`) and animation frames (`a=f`) are retained in the `GraphicsStore` beyond the placement that displays them. Their decoded pixel bytes count against a store-wide budget, `GraphicsLimits::max_total_memory` (default `DEFAULT_MAX_GRAPHICS_MEMORY_BYTES`), and the number of retained image IDs is capped at `MAX_KITTY_IMAGES`. When an insert would exceed either bound, the oldest image ID (its stored image and animation together) is evicted first, the way kitty itself evicts; an image or frame that cannot fit on its own is dropped. Each animation keeps at most `MAX_ANIMATION_FRAMES` frames, and at most `MAX_VIRTUAL_PLACEMENTS` distinct `U=1` virtual placements are kept (existing keys still update). Evictions and drops increment `GraphicsStore::dropped_count()`. Visible placements already hold their own reference to the pixels, so eviction never blanks an image on screen. Placements are bounded separately: by count (`max_graphics_count` visible per screen, primary and alternate each, and `max_scrollback_graphics` scrollback) and by the same `max_total_memory` byte budget over their pixel buffers (a buffer shared by several placements counts once). The byte budget is shared by both screens and evicts the oldest scrollback graphic first, then a visible placement of the screen in use, then one of the hidden screen, never the newest placement. Among the visible placements of a screen, both bounds take the oldest that is nobody's parent, and the oldest only when every one is a parent. The store's worst-case retained pixel memory is therefore twice `max_total_memory`. Numbers: [Resource Limits Reference](#resource-limits-reference).
 
 ### Best Practices for Graphics Protocol
 
@@ -1622,8 +1622,8 @@ sections; the numbers live here.
 | `MAX_FOREGROUND_NAME_LEN` | 128 | `crates/par-mux/src/mux/agent/foreground.rs:42` | Bytes of a pane's foreground command name served by pane-info. |
 | `MAX_GIT_BRANCH_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:172` | Bytes of git branch name the host probe serves for one pane cwd. |
 | `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:287` | Bytes of project name the host probe serves for one pane cwd. |
-| `MAX_PLUGIN_BYTES` | 256 MiB | `crates/par-mux/src/mux/agent/plugins.rs:698` | Bytes one plugin install copies into the state dir. |
-| `MAX_PLUGIN_ENTRIES` | 10,000 | `crates/par-mux/src/mux/agent/plugins.rs:700` | Files and directories one plugin install copies. |
+| `MAX_PLUGIN_BYTES` | 256 MiB | `crates/par-mux/src/mux/agent/plugins.rs:724` | Bytes one plugin install copies into the state dir. |
+| `MAX_PLUGIN_ENTRIES` | 10,000 | `crates/par-mux/src/mux/agent/plugins.rs:726` | Files and directories one plugin install copies. |
 | `MAX_GRAPHICS_REPLY` | 512 | `crates/par-mux/src/mux/attach/input.rs:1960` | Bytes of an unfinished kitty graphics reply held back from the pane. |
 | `MAX_HOST_OSC` | 4,096 | `crates/par-mux/src/mux/attach/reporting.rs:36` | Bytes of one OSC the record reads; a longer one is skipped. |
 | `MAX_REPLY_LINE_BYTES` | 4 MiB | `crates/par-mux/src/mux/client.rs:36` | Bytes accumulated from one daemon reply or notification line before the client closes the connection. |
@@ -1636,7 +1636,7 @@ sections; the numbers live here.
 | `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1066` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
 | `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1068` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:111` | Scrollback lines one pane may be configured to keep. |
-| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:401` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
+| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:442` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:199` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |
@@ -1670,9 +1670,9 @@ sections; the numbers live here.
 | `DECODE_PIXELS_PER_INPUT_BYTE` | 1,024 | `crates/par-term-emu-core/src/graphics/budget.rs:22` | Decoded image pixels each byte of terminal input, or of a kitty file medium, adds to the decode allowance. |
 | `MAX_IMAGE_DATA_SIZE` | 100 MiB | `crates/par-term-emu-core/src/graphics/iterm.rs:17` | Base64 image bytes accepted from one iTerm2 inline-image sequence. |
 | `MAX_FILE_SIZE` | 100 MiB | `crates/par-term-emu-core/src/graphics/kitty/decode.rs:161` | Bytes read from one kitty file medium named by an escape payload. |
-| `MAX_KITTY_PAYLOAD_BYTES` | 64 MiB | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:20` | Decoded bytes the kitty transmissions open at once may hold in |
-| `MAX_KITTY_DECOMPRESSED_BYTES` | `MAX_IMAGE_PIXELS * 4` | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:29` | Upper bound on one kitty zlib stream's decompressed output |
-| `MAX_OPEN_KITTY_TRANSMISSIONS` | 8 | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:35` | Chunked transmissions a terminal holds open at once, keyed by image |
+| `MAX_KITTY_PAYLOAD_BYTES` | 64 MiB | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:19` | Decoded bytes the kitty transmissions open at once may hold in |
+| `MAX_KITTY_DECOMPRESSED_BYTES` | `MAX_IMAGE_PIXELS * 4` | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:28` | Upper bound on one kitty zlib stream's decompressed output |
+| `MAX_OPEN_KITTY_TRANSMISSIONS` | 8 | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:34` | Chunked transmissions a terminal holds open at once, keyed by image |
 | `MAX_IMAGE_DIMENSION` | 16 KiB | `crates/par-term-emu-core/src/graphics/mod.rs:50` | Width or height accepted for a graphic decoded from a protocol payload. |
 | `MAX_PLACEMENT_LINE_FEEDS` | 1,024 | `crates/par-term-emu-core/src/graphics/mod.rs:53` | Line feeds one image placement may move the cursor (RC-001). |
 | `MAX_IMAGE_PIXELS` | 67,108,864 | `crates/par-term-emu-core/src/graphics/mod.rs:60` | Total pixels accepted for a graphic decoded from a protocol payload. |
@@ -1688,7 +1688,6 @@ sections; the numbers live here.
 | `SIXEL_DEFAULT_MAX_WIDTH` | 1 KiB | `crates/par-term-emu-core/src/sixel.rs:39` | Default ceiling on sixel raster width from payload geometry or user config. |
 | `SIXEL_DEFAULT_MAX_HEIGHT` | 1 KiB | `crates/par-term-emu-core/src/sixel.rs:42` | Default ceiling on sixel raster height from payload geometry or user config. |
 | `SIXEL_DEFAULT_MAX_REPEAT` | 10,000 | `crates/par-term-emu-core/src/sixel.rs:45` | Default ceiling on one sixel repeat count from an escape payload. |
-| `SIXEL_DEFAULT_MAX_GRAPHICS` | 256 | `crates/par-term-emu-core/src/sixel.rs:48` | Default ceiling on sixel graphics retained from escape payloads. |
 | `MAX_KITTY_APC_BYTES` | 96 MiB | `crates/par-term-emu-core/src/terminal/apc_filter.rs:56` | Bytes one Kitty APC payload may accumulate on the wire (SEC-116) |
 | `MAX_CLIPBOARD_CONTENT_SIZE` | 10 MiB | `crates/par-term-emu-core/src/terminal/clipboard.rs:6` | Clipboard content bytes accepted from an OSC 52 sequence. |
 | `MAX_TERMINAL_EVENTS` | 10,000 | `crates/par-term-emu-core/src/terminal/event_broker.rs:20` | Unpolled terminal events retained from processed output. |
@@ -1714,11 +1713,11 @@ sections; the numbers live here.
 | `MAX_SYNC_UPDATE_BYTES` | 2 MiB | `crates/par-term-emu-core/src/terminal/state.rs:332` | Bytes of one synchronized update buffered before it is shown anyway. |
 | `MAX_HYPERLINKS` | 16,384 | `crates/par-term-emu-core/src/terminal/state.rs:574` | Distinct OSC 8 links kept while cells still use them. |
 | `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:577` | Total bytes of the kept OSC 8 URLs. |
-| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1349` | Named progress bars kept at once; the oldest is removed. |
-| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1352` | Bytes of a progress bar id or label; longer bars are ignored. |
-| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1534` | Payload bytes accepted for one OSC sequence from terminal output. |
-| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1546` | Distinct user variables (OSC 1337 SetUserVar) kept. |
-| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1549` | Total bytes of user variable names and values. |
+| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1374` | Named progress bars kept at once; the oldest is removed. |
+| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1377` | Bytes of a progress bar id or label; longer bars are ignored. |
+| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1559` | Payload bytes accepted for one OSC sequence from terminal output. |
+| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1571` | Distinct user variables (OSC 1337 SetUserVar) kept. |
+| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1574` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
 | `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:94` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_UNENDED_LINE` | 16,777,216 | `crates/par-term-emu-core/src/tmux_control/parser.rs:11` | Bytes of an unended control mode line kept between reads; a longer line is dropped. |

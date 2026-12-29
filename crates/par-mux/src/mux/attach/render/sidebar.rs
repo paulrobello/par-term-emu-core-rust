@@ -852,10 +852,10 @@ impl WindowSession {
         }
     }
 
-    /// Apply a dragged panel width: the render option, the geometry, and
+    /// Apply a dragged or configured panel width: the render option, the geometry, and
     /// the parked grid re-report (`refresh-client -C`) the pump applies —
     /// the same plumbing a toggle runs.
-    fn apply_sidebar_width(&mut self, w: u16) {
+    pub(super) fn apply_sidebar_width(&mut self, w: u16) {
         if self.render_opts.sidebar_width == w {
             return;
         }
