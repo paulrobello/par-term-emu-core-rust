@@ -7,6 +7,7 @@ import faulthandler
 import itertools
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -1149,3 +1150,83 @@ def test_paste_removes_end_markers_only_when_bracketed(tmp_path, bracketed):
         assert out.read_bytes() == b"\x1b[200~abcEND\x1b[201~"
     else:
         assert out.read_bytes() == text.encode()
+
+
+def _interrupted(script: str, deadline: float) -> None:
+    """Run a script that must end in KeyboardInterrupt, in its own interpreter
+    so that no SIGINT can reach pytest."""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=deadline,
+    )
+    assert result.returncode == 0, f"{result.returncode}: {result.stderr}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to itself")
+@pytest.mark.timeout(25)  # above the script's deadline, which reports better
+@pytest.mark.parametrize(
+    "wait",
+    [
+        "term.wait_for_text('never', 8.0)",
+        "term.wait_for_update(term.update_generation() + 1000, 8.0)",
+    ],
+    ids=["wait_for_text", "wait_for_update"],
+)
+def test_a_signal_interrupts_the_waits(wait):
+    """BINDINGS-11: SIGINT ends a wait long before its timeout."""
+    _interrupted(
+        f"""
+import os, signal, sys, threading, time
+from par_term_emu_core_rust import PtyTerminal
+
+term = PtyTerminal(80, 24)
+term.spawn('/bin/sh', ['-c', 'sleep 30'])
+signal.signal(signal.SIGINT, signal.default_int_handler)
+code = 1
+try:
+    threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+    started = time.monotonic()
+    try:
+        {wait}
+    except KeyboardInterrupt:
+        code = 0 if time.monotonic() - started < 3 else 2
+finally:
+    term.kill()
+sys.exit(code)
+""",
+        20,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to itself")
+@pytest.mark.timeout(50)
+def test_a_signal_interrupts_a_blocked_write():
+    """R3-113: SIGINT ends a `write()` that waits for a child which is not
+    reading."""
+    _interrupted(
+        """
+import os, signal, sys, threading, time
+from par_term_emu_core_rust import PtyTerminal
+
+term = PtyTerminal(80, 24)
+term.spawn('/bin/sh', ['-c', 'stty raw -echo; printf ready; exec sleep 30'])
+assert term.wait_for_text('ready', 30.0)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+code = 1
+try:
+    threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+    started = time.monotonic()
+    try:
+        for _ in range(200):
+            term.write(b'x' * 65536)
+    except KeyboardInterrupt:
+        code = 0 if time.monotonic() - started < 4 else 2
+finally:
+    term.kill()
+sys.exit(code)
+""",
+        45,
+    )
