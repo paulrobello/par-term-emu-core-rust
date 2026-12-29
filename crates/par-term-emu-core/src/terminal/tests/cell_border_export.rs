@@ -546,3 +546,32 @@ fn a_pending_wrap_on_a_wide_character_replays_its_halves_in_place() {
         assert_same_screen_borders(&source, &replayed);
     }
 }
+
+/// r3-core-07: the replay restores the border pen of each saved cursor and
+/// the live one, so later output draws with the same borders as the source.
+#[test]
+fn a_replay_restores_the_saved_and_the_live_border_pen() {
+    let pen = dcs("pen;4095;1;p3;1;0");
+    let cases = [
+        // (before the replay, after it)
+        (format!("{pen}\x1b7\x1b[0m"), "\x1b8X"),
+        (format!("{pen}"), "X"),
+        // Saved on the main screen, restored after leaving the alternate.
+        (format!("{pen}\x1b[?1049h\x1b[0m"), "\x1b[?1049lX"),
+        (format!("{pen}\x1b7\x1b[0m\x1b[?47h"), "\x1b[?47l\x1b8X"),
+        // Saved on a hidden or shown alternate screen.
+        (format!("\x1b[?47h{pen}\x1b7\x1b[0m\x1b[?47l"), "\x1b[?47h\x1b8X"),
+        (format!("\x1b[?47h{pen}\x1b7\x1b[0m"), "\x1b8X"),
+        // A save with a wrap pending.
+        (format!("abcdefghij{pen}\x1b7\x1b[0m\x1b[3;1H"), "\x1b8X"),
+    ];
+    for (first, later) in &cases {
+        let mut source = enabled(10, 3, 50);
+        source.process(first.as_bytes());
+        let mut replayed = enabled(10, 3, 50);
+        replayed.process(source.export_screen_restore_sequence().as_bytes());
+        source.process(later.as_bytes());
+        replayed.process(later.as_bytes());
+        assert_same_screen_borders(&source, &replayed);
+    }
+}

@@ -5,6 +5,7 @@
 //! and working directory tracking. All types support serde serialization for
 //! JSON/YAML interchange.
 
+use crate::cell_borders::{encode_pen_transition, BorderSet};
 use crate::cursor::Cursor;
 use crate::grid::pen_sequence;
 use crate::grid::Grid;
@@ -427,8 +428,8 @@ impl Terminal {
     /// cells that hold them, on screen and in the scrollback. A replay
     /// target with [`set_cell_borders`](Self::set_cell_borders) enabled
     /// rebuilds them; one without the protocol ignores the commands and shows
-    /// the text alone. The sequence ends with the current pen, set from SGR
-    /// 0, so no border pen is left behind.
+    /// the text alone. Each saved cursor is planted with its border pen, and
+    /// the sequence ends with the current pen, border pen included.
     pub fn export_screen_restore_sequence(&self) -> String {
         let mut out = String::new();
 
@@ -701,7 +702,17 @@ impl Terminal {
             self.attrs.underline_color,
             &self.attrs.flags,
         ));
+        self.push_border_pen(&mut out, self.attrs.border_id);
         out
+    }
+
+    /// The commands that give a replay target, just after an SGR 0, the
+    /// border pen `id`. Nothing for the empty pen.
+    fn push_border_pen(&self, out: &mut String, id: u32) {
+        out.push_str(&encode_pen_transition(
+            BorderSet::EMPTY,
+            self.border_store().get(id),
+        ));
     }
 
     /// The SGR run for the pen held in a saved cursor slot.
@@ -753,6 +764,7 @@ impl Terminal {
             out.push_str(set);
         }
         out.push_str(&Self::saved_pen(slot));
+        self.push_border_pen(out, slot.saved_border_id);
         out.push_str(save);
         for (_, _, unset) in charsets.iter().filter(|c| c.0) {
             out.push_str(unset);
