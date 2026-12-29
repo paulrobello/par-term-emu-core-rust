@@ -804,8 +804,7 @@ fn materialize_snapshots_for_test(state: &mut PersistState) {
         for window in &mut session.windows {
             for pane in &mut window.panes {
                 if let Some(parts) = pane.snapshot_parts.take() {
-                    let (generation, cols, rows) = parts.snapshot_key();
-                    pane.grid_rev = Some(format!("{nonce}-{generation}x{cols}x{rows}"));
+                    pane.grid_rev = Some(grid_revision(&nonce, &parts));
                     pane.terminal = Some(
                         capped_snapshot_from_parts(&parts, MAX_PERSISTED_SCROLLBACK_CELLS)
                             .expect("test capture reserves"),
@@ -816,12 +815,19 @@ fn materialize_snapshots_for_test(state: &mut PersistState) {
     }
 }
 
+/// The revision naming the grid file of the capture `parts`.
+fn grid_revision(nonce: &str, parts: &PaneSnapshotParts) -> String {
+    let (generation, cols, rows) = parts.snapshot_key();
+    format!("{nonce}-{}-{generation}x{cols}x{rows}", parts.instance())
+}
+
 /// Materialize and land every pane's grid file, one pane at a time
 /// (PM-014). A pane whose capture carries a live handle snapshots from it
 /// at write time, under the revision the capture's key names; a pane
 /// already carrying a materialized snapshot (a borrowed `write_job`
 /// clone) uses it with its captured revision. A pane's generation only
-/// advances when its content does, so the same revision name always
+/// advances when its content does, and the revision also names which
+/// pane instance it counts for, so the same revision name always
 /// implies the same bytes. Trailing blank
 /// cells are truncated exactly as `split_grids_out_of` truncated them.
 fn write_grids_streaming(
@@ -841,17 +847,13 @@ fn write_grids_streaming(
             for pane in &mut window.panes {
                 let (rev, mut snapshot) = match pane.snapshot_parts.take() {
                     Some(parts) => {
-                        let (generation, cols, rows) = parts.snapshot_key();
                         let snapshot =
                             capped_snapshot_from_parts(&parts, MAX_PERSISTED_SCROLLBACK_CELLS)
                                 .map_err(|source| PersistError::CaptureAlloc {
                                     pane: pane.id,
                                     source,
                                 })?;
-                        (
-                            Some(format!("{nonce}-{generation}x{cols}x{rows}")),
-                            snapshot,
-                        )
+                        (Some(grid_revision(&nonce, &parts)), snapshot)
                     }
                     None => match pane.terminal.take() {
                         Some(snapshot) => (pane.grid_rev.clone(), snapshot),

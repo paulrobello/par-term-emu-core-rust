@@ -587,8 +587,10 @@ impl ShellPaneFactory {
                 None
             }),
         };
+        static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         MuxPane {
             id,
+            instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             unrestored: None,
             #[cfg(windows)]
             exit_wait,

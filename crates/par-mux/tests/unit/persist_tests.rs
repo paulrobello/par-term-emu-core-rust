@@ -6465,3 +6465,40 @@ fn the_resume_prompt_precedes_the_append_words() {
         "{command}"
     );
 }
+
+/// r3-daemon-01: a respawned pane restarts its output count, so its grid
+/// revision must not repeat the replaced pane's.
+#[test]
+fn a_respawned_pane_does_not_reuse_the_old_grid_file() {
+    let mut tree = quiet_tree();
+    let session = tree.new_session("respawn", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    let dir = tempfile::tempdir().unwrap();
+    let save = |tree: &MuxTree, text: &[u8]| {
+        tree.pane(pane_id).unwrap().terminal().write().process(text);
+        let state = tree.collect_persist_capture().capture_with_table(None);
+        save_layout_state_in_dir(dir.path(), &state, "same").unwrap();
+    };
+    save(&tree, b"BEFORE-RESPAWN");
+
+    let factory = tree.factory();
+    let plan = tree.begin_respawn(pane_id, true, None, None).unwrap();
+    let pane = factory
+        .create_pane(
+            pane_id,
+            plan.cols,
+            plan.rows,
+            plan.command.as_deref(),
+            &plan.context(),
+        )
+        .unwrap();
+    tree.complete_respawn(plan, pane).unwrap();
+    save(&tree, b"AFTER-RESPAWN");
+
+    let loaded = load_layout_in_dir(dir.path(), "same").unwrap();
+    let restored =
+        MuxTree::from_persist_state(&loaded, Box::new(RecordingFactory::default())).unwrap();
+    let text = history_and_screen(&restored, pane_id);
+    assert!(text.contains("AFTER-RESPAWN"), "{text}");
+}
