@@ -1147,9 +1147,8 @@ Graphics (Sixel and Kitty) can be large, so the core enforces per-terminal limit
 pathological memory usage:
 
 - Default limits per terminal:
-  - Max bitmap width: 10,000 pixels
-  - Max bitmap height: 10,000 pixels
-  - Max pixels: 25,000,000 (25MP)
+  - Max bitmap width and height: 16,384 pixels
+  - Max pixels: 67,108,864 (64 Mi)
   - Max total memory: 256 MB
   - Max in-memory graphics: 1,000
   - Max scrollback graphics: 500
