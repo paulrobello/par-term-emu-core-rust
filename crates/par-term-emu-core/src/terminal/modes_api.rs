@@ -161,6 +161,16 @@ impl Terminal {
         self.modes.mouse_encoding = encoding;
     }
 
+    /// Check if Sixel display mode (DECSDM, DECSET 80) is set.
+    pub fn sixel_display_mode(&self) -> bool {
+        self.modes.sixel_display_mode
+    }
+
+    /// Check if DECSACE selects the stream extent for DECCARA and DECRARA.
+    pub fn attribute_change_extent_is_stream(&self) -> bool {
+        self.modes.attribute_change_extent == super::AttributeChangeExtent::Stream
+    }
+
     /// Check if focus tracking is enabled
     pub fn focus_tracking(&self) -> bool {
         self.modes.focus_tracking
@@ -329,5 +339,23 @@ impl Terminal {
         for set in self.tab_stops.iter_mut() {
             *set = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod accessor_tests {
+    use crate::terminal::Terminal;
+
+    #[test]
+    fn reads_sixel_display_mode_and_attribute_change_extent() {
+        let mut term = Terminal::new(20, 4);
+        assert!(!term.sixel_display_mode());
+        assert!(!term.attribute_change_extent_is_stream());
+        term.process(b"\x1b[?80h\x1b[1*x");
+        assert!(term.sixel_display_mode());
+        assert!(term.attribute_change_extent_is_stream());
+        term.process(b"\x1b[?80l\x1b[2*x");
+        assert!(!term.sixel_display_mode());
+        assert!(!term.attribute_change_extent_is_stream());
     }
 }

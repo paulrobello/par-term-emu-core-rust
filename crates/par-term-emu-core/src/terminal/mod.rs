@@ -139,6 +139,7 @@ pub use semantic_snapshot::{
 pub use shell_integration::{CommandExecution, CommandOutput, ShellIntegrationStats};
 // State sub-structs live in `state` (ARC-003); re-exported so every
 // `crate::terminal::*` path keeps resolving.
+pub use keyboard_api::keyboard_push_sequences;
 pub(crate) use state::{
     ApcPrefilterState, BadgeState, BellVolumeState, BookmarksState, BorderState, CharsetState,
     ClipboardState, ClipboardSyncState, ColorPaletteSnapshot, ColorThemeState, CommandHistoryState,
