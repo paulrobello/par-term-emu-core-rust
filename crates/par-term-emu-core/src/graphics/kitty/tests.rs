@@ -3361,3 +3361,45 @@ fn a_virtual_put_of_an_unknown_image_is_not_found() {
     kitty_command(&mut store, "a=p,i=9,U=1").unwrap();
     assert_eq!(store.all_virtual_placements().len(), 1);
 }
+
+#[test]
+fn a_virtual_placement_over_the_cap_is_refused() {
+    let mut store = GraphicsStore::new();
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    for p in 1..=crate::graphics::MAX_VIRTUAL_PLACEMENTS {
+        kitty_command(&mut store, &format!("a=p,i=1,p={p},U=1")).unwrap();
+    }
+    for command in [
+        "a=p,i=1,p=999999,U=1".to_string(),
+        format!("a=T,f=32,s=1,v=1,i=2,p=1,U=1;{b64}"),
+    ] {
+        let err = kitty_command(&mut store, &command).unwrap_err();
+        assert_eq!(err.kitty_code(), "ENOSPC", "{command}");
+    }
+    kitty_command(&mut store, "a=p,i=1,p=1,U=1").unwrap();
+}
+
+#[test]
+fn a_frame_over_the_limits_is_refused() {
+    let mut store = GraphicsStore::new();
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    let frame = format!("a=f,f=32,s=1,v=1,i=1;{b64}");
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    for _ in 1..crate::graphics::MAX_ANIMATION_FRAMES {
+        kitty_command(&mut store, &frame).unwrap();
+    }
+    let dropped = store.dropped_count();
+    let err = kitty_command(&mut store, &frame).unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOSPC");
+    assert_eq!(store.dropped_count(), dropped + 1);
+    kitty_command(&mut store, &format!("a=f,f=32,s=1,v=1,i=1,r=1024;{b64}")).unwrap();
+
+    let mut store = GraphicsStore::with_limits(crate::graphics::GraphicsLimits {
+        max_total_memory: 4,
+        ..Default::default()
+    });
+    kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=1;{b64}")).unwrap();
+    let err = kitty_command(&mut store, &frame).unwrap_err();
+    assert_eq!(err.kitty_code(), "ENOSPC");
+}

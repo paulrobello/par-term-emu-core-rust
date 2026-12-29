@@ -37,6 +37,22 @@ fn delete_on_screen(
     });
 }
 
+/// Store a virtual placement, reporting one the store's cap refuses.
+fn add_virtual(store: &mut GraphicsStore, graphic: TerminalGraphic) -> Result<(), GraphicsError> {
+    let key = (
+        graphic.kitty_image_id.unwrap_or(0),
+        graphic.kitty_placement_id.unwrap_or(0),
+    );
+    store.add_virtual_placement(graphic);
+    match store.get_virtual_placement(key.0, key.1) {
+        Some(_) => Ok(()),
+        None => Err(GraphicsError::KittyParent(
+            "ENOSPC",
+            "too many virtual placements".into(),
+        )),
+    }
+}
+
 impl KittyParser {
     /// Handle `a=d` (delete): resolve the delete target against the
     /// graphics store and remove matching placements/images. Follows the
@@ -261,7 +277,7 @@ impl KittyParser {
             graphic.kitty_image_id = Some(image_id);
             graphic.kitty_placement_id = Some(placement_id);
             graphic.is_virtual = true;
-            store.add_virtual_placement(graphic);
+            add_virtual(store, graphic)?;
 
             // Nothing is written to the grid: the program prints the cells
             return Ok(KittyGraphicResult::VirtualPlacement {
@@ -363,7 +379,7 @@ impl KittyParser {
                 graphic.kitty_placement_id = Some(placement_id);
                 graphic.is_virtual = true;
                 graphic.was_compressed = compressed;
-                store.add_virtual_placement(graphic);
+                add_virtual(store, graphic)?;
 
                 // Nothing is written to the grid: the program prints the cells
                 Ok(KittyGraphicResult::VirtualPlacement {

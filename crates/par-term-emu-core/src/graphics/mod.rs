@@ -2131,8 +2131,9 @@ pub enum GraphicsError {
     /// that does not exist. Answers `ENOENT` in the graphics reply (the
     /// plain [`GraphicsError::KittyError`] answers `EINVAL`).
     KittyNotFound(String),
-    /// Kitty relative placement refused: the reply code (`ENOPARENT`,
-    /// `ECYCLE` or `ETOODEEP`) and why.
+    /// Kitty command refused with its own reply code (`ENOPARENT`, `ECYCLE`
+    /// or `ETOODEEP` for a relative placement, `EINVAL`, or `ENOSPC` past a
+    /// frame, memory or virtual placement limit) and why.
     KittyParent(&'static str, String),
     /// iTerm2 inline image protocol error.
     ITermError(String),

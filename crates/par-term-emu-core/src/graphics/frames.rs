@@ -78,7 +78,10 @@ impl GraphicsStore {
         }
         // A new frame the store would refuse is refused before it is built.
         if appends && !self.admits_new_frame(image_id, width * height * 4) {
-            return Ok(());
+            return Err(GraphicsError::KittyParent(
+                "ENOSPC",
+                "no room for another frame".into(),
+            ));
         }
 
         // The pixels the image shows after the edit, when it is the current frame.
