@@ -99,7 +99,7 @@ def send_animation_control(
         image_id: Image ID to control
         state: State control (s= parameter):
             - '1': Stop animation
-            - '2': Loading mode (wait for frames)
+            - '2': Loading mode (run, wait at the last frame for more)
             - '3': Enable looping
         num_plays: Number of times to play (v= parameter):
             - 0: Ignored
@@ -175,8 +175,8 @@ def test_simple_animation() -> None:
 
     time.sleep(3)
 
-    print("  - Pausing animation (loading mode)...")
-    send_animation_control(image_id, state="2")  # s=2 = loading mode (pause)
+    print("  - Pausing animation...")
+    send_animation_control(image_id, state="1")  # s=1 = stop, frame stays
 
     time.sleep(2)
 

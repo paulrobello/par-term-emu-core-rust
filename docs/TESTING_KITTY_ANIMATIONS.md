@@ -118,7 +118,7 @@ ESC _ G a=a,i=<id>,s=<state>[,v=<num_plays>] ESC \
 - `i=<id>` - Image ID
 - `s=<state>` - State control:
   - `1` = Stop animation and reset loop counter
-  - `2` = Loading mode (pause, wait for more frames)
+  - `2` = Loading mode (run, and wait at the last frame for more frames; no looping)
   - `3` = Enable looping (start/resume normal playback)
 - `v=<num_plays>` - Number of times to play (optional):
   - `0` = Ignored (no change to loop count)
@@ -136,10 +136,10 @@ print("\x1b_Ga=a,i=42,s=3\x1b\\", end="", flush=True)
 # Play animation 3 times total (v=3)
 print("\x1b_Ga=a,i=42,v=3\x1b\\", end="", flush=True)
 
-# Pause animation (loading mode)
+# Run while frames are still arriving (waits at the last one)
 print("\x1b_Ga=a,i=42,s=2\x1b\\", end="", flush=True)
 
-# Stop animation completely
+# Stop, which also pauses: the shown frame stays
 print("\x1b_Ga=a,i=42,s=1\x1b\\", end="", flush=True)
 ```
 
@@ -261,15 +261,21 @@ This automatic update means the frontend only needs to call `update_animations()
 stateDiagram-v2
     [*] --> Stopped: Create Animation
     Stopped --> Playing: s=3 (EnableLooping)
-    Playing --> Paused: s=2 (LoadingMode)
-    Paused --> Playing: s=3 (EnableLooping)
+    Stopped --> Loading: s=2 (LoadingMode)
+    Playing --> Loading: s=2 (LoadingMode)
+    Loading --> Playing: s=3 (EnableLooping)
     Playing --> Stopped: s=1 (Stop)
-    Paused --> Stopped: s=1 (Stop)
+    Loading --> Stopped: s=1 (Stop)
     Stopped --> [*]: Delete Image
 
     note right of Playing
         Frames advance based on
         delay_ms timing
+    end note
+
+    note right of Loading
+        Playing with the loading flag:
+        waits at the last frame
     end note
 
     note right of Stopped
@@ -315,9 +321,9 @@ printf '\x1b_Ga=a,i=1,v=1\x1b\\'
 # Start animation (enable looping)
 printf '\x1b_Ga=a,i=1,s=3\x1b\\'
 
-# Wait a few seconds, then pause
+# Wait a few seconds, then pause (stop keeps the shown frame)
 sleep 3
-printf '\x1b_Ga=a,i=1,s=2\x1b\\'
+printf '\x1b_Ga=a,i=1,s=1\x1b\\'
 
 # Resume
 sleep 2
