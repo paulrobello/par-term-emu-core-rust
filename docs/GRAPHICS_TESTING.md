@@ -454,14 +454,16 @@ print(f"Restored {count} graphics")
 - Active placements with positions and pixel data
 - Scrollback graphics
 - Animation frames and state
-- Kitty image ID mappings
+- Stored Kitty images with their image IDs, including images that were never placed
+- Virtual (Unicode placeholder) placements
+- Pixel data that several entries share, written once
 
 ## Next Steps
 
 1. **Sixel, iTerm2, Kitty** - All protocols working
 2. **Scrollback persistence** - Graphics saved in scrollback
 3. **Animation playback** - Fully integrated in backend and frontend
-4. **Unicode placeholders** - Virtual placements insert placeholder characters into grid
+4. **Unicode placeholders** - The program prints the placeholder cells for a virtual placement; the terminal inserts none
 5. **Session persistence** - JSON export/import for graphics state
 6. **Performance optimization** - Consider texture caching, frame pooling for large animations
 

@@ -1324,11 +1324,14 @@ term.process_str(f"\x1b_Ga=T,f=100,t=f;{file_path_b64}\x1b\\")
 # Delete all images
 term.process_str("\x1b_Ga=d,d=a\x1b\\")
 
-# Delete specific image by ID
+# Delete all placements of an image, keeping its data
 term.process_str("\x1b_Ga=d,d=i,i=42\x1b\\")
 
-# Delete all placements of an image
-term.process_str("\x1b_Ga=d,d=p,i=42\x1b\\")
+# Delete all placements of an image and free its data
+term.process_str("\x1b_Ga=d,d=I,i=42\x1b\\")
+
+# Delete the placements that cover a cell (column 3, row 2; 1-based)
+term.process_str("\x1b_Ga=d,d=p,x=3,y=2\x1b\\")
 ```
 
 ### Key Parameters
