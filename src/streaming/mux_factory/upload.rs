@@ -127,6 +127,9 @@ impl UploadWorker {
                 }
             }
         }
+        // The pipe is gone, as a killed pane's is: nothing will finish an
+        // upload, and the daemon holds its slot until told.
+        let _ = self.abort();
     }
 
     fn begin(&mut self, filename: &str, total_bytes: u64) -> io::Result<u64> {
@@ -417,5 +420,42 @@ mod tests {
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
         aborter.join().expect("join").expect("abort");
         pipe.begin("c", 1).expect("a later begin");
+    }
+
+    /// A pipe dropped with an upload open, as a killed pane's is, frees the
+    /// daemon's slot.
+    #[test]
+    fn a_dropped_pipe_aborts_its_open_upload() {
+        const DEADLINE: Duration = Duration::from_secs(5);
+        let dir = tempfile::Builder::new()
+            .prefix("par-up-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let (lines, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(1..)) {
+                    let _ = lines.send(line.trim_end().to_string());
+                    let _ = reader.get_mut().write_all(b"%begin 0 1 1\n7\n%end 0 1 1\n");
+                    line.clear();
+                }
+            }
+        });
+        let link = super::super::stream::tests::buffering_link();
+        let pipe = MuxUploadPipe::new(link, socket, DEADLINE);
+        assert_eq!(pipe.begin("a", 1).expect("begin"), 7);
+        assert!(seen
+            .recv_timeout(DEADLINE)
+            .expect("begin")
+            .starts_with("upload-begin"));
+        drop(pipe);
+        assert_eq!(
+            seen.recv_timeout(DEADLINE).expect("abort"),
+            "upload-abort 7"
+        );
     }
 }
