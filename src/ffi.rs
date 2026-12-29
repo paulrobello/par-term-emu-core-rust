@@ -640,7 +640,11 @@ pub struct TermCursorState {
 pub struct TermModeState {
     /// Alternate screen buffer active
     pub alt_screen: bool,
-    /// Bracketed paste mode (paste input should be wrapped in ESC[200~…201~)
+    /// Bracketed paste mode. Encode pasted text with
+    /// `ptec_terminal_encode_paste`: text wrapped in ESC[200~ and ESC[201~ by
+    /// hand can end the frame itself and have the rest read as typed input. A
+    /// host that frames the text itself must first remove both the ESC[201~
+    /// and the U+009B 201~ form until none is left.
     pub bracketed_paste: bool,
     /// Application cursor keys (arrows encode as SS3, not CSI)
     pub application_cursor: bool,
@@ -893,8 +897,9 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// and `ptec_terminal_set_accept_osc7`. Version 9 (breaking):
 /// `ptec_terminal_create`/`ptec_terminal_resize` refuse sizes above the
 /// documented maximum; adds `ptec_terminal_drain_responses` and the
-/// notification and clipboard-write observer events.
-pub const TERM_CORE_ABI_VERSION: u32 = 9;
+/// notification and clipboard-write observer events. Version 10 (additive):
+/// `ptec_terminal_encode_paste`.
+pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
 /// by comparing this call's return against its compiled-in header macro.
@@ -1761,6 +1766,62 @@ pub unsafe extern "C" fn ptec_terminal_encode_key_ex(
     })
 }
 
+/// Encode pasted text against the terminal's bracketed paste mode. With the
+/// mode on, the result is ESC[200~, `text` with every paste end marker
+/// removed (`Terminal::strip_paste_end`), then ESC[201~; with it off, `text`
+/// unchanged. Writes up to `cap` bytes into `out` (caller-owned) and returns
+/// the total encoded length. If the return exceeds `cap`, call again with a
+/// larger buffer: a cut paste has no end marker. Returns 0 for a NULL `term`,
+/// or a NULL `text` with `len` above 0.
+///
+/// # Safety
+/// `text` must be valid for reads of `len` bytes, or NULL with `len` 0; `out`
+/// must be valid for writes of `cap` bytes, or NULL with `cap` 0 to fetch the
+/// total encoded length. The two buffers may not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_encode_paste(
+    term: *const Terminal,
+    text: *const u8,
+    len: u32,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() || (text.is_null() && len > 0) {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let body: &[u8] = if len == 0 {
+            &[]
+        } else {
+            // SAFETY: `text` is non-null when `len > 0` (checked above) and the
+            // caller guarantees it is valid for `len` byte reads.
+            unsafe { std::slice::from_raw_parts(text, len as usize) }
+        };
+        let bytes = if term_ref.bracketed_paste() {
+            [
+                b"\x1b[200~".as_slice(),
+                &Terminal::strip_paste_end(body),
+                b"\x1b[201~",
+            ]
+            .concat()
+        } else {
+            body.to_vec()
+        };
+        let total = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let fill = total.min(cap);
+        if fill > 0 && !out.is_null() {
+            // SAFETY: `fill <= cap`, `out` is non-null, and the caller guarantees
+            // `out` is valid for `cap` byte writes; `bytes` is a separate
+            // allocation, so the ranges cannot overlap.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, fill as usize) };
+        }
+        total
+    })
+}
+
 // ---------------------------------------------------------------------------
 // C API extern functions
 // ---------------------------------------------------------------------------
@@ -2256,6 +2317,57 @@ mod tests {
         unsafe { ptec_terminal_free(term) };
     }
 
+    fn paste_ffi(term: *const Terminal, text: &[u8]) -> Vec<u8> {
+        let (ptr, len) = (text.as_ptr(), text.len() as u32);
+        let total = unsafe { ptec_terminal_encode_paste(term, ptr, len, std::ptr::null_mut(), 0) };
+        let mut out = vec![0u8; total as usize];
+        let again = unsafe { ptec_terminal_encode_paste(term, ptr, len, out.as_mut_ptr(), total) };
+        assert_eq!(total, again);
+        out
+    }
+
+    #[test]
+    fn ffi_encode_paste_removes_end_markers_and_reports_total() {
+        let term = unsafe { ptec_terminal_create(80, 24, 100) };
+        // A nested marker, a C1 marker, and nothing to frame them with yet.
+        let text: &[u8] = b"a\x1b[20\x1b[201~1~\xc2\x9b201~b";
+        assert_eq!(paste_ffi(term, text), text, "mode off: unchanged");
+
+        let set = b"\x1b[?2004h";
+        unsafe { ptec_terminal_feed(term, set.as_ptr(), set.len() as u32) };
+        assert_eq!(paste_ffi(term, text), b"\x1b[200~ab\x1b[201~");
+
+        // A too small buffer gets a prefix and the total; no byte past cap.
+        let mut small = [0xAAu8; 8];
+        let total = unsafe {
+            ptec_terminal_encode_paste(
+                term,
+                text.as_ptr(),
+                text.len() as u32,
+                small.as_mut_ptr(),
+                7,
+            )
+        };
+        assert_eq!(total, 14);
+        assert_eq!(&small, b"\x1b[200~a\xAA");
+
+        let null = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { ptec_terminal_encode_paste(std::ptr::null(), text.as_ptr(), 1, null, 0) },
+            0
+        );
+        assert_eq!(
+            unsafe { ptec_terminal_encode_paste(term, std::ptr::null(), 1, null, 0) },
+            0
+        );
+        assert_eq!(
+            unsafe { ptec_terminal_encode_paste(term, std::ptr::null(), 0, null, 0) },
+            12,
+            "an empty paste is still framed"
+        );
+        unsafe { ptec_terminal_free(term) };
+    }
+
     /// DECSET 2032 (drop-target reporting) roundtrips through
     /// `ptec_terminal_get_modes`: the FFI field reads the same as the core's
     /// `Terminal::drop_target_reporting()` on both the set and the reset.
@@ -2535,7 +2647,7 @@ mod tests {
         ))
         .expect("header readable");
         assert!(
-            header.contains("#define TERM_CORE_ABI_VERSION 9"),
+            header.contains("#define TERM_CORE_ABI_VERSION 10"),
             "header TERM_CORE_ABI_VERSION drifted from ptec_terminal_abi_version()"
         );
     }

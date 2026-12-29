@@ -38,8 +38,9 @@
  * ptec_terminal_set_cell_borders and ptec_terminal_set_accept_osc7. Version 9
  * (breaking): create and resize refuse sizes above the documented maximum;
  * adds ptec_terminal_drain_responses, TERM_EVENT_NOTIFICATION and
- * TERM_EVENT_CLIPBOARD_WRITE. */
-#define TERM_CORE_ABI_VERSION 9
+ * TERM_EVENT_CLIPBOARD_WRITE. Version 10 (additive):
+ * ptec_terminal_encode_paste. */
+#define TERM_CORE_ABI_VERSION 10
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */
 #define TERM_CELL_BOLD 1u             /* bit 0 */

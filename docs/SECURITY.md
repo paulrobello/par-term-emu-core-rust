@@ -1154,8 +1154,8 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
   1048576 bytes/s (1 MiB/s; `0` = unlimited), well above human typing and
   normal pastes while bounding runaway clients.
 - Read-only clients are enforced before PTY writes.
-- `PtyTerminal.paste`, `par-mux attach`, par-mux `agent-prompt` and par-mux
-  file uploads remove every bracketed paste end marker (`ESC[201~` and its
+- `PtyTerminal.paste`, the C `ptec_terminal_encode_paste`, `par-mux attach`,
+  par-mux `agent-prompt` and par-mux file uploads remove every bracketed paste end marker (`ESC[201~` and its
   U+009B form) from text they frame as a paste.
 - The web frontend sends every paste as `PasteInput`, so the server removes
   the characters that could end a bracketed paste early. It never draws typed
