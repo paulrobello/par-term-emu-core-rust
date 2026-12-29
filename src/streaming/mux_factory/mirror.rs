@@ -4,7 +4,7 @@
 
 use super::control::{
     closing_flag, command, command_with_closing, pane_title, parse_cell_token, parse_cwd_token,
-    parse_cwdhost_token, parse_pane_info, MuxLines,
+    parse_cwdhost_token, parse_label_token, parse_pane_info, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
@@ -188,6 +188,9 @@ pub(super) struct MirrorLink {
     /// snapshot read under that lock names exactly how much of the stream it
     /// already holds (ST-022).
     pub(super) output_applied: Arc<AtomicU64>,
+    /// The pane's user title (`select-pane -T`), which stays over the
+    /// titles its program sets. Taken under the terminal's lock.
+    pub(super) label: Mutex<Option<String>>,
 }
 
 impl MirrorLink {
@@ -397,6 +400,46 @@ pub(super) fn cwd_changed_message(update: &CwdUpdate) -> ServerMessage {
         now,
         is_local,
     )
+}
+
+/// The pane's user title changed to `label`, empty for cleared: the mirror
+/// shows it, or the program's title again, and the viewers are told.
+pub(super) fn apply_user_title(
+    link: &MirrorLink,
+    label: String,
+    socket: &std::path::Path,
+    timeout: Duration,
+) {
+    let title = if label.is_empty() {
+        // The daemon holds the program's title; ask on a connection of its
+        // own, as a retarget does.
+        let asked = (|| -> io::Result<String> {
+            let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
+            let mut writer = stream.try_clone()?;
+            let reader = MuxLines::spawn(stream)?;
+            pane_title(&mut writer, &reader, link.pane(), timeout)
+        })();
+        match asked {
+            Ok(title) => title,
+            Err(err) => {
+                crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
+                *link.label.lock() = None;
+                return;
+            }
+        }
+    } else {
+        label.clone()
+    };
+    let changed = {
+        let mut term = link.terminal.write();
+        *link.label.lock() = (!label.is_empty()).then_some(label);
+        let changed = term.title() != title;
+        term.set_title(title.clone());
+        changed
+    };
+    if changed {
+        send_chunk(link, OutputChunk::event(ServerMessage::title(title)));
+    }
 }
 
 /// A pane's grid `(cols, rows)` and cell pixel size `(width, height)`.
@@ -1160,6 +1203,8 @@ fn apply_workspace_target(
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         term.set_title(target.title.clone());
+        *link.label.lock() = (parse_label_token(&target.status_line) && !target.title.is_empty())
+            .then(|| target.title.clone());
         retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         link.seeded_on_alt

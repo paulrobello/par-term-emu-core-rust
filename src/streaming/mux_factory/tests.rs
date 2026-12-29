@@ -4821,6 +4821,73 @@ fn a_respawn_seeds_keyboard_flags_leave_with_the_programs_pop() {
     assert_eq!(term.keyboard_flags(), 0, "after the pop");
 }
 
+/// r4-mirror-03: a `select-pane -T` title reaches the viewers and stays over
+/// the program's titles until it is cleared, on a new mirror too.
+#[cfg(unix)]
+#[test]
+fn a_user_title_stays_until_it_is_cleared() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let id = format!("pane-{}", &pane[1..]);
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &id);
+    let mut updates = session.broadcast_tx.subscribe();
+    let mut told = Vec::new();
+    let mut titles = |told: &mut Vec<String>| {
+        while let Ok(message) = updates.try_recv() {
+            if let ServerMessage::Title { title } = message {
+                told.push(title);
+            }
+        }
+    };
+
+    control
+        .send(&format!("select-pane -t {pane} -T mylabel"))
+        .expect("set the label");
+    wait("the label", || {
+        titles(&mut told);
+        (told != ["mylabel"]).then(|| format!("told {told:?}"))
+    });
+
+    control
+        .send(&format!(
+            "send-keys -t {pane} -l \"printf '\\033]2;prog\\007'; echo DO''NE; cat\""
+        ))
+        .expect("type");
+    control
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("enter");
+    wait("the program's output", || {
+        let content = session.terminal.read().content();
+        (!content.contains("DONE")).then_some(content)
+    });
+    assert_eq!(session.terminal.read().title(), "mylabel");
+    let (_other, second) = scripted_factory(&socket);
+    let joined = mirror_session(&second, &id);
+    assert_eq!(joined.terminal.read().title(), "mylabel", "a new mirror");
+
+    control
+        .send(&format!("select-pane -t {pane} -T ''"))
+        .expect("clear the label");
+    wait("the program's title", || {
+        titles(&mut told);
+        (told.last().map(String::as_str) != Some("prog")).then(|| format!("told {told:?}"))
+    });
+    assert_eq!(told, ["mylabel", "prog"]);
+    for mirror in [&session, &joined] {
+        wait("both mirrors", || {
+            let title = mirror.terminal.read().title().to_string();
+            (title != "prog").then_some(title)
+        });
+    }
+}
+
 /// r3-mirror-08: a daemon that advertises `history` is asked for no more
 /// history than the mirror keeps.
 #[test]

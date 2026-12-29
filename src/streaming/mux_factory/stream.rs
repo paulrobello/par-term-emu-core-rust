@@ -4,9 +4,9 @@
 
 use super::control::{block_number, closing_flag, InputConn, MuxLines};
 use super::mirror::{
-    apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, Follow,
-    MirrorLink, PaneMetrics, Sink,
+    apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
+    follow_active_workspace, publish_process_state, query_viewer_status, record_cwd,
+    reseed_after_respawn, Follow, MirrorLink, PaneMetrics, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -638,6 +638,11 @@ impl Drain {
             {
                 publish_process_state(&self.link, &pane_id, true, exit_code);
             }
+            TmuxNotification::PaneTitleChanged { pane_id, title }
+                if pane_id == format!("%{}", self.link.pane()) =>
+            {
+                apply_user_title(&self.link, title, &self.socket, MUX_REPLY_TIMEOUT);
+            }
             // respawn-pane: same pane id, fresh terminal. The
             // re-seed clears the frozen screen AND the exited
             // state on this same stream, no reconnect.
@@ -753,7 +758,14 @@ impl Drain {
                 _ => Vec::new(),
             };
             let left_alt = was_alt && !term.is_alt_screen_active();
-            (batch, term.poll_events(), chunk, images, left_alt)
+            let mut events = term.poll_events();
+            // A user title stays: the program's own is put back under the
+            // same lock, and not announced.
+            if let Some(label) = self.link.label.lock().clone() {
+                term.set_title(label);
+                events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
+            }
+            (batch, events, chunk, images, left_alt)
         };
         dispatch_batch.deliver();
         send_chunk(&self.link, chunk);
@@ -1201,6 +1213,7 @@ pub(super) mod tests {
             session: RwLock::new(None),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            label: Default::default(),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(false),
         })
@@ -1423,6 +1436,7 @@ pub(super) mod tests {
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            label: Default::default(),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(false),
             session: RwLock::new(None),
