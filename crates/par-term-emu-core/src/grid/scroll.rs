@@ -566,9 +566,8 @@ impl Grid {
             .fold(last_content_line.max(1), usize::max);
         // The cursor's row is occupied, blank or not: the next output goes
         // there, not onto the text above it.
-        let effective_lines = tracked_screen[0].map_or(effective_lines, |(row, _)| {
-            effective_lines.max(row + 1)
-        });
+        let effective_lines =
+            tracked_screen[0].map_or(effective_lines, |(row, _)| effective_lines.max(row + 1));
         // A span or the cursor can reach past the last reflowed line.
         if effective_lines > all_wrapped.len() {
             all_cells.resize_with(effective_lines, Vec::new);

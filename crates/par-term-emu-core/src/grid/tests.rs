@@ -2460,5 +2460,8 @@ fn one_wrapped_line_reflows_about_as_fast_as_separate_lines() {
             .unwrap()
     };
     let (separate, one) = (timed(1), timed(4000));
-    assert!(one < separate * 8, "one line {one:?}, separate {separate:?}");
+    assert!(
+        one < separate * 8,
+        "one line {one:?}, separate {separate:?}"
+    );
 }

@@ -323,7 +323,7 @@ fn text_on_a_row_a_reflow_added_reads_back_unchanged() {
                     other => panic!("{other:?}"),
                 })
                 .collect();
-            assert_eq!(found, [url.clone()]);
+            assert_eq!(found, std::slice::from_ref(&url));
         }
         term.resize(200, 30);
         assert_eq!(term.content().trim(), printed, "widened");
@@ -337,7 +337,8 @@ fn everything(term: &Terminal) -> String {
 
 #[test]
 fn a_narrowing_keeps_the_cursor_below_the_output() {
-    for (cols, rows, new_cols, new_rows) in [(80, 24, 60, 24), (120, 40, 80, 40), (80, 24, 60, 30)] {
+    for (cols, rows, new_cols, new_rows) in [(80, 24, 60, 24), (120, 40, 80, 40), (80, 24, 60, 30)]
+    {
         for cap in [100, 0] {
             for alternate in [false, true] {
                 let case = format!("{cols}x{rows} to {new_cols}x{new_rows} cap {cap} {alternate}");

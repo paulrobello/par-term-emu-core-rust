@@ -332,7 +332,10 @@ fn a_restore_bounds_the_line_counts_to_the_stored_lines() {
             term.restore_from_snapshot(snap.clone());
             assert_eq!(term.grid().scrollback_len(), stored, "{case}");
             assert!(term.grid().total_lines_scrolled() >= stored, "{case}");
-            assert!(term.grid().total_lines_scrolled() <= usize::MAX / 2, "{case}");
+            assert!(
+                term.grid().total_lines_scrolled() <= usize::MAX / 2,
+                "{case}"
+            );
             term.set_xterm_resize(xterm);
             assert!(term.export_text().contains("one"), "{case}");
             term.export_screen_restore_sequence();
