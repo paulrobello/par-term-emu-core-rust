@@ -3,6 +3,7 @@
 //! These structs capture a complete, clonable snapshot of terminal state
 //! at a point in time, enabling efficient restore for replay navigation.
 
+use super::state::MAX_KEYBOARD_STACK;
 use crate::cell::{Cell, CellFlags};
 use crate::cell_borders::{BorderSet, BorderStore};
 use crate::color::Color;
@@ -38,9 +39,6 @@ pub struct SavedDecState {
     /// Selective erase attribute (DECSCA)
     pub char_protected: bool,
 }
-
-/// cap: Kitty keyboard stack entries taken from a restored snapshot.
-const MAX_RESTORED_KEYBOARD_STACK: usize = 4096;
 
 /// The character sets in effect: the G0 and G1 designations and the shift.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -551,7 +549,7 @@ impl Terminal {
         // stack keeps only its newest entries.
         self.charset_state.rep_char = snap.rep_char.filter(|c| !c.is_control());
         let mut stack = snap.keyboard_stack;
-        stack.drain(..stack.len().saturating_sub(MAX_RESTORED_KEYBOARD_STACK));
+        stack.drain(..stack.len().saturating_sub(MAX_KEYBOARD_STACK));
         self.keyboard_state.keyboard_stack = stack;
 
         // The whole screen just changed under any damage-driven renderer

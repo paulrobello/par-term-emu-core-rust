@@ -296,6 +296,12 @@ impl Default for RecordingState {
     }
 }
 
+/// cap: Entries of the Kitty keyboard flag stack of one screen; a push past it drops the oldest.
+pub(crate) const MAX_KEYBOARD_STACK: usize = 4096;
+
+/// cap: Titles held by the window title stack; a push past it drops the oldest.
+const MAX_TITLE_STACK: usize = 10;
+
 /// Keyboard protocol state: Kitty flags, per-screen stacks, and modifyOtherKeys mode.
 ///
 /// Extracted from `Terminal` for cohesion (ARC-001).
@@ -310,6 +316,17 @@ pub(crate) struct KeyboardState {
     /// modifyOtherKeys mode (XTerm extension for enhanced keyboard input)
     /// 0 = disabled, 1 = report modifiers for special keys, 2 = report modifiers for all keys
     pub(crate) modify_other_keys_mode: u8,
+}
+
+impl KeyboardState {
+    /// Save the current flags on the stack and make `flags` current.
+    pub(crate) fn push_flags(&mut self, flags: u16) {
+        if self.keyboard_stack.len() >= MAX_KEYBOARD_STACK {
+            self.keyboard_stack.remove(0);
+        }
+        self.keyboard_stack.push(self.keyboard_flags);
+        self.keyboard_flags = flags;
+    }
 }
 
 /// Synchronized update state (DEC 2026).
@@ -473,6 +490,16 @@ pub(crate) struct TitleState {
     /// Default: empty (no response) for security
     /// Common values: "par-term", "vt100", or custom identification
     pub(crate) answerback_string: Option<String>,
+}
+
+impl TitleState {
+    /// Push `title` on the title stack.
+    pub(crate) fn push_title(&mut self, title: String) {
+        if self.title_stack.len() >= MAX_TITLE_STACK {
+            self.title_stack.remove(0);
+        }
+        self.title_stack.push(title);
+    }
 }
 
 /// The pointer shape the host terminal was asked to adopt (OSC 22 in its

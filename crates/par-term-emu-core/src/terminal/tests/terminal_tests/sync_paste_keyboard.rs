@@ -287,3 +287,37 @@ fn test_kitty_keyboard_reset() {
     // Flags should be reset to 0
     assert_eq!(term.keyboard_flags(), 0);
 }
+
+#[test]
+fn test_title_stack_is_bounded() {
+    for push in ["\x1b[22;2t", "\x1b]21\x1b\\", "\x1b]21;pushed\x1b\\"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(push.repeat(100_000).as_bytes());
+        assert_eq!(term.title_state.title_stack.len(), 10, "{push:?}");
+    }
+    // The newest entry pops first, and the oldest ones are gone.
+    let mut term = Terminal::new(80, 24);
+    for i in 0..15 {
+        term.process(format!("\x1b]21;{i}\x1b\\").as_bytes());
+    }
+    for want in (5..15).rev() {
+        term.process(b"\x1b[23t");
+        assert_eq!(term.title(), want.to_string());
+    }
+    term.process(b"\x1b[23t");
+    assert_eq!(term.title(), "5");
+}
+
+#[test]
+fn test_keyboard_stack_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    term.process("\x1b[>1u".repeat(100_000).as_bytes());
+    assert_eq!(term.keyboard_stack().len(), 4096);
+    for _ in 0..100_000 {
+        term.push_keyboard_flags(2);
+    }
+    term.push_keyboard_flags(3);
+    assert_eq!(term.keyboard_stack().len(), 4096);
+    term.pop_keyboard_flags(1);
+    assert_eq!(term.keyboard_flags(), 2);
+}

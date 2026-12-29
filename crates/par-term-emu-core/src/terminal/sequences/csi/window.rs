@@ -389,7 +389,7 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
         }
         22 => {
             // Push icon name and window title to stack
-            title_state.title_stack.push(title_state.title.clone());
+            title_state.push_title(title_state.title.clone());
         }
         23 => {
             // Pop icon name and window title from stack

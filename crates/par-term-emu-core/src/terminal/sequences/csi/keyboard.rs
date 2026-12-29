@@ -25,8 +25,7 @@ pub(crate) fn handle_csi_keyboard(
             let mut iter = params.iter();
             if let Some(param_slice) = iter.next() {
                 let flags = param_slice.first().copied().unwrap_or(0);
-                keyboard.keyboard_stack.push(keyboard.keyboard_flags);
-                keyboard.keyboard_flags = flags;
+                keyboard.push_flags(flags);
             }
         } else if intermediates.contains(&b'<') {
             // Pop flags: CSI < n u
