@@ -1435,7 +1435,18 @@ impl WindowSession {
             self.draw_status_row();
             return false;
         };
-        self.settings_write_and_reload(conn, edit.key, value);
+        let width = match value {
+            SettingValue::Int(n) if edit.key == "sidebar-width" => u16::try_from(n).ok(),
+            _ => None,
+        };
+        // The reload applies a width only when the file's value moved; a
+        // typed one also replaces a dragged width the file never held.
+        if self.settings_write_and_reload(conn, edit.key, value) {
+            if let Some(width) = width {
+                self.apply_sidebar_width(width);
+                self.persist_sidebar();
+            }
+        }
         // Back to the dialog either way: a failed write already flashed
         // on the status row.
         self.open_modal(Modal::Settings(edit.back.clone()));
