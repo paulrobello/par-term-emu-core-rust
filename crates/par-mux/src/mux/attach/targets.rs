@@ -516,7 +516,8 @@ pub(super) fn resolve_target(
             let windows = conn
                 .send_checked(&format!("list-windows -t {session}"))
                 .map_err(|err| format!("list-windows failed: {err}"))?;
-            let window = marked_line(&windows.body, "@", &session)?;
+            let window = active_window_row(&windows.body)
+                .ok_or_else(|| format!("the session {session} has no windows"))?;
             let panes = conn
                 .send_checked(&format!("list-panes -t {window}"))
                 .map_err(|err| format!("list-panes failed: {err}"))?;
@@ -573,17 +574,6 @@ pub(super) fn resolve_target(
             Err(format!("no such target: {target}"))
         }
     }
-}
-
-/// The `*`-marked line from a targeted list reply (`%N <leaf> *` pane rows
-/// or `@N * <name>` window rows), else the first line. `sigil` guards the
-/// line shape (`%` panes, `@` windows).
-pub(super) fn marked_line(body: &[String], sigil: &str, target: &str) -> Result<String, String> {
-    body.iter()
-        .find(|l| l.starts_with(sigil))
-        .and_then(|l| l.split_whitespace().next())
-        .map(str::to_string)
-        .ok_or_else(|| format!("empty listing for target {target}"))
 }
 
 /// The marked pane id from a `list-panes -t <window>` reply, preferring
