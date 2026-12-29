@@ -2857,3 +2857,16 @@ fn unknown_osc1337_commands_drop_no_inline_image() {
         [crate::terminal::TerminalEvent::InlineImageDropped { .. }]
     ));
 }
+
+/// r2-attach-11: the `;` of an OSC 9 text belong to it.
+#[test]
+fn osc9_notification_text_keeps_its_semicolons() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b]9;a; b;c\x07");
+    assert_eq!(term.take_notifications()[0].message, "a; b;c");
+    term.process(b"\x1b]777;notify;t;a; b\x07");
+    assert_eq!(term.take_notifications()[0].message, "a; b");
+    term.process(b"\x1b]9;4;1;50\x07");
+    assert!(term.take_notifications().is_empty());
+    assert_eq!(term.progress_bar().progress, 50);
+}
