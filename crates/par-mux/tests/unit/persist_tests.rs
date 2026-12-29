@@ -6502,3 +6502,38 @@ fn a_respawned_pane_does_not_reuse_the_old_grid_file() {
     let text = history_and_screen(&restored, pane_id);
     assert!(text.contains("AFTER-RESPAWN"), "{text}");
 }
+
+/// r4-daemon-01: a save that leaves `.lastgood` as it was keeps the env files
+/// that copy needs.
+#[test]
+fn a_save_that_keeps_lastgood_keeps_its_env_sidecars() {
+    let (mut original, pane_id) = tree_with_agent_pane();
+    let state = state_with_secret_envs(&mut original, pane_id);
+    let empty = tree().to_persist_state();
+    let (_dir, target) = temp_target("env-lastgood");
+    write_job(SaveOrigin::Command, &state, &target).unwrap();
+    write_job(SaveOrigin::Reap, &empty, &target).unwrap();
+    write_job(SaveOrigin::Shutdown, &empty, &target).unwrap();
+
+    let Loaded::State(loaded) = load_or_quarantine(&target) else {
+        panic!("the last-good state loads");
+    };
+    assert_eq!(loaded.sessions[0].env, state.sessions[0].env);
+    assert_eq!(
+        loaded.sessions[0].windows[0].panes[0]
+            .agent_session
+            .as_ref()
+            .and_then(|agent| agent.env.clone()),
+        state.sessions[0].windows[0].panes[0]
+            .agent_session
+            .as_ref()
+            .and_then(|agent| agent.env.clone()),
+    );
+
+    // The next save that clears `.lastgood` collects them.
+    write_job(SaveOrigin::Command, &empty, &target).unwrap();
+    let mut store = target.clone();
+    store.set_extension("env");
+    assert!(!store.exists(), "a closed session's secrets are gone");
+}
+

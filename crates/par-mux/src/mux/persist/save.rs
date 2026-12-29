@@ -858,13 +858,22 @@ pub(crate) fn save_owned_state(
     file.sync_all()?;
     drop(file);
 
+    // A save that leaves an existing last-good copy as it was also leaves
+    // the env files that copy names.
+    let keeps_lastgood = lastgood_path(target).exists()
+        && (origin == SaveOrigin::Reap
+            || (origin == SaveOrigin::Shutdown && !state_has_panes(&state)));
     fs::rename(&tmp, target)?;
     maintain_lastgood(origin, &state, target);
     maintain_snapshot_history(origin, &state, target);
     // Sidecar GC runs AFTER the recovery tiers update, so it sees what
     // they now reference: a revision the new lastgood superseded is
     // collectable this pass, one it still names is not.
-    super::env_store::gc_env_sidecars(target, &keep);
+    if keeps_lastgood {
+        super::env_store::remove_env_temps(target);
+    } else {
+        super::env_store::gc_env_sidecars(target, &keep);
+    }
     super::grid_store::gc_grid_files(target, &keep_grids);
     Ok(())
 }

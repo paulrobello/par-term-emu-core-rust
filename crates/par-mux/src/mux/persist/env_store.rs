@@ -195,12 +195,18 @@ fn write_and_rename<T: serde::Serialize>(
     Ok(())
 }
 
+/// Remove the temp files an interrupted save left in the sidecar store.
+pub(crate) fn remove_env_temps(target: &Path) {
+    let dir = env_store_dir(target);
+    super::state_file::remove_leftover_temps(target, &dir, is_sidecar_temp_name);
+}
+
 /// Remove sidecar files the current state no longer owns. Best-effort: a
 /// failure warns and leaves the stale file — the load side's identity
 /// check is the real guard, this is hygiene.
 pub(crate) fn gc_env_sidecars(target: &Path, keep: &HashSet<String>) {
     let dir = env_store_dir(target);
-    super::state_file::remove_leftover_temps(target, &dir, is_sidecar_temp_name);
+    remove_env_temps(target);
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
