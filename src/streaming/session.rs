@@ -534,11 +534,10 @@ impl OutputProducer {
         self.push_resize(&mut state, size);
     }
 
-    /// The output ended: a held partial sequence becomes U+FFFD.
+    /// The output ended: a character it cut off is dropped, as the terminal
+    /// drops it for the next program.
     pub fn finish(&self) {
-        let mut state = self.state.lock();
-        let tail = std::mem::take(&mut state.pending_utf8);
-        self.push_text(&mut state, String::from_utf8_lossy(&tail).into_owned());
+        self.state.lock().pending_utf8.clear();
     }
 
     fn push_resize(&self, state: &mut ProducerState, size: (usize, usize)) {
@@ -2905,7 +2904,7 @@ mod tests {
         };
         assert_eq!(
             received(&mut rx, "next").await,
-            ["before\u{2500}", "100x30", "cut\u{FFFD}next"]
+            ["before\u{2500}", "100x30", "cutnext"]
         );
         session.shutdown("done".into());
         broadcaster.await.expect("broadcaster");
