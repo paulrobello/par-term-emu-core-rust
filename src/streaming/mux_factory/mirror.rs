@@ -1370,11 +1370,6 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
     if closing_flag(closing, "mok") == Some(0) {
         state += "\x1b[>4;0m";
     }
-    // For the screen that stays: `=` changes the flags in place.
-    let sets = match keyboard {
-        Some(flags) => format!("\x1b[={flags}u{state}"),
-        None => state.clone(),
-    };
     let mut batches = Vec::new();
     // Taken before the terminal is locked.
     let pane = link.pane();
@@ -1404,6 +1399,15 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
                     missing_images(link, &mut term, &graphics, pane, &pane_label)
                 } else {
                     Vec::new()
+                };
+                // For the screen that stays: `=` changes the flags in place.
+                // A terminal holding none gets them pushed, so that the
+                // program's pop clears them.
+                let none_held = term.keyboard_flags() == 0 && term.keyboard_stack().is_empty();
+                let sets = match keyboard {
+                    Some(flags) if flags != 0 && none_held => format!("\x1b[>{flags}u{state}"),
+                    Some(flags) => format!("\x1b[={flags}u{state}"),
+                    None => state.clone(),
                 };
                 let batch = term.process_deferred(sets.as_bytes());
                 term.drain_responses();
@@ -1523,6 +1527,7 @@ pub(super) fn reseed_after_respawn(
         let title = pane_title(&mut writer, &reader, pane, timeout)?;
         let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
         Ok(WorkspaceTarget {
+            state: seed.pushed_state(),
             title,
             session: String::new(),
             pane,
@@ -1531,7 +1536,6 @@ pub(super) fn reseed_after_respawn(
             rows,
             status_line,
             screen: seed.screen,
-            state: seed.state,
             graphics: seed.graphics,
             generation: seed.generation,
         })
@@ -2242,6 +2246,22 @@ mod retarget_tests {
                 term.process(b"\x1b[<u");
                 assert_eq!(term.keyboard_flags(), 0, "{who} {side} after the pop");
             }
+        }
+    }
+
+    /// r4-mirror-07: a program can push between the two replays, so flags a
+    /// mirror without any takes from the second one are pushed too.
+    #[test]
+    fn flags_named_by_a_second_replay_leave_with_the_programs_pop() {
+        let link = buffering_link();
+        let reply = same_screen_reply(&link, &[]);
+        apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2 kbd=5");
+        let (mut viewer, _) = viewer_after(&link, b"");
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            assert_eq!(term.keyboard_flags(), 5, "{who}");
+            term.process(b"\x1b[<u");
+            assert_eq!(term.keyboard_flags(), 0, "{who} after the pop");
         }
     }
 

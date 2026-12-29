@@ -4794,6 +4794,33 @@ fn the_seeds_keyboard_flags_leave_with_the_programs_pop() {
     assert_eq!(term.keyboard_flags(), 0, "after the pop");
 }
 
+/// r4-mirror-07: the respawn seed pushes the new program's keyboard flags.
+#[test]
+fn a_respawn_seeds_keyboard_flags_leave_with_the_programs_pop() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let respawned = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&respawned);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("refresh-client") && seen.load(Ordering::SeqCst) {
+            crate::mux::emit_block_flags(7, "seeded", true, "1 gen=1 kbd=5")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+
+    respawned.store(true, Ordering::SeqCst);
+    super::mirror::reseed_after_respawn(&link, "pane-1", &socket, Duration::from_secs(5), &None);
+
+    let mut term = link.terminal.write();
+    assert_eq!(term.keyboard_flags(), 5);
+    term.process(b"\x1b[<u");
+    assert_eq!(term.keyboard_flags(), 0, "after the pop");
+}
+
 /// r3-mirror-08: a daemon that advertises `history` is asked for no more
 /// history than the mirror keeps.
 #[test]
