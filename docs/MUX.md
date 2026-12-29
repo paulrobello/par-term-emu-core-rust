@@ -985,7 +985,7 @@ One line-based socket carrying two grammars, classified by the first non-whitesp
 - A line starting with `{` is a JSON **agent hook report** — answered in place with one JSON reply line on the same connection. Hook connections never join the broadcast set, matching the send-one-line/read-one-reply/close pattern herdr's integration scripts use.
 - Anything else is a **tmux control command**. The first control command a connection sends (a parse error counts) registers it for broadcasts.
 
-Every command reply is bracketed, and the command number ties the reply to the request. Numbers start at an unpredictable value on each connection: take the number from `%begin`, and close a block only on an `%end` or `%error` that carries it.
+Every command reply is bracketed, and the command number ties the reply to the request:
 
 ```text
 %begin <timestamp> <command-number> 1
@@ -1452,8 +1452,6 @@ Layout, session, agent, and other panes' lines never reach a stream connection. 
 ## Notifications
 
 A one-shot `par-mux -c` connection opts out of live `%output` and its adjacent `%pane-damage` before sending the command. It still receives command replies and lifecycle notifications. Attach, raw pane streams, and ordinary control clients keep their existing subscriptions. Older daemons acknowledge the prelude as a no-op and continue sending live output.
-
-A connection that declared itself a streaming mirror (`pane-info -M`) gets `%output` and `%pane-damage` of its own pane only; every other notification still reaches it.
 
 Broadcast lines registered clients receive, emitted in this order per mutating dispatch: `%layout-change` first (it carries the geometry the pane-changed notification is read against), then lifecycle broadcasts, then issuer-only notifications.
 
