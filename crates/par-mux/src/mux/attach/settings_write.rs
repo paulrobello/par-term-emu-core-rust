@@ -331,6 +331,9 @@ pub(crate) struct ThemeSave<'a> {
     pub base: &'a str,
     /// In [`COLOR_KEYS`] order; `None` leaves the colour to the base.
     pub colors: &'a [Option<Rgb>; 11],
+    /// `colors` as the editor opened them: a slot it left alone keeps
+    /// what the file says now.
+    pub opened: &'a [Option<Rgb>; 11],
     /// The `[client]` key to point at the theme.
     pub use_in: Option<&'a str>,
 }
@@ -437,6 +440,8 @@ pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String
             rename_key(&mut doc["themes"], from, save.name);
         }
         let themes = table_like(&mut doc["themes"], "themes")?;
+        // A table the file does not have yet takes every colour set.
+        let fresh = save.original.is_none() || !themes.contains_key(save.name);
         if !themes.contains_key(save.name) {
             let mut table = Table::new();
             table.insert("base", toml_edit::value(save.base));
@@ -447,7 +452,10 @@ pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String
             .ok_or_else(|| "the theme could not be added".to_string())?;
         let mut removed = false;
         let theme_table = table_like(theme, "themes entry")?;
-        for (key, color) in COLOR_KEYS.iter().zip(save.colors) {
+        for ((key, color), opened) in COLOR_KEYS.iter().zip(save.colors).zip(save.opened) {
+            if !fresh && color == opened {
+                continue;
+            }
             let written = theme_table
                 .get(key)
                 .and_then(Item::as_str)
@@ -629,6 +637,7 @@ mod tests {
                 name: "mine",
                 base: "nord",
                 colors: &colors,
+                opened: &[None; 11],
                 use_in: Some("theme"),
             },
         )
@@ -702,6 +711,7 @@ mod tests {
                 name: "mine",
                 base: "nord",
                 colors: &[None; 11],
+                opened: &[None; 11],
                 use_in: Some("theme"),
             },
         )

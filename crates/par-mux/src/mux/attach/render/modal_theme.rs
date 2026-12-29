@@ -29,6 +29,8 @@ pub(super) struct ThemeDraft {
     name: String,
     base: &'static str,
     pub(super) colors: [Option<Rgb>; 11],
+    /// `colors` as the editor was opened.
+    opened: [Option<Rgb>; 11],
     selected: usize,
     pub(super) top: usize,
     /// `delete` was chosen and waits for `y`.
@@ -42,6 +44,7 @@ impl ThemeDraft {
             name,
             base: theme.base,
             colors: theme.colors,
+            opened: theme.colors,
             selected: 0,
             top: 0,
             confirm_delete: false,
@@ -386,6 +389,7 @@ impl WindowSession {
             name: &draft.name,
             base: draft.base,
             colors: &draft.colors,
+            opened: &draft.opened,
             use_in,
         };
         let written = match &self.settings_path {
