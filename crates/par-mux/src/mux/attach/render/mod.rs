@@ -692,6 +692,12 @@ enum Modal {
 }
 
 impl Modal {
+    /// Whether this modal paints over the panes, so their images hide.
+    /// Copy and resize mode leave the panes on screen.
+    fn covers_panes(&self) -> bool {
+        self.hides_cursor() && !matches!(self, Modal::Resize | Modal::Copy(_))
+    }
+
     /// Whether the host cursor hides while this modal is up. Every modal
     /// that paints an overlay or owns the keys hides it; copy mode does
     /// too (its own cursor paints instead), the pane cursor would

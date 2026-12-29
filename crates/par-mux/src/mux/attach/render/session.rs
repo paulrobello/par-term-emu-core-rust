@@ -1573,7 +1573,7 @@ impl WindowSession {
             flushed = true;
         }
         let covered = self.renderer.overlay.is_some()
-            || self.modals.current.hides_cursor()
+            || self.modals.current.covers_panes()
             || self.modals.popup_active();
         if self.frame_graphics(sink, covered) {
             flushed = true;
