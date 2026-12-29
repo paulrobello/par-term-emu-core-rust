@@ -1008,7 +1008,9 @@ impl WindowSession {
             crate::mux::attach::TerminalGuard::give_back_host();
         }) {
             Stopped::SetUp => {
-                crate::mux::attach::TerminalGuard::resume();
+                if !crate::mux::attach::TerminalGuard::resume() {
+                    return false;
+                }
                 entry::RenderScreenGuard::write_enter();
                 self.pointer = Default::default();
                 self.repaint_owed = true;

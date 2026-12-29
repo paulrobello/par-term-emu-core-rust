@@ -114,6 +114,84 @@ fn release_background_stops() {
     }
 }
 
+/// Whether the kernel would let a background client change the modes without
+/// stopping it.
+#[cfg(unix)]
+fn background_stop_waived() -> bool {
+    use nix::sys::signal::{SigSet, Signal};
+    IGNORED[1].load(Ordering::SeqCst)
+        || SigSet::thread_get_mask().is_ok_and(|mask| mask.contains(Signal::SIGTTOU))
+}
+
+/// Enter raw mode, stopping with the job until it has the terminal. A client
+/// told to end gets `Interrupted` and must leave the terminal alone, as must
+/// one in the background with no shell left to bring it forward.
+///
+/// The call is never left to stop the client by itself: Linux restarts it
+/// after the continue, so it would stop again with a TERM already taken.
+#[cfg(unix)]
+pub(crate) fn enable_raw_mode() -> std::io::Result<()> {
+    use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+
+    extern "C" fn interrupt(_: std::ffi::c_int) {}
+
+    let waived = background_stop_waived();
+    loop {
+        if pending_signal().is_some() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if !waived && !in_foreground() {
+            // Asked each time round: the shell can go while the job is
+            // stopped, and the kernel then discards the signal below.
+            if orphaned_group() {
+                abandon_terminal();
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            // A SIGTSTP taken before now left SIGTTOU ignored.
+            release_background_stops();
+            // The whole group, as the kernel does: the shell waits for all of
+            // the job to stop.
+            // SAFETY: signals this process group.
+            unsafe { libc::kill(0, libc::SIGTTOU) };
+            await_taken_signal();
+            STOP.store(false, Ordering::Relaxed);
+            continue;
+        }
+        if !waived {
+            // For a job moved to the background since the check: without
+            // SA_RESTART the call fails and the check is made again.
+            let action = SigAction::new(
+                SigHandler::Handler(interrupt),
+                SaFlags::empty(),
+                SigSet::empty(),
+            );
+            // SAFETY: the handler does nothing.
+            let _ = unsafe { sigaction(Signal::SIGTTOU, &action) };
+        }
+        let done = crossterm::terminal::enable_raw_mode();
+        if !waived {
+            set_background_stops();
+        }
+        match done {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            done => return done,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn enable_raw_mode() -> std::io::Result<()> {
+    if pending_signal().is_some() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    crossterm::terminal::enable_raw_mode()
+}
+
+/// The terminal stays the shell's: nothing more is written to it.
+pub(crate) fn abandon_terminal() {
+    SUSPENDED.store(true, Ordering::SeqCst);
+}
+
 pub(crate) fn resumes() -> u32 {
     RESUMES.load(Ordering::SeqCst)
 }
@@ -175,6 +253,8 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         // just found able to be continued.
         #[cfg(unix)]
         let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+        #[cfg(unix)]
+        await_taken_signal();
         // One Ctrl-Z can bring two of these signals: this stop answers both.
         STOP.store(false, Ordering::Relaxed);
         if pending_signal().is_some() {
@@ -261,6 +341,29 @@ pub(crate) fn pending_signal() -> Option<i32> {
     }
 }
 
+/// Call after a continue, before asking [`pending_signal`]. Another thread
+/// may have taken the TERM sent with it and not yet run the handler, and a
+/// stop now would freeze that thread too. The handlers are one-shot, so a
+/// taken signal already reads as the default.
+#[cfg(unix)]
+fn await_taken_signal() {
+    let taken = TERMINATIONS.iter().any(|&signal| {
+        // SAFETY: an all-zero sigaction is valid, and this only reads into it.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new action changes nothing.
+        let read = unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) };
+        read == 0 && current.sa_sigaction == libc::SIG_DFL
+    });
+    // Bounded for a caller that never installed the handlers.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while taken && pending_signal().is_none() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(unix)]
+const TERMINATIONS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT];
+
 /// Route TERM, HUP, INT and QUIT into [`pending_signal`]. Each handler is
 /// one-shot: a second signal takes the default action, so a client blocked
 /// writing to a stalled terminal can still be killed. A signal the parent
@@ -314,12 +417,10 @@ fn install_signal_handlers() {
         SaFlags::SA_RESETHAND | SaFlags::SA_RESTART,
         SigSet::empty(),
     );
-    for signal in [
-        Signal::SIGTERM,
-        Signal::SIGHUP,
-        Signal::SIGINT,
-        Signal::SIGQUIT,
-    ] {
+    for signal in TERMINATIONS
+        .into_iter()
+        .filter_map(|signal| Signal::try_from(signal).ok())
+    {
         // SAFETY: the handler only stores to an atomic, which is
         // async-signal-safe.
         let Ok(previous) = (unsafe { sigaction(signal, &action) }) else {

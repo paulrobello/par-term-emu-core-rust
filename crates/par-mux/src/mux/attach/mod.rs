@@ -335,6 +335,10 @@ fn run_inner(
     if lifecycle::pending_signal().is_some() {
         return Ok(());
     }
+    // Or it never will be; nothing is reported to a terminal that is not ours.
+    if lifecycle::suspended() {
+        return Err(AttachError::Handshake(std::io::ErrorKind::Other.into()));
+    }
     // Pane bytes reach the host, titles included.
     if guard.entered() {
         write_host(TITLE_SAVE);
@@ -1432,21 +1436,6 @@ pub(crate) fn keyboard_restore(
     out.into_bytes()
 }
 
-/// Enter raw mode. From the background this stops the client, and macOS
-/// then fails the interrupted call instead of restarting it. A client told to
-/// end must not try again: the retry would stop it once more.
-fn enable_raw_mode() -> std::io::Result<()> {
-    loop {
-        if lifecycle::pending_signal().is_some() {
-            return Err(std::io::ErrorKind::Interrupted.into());
-        }
-        match crossterm::terminal::enable_raw_mode() {
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-            done => return done,
-        }
-    }
-}
-
 /// RAII raw-mode guard: enters raw mode on construction, restores on drop —
 /// including on error/panic unwind, so a failed attach never leaves the
 /// host terminal in raw mode.
@@ -1464,7 +1453,7 @@ impl TerminalGuard {
         // tcsetattr stops the client with SIGTTOU instead of returning.
         // Without a terminal on stdin this is a no-op so the scaffolding
         // stays exercisable headless.
-        let entered = std::io::stdin().is_terminal() && enable_raw_mode().is_ok();
+        let entered = std::io::stdin().is_terminal() && lifecycle::enable_raw_mode().is_ok();
         // NO alternate screen here: a pane app's own 1049h/1049l pair (htop,
         // vim, …) would be the SECOND entry, and its leave pops the host
         // back to its main screen — the app-exit screen replaces the pane,
@@ -1504,12 +1493,19 @@ impl TerminalGuard {
         let _ = crossterm::terminal::disable_raw_mode();
     }
 
-    /// Take the terminal again after a stop.
-    fn resume() {
-        if enable_raw_mode().is_ok() {
-            lifecycle::own_terminal();
+    /// Take the terminal again after a stop. False when the client must end
+    /// without it.
+    fn resume() -> bool {
+        match lifecycle::enable_raw_mode() {
+            Ok(()) => lifecycle::own_terminal(),
+            Err(_) if lifecycle::pending_signal().is_some() || lifecycle::suspended() => {
+                lifecycle::abandon_terminal();
+                return false;
+            }
+            Err(_) => {}
         }
         Self::set_up_host();
+        true
     }
 
     /// Whether raw mode actually came up (false without a tty).

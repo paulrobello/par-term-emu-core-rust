@@ -141,10 +141,15 @@ fn spawn_script(
     Job { host, pid }
 }
 
-/// The client as `attach &` of that shell.
-fn spawn_background_job(fixture: &MuxFixture, extra: &[&str], mode: &str) -> Job {
+fn background_script() -> String {
     let script = SHELL_JOB.replace("\"$@\"\necho STOPPED''JOB", "\"$@\" &");
     assert_ne!(script, SHELL_JOB);
+    script
+}
+
+/// The client as `attach &` of that shell.
+fn spawn_background_job(fixture: &MuxFixture, extra: &[&str], mode: &str) -> Job {
+    let script = background_script();
     spawn_script(fixture, &script, extra, mode, DEFAULT_CLIENT_CONFIG, None)
 }
 
@@ -404,6 +409,109 @@ fn a_termination_ends_a_client_started_in_the_background() {
         read_until(&job.host, &mut seen, "exit code", |b| {
             String::from_utf8_lossy(b).contains("CODE=143")
         });
+    }
+}
+
+/// The wrapper of a background job stops with its client, so that the shell
+/// sees the job stopped and `fg` continues both.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_wrapped_client_started_in_the_background_stops_with_its_wrapper() {
+    let (fixture, _daemon, mut client) = fixture_with_session("bgwrap");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_script(
+        &fixture,
+        &background_script(),
+        &["-t", &pane],
+        "passthrough",
+        DEFAULT_CLIENT_CONFIG,
+        Some(WRAPPER),
+    );
+    let mut seen = Vec::new();
+    wait_state(job.pid, "not stopped", |s| s.starts_with('T'));
+    // SAFETY: reads the group of the client this test started.
+    let wrapper = unsafe { libc::getpgid(job.pid as libc::pid_t) } as u32;
+    assert_ne!(wrapper, job.pid);
+    wait_state(wrapper, "the wrapper", |s| s.starts_with('T'));
+    drain(&job.host, &mut seen);
+    assert!(cooked(&job.host));
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "not set up", |_| !cooked(&job.host));
+    input_reaches(&mut job.host, &mut client, &pane, "AFTERBGWRAP");
+}
+
+/// A parent that ignores SIGTTOU lets the client set the modes from the
+/// background; its first read still stops it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_background_start_with_sigttou_ignored_stops_and_fg_sets_up() {
+    let (fixture, _daemon, mut client) = fixture_with_session("bgnottou");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_script(
+        &fixture,
+        &background_script(),
+        &["-t", &pane],
+        "passthrough",
+        DEFAULT_CLIENT_CONFIG,
+        Some("#!/bin/sh\ntrap '' TTOU\nexec \"$@\"\n"),
+    );
+    let mut seen = Vec::new();
+    wait_state(job.pid, "not stopped", |s| s.starts_with('T'));
+    drain(&job.host, &mut seen);
+    assert!(cooked(&job.host));
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "not set up", |_| !cooked(&job.host));
+    input_reaches(&mut job.host, &mut client, &pane, "AFTERNOTTOU");
+}
+
+/// A background job whose shell is gone can never have the terminal: the
+/// client ends instead of stopping or trying forever, and writes nothing.
+/// The shell goes either before the client starts or while it is stopped,
+/// with the hangup that brings ignored.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_orphaned_background_client_ends() {
+    // A shell of its own starts the job and leaves once `$GATE` is there.
+    let script = SHELL_JOB.replace(
+        "$WRAP /bin/sh -c 'echo $$ >\"$0\"; exec \"$@\"' \"$0\" \"$@\"",
+        r#"/bin/dash -c 'set -m; "$WRAP" /bin/sh -c "echo \$\$ >\"\$0\"; exec \"\$@\"" "$0" "$@" & until [ -e "$0.go" ]; do sleep 0.01; done' "$0" "$@""#,
+    );
+    assert_ne!(script, SHELL_JOB);
+    for (tag, stopped_first, wrapper) in [
+        (
+            "bgorph",
+            false,
+            "#!/bin/sh\nwhile kill -0 $PPID 2>/dev/null; do sleep 0.01; done\nexec \"$@\"\n",
+        ),
+        ("bgorphed", true, "#!/bin/sh\ntrap '' HUP\nexec \"$@\"\n"),
+    ] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let gate = fixture.client_config_path().with_extension("pid.go");
+        if !stopped_first {
+            std::fs::write(&gate, "").expect("gate");
+        }
+        let job = spawn_script(
+            &fixture,
+            &script,
+            &["-t", &pane],
+            "passthrough",
+            DEFAULT_CLIENT_CONFIG,
+            Some(wrapper),
+        );
+        if stopped_first {
+            wait_state(job.pid, "not stopped", |s| s.starts_with('T'));
+            std::fs::write(&gate, "").expect("gate");
+        }
+        wait_state(job.pid, tag, |s| s.is_empty() || s.starts_with('Z'));
+        let mut seen = Vec::new();
+        drain(&job.host, &mut seen);
+        assert!(cooked(&job.host), "{tag}");
+        assert!(
+            !seen.contains(&0x1b),
+            "{tag}: {:?}",
+            String::from_utf8_lossy(&seen)
+        );
     }
 }
 

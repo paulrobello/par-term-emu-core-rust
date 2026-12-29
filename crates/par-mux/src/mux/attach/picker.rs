@@ -290,7 +290,11 @@ impl PickerGuard {
     }
 
     fn take() -> std::io::Result<()> {
-        super::enable_raw_mode()?;
+        super::lifecycle::enable_raw_mode().inspect_err(|_| {
+            if super::lifecycle::pending_signal().is_some() {
+                super::lifecycle::abandon_terminal();
+            }
+        })?;
         super::lifecycle::own_terminal();
         let mut out = std::io::stdout().lock();
         let _ = super::write_all_blocking(&mut out, b"\x1b[?25l");
@@ -329,7 +333,9 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
         if super::lifecycle::take_stop() {
             match super::lifecycle::stop(PickerGuard::give_back) {
                 super::lifecycle::Stopped::SetUp => {
-                    let _ = PickerGuard::take();
+                    if PickerGuard::take().is_err() && super::lifecycle::suspended() {
+                        break PickerKey::Abort;
+                    }
                     break PickerKey::Resize;
                 }
                 super::lifecycle::Stopped::CarryOn => continue,

@@ -570,7 +570,9 @@ impl Session {
                 use super::lifecycle::Stopped;
                 match super::lifecycle::stop(super::TerminalGuard::give_back_host) {
                     Stopped::SetUp => {
-                        super::TerminalGuard::resume();
+                        if !super::TerminalGuard::resume() {
+                            return PumpOutcome::Detached;
+                        }
                         // The redraw covers a resize made while stopped.
                         super::lifecycle::take_resize();
                         self.resume_after_stop();

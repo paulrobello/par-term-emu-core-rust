@@ -31,8 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
   no longer sometimes leaves the client stopped with the terminal still in raw
-  mode. SIGTTIN and SIGTTOU now give the terminal back as SIGTSTP does, and
-  on macOS `attach &` followed by `fg` now sets the terminal up.
+  mode. SIGTTIN and SIGTTOU now give the terminal back as SIGTSTP does. On
+  macOS `attach &` followed by `fg` now sets the terminal up, and on Linux a
+  `kill` of a client started in the background now ends it instead of leaving
+  it stopped.
 - par-mux: `attach`, its reconnect, the session picker and
   `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
   has stopped accepting connections. They report that the daemon is there, and

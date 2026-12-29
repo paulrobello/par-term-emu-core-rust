@@ -90,8 +90,10 @@ fn render_session_inner(
     // mode.
     let (cols, rows) = crate::mux::attach::conn::terminal_grid();
     let terminal_guard = crate::mux::attach::TerminalGuard::enter();
-    // As in passthrough: told to end before the terminal was ours.
-    if crate::mux::attach::lifecycle::pending_signal().is_some() {
+    // As in passthrough: the terminal is not ours and will not be.
+    if crate::mux::attach::lifecycle::pending_signal().is_some()
+        || crate::mux::attach::lifecycle::suspended()
+    {
         return Ok(None);
     }
     let _screen_guard = RenderScreenGuard::enter(terminal_guard.entered());
