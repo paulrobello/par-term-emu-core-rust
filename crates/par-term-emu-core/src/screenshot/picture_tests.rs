@@ -328,3 +328,52 @@ fn an_image_under_a_flag_row_stays_visible() {
         assert_eq!(shot.bottom(5, 0), RED, "{mode:?}");
     }
 }
+
+/// The x offsets within the cell at `(col, row)` lit on its pixel row `dy`.
+fn lit(shot: &Shot, col: u32, row: u32, dy: u32) -> Vec<u32> {
+    (0..shot.cw)
+        .filter(|&dx| shot.at(col, row, dx, dy).iter().any(|&c| c > 100))
+        .collect()
+}
+
+#[test]
+fn box_corners_and_junctions_meet_the_lines_beside_them() {
+    let term = term_with(
+        "\u{250C}\u{2500}\u{252C}\u{2500}\u{2510}\r\n\
+         \u{2502} \u{2502} \u{2502}\r\n\
+         \u{251C}\u{2500}\u{253C}\u{2500}\u{2524}\r\n\
+         \u{2514}\u{2500}\u{2534}\u{2500}\u{2518}",
+    );
+    for font_size in [8.0, 10.0, 14.0, 16.0, 20.0, 28.0] {
+        let config = ScreenshotConfig {
+            font_size,
+            minimum_contrast: 0.0,
+            ..ScreenshotConfig::default()
+        };
+        let shot = Shot::take(&term, config);
+        for col in [0, 2, 4] {
+            let line = lit(&shot, col, 1, shot.ch / 2);
+            assert!(!line.is_empty(), "size {font_size} column {col}");
+            // Near the edge of each neighbour that its vertical stroke reaches.
+            for (row, dy) in [(0, shot.ch - 2), (2, 1), (2, shot.ch - 2), (3, 1)] {
+                let junction = lit(&shot, col, row, dy);
+                assert!(
+                    junction.iter().any(|x| line.contains(x)),
+                    "size {font_size} column {col} row {row} dy {dy}: \
+                     line {line:?}, junction {junction:?}"
+                );
+            }
+        }
+        for row in [0, 2, 3] {
+            let ink = |x: u32| {
+                (0..shot.ch).any(|dy| {
+                    let p = shot.at(x / shot.cw, row, x % shot.cw, dy);
+                    p.iter().any(|&c| c > 100)
+                })
+            };
+            let line = lit(&shot, 0, 1, shot.ch / 2)[0];
+            let gaps: Vec<u32> = (line..4 * shot.cw + line).filter(|&x| !ink(x)).collect();
+            assert!(gaps.is_empty(), "size {font_size} row {row}: gaps {gaps:?}");
+        }
+    }
+}

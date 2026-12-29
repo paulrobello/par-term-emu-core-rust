@@ -800,13 +800,8 @@ impl Renderer {
         let glyph_bitmap = glyph.bitmap.clone();
         let glyph_format = glyph.format.clone();
 
-        // Calculate horizontal offset
-        // For box-drawing characters, ignore bearing to ensure they fill the cell edge-to-edge
-        let glyph_left_x = if is_box_drawing {
-            x as i32
-        } else {
-            x as i32 + glyph_xmin
-        };
+        // The bearing places box-drawing strokes where they join, too.
+        let glyph_left_x = x as i32 + glyph_xmin;
 
         // Use a lightweight faux-bold pass (single-pixel horizontal stroke) so glyphs
         // better match Textual/iTerm rendering when bold brightening is disabled.
