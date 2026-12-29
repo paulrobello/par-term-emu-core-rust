@@ -500,6 +500,8 @@ impl WindowSession {
     /// Close the popup: kill its scratch window (the stream ends with
     /// it), clear the box, and hand input back to the panes.
     pub(super) fn close_popup(&mut self, conn: &mut AttachConn) {
+        // A tool often copies and exits at once: last chance before the drop.
+        self.bridge_popup_clipboard();
         let Some(open) = self.modals.popup.take() else {
             return;
         };
@@ -520,13 +522,37 @@ impl WindowSession {
     }
 
     /// The session is ending (detach, `%exit`, EOF): kill a popup's
-    /// scratch window, waiting briefly for the daemon to take it.
-    pub(super) fn popup_teardown(&mut self, conn: &mut AttachConn) {
+    /// scratch window, waiting briefly for the daemon to take it. The pump
+    /// has framed for the last time, so a pending clipboard write (and the
+    /// one `prefix d` bridged as it closed the popup) goes out here.
+    pub(super) fn popup_teardown(
+        &mut self,
+        conn: &mut AttachConn,
+        sink: &mut dyn super::FlushSink,
+    ) {
+        self.bridge_popup_clipboard();
+        if !self.notify.outbox.is_empty() && !crate::mux::attach::lifecycle::suspended() {
+            sink.write_raw(&std::mem::take(&mut self.notify.outbox));
+        }
         if let Some(window) = self.modals.popup.take().and_then(|o| o.window) {
             let _ = conn.send_checked_timeout(
                 &format!("kill-window -t {window}"),
                 std::time::Duration::from_millis(500),
             );
+        }
+    }
+
+    /// [`Self::bridge_pane_clipboard`] for the popup's own emulator.
+    pub(super) fn bridge_popup_clipboard(&mut self) {
+        if !self.relay_clipboard {
+            return;
+        }
+        if let Some(text) = self
+            .renderer
+            .popup_terminal()
+            .and_then(|term| term.get_clipboard())
+        {
+            self.send_osc52(&text);
         }
     }
 

@@ -705,6 +705,23 @@ fn a_resize_signal_with_an_unchanged_size_repaints_once() {
     );
 }
 
+/// A popup open over the fake stream, its mirror seeded with `seed`.
+#[cfg(unix)]
+fn seeded_popup(tag: &str, seed: &[u8]) -> (AttachConn, WindowSession) {
+    let (_rx, mut conn, mut session) = popup_session(tag);
+    chord(&mut session, &mut conn, b't');
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    fake_send(StreamEvent::Seed {
+        pane: "%9".to_string(),
+        size: (46, 9),
+        exited: None,
+        seed: seed.to_vec(),
+    });
+    session.drain_popup(&mut conn);
+    (conn, session)
+}
+
 /// r3-attach-04: an image without `c=`/`r=` moves the cursor by the cells it
 /// covers, so the mirror needs the daemon's cell size, also a later one.
 #[cfg(unix)]
@@ -743,4 +760,61 @@ fn the_popup_mirror_places_text_after_an_image_as_its_pane_does() {
     };
     assert_eq!(row_after((10, 20), false), 2, "two rows of 20 pixels");
     assert_eq!(row_after((10, 10), true), 4, "four rows of 10 pixels");
+}
+
+/// What the pump's clipboard step wrote to the host since the last call.
+#[cfg(unix)]
+fn clipboard_writes(session: &mut WindowSession) -> usize {
+    let out = std::mem::take(&mut session.notify.outbox);
+    out.windows(5).filter(|w| w == b"\x1b]52;").count()
+}
+
+#[cfg(unix)]
+const COPY: &[u8] = b"\x1b]52;c;aGk=\x07";
+
+/// r3-attach-05: a popup program's clipboard write reaches the host once,
+/// and not at all with `pane-clipboard` off.
+#[cfg(unix)]
+#[test]
+fn a_popups_clipboard_write_reaches_the_host_once() {
+    for (relay, want) in [(true, 1), (false, 0)] {
+        let (mut conn, mut session) = seeded_popup("popupclip", b"");
+        session.relay_clipboard = relay;
+        fake_send(StreamEvent::Output(COPY.to_vec()));
+        session.drain_popup(&mut conn);
+        session.bridge_pane_clipboard();
+        session.bridge_pane_clipboard();
+        assert_eq!(clipboard_writes(&mut session), want, "relay {relay}");
+        session.close_popup(&mut conn);
+        assert_eq!(clipboard_writes(&mut session), 0, "not again on close");
+    }
+}
+
+/// r3-attach-05: a command that copies and exits at once, in one drain, and
+/// a detach right after the write.
+#[cfg(unix)]
+#[test]
+fn a_popups_clipboard_write_survives_its_close_and_a_detach() {
+    let (mut conn, mut session) = seeded_popup("popupcopyexit", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    fake_send(StreamEvent::Exited(Some(0)));
+    session.drain_popup(&mut conn);
+    assert!(!session.modals.popup_active());
+    assert_eq!(clipboard_writes(&mut session), 1, "bridged before the drop");
+
+    let (mut conn, mut session) = seeded_popup("popupcopydetach", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    session.drain_popup(&mut conn);
+    let mut sink = RepaintSink::default();
+    session.popup_teardown(&mut conn, &mut sink);
+    assert!(sink.raw.starts_with(b"\x1b]52;"), "bridged at the detach");
+
+    // `prefix d` closes the popup first: its write leaves with the teardown.
+    let (mut conn, mut session) = seeded_popup("popupcopyd", b"");
+    fake_send(StreamEvent::Output(COPY.to_vec()));
+    session.drain_popup(&mut conn);
+    assert!(session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B, b'd']));
+    let mut sink = RepaintSink::default();
+    session.popup_teardown(&mut conn, &mut sink);
+    assert!(sink.raw.starts_with(b"\x1b]52;"), "after prefix d");
 }
