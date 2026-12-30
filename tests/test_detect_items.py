@@ -59,3 +59,13 @@ def test_detect_semantic_items_positions():
     assert by_type["ip"][0].col == line.index("192.168.1.10")
     assert by_type["git_hash"][0].col == line.index(git_hash)
     assert all(i.row == 0 for i in items)
+
+
+def test_detect_urls_leaves_the_marks_around_a_url():
+    term = Terminal(80, 24)
+    term.process_str("(https://a.com/w/R_(l)), <me@host.example>,")
+    urls = [(i.text, i.col) for i in term.detect_urls()]
+    assert urls == [("https://a.com/w/R_(l)", 1)]
+    assert term.get_url_at(3, 0) == "https://a.com/w/R_(l)"
+    emails = [i.text for i in term.detect_semantic_items() if i.item_type == "email"]
+    assert emails == ["me@host.example"]

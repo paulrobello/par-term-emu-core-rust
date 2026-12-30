@@ -256,6 +256,47 @@ fn logical_lines(
     })
 }
 
+/// Where the URL that starts at byte `start` of `text` ends. It stops at
+/// white space, `<`, `>`, `"`, a backtick, the quote it opened behind, or a
+/// bracket it did not open, and leaves sentence punctuation behind it.
+fn url_end(text: &str, start: usize) -> usize {
+    let quoted = text[..start].ends_with('\'');
+    let url = &text[start..];
+    // Open `(`, `[` and `{` inside the URL.
+    let mut open = [0usize; 3];
+    let stop = url.find(|c: char| {
+        let (kind, opens) = match c {
+            '(' => (0, true),
+            ')' => (0, false),
+            '[' => (1, true),
+            ']' => (1, false),
+            '{' => (2, true),
+            '}' => (2, false),
+            '<' | '>' | '"' | '`' => return true,
+            '\'' => return quoted,
+            _ => return c.is_whitespace(),
+        };
+        if opens {
+            open[kind] += 1;
+        } else if open[kind] == 0 {
+            return true;
+        } else {
+            open[kind] -= 1;
+        }
+        false
+    });
+    let url = &url[..stop.unwrap_or(url.len())];
+    start
+        + url
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\''])
+            .len()
+}
+
+/// The marks that surround an e-mail address in text.
+const AROUND_EMAIL: [char; 14] = [
+    '<', '>', '(', ')', '[', ']', '{', '}', '"', '\'', '`', ',', ';', '.',
+];
+
 impl Terminal {
     // === Feature 15: Regex Search in Scrollback ===
 
@@ -505,10 +546,7 @@ impl Terminal {
                 let mut from = 0;
                 while let Some(pos) = lower[from..].find(prefix) {
                     let start = from + pos;
-                    // Find end of URL (space, newline, or end of line)
-                    let end = line.text[start..]
-                        .find(|c: char| c.is_whitespace())
-                        .map_or(line.text.len(), |p| start + p);
+                    let end = url_end(&line.text, start);
 
                     if let Some(at) = line.on_screen(start, end) {
                         spans.push(UrlSpan {
@@ -639,6 +677,9 @@ impl Terminal {
                     .unwrap_or(line_text.len());
 
                 last_end = end;
+                let word = &line_text[start..end];
+                let start = end - word.trim_start_matches(AROUND_EMAIL).len();
+                let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
                 if let Some((col, row)) = line.on_screen(start, end) {
                     items.push(DetectedItem::Email(
                         line_text[start..end].to_string(),

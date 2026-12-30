@@ -734,3 +734,62 @@ fn dollar_matches_at_the_end_of_the_printed_line() {
     assert_eq!(found(&mut t, "^DONE$"), [(-2, 0, "DONE".to_string())]);
     assert_eq!(found(&mut t, "^$"), [(-1, 0, String::new())]);
 }
+
+// --- the end of a URL, of an e-mail address, of a path and of a hash ---
+
+#[test]
+fn a_url_ends_before_the_marks_around_it() {
+    let x = "https://a.com/x";
+    for row in [
+        "(https://a.com/x)",
+        "<https://a.com/x>",
+        "\"https://a.com/x\"",
+        "`https://a.com/x`",
+        "[docs](https://a.com/x).",
+        "{https://a.com/x}",
+        "'https://a.com/x',",
+        "see https://a.com/x.",
+        "see https://a.com/x?! now",
+    ] {
+        let t = term(40, 2, row);
+        assert_eq!(urls(&t), [(x.to_string(), row.find('h').unwrap())], "{row}");
+        assert_eq!(
+            t.get_url_at(row.find('h').unwrap() + 2, 0).as_deref(),
+            Some(x)
+        );
+    }
+    for url in [
+        "https://a.com/w/R_(l)",
+        "http://[::1]/x",
+        "https://a.com/x?q=a(1)&b=[2]#f",
+        "https://a.com/it's",
+    ] {
+        let t = term(40, 2, &format!("({url})"));
+        assert_eq!(urls(&t), [(url.to_string(), 1)], "{url}");
+    }
+    let t = term(10, 4, "(https://a.com/x) z");
+    assert_eq!(urls(&t), [(x.to_string(), 1)]);
+    assert_eq!(t.get_url_at(2, 1).as_deref(), Some(x));
+    assert_eq!(t.get_url_at(6, 1), None, "the bracket is not the URL");
+}
+
+#[test]
+fn an_email_address_loses_the_marks_around_it() {
+    for row in [
+        "<me@host.example>,",
+        "(\"me@host.example\")",
+        "me@host.example,",
+    ] {
+        let t = term(40, 2, row);
+        let emails: Vec<_> = t
+            .detect_semantic_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::Email(e, c, _) => Some((e, c)),
+                _ => None,
+            })
+            .collect();
+        let at = row.find('m').unwrap();
+        assert_eq!(emails, [("me@host.example".to_string(), at)], "{row}");
+    }
+}
