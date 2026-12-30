@@ -5552,6 +5552,9 @@ fn title_and_name_notifications_carry_the_stored_text() {
         h.drain();
         assert_ok(&h.run(&line));
         let sent = h.drain().join("");
-        assert!(sent.lines().any(|l| l == expected), "{expected:?}: {sent:?}");
+        assert!(
+            sent.lines().any(|l| l == expected),
+            "{expected:?}: {sent:?}"
+        );
     }
 }

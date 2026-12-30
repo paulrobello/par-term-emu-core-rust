@@ -1,8 +1,8 @@
 //! Session, workspace, and server command handlers, plus the workspace
 //! roster fingerprint the server's change detection reads.
 
-use crate::mux::pane::MuxError;
 use super::*;
+use crate::mux::pane::MuxError;
 
 /// The session/workspace/server group's router; `route_command` sends only
 /// this group's variants here.

@@ -1,7 +1,7 @@
 //! Window command handlers: new, select, kill, rename, list, move, swap.
 
-use crate::mux::pane::MuxError;
 use super::*;
+use crate::mux::pane::MuxError;
 
 /// The window group's router; `route_command` sends only this group's
 /// variants here.

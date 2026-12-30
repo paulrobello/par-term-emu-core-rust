@@ -8,9 +8,9 @@ use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::layout::LayoutTree;
 use crate::mux::pane::{MuxError, MuxPane, SpawnContext};
 use crate::mux::strip_controls;
-use std::sync::Arc;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 impl MuxTree {
     /// Create a workspace, making it the daemon's active one — the wire
@@ -630,15 +630,7 @@ impl MuxTree {
                 .ok_or(MuxError::NoSuchWindow(window_id))?;
             (session.id, session.name.clone(), session.env.clone())
         };
-        let (
-            cols,
-            rows,
-            stored_command,
-            user_title,
-            border_color,
-            restore_start_command,
-            alive,
-        ) = {
+        let (cols, rows, stored_command, user_title, border_color, restore_start_command, alive) = {
             let pane = self
                 .panes
                 .get_mut(&pane)
