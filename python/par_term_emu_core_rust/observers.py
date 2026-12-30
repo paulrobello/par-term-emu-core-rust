@@ -71,8 +71,7 @@ def on_cwd_change(terminal: Any, callback: Callable[[dict[str, str]], None]) -> 
 def on_title_change(terminal: Any, callback: Callable[[dict[str, str]], None]) -> int:
     """Register callback for terminal title changes.
 
-    Fires when OSC 0/2 updates the terminal title or a pop (``CSI 23 t``,
-    OSC 23) restores a different one.
+    Fires when OSC 0/2 updates the terminal title.
 
     Args:
         terminal: A :class:`Terminal` instance.
