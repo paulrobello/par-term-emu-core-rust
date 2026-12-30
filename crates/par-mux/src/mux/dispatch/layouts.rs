@@ -116,10 +116,17 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
             skipped_at_restart.push(crate::mux::ids::WorkspaceId(workspace.id));
         }
     }
-    // Spawning the stored panes runs off the tree lock.
+    // Spawning the stored panes runs off the tree lock. Their programs are
+    // held until the ones they replace have ended, so they can take what
+    // those hold (a port, a lock file). Declared before `fresh`, so an
+    // unwind drops it last.
+    let held = HeldPrograms::default();
     let mut fresh = match MuxTree::from_persist_state_with_policy(
         &state,
-        Box::new(SharedFactory(factory)),
+        Box::new(SharedFactory {
+            factory,
+            held: held.clone(),
+        }),
         keeps_dead_panes,
         &agent_append,
         &crate::mux::config::daemon_agent_resume_prompt(),
@@ -138,6 +145,8 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     {
         // The live tree's: a stop waits for its kills, not `fresh`'s.
         let kills = crate::mux::tree::with_tree(ctx.tree, |tree| Arc::clone(&tree.kills));
+        // SIGKILL ends a stopped group, so they are not run first.
+        held.forget();
         kill_replaced(&kills, fresh);
         return Outcome::err(
             ctx,
@@ -186,7 +195,12 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     };
     let notifications =
         crate::mux::tree::with_tree(ctx.tree, |new| replacement_notifications(&old, new));
-    kill_replaced(&Arc::clone(&old.kills), old);
+    let kills = Arc::clone(&old.kills);
+    kill_replaced(&kills, old);
+    // Windows cannot hold a program, so there the two overlap.
+    #[cfg(unix)]
+    kills.wait(REPLACED_EXIT_WAIT);
+    drop(held);
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
     let reply = Outcome::ok(ctx, &format!("layout loaded: {name}"));
@@ -236,9 +250,74 @@ fn kill_replaced(kills: &Arc<crate::mux::tree::Kills>, mut tree: MuxTree) {
     }
 }
 
+/// How long a load waits for the replaced programs before it lets the new
+/// ones run.
+#[cfg(unix)]
+const REPLACED_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The process groups a load has started and stopped. Dropping it lets them
+/// run, on every path out of the load.
+#[derive(Clone, Default)]
+struct HeldPrograms(Arc<HeldGroups>);
+
+#[derive(Default)]
+struct HeldGroups(parking_lot::Mutex<Vec<u32>>);
+
+impl HeldPrograms {
+    /// Stop `pane`'s program. The pane's child leads its process group.
+    fn hold(&self, pane: &crate::mux::pane::MuxPane) {
+        if let Some(group) = pane.child_pid() {
+            if signal_group(group, Held::Stop) {
+                (self.0).0.lock().push(group);
+            }
+        }
+    }
+
+    /// Leave them stopped, for a caller that kills them.
+    fn forget(&self) {
+        (self.0).0.lock().clear();
+    }
+}
+
+impl Drop for HeldGroups {
+    fn drop(&mut self) {
+        for group in self.0.lock().drain(..) {
+            signal_group(group, Held::Run);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Held {
+    Stop,
+    Run,
+}
+
+#[cfg(unix)]
+fn signal_group(leader: u32, state: Held) -> bool {
+    let Some(group) = libc::pid_t::try_from(leader).ok().filter(|&id| id > 1) else {
+        return false;
+    };
+    let signal = match state {
+        Held::Stop => libc::SIGSTOP,
+        Held::Run => libc::SIGCONT,
+    };
+    // SAFETY: `group` is a pane child's own group, id above 1.
+    unsafe { libc::killpg(group, signal) == 0 }
+}
+
+#[cfg(not(unix))]
+fn signal_group(_leader: u32, _state: Held) -> bool {
+    false
+}
+
 /// Lets the swap reuse the live tree's `Arc<dyn PaneFactory>` where
-/// `from_persist_state_with_policy` wants a `Box`.
-struct SharedFactory(Arc<dyn PaneFactory>);
+/// `from_persist_state_with_policy` wants a `Box`, holding each program it
+/// starts.
+struct SharedFactory {
+    factory: Arc<dyn PaneFactory>,
+    held: HeldPrograms,
+}
 
 impl PaneFactory for SharedFactory {
     fn create_pane(
@@ -249,7 +328,9 @@ impl PaneFactory for SharedFactory {
         command: Option<&str>,
         context: &crate::mux::pane::SpawnContext<'_>,
     ) -> Result<crate::mux::pane::MuxPane, MuxError> {
-        self.0.create_pane(id, cols, rows, command, context)
+        let pane = self.factory.create_pane(id, cols, rows, command, context)?;
+        self.held.hold(&pane);
+        Ok(pane)
     }
 
     fn create_argv_pane(
@@ -260,7 +341,11 @@ impl PaneFactory for SharedFactory {
         argv: &[String],
         context: &crate::mux::pane::SpawnContext<'_>,
     ) -> Result<crate::mux::pane::MuxPane, MuxError> {
-        self.0.create_argv_pane(id, cols, rows, argv, context)
+        let pane = self
+            .factory
+            .create_argv_pane(id, cols, rows, argv, context)?;
+        self.held.hold(&pane);
+        Ok(pane)
     }
 
     fn create_dead_pane(
@@ -271,7 +356,8 @@ impl PaneFactory for SharedFactory {
         command: Option<&str>,
         exit_code: Option<i32>,
     ) -> Result<crate::mux::pane::MuxPane, MuxError> {
-        self.0.create_dead_pane(id, cols, rows, command, exit_code)
+        self.factory
+            .create_dead_pane(id, cols, rows, command, exit_code)
     }
 }
 

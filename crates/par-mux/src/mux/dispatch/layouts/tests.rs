@@ -239,3 +239,52 @@ fn an_add_for_a_window_already_gone_ends_with_its_close() {
     let last = lines.last().expect("announced");
     assert!(last.starts_with("%window-close @9"), "{lines:?}");
 }
+
+/// A stored program takes what the running one holds, so the running one has
+/// ended before it runs.
+#[test]
+fn a_load_ends_the_old_programs_before_the_new_ones_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pid, log) = (dir.path().join("pid"), dir.path().join("log"));
+    let script = dir.path().join("serve.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "sleep 0.1\n\
+             if [ -s {p} ] && kill -0 \"$(cat {p})\" 2>/dev/null; then r=OVERLAP; else r=CLEAR; fi\n\
+             trap '' HUP\necho $$ > {p}\necho $r >> {l}\nexec sleep 120\n",
+            p = pid.display(),
+            l = log.display()
+        ),
+    )
+    .expect("script");
+    let fixture = Fixture::new();
+    fixture.ok(&format!("new-window -t s -- sh {}", script.display()));
+    let lines = |count: usize| {
+        until(
+            "the program has started",
+            CEILING,
+            || {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                (text.matches('\n').count() == count).then_some(text)
+            },
+            || std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    };
+    lines(1);
+    fixture.ok("save-layout served");
+    fixture.ok("load-layout -f served");
+    assert_eq!(lines(2), "CLEAR\nCLEAR\n");
+    // The live tree's factory is back: a later pane is not held stopped.
+    let ran = dir.path().join("ran");
+    fixture.ok(&format!(
+        "new-window -t s -- sh -c 'echo ran > {}; exec sleep 120'",
+        ran.display()
+    ));
+    until(
+        "the later window's program runs",
+        CEILING,
+        || ran.exists().then_some(()),
+        String::new,
+    );
+}

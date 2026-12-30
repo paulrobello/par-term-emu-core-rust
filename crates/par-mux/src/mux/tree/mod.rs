@@ -643,7 +643,7 @@ impl MuxTree {
 
     /// Take over from `old`, the tree this one replaces in a running daemon
     /// (`load-layout`), everything the stored layout does not carry:
-    /// connection state, client metrics, the event sequence, and the id
+    /// the pane factory, connection state, client metrics, the event sequence, and the id
     /// counters, which never go back.
     pub(crate) fn inherit_daemon_state(&mut self, old: &mut MuxTree) {
         let (live, stored) = (old.ids.next_ids(), self.ids.next_ids());
@@ -653,6 +653,8 @@ impl MuxTree {
             live.2.max(stored.2),
             live.3.max(stored.3),
         ));
+        // `self` was built with a factory that holds its programs back.
+        self.factory = Arc::clone(&old.factory);
         self.events = std::mem::take(&mut old.events);
         self.kills = Arc::clone(&old.kills);
         // The persist worker holds this one.
