@@ -474,3 +474,31 @@ fn a_source_crop_is_drawn_and_nothing_beside_it() {
         }
     }
 }
+
+/// Overlapping images keep the order they arrived in, wherever they are.
+#[test]
+fn images_keep_their_order_across_the_history() {
+    let (cw, ch) = cell_size();
+    let put = |id: u32, rgba: &str| {
+        let size = if id == 1 { "c=6,r=6" } else { "c=2,r=1" };
+        format!("\x1b_Ga=T,i={id},p=1,f=32,s=1,v=1,{size},C=1,q=2;{rgba}\x1b\\")
+    };
+    let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.process(put(1, "/wAA/w==").as_bytes());
+    term.process(format!("\x1b[2;2H{}\x1b[8;1H", put(2, "AP8A/w==")).as_bytes());
+    let shared = |term: &Terminal| {
+        let image = png(term, config(true), 0);
+        // The second line ever written, history or not.
+        let y = PAD + ch + ch / 2;
+        image.get_pixel(PAD + cw + cw / 2, y).0[..3].to_vec()
+    };
+    let green = vec![0, 255, 0];
+    assert_eq!(shared(&term), green, "both on screen");
+    term.process(b"\n\n");
+    assert_eq!(shared(&term), green, "the upper one in history");
+    term.resize(12, 10);
+    assert_eq!(term.grid().scrollback_len(), 0);
+    assert_eq!(shared(&term), green, "returned by a grow");
+    term.process(&b"\n".repeat(12));
+    assert_eq!(shared(&term), green, "both in history");
+}

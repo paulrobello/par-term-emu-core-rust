@@ -1496,7 +1496,14 @@ impl GraphicsStore {
         } else {
             0
         };
-        self.placements.recorded().splice(at..at, returning);
+        for entry in returning {
+            let primary = |g: &TerminalGraphic| g.placement.buffer == PlacementBuffer::Primary;
+            let behind = self.placements[at..]
+                .iter()
+                .position(|g| !primary(g) || g.id > entry.id)
+                .map_or(self.placements.len(), |n| at + n);
+            self.placements.recorded().insert(behind, entry);
+        }
         for entry in leaving {
             if !keeps || (entry.scrollback_row.is_none() && !self.holds_child(&entry)) {
                 self.ledger.unplace(&entry.pixels);
