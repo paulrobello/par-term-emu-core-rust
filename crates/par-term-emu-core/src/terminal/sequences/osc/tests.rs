@@ -2982,7 +2982,10 @@ fn a_bad_entry_does_not_stop_the_others() {
 /// arrives whole, also when it spans two reads.
 #[test]
 fn osc_text_keeps_every_semicolon() {
-    let text = (0..=20).map(|i| i.to_string()).collect::<Vec<_>>().join(";");
+    let text = (0..=20)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(";");
     let run = |sequence: String| {
         let mut term = Terminal::new(80, 5);
         term.set_accept_osc7(true);
@@ -3001,13 +3004,19 @@ fn osc_text_keeps_every_semicolon() {
     assert_eq!(term.title(), text, "OSC 21");
 
     let term = run(format!("\x1b]7;file:///tmp/{text}\x07"));
-    assert_eq!(term.shell_integration().cwd(), Some(&*format!("/tmp/{text}")));
+    assert_eq!(
+        term.shell_integration().cwd(),
+        Some(&*format!("/tmp/{text}"))
+    );
 
     let mut term = run(format!("\x1b]8;;http://e/{text}\x07"));
-    let url = term.poll_events().into_iter().find_map(|event| match event {
-        crate::terminal::TerminalEvent::HyperlinkAdded { url, .. } => Some(url),
-        _ => None,
-    });
+    let url = term
+        .poll_events()
+        .into_iter()
+        .find_map(|event| match event {
+            crate::terminal::TerminalEvent::HyperlinkAdded { url, .. } => Some(url),
+            _ => None,
+        });
     assert_eq!(url, Some(format!("http://e/{text}")), "OSC 8");
 
     for sequence in [

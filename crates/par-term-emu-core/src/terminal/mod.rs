@@ -229,9 +229,7 @@ const OSC104: &[u8] = b"104;";
 
 /// The starts of the commands whose text may hold any number of `;`: titles,
 /// the working directory, hyperlinks and notifications.
-const OSC_TEXT: [&[u8]; 8] = [
-    b"0;", b"2;", b"7;", b"8;", b"9;", b"21;", b"99;", b"777;",
-];
+const OSC_TEXT: [&[u8]; 8] = [b"0;", b"2;", b"7;", b"8;", b"9;", b"21;", b"99;", b"777;"];
 
 /// Stands for a `;` inside the last OSC parameter vte keeps: a byte UTF-8
 /// text never holds.

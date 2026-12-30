@@ -142,6 +142,10 @@ fn a_replay_keeps_broken_characters_at_every_cut() {
             show(&live).0,
             "replay, cut at {at}"
         );
-        assert_eq!(replay.current_frame().cursor().col, live.cursor().col, "cut at {at}");
+        assert_eq!(
+            replay.current_frame().cursor().col,
+            live.cursor().col,
+            "cut at {at}"
+        );
     }
 }
