@@ -55,8 +55,10 @@ if __par_term_emu_readonly_prompt; then
 fi
 
 PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
-# These stay shell variables, so a nested shell keeps the prompt of its own
-# startup files. One inherited from an older integration is still exported.
+# Under set -a it would be exported, and a nested shell would not install
+export -n PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED
+# Unset, so that a nested shell keeps the prompt of its own startup files: an
+# older integration, or set -a, exports them.
 unset PAR_TERM_EMU_ORIG_PS1 PAR_TERM_EMU_PREV_PS1
 PAR_TERM_EMU_PREV_PS1="$PS1"
 
@@ -137,6 +139,9 @@ if [[ -n "${bash_preexec_imported:-}" ]]; then
     return 0
 fi
 bash_preexec_imported="defined"
+export -n bash_preexec_imported
+# set -a in an outer shell hands these down, as of a shell that has installed
+__bp_trap_installed="" __bp_arranged=""
 
 __bp_last_ret_value="$?"
 BP_PIPESTATUS=("${PIPESTATUS[@]}")
@@ -413,10 +418,6 @@ __bp_install_trap() {
 }
 
 __bp_install() {
-    if [[ "${PROMPT_COMMAND[*]:-}" == *"__bp_precmd_invoke_cmd"* ]]; then
-        return 1;
-    fi
-
     precmd_functions+=(precmd)
     preexec_functions+=(preexec)
 

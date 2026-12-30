@@ -23,6 +23,10 @@ if [[ -o interactive ]]; then
         "${TERM-}" != dumb ]]; then
 
     PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
+    # Under all_export a nested shell would inherit these: it has not installed
+    # the integration, and has run no command
+    typeset +x PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED
+    unset PAR_TERM_EMU_PROMPTED
     PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
 
     # A path or a command line can hold any byte, and a raw control character
