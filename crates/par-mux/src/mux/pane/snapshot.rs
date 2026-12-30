@@ -184,7 +184,8 @@ fn reserve_overflow_error() -> std::collections::TryReserveError {
 }
 
 impl MuxPane {
-    /// The cwd persistence should capture for this pane: the shell's OSC 7
+    /// The pane's logical cwd, whatever host reported it (a save uses
+    /// `PaneSnapshotParts::saved_cwd`): the shell's OSC 7
     /// report first (the pane's logical cwd, kept current by every
     /// prompt), the child process's live cwd second (a shell without
     /// integration hooks). `None` when neither source yields a path.
@@ -199,8 +200,8 @@ impl MuxPane {
     /// OSC 7 is program output, including a remote host's over SSH, so it
     /// is used only when it names this machine and the directory exists
     /// here. Otherwise the live child's kernel-reported cwd (the `-k` case),
-    /// which is `None` once the child is reaped (SEC-125). Unlike
-    /// [`Self::persistence_cwd`], which keeps OSC 7 first for restore.
+    /// which is `None` once the child is reaped (SEC-125). This stats the
+    /// directories, so do not call it with the tree lock held.
     pub fn respawn_cwd(&self) -> Option<std::path::PathBuf> {
         self.cwd_candidates().into_iter().find(|dir| dir.is_dir())
     }

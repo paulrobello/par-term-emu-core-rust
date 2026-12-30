@@ -255,8 +255,8 @@ pub struct RespawnSpawn {
     /// The command to run: the explicit override, else the pane's stored
     /// spawn command.
     pub command: Option<String>,
-    /// The restart's working directory: the explicit override, else
-    /// [`MuxPane::respawn_cwd`]; `None` defers to the factory's cwd.
+    /// The restart's working directory, as the caller chose it; `None`
+    /// defers to the factory's cwd.
     pub cwd: Option<std::path::PathBuf>,
     /// The old pane's user title, carried to the replacement.
     user_title: Option<String>,

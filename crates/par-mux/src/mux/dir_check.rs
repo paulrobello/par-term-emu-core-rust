@@ -112,6 +112,7 @@ fn look(path: &Path) -> DirState {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(unused_imports))]
 pub(crate) use blocking::{block_checks_of, hold_checks_of};
 
 /// Lets a test stand in for a mount that does not answer.
@@ -137,6 +138,7 @@ mod blocking {
         block(dir, false)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     /// [`block_checks_of`], but the callers also keep waiting: for asserting
     /// what else runs while a check is in progress.
     pub(crate) fn hold_checks_of(dir: &Path) -> Block {
@@ -155,6 +157,7 @@ mod blocking {
     pub(crate) struct Block(PathBuf);
 
     impl Block {
+        #[cfg_attr(not(unix), allow(dead_code))]
         /// Return once a check is blocked on this directory.
         pub(crate) fn wait_for_a_check(&self) {
             let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
