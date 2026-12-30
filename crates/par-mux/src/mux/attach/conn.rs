@@ -571,6 +571,7 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
     let mut buf = [0u8; 32];
     let stdin = std::io::stdin();
     let handle = stdin.lock();
+    let mut tty = crate::mux::attach::lifecycle::reopen_nonblocking(handle.as_fd()).ok();
     loop {
         if std::time::Instant::now() >= deadline {
             break;
@@ -591,8 +592,14 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
         }
         // The descriptor itself: std's stdin buffers what a read this size
         // leaves behind, where `poll` cannot see it.
-        let Ok(n) = nix::unistd::read(handle.as_fd(), &mut buf) else {
-            break;
+        let read = match &mut tty {
+            Some(tty) => std::io::Read::read(tty, &mut buf),
+            None => nix::unistd::read(handle.as_fd(), &mut buf).map_err(std::io::Error::from),
+        };
+        let n = match read {
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(_) => break,
         };
         if n == 0 {
             break; // EOF: not a tty / host answered nothing

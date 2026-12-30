@@ -5,16 +5,39 @@
 use super::{EndReason, FlushSink, Modal, PendingWork, StatusInflight, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 
+/// How long a failed step waits for the reader to report the daemon's end.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether `recv` reports its end within `wait`, queueing what arrives first.
+fn closes<T>(
+    mut recv: impl FnMut(std::time::Duration) -> Result<T, crossbeam_channel::RecvTimeoutError>,
+    queued: &mut std::collections::VecDeque<T>,
+    wait: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match recv(left) {
+            Ok(event) => queued.push_back(event),
+            Err(err) => return err == crossbeam_channel::RecvTimeoutError::Disconnected,
+        }
+        // A live daemon that keeps pushing.
+        if left.is_zero() {
+            return false;
+        }
+    }
+}
+
 impl WindowSession {
     /// Whether the daemon closed `conn`: a synchronous step can fail on a
-    /// dead socket before the push drain sees it.
+    /// dead socket before the push drain sees it, and before the reader
+    /// thread has seen its end.
     pub(super) fn connection_lost(&mut self, conn: &mut AttachConn) -> bool {
-        loop {
-            match conn.try_recv() {
-                Ok(event) => self.deferred.push_back(event),
-                Err(err) => return err == crossbeam_channel::TryRecvError::Disconnected,
-            }
-        }
+        closes(
+            |wait| conn.recv_timeout(wait),
+            &mut self.deferred,
+            CLOSE_WAIT,
+        )
     }
 
     /// Replace `conn` and seed the view again on the focused pane (the
@@ -88,5 +111,27 @@ impl WindowSession {
             self.end_reason = Some(EndReason::ServerLost);
         }
         seeded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closes;
+    use std::time::Duration;
+
+    #[test]
+    fn an_end_the_reader_reports_late_is_still_seen() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send(1).expect("send");
+        let reader = std::thread::spawn(move || {
+            // Past the call below; an earlier end passes too.
+            std::thread::sleep(Duration::from_millis(100));
+            drop(tx);
+        });
+        let mut queued = Default::default();
+        let wait = Duration::from_secs(60);
+        assert!(closes(|left| rx.recv_timeout(left), &mut queued, wait));
+        assert_eq!(Vec::from(queued), [1]);
+        reader.join().expect("reader");
     }
 }
