@@ -590,7 +590,21 @@ fn sigterm_before_the_accept_loop_still_exits_cleanly() {
     };
     signal::kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).expect("SIGTERM delivered");
     drop(held);
-    let status = child.wait().expect("daemon exits");
+    // The signal can interrupt the daemon's open of the FIFO, and the retried
+    // open waits for another writer.
+    let status = common::test_wait::until(
+        "the daemon to exit after SIGTERM",
+        common::CEILING,
+        || {
+            // ENXIO and ENOENT are expected: no reader, or no entry any more.
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&entry);
+            child.try_wait().expect("daemon status")
+        },
+        || "still running".to_string(),
+    );
     assert!(
         status.success(),
         "a SIGTERM before the accept loop exits 0, got {status:?}"
