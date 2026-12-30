@@ -5835,19 +5835,19 @@ fn a_dial_with_no_pane_left_is_refused_at_once() {
         ),
         ("main", "list-panes", "the daemon has no panes"),
     ] {
-        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let seen = Arc::clone(&log);
+        // Only the first answer is empty, so a dial that asked again would
+        // be admitted.
+        let answered = AtomicBool::new(false);
         let (_dir, socket) = scripted(move |line| {
-            seen.lock().push(line.to_string());
-            match line {
-                "switch-client" | "list-panes" => reply(""),
-                _ => answer_for(line),
+            if line == asked && !answered.swap(true, Ordering::SeqCst) {
+                reply("")
+            } else {
+                answer_for(line)
             }
         });
         let (factory, _server) = scripted_factory(&socket);
         let err = dial(&factory, id).expect_err("nothing to show");
         assert!(err.contains(text), "{err}");
-        assert_eq!(count(&log, asked), 1, "{id}");
     }
 }
 

@@ -34,6 +34,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What the handshake read of a pane: its number, `pane-info` reply, window,
+/// terminal, title and replay.
+type SeededPane = (u32, Vec<String>, String, Terminal, String, Seed);
+
 impl MuxSessionFactory {
     /// A factory mirroring panes of the daemon on `socket`.
     pub fn new(socket: impl Into<PathBuf>, selector: MuxPaneSelector) -> Self {
@@ -89,7 +93,7 @@ impl MuxSessionFactory {
         reader: &MuxLines,
         advertises: &dyn Fn(&str, &str) -> bool,
         timeout: &dyn Fn() -> Duration,
-    ) -> Result<(u32, Vec<String>, String, Terminal, String, Seed), (&'static str, io::Error)> {
+    ) -> Result<SeededPane, (&'static str, io::Error)> {
         let pane = self
             .pane_for(session_id, writer, reader, timeout())
             .map_err(|e| ("cannot select a pane", e))?;
