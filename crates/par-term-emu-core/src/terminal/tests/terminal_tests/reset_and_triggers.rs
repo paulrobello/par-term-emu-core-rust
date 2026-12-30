@@ -544,3 +544,28 @@ fn a_pending_row_keeps_its_written_columns_when_they_move() {
         assert_eq!(matched(&mut term, &text), ["ERROR"], "{edit:?}");
     }
 }
+
+#[test]
+fn disabled_graphics_discard_kitty_commands_and_survive_ris() {
+    let mut term = Terminal::new(20, 5);
+    assert!(term.graphics_enabled());
+    term.set_graphics_enabled(false);
+    // A transmit-and-display, a query and a file medium: no image, no reply.
+    for command in [
+        "\x1b_Ga=T,f=32,s=1,v=1,i=1;AAAAAA==\x1b\\",
+        "\x1b_Ga=q,f=32,s=1,v=1,i=2;AAAAAA==\x1b\\",
+        "\x1b_Ga=T,f=100,t=f,i=3;L25vbmV4aXN0ZW50\x1b\\",
+    ] {
+        term.process(command.as_bytes());
+        assert_eq!(term.graphics_count(), 0, "{command:?}");
+        assert!(term.drain_responses().is_empty(), "{command:?}");
+    }
+    term.process(b"\x1bc");
+    assert!(!term.graphics_enabled());
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1;AAAAAA==\x1b\\");
+    assert_eq!(term.graphics_count(), 0);
+
+    term.set_graphics_enabled(true);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1;AAAAAA==\x1b\\");
+    assert_eq!(term.graphics_count(), 1);
+}

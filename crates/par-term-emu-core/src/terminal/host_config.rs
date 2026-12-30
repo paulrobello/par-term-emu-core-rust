@@ -205,6 +205,21 @@ impl Terminal {
         self.security_state.accept_osc7 = accept;
     }
 
+    /// Check if inline graphics from terminal output are accepted
+    pub fn graphics_enabled(&self) -> bool {
+        self.security_state.graphics_enabled
+    }
+
+    /// Set whether inline graphics from terminal output are accepted
+    ///
+    /// Enabled by default. A host that does not draw images disables it
+    /// before the first feed. While disabled, a Kitty graphics command is
+    /// discarded without a reply and without opening a file. The setting
+    /// survives a full reset (`ESC c`).
+    pub fn set_graphics_enabled(&mut self, enabled: bool) {
+        self.security_state.graphics_enabled = enabled;
+    }
+
     /// Check if insecure sequence filtering is enabled
     pub fn disable_insecure_sequences(&self) -> bool {
         self.security_state.disable_insecure_sequences

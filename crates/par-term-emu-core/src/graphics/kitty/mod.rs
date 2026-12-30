@@ -355,6 +355,9 @@ pub struct KittyParser {
     /// list with it, and a parked parser's own list is empty. Preserved by
     /// [`Self::reset`], which ends this transmission alone.
     parked: Vec<KittyParser>,
+    /// The terminal's cell size in pixels `(width, height)`, set before
+    /// each [`Self::build_graphic`]; `(0, 0)` when no terminal set it.
+    pub cell_dimensions: (u32, u32),
     /// The `d=` value, kept as sent: it may precede the keys it needs
     delete_spec: Option<String>,
 }
