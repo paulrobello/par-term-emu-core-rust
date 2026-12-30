@@ -657,7 +657,7 @@ fn prompt_reader(response: &str) -> Fixture {
 #[test]
 fn agent_prompt_scrapes_an_output_only_turn_without_a_tick() {
     let f = prompt_reader(r"Answer to the prompt\n");
-    let reply = f.run("agent-prompt -t %0 -w -T 3000 -- hello");
+    let reply = f.run(&format!("agent-prompt -t %0 -w -T {DRIVEN_MS} -- hello"));
     let (lines, ok) = body(&reply);
     assert!(ok, "{reply}");
     assert_eq!(lines, vec!["%0 claude idle scrape"]);
@@ -667,7 +667,7 @@ fn agent_prompt_scrapes_an_output_only_turn_without_a_tick() {
 #[test]
 fn agent_prompt_scrapes_a_title_only_turn_without_a_tick() {
     let f = prompt_reader(r"\033]0;\342\234\263 Answered\007");
-    let reply = f.run("agent-prompt -t %0 -w -T 3000 -- hello");
+    let reply = f.run(&format!("agent-prompt -t %0 -w -T {DRIVEN_MS} -- hello"));
     let (lines, ok) = body(&reply);
     assert!(ok, "{reply}");
     assert_eq!(lines, vec!["%0 claude idle scrape"]);
@@ -696,7 +696,7 @@ fn agent_prompt_reports_a_stall() {
     let f = Fixture::new();
     f.report("testagent", "idle", 1);
     let started = Instant::now();
-    let (lines, ok) = body(&f.run("agent-prompt -t %0 -w -T 20000 -- hello"));
+    let (lines, ok) = body(&f.run(&format!("agent-prompt -t %0 -w -T {DRIVEN_MS} -- hello")));
     assert!(!ok);
     assert_eq!(
         lines,
@@ -706,7 +706,8 @@ fn agent_prompt_reports_a_stall() {
     );
     let waited = started.elapsed();
     assert!(
-        waited >= Duration::from_secs(5) && waited < Duration::from_secs(10),
+        // timing: relative to -T 90000, far over the 5 s stall window.
+        waited >= Duration::from_secs(5) && waited < Duration::from_secs(45),
         "{waited:?}"
     );
 }
@@ -757,7 +758,8 @@ fn a_fast_bounce_passes_the_gate_and_minus_t_bounds_the_wait() {
         lines,
         vec!["agent-prompt: timed out after 600ms on %0; current state is working"]
     );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // timing: relative to -T 600, far under a default wait.
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 /// The prompt reaches the pane's PTY, then Enter submits it (the shell

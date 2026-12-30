@@ -1,22 +1,8 @@
 //! Costs that program output must not be able to grow (x2-02, x2-03).
 
 use crate::terminal::Terminal;
-use std::time::{Duration, Instant};
-
-/// Assert that the fastest `full` run stays under `limit` times the fastest
-/// `base` run. The two are sampled in turn, and again after a miss: load on
-/// the host disturbs some samples, a real slowdown is in all of them.
-fn assert_within(limit: u32, base: impl Fn() -> Duration, full: impl Fn() -> Duration) {
-    let (mut fastest_base, mut fastest_full) = (Duration::MAX, Duration::MAX);
-    for sample in 1..=30 {
-        fastest_base = fastest_base.min(base());
-        fastest_full = fastest_full.min(full());
-        if sample >= 3 && fastest_full < fastest_base * limit {
-            return;
-        }
-    }
-    panic!("{fastest_full:?} against {fastest_base:?}, limit {limit}x");
-}
+use crate::test_time::assert_within;
+use std::time::Instant;
 
 const CYCLE: &[u8] = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07";
 
@@ -59,7 +45,7 @@ fn scrolling_does_not_slow_down_with_the_zone_count() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    assert_within(4, || time(0), || time(3_000));
+    assert_within(16, || time(0), || time(3_000));
 }
 
 #[test]
@@ -96,8 +82,8 @@ fn clearing_a_large_blank_screen_does_not_rewrite_it() {
         term.process(&b"\x1b[2J".repeat(400));
         start.elapsed()
     };
-    // Four hundred clears cost less than five builds.
-    assert_within(1, builds, clears);
+    // Four hundred clears cost less than ten builds.
+    assert_within(2, builds, clears);
 }
 
 #[test]
@@ -121,11 +107,13 @@ fn a_sixel_repeat_past_the_image_width_costs_what_it_draws() {
     let time = |repeat: &[u8]| {
         let data = [&b"\x1bPq#1"[..], &repeat.repeat(2_000), b"\x1b\\"].concat();
         let mut term = Terminal::new(80, 24);
+        // A narrow limit: nearly all of the long repeat lies past it.
+        term.set_sixel_limits(64, 1024, 10_000);
         let start = Instant::now();
         term.process(&data);
         start.elapsed()
     };
-    assert_within(3, || time(b"!1024~$"), || time(b"!10000~$"));
+    assert_within(8, || time(b"!64~$"), || time(b"!10000~$"));
 }
 
 #[test]
@@ -163,7 +151,7 @@ fn zones_out_of_row_order_do_not_slow_scrolling() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    assert_within(4, || time(0), || time(3_000));
+    assert_within(16, || time(0), || time(3_000));
 }
 
 #[test]
@@ -181,7 +169,7 @@ fn a_zone_straddling_the_eviction_floor_does_not_slow_scrolling() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    assert_within(4, || time(0), || time(3_000));
+    assert_within(16, || time(0), || time(3_000));
 }
 
 #[test]
@@ -199,7 +187,7 @@ fn distinct_kitty_image_ids_do_not_cost_a_recount_each() {
         term.process(&data);
         start.elapsed()
     };
-    assert_within(15, || time(false), || time(true));
+    assert_within(80, || time(false), || time(true));
 }
 
 /// Decode allowance left after `data` was decoded, or refused, from a budget

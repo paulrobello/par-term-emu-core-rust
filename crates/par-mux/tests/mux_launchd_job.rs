@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_par-mux");
 /// Generous next to the sub-second green path: a red run shows the loop
 /// within it (launchd relaunches a killed job after its throttle interval).
-const READY: Duration = Duration::from_secs(15);
+const READY: Duration = common::CEILING;
 
 fn uid() -> u32 {
     // SAFETY: getuid takes no arguments and cannot fail.

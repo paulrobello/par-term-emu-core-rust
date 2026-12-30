@@ -1006,7 +1006,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 
 The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one line. `row` and `col` are where an item starts, and `text` can be longer than the rest of that row, so `col + len(text)` is not a column on it. An item that starts in the scrollback and reaches the screen has its whole text at row 0, column 0. A line is followed at most 256 rows back into the scrollback. A line that a program breaks itself (tmux, editors) is not soft-wrapped and stays split.
 
-A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind or a bracket it did not open, and trailing `. , ; : ! ? '` are left out. An e-mail address loses its surrounding brackets, quotes and punctuation. A file path starts with `/`, `./` or `../` at the start of a word, outside any URL (a bare `src/main.rs` is not detected). A git hash is exactly 40 hex digits.
+A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind or a bracket it did not open, and trailing `. , ; : ! ? '` are left out. An e-mail address loses its surrounding brackets, quotes and punctuation. A file path starts with `/`, `./` or `../` at the start of a word, outside any URL (a bare `src/main.rs` is not detected). A git hash is exactly 40 hex digits. <!-- doc-path: example -->
 
 - `get_all_hyperlinks() -> list[str]`: Get all OSC 8 hyperlinks in terminal
 - `generate_color_palette(r: int, g: int, b: int, mode: str) -> ColorPalette`: Generate a color palette from a base color (e.g. `generate_color_palette(255, 0, 0, "complementary")`)

@@ -862,7 +862,7 @@ mod run_command_tests {
             let _ = answer.send((command, status));
         });
         let (command, status) = answered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the connect ignored its budget");
         let (code, message) = command.expect_err("nothing answers");
         assert_eq!(code, 2, "{message}");
@@ -1054,7 +1054,8 @@ mod run_command_tests {
                 "{message}"
             );
             assert!(
-                started.elapsed() < TEST_BUDGET * 3,
+                // timing: under the 10 s reply bound an added wait would take.
+                started.elapsed() < Duration::from_secs(8),
                 "the probe adds no wait"
             );
             assert_eq!(daemon.lines(), [PRELUDE, LIVENESS_LINE]);
@@ -1071,14 +1072,17 @@ mod run_command_tests {
             std::thread::sleep(Duration::from_secs(30));
             drop(stream);
         });
+        // Long enough that one budget per section (20 s) cannot pass for one.
+        let budget = std::time::Duration::from_secs(4);
         let started = std::time::Instant::now();
 
-        let code = run_status_budgeted(&daemon.path, TEST_BUDGET);
+        let code = run_status_budgeted(&daemon.path, budget);
 
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(
-            started.elapsed() < TEST_BUDGET * 3,
-            "status waited {:?} for a {TEST_BUDGET:?} budget",
+            // timing: one budget with room; per-section waits take five.
+            started.elapsed() < budget * 3,
+            "status waited {:?} for a {budget:?} budget",
             started.elapsed()
         );
     }

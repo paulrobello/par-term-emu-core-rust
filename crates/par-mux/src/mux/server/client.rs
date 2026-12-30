@@ -1969,7 +1969,7 @@ pub(super) static TEST_WRITER_DELAY_SERIAL: parking_lot::Mutex<()> = parking_lot
 fn test_writer_delay_wait() {
     use std::time::{Duration, Instant};
     if TEST_WRITER_DELAY.load(Ordering::Relaxed) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         while TEST_WRITER_DELAY.load(Ordering::Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -2256,7 +2256,7 @@ mod reply_charge_tests {
         let command = std::thread::spawn(move || {
             connection.on_line("new-session -s t".into());
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             let item = rx
                 .recv_deadline(deadline)
@@ -2266,7 +2266,7 @@ mod reply_charge_tests {
             }
         }
         persist_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the save was still pending");
         command.join().expect("command thread");
     }
@@ -2440,7 +2440,7 @@ mod writer_queue_tests {
             // writer can flush and tear the socket down mid-round under
             // load, and a setsockopt on a hung-up peer returns EINVAL.
             client
-                .set_recv_timeout(Some(std::time::Duration::from_secs(5)))
+                .set_recv_timeout(Some(crate::mux::test_wait::CEILING))
                 .expect("timeout installs");
             let evicted_for_writer = Arc::clone(&evicted);
             let writer = std::thread::spawn(move || {
@@ -2529,7 +2529,7 @@ mod writer_queue_tests {
         assert!(!reader.is_finished(), "the reader must be parked");
 
         let mut answered = 0;
-        while let Ok(item) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        while let Ok(item) = rx.recv_timeout(crate::mux::test_wait::CEILING) {
             answered += usize::from(item.len() > PAYLOAD);
             let len = replies.dequeued(&item);
             replies.written(len);

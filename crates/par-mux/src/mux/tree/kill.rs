@@ -10,6 +10,9 @@ thread_local! {
     /// Makes this thread's next pane-kill thread spawns fail, as at a pids limit.
     pub(crate) static REFUSE_KILL_THREAD: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Holds this thread's next pane kill until the sender fires or drops.
+    pub(crate) static HOLD_KILL: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// One daemon's pane kills. Shared by every tree that replaces another.
@@ -95,6 +98,16 @@ fn spawn_kill_thread(body: impl FnOnce() + Send + 'static) -> std::io::Result<()
     if REFUSE_KILL_THREAD.get() {
         return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
     }
+    #[cfg(test)]
+    let body = {
+        let held = HOLD_KILL.take();
+        move || {
+            if let Some(held) = held {
+                let _ = held.recv();
+            }
+            body();
+        }
+    };
     std::thread::Builder::new()
         .name("par-mux-pane-kill".into())
         .spawn(body)

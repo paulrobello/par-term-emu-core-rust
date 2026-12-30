@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import WAIT
 from test_advr3_shell import FISH_NATIVE_MARKS, _Fish
 
 FISH = shutil.which("fish")
@@ -40,7 +41,7 @@ def test_prompt_text_is_passed_through(mode_prompt: str, tmp_path: Path) -> None
         [FISH, "--no-config", "-i", "-c", setup],
         env={"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"},
         capture_output=True,
-        timeout=15,
+        timeout=WAIT,
         check=True,
     ).stdout
 
@@ -59,7 +60,6 @@ DEACTIVATE = (
 
 
 # r3-embed-07
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     "mode",
     [
@@ -92,11 +92,11 @@ def test_marks_survive_a_replaced_prompt(
     )
     sh = _Fish(tmp_path)
     try:
-        sh.settle()
+        sh.settle(lambda out: b"133;B\x07" in out)
         for change in changes:
-            sh.send(change.encode() + b"\r")
+            sh.run_line(change)
             # The first prompt after a change can lack its marks.
-            sh.send(b"true\r")
+            sh.run_line("true")
             for _ in range(2):
                 seen = sh.send(b"true\r").split(b"133;D", 1)[1]
                 assert seen.count(b"\x1b]133;A\x07") == 1, (change, seen)
@@ -106,7 +106,6 @@ def test_marks_survive_a_replaced_prompt(
 
 
 # r3-embed-07: a wrapper that calls its copy of ours only some of the time.
-@pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     "mode",
     ["", "function fish_mode_prompt; echo -n M; end"],
@@ -129,10 +128,10 @@ def test_rewrapping_a_conditional_wrapper_does_not_recurse(
     )
     sh = _Fish(tmp_path)
     try:
-        sh.settle()
-        sh.send(wrapper.encode() + b"\r")
-        sh.send(b"true\r")
-        sh.send(b"set -e SHORT\r")
+        sh.settle(lambda out: b"133;B\x07" in out)
+        sh.run_line(wrapper)
+        sh.run_line("true")
+        sh.run_line("set -e SHORT")
         for _ in range(2):
             seen = sh.send(b"true\r").split(b"133;D", 1)[1]
             assert b"(w) in> " in seen, seen

@@ -850,7 +850,7 @@ mod tests {
                     done.send(()).unwrap();
                 });
                 finished
-                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .recv_timeout(crate::test_time::TEST_DEADLINE)
                     .unwrap_or_else(|e| panic!("xterm={xterm} {cols}x{rows}: {e}"));
             }
         }

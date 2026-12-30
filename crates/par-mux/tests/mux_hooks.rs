@@ -307,7 +307,7 @@ fn pane_endpoint_marked(stage: &mut Stage, pane: &str, marker: &str) -> std::pat
         "send-keys -t {pane} -l 'echo {marker}${{PAR_MUX_SOCKET##*/}}'"
     ));
     stage.control.command(&format!("send-keys -t {pane} Enter"));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let mut found: Option<String> = None;
     while found.is_none() {
         let screen = stage
@@ -951,10 +951,10 @@ fn a_hook_connection_that_never_reads_is_evicted() {
     let mut stage = stage("hook-flood");
     let mut flooder = UnixStream::connect(&stage.path).expect("daemon accepts hook connection");
     flooder
-        .set_write_timeout(Some(Duration::from_secs(5)))
+        .set_write_timeout(Some(common::CEILING))
         .expect("timeout installs");
     flooder
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(common::CEILING))
         .expect("timeout installs");
     let frame = "{\"id\":1,\"method\":\"x\"}\n";
     let frames = 30_000_usize;
@@ -1111,7 +1111,7 @@ fn herdr_kimi_script_env_renamed_drives(pane_endpoints: bool) {
     stage.control.command(&format!(
         "send-keys -t {pane} 'echo PM=$PAR_MUX_ENV/$PAR_MUX_PANE_ID' Enter"
     ));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = stage
             .control
@@ -1435,7 +1435,7 @@ fn restart_relaunch_writes_the_default_daemon_log_with_hook_debug_lines() {
 
     let expected =
         format!("DEBUG: par-mux: hook report pane {pane} method pane.report_agent: accepted");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let mut log = String::new();
     while Instant::now() < deadline {
         log = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -1483,7 +1483,7 @@ fn killing_a_pane_closes_its_endpoint_connections() {
 
     // Every connection sees EOF inside the wake cadence (2 s) plus slack;
     // before the fix they stayed open indefinitely.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let mut open = 0;
         for conn in conns.iter_mut() {

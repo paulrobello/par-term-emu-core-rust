@@ -1,0 +1,8 @@
+{
+  "crates/par-mux/tests/mux_streams.rs": 2,
+  "crates/par-term-emu-core/src/coprocess.rs": 1,
+  "crates/par-term-emu-core/src/pty_session/reader.rs": 1,
+  "crates/par-term-emu-core/src/pty_session/sync_timer_tests.rs": 1,
+  "crates/par-term-emu-core/src/pty_session/tests.rs": 3,
+  "tests/test_macros_extended.py": 1
+}

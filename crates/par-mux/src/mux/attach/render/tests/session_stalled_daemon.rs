@@ -32,7 +32,7 @@ fn steady_traffic_is_not_a_stall() {
     let start = std::time::Instant::now();
     conn.send_forget("list-panes").expect("written");
     session.flash_stalled_daemon(&mut conn, start);
-    let deadline = start + std::time::Duration::from_secs(10);
+    let deadline = start + crate::mux::test_wait::CEILING;
     while conn.outstanding() > 0 {
         assert!(std::time::Instant::now() < deadline, "no reply");
         conn.poll_replies();
@@ -55,6 +55,7 @@ fn attach_startup_gives_up_within_one_budget() {
     let start = std::time::Instant::now();
     let err = AttachConn::connect(&path).err().expect("no daemon answers");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    // timing: relative to the startup budget.
     assert!(
         start.elapsed() < STARTUP_TIMEOUT + STARTUP_TIMEOUT / 2,
         "{:?}",

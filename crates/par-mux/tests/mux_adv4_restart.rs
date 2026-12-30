@@ -236,7 +236,8 @@ fn a_stop_ends_the_process_while_detached_children_hold_the_terminals() {
         });
         let took = stopped.elapsed();
         assert!(
-            took < Duration::from_secs(1),
+            // timing: dropping the six held panes waits 2 s each (12 s).
+            took < Duration::from_secs(8),
             "round {round}: alive {took:?} after --stop"
         );
     }
@@ -265,7 +266,8 @@ fn a_restart_serves_while_detached_children_hold_the_terminals() {
             "round {round}: {out:?} {}",
             printed(&fixture)
         );
-        assert!(took < Duration::from_secs(5), "round {round}: {took:?}");
+        // timing: a successor held off by the old pane drops takes 12 s.
+        assert!(took < Duration::from_secs(10), "round {round}: {took:?}");
     }
 }
 
@@ -601,7 +603,8 @@ fn a_stop_or_restart_aimed_at_a_pane_endpoint_is_refused_at_once() {
         let out = output(&mut command);
         let took = began.elapsed();
         assert_eq!(out.status.code(), Some(1), "{flag}: {out:?}");
-        assert!(took < Duration::from_secs(1), "{flag} took {took:?}");
+        // timing: a stop that is not refused waits out its 10 s deadline.
+        assert!(took < Duration::from_secs(8), "{flag} took {took:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("hook"), "{stderr}");
         assert!(

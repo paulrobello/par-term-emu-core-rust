@@ -109,7 +109,7 @@ fn run_hook_detached(
         // itself runs in the detached grandchild.
         .wait()
         .expect("launcher wait");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + crate::mux::test_wait::CEILING;
     while !result_path.exists() {
         assert!(Instant::now() < deadline, "{tag}: the hook never finished");
         std::thread::sleep(Duration::from_millis(20));
@@ -141,7 +141,7 @@ fn collect_requests(
             Ok((stream, _)) => {
                 let mut reader = std::io::BufReader::new(stream);
                 let mut line = String::new();
-                let read_deadline = Instant::now() + Duration::from_secs(2);
+                let read_deadline = Instant::now() + crate::mux::test_wait::CEILING;
                 loop {
                     match reader.read_line(&mut line) {
                         Ok(0) | Ok(_) => break,
@@ -204,7 +204,7 @@ fn the_hook_speaks_at_top_level_and_stays_silent_for_a_nested_claude() {
         false,
     );
     assert_eq!(done["code"], 0, "the hook exits clean: {done}");
-    let requests = collect_requests(&listener, 1, Duration::from_secs(3));
+    let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
     assert_eq!(requests.len(), 1, "exactly one request: {requests:?}");
     let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
     assert_eq!(request["method"], "pane.report_agent_session", "{request}");
@@ -293,7 +293,7 @@ fn the_hook_stamps_identity_on_state_reports_and_a_proof_on_its_release() {
         false,
     );
     assert_eq!(done["code"], 0, "{done}");
-    let requests = collect_requests(&listener, 1, Duration::from_secs(3));
+    let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
     assert_eq!(requests.len(), 1, "{requests:?}");
     let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
     assert_eq!(request["method"], "pane.report_agent", "{request}");
@@ -316,7 +316,7 @@ fn the_hook_stamps_identity_on_state_reports_and_a_proof_on_its_release() {
         false,
     );
     assert_eq!(done["code"], 0, "{done}");
-    let requests = collect_requests(&listener, 1, Duration::from_secs(3));
+    let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
     assert_eq!(requests.len(), 1, "{requests:?}");
     let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
     assert_eq!(request["method"], "pane.release_agent", "{request}");
@@ -372,7 +372,7 @@ fn a_clear_reason_session_end_does_not_release_the_claim() {
         false,
     );
     assert_eq!(done["code"], 0, "{done}");
-    let requests = collect_requests(&listener, 1, Duration::from_secs(3));
+    let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
     assert_eq!(requests.len(), 1, "{requests:?}");
     let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
     assert_eq!(request["method"], "pane.release_agent", "{request}");

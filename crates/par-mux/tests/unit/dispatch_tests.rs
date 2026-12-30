@@ -144,7 +144,7 @@ fn target_less_refresh_client_sizes_the_newest_active_window() {
     // the layout change.
     let broadcast = loop {
         let item = sink_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the resize broadcast a layout change");
         if item.starts_with("%layout-change") {
             break item;
@@ -234,7 +234,7 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
     let next_layout = |rx: &crate::mux::server::ClientRx| -> String {
         loop {
             let line = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(crate::mux::test_wait::CEILING)
                 .expect("a %layout-change arrives");
             if line.starts_with("%layout-change") {
                 return line;
@@ -695,7 +695,7 @@ fn a_failed_respawn_holds_the_pane_dead_for_a_retry() {
         .write(b"echo ARC089-STILL-WIRED\r")
         .unwrap();
     let wanted = format!("%output {pane} ");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut seen = String::new();
     while !seen.contains("ARC089-STILL-WIRED") {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -750,7 +750,7 @@ fn tree_running(script: &std::path::Path, log: &std::path::Path) -> Arc<Mutex<Mu
 
 #[cfg(unix)]
 fn wait_for_lines(log: &std::path::Path, count: usize) -> Vec<String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         let text = std::fs::read_to_string(log).unwrap_or_default();
         if text.lines().count() >= count {
@@ -832,7 +832,7 @@ fn a_pane_killed_during_respawn_k_leaves_no_process() {
     run_on(&tree, "new-window -t a -- sleep 600");
     let reply = std::thread::scope(|scope| {
         let respawn = scope.spawn(|| run_on(&tree, "respawn-pane -k -t %0"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !tree.lock().pane(PaneId(0)).is_some_and(MuxPane::dead) {
             assert!(!respawn.is_finished(), "the pane was never held");
             assert!(
@@ -847,7 +847,7 @@ fn a_pane_killed_during_respawn_k_leaves_no_process() {
     assert!(reply.contains("%error"), "the pane is gone: {reply}");
     assert!(tree.lock().pane(PaneId(0)).is_none());
     let kills = Arc::clone(&tree.lock().kills);
-    kills.wait(std::time::Duration::from_secs(10));
+    kills.wait(crate::mux::test_wait::CEILING);
     let text = std::fs::read_to_string(&log).unwrap();
     for pid in text.lines().map(|line| line.parse::<i32>().unwrap()) {
         // SAFETY: signal 0 only asks whether the process exists.
@@ -3829,7 +3829,8 @@ fn wait_output_times_out_on_a_live_pane_and_rejects_unknown_targets() {
     );
     assert!(
         waited >= std::time::Duration::from_millis(300)
-            && waited < std::time::Duration::from_secs(5),
+            // timing: relative to -T 300, far under a default wait.
+            && waited < std::time::Duration::from_secs(20),
         "the wait honors -T: {waited:?}"
     );
     let _ = tree.lock().pane_mut(pane).unwrap().kill();
@@ -3863,25 +3864,23 @@ fn wait_output_holds_no_lock_and_ends_when_the_pane_closes() {
     run(2, "split-window -t %0");
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| {
-            let started = std::time::Instant::now();
-            let reply = run(3, "wait-output -t %0 -m NEVER-PRINTED-9f3 -T 20000");
-            (reply, started.elapsed())
+            let ceiling = crate::mux::test_wait::CEILING.as_millis();
+            run(
+                3,
+                &format!("wait-output -t %0 -m NEVER-PRINTED-9f3 -T {ceiling}"),
+            )
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let started = std::time::Instant::now();
         let listed = run(4, "list-panes");
         assert!(listed.contains("%0") && listed.contains("%1"), "{listed}");
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            !waiting.is_finished(),
             "a parked wait must not hold the tree lock"
         );
         assert!(!run(5, "kill-pane -t %0").contains("%error"));
-        let (reply, waited) = waiting.join().expect("the wait thread");
+        // The closed error, not the timeout one: the kill ended the wait.
+        let reply = waiting.join().expect("the wait thread");
         assert_error(&reply, "wait-output: pane %0 closed without a match");
-        assert!(
-            waited < std::time::Duration::from_secs(10),
-            "the close ended the wait promptly: {waited:?}"
-        );
     });
     let _ = tree.lock().pane_mut(PaneId(1)).unwrap().kill();
 }
@@ -3911,14 +3910,9 @@ fn wait_output_ends_when_its_client_disconnects() {
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
     run(None, "new-session -s main");
-    let started = std::time::Instant::now();
     let reply = run(Some(42), "wait-output -t %0 -m NEVER-PRINTED-9f3 -T 20000");
+    // Not the timeout error: the lost client ended the wait before -T.
     assert_error(&reply, "wait-output: client disconnected");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
     let _ = tree.lock().pane_mut(PaneId(0)).unwrap().kill();
 }
 

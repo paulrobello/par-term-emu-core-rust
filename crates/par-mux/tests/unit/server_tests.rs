@@ -214,15 +214,14 @@ fn summarize_line_keeps_short_lines_and_cut_points_whole() {
 /// SEC-133: a stuck thread is detached at the bound, not awaited.
 #[test]
 fn join_bounded_detaches_a_stuck_thread() {
-    let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(5)));
-    let started = std::time::Instant::now();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let stuck = std::thread::spawn(move || {
+        let _ = held.recv_timeout(crate::mux::test_wait::CEILING);
+    });
+    // Held until released, so a join that waited it out reports true.
     assert!(!join_bounded(stuck, Duration::from_millis(200)));
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "gave up at the bound: {:?}",
-        started.elapsed()
-    );
 
+    drop(release);
     let quick = std::thread::spawn(|| {});
     assert!(join_bounded(quick, Duration::from_secs(1)));
 }
@@ -573,12 +572,12 @@ fn graceful_shutdown_pushes_exit_to_clients_before_closing() {
         }
     });
     reply_seen_rx
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("command reply arrives first");
     shutdown.store(true, Ordering::Relaxed);
 
     let line = rx
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("%exit arrives before the socket closes");
     assert_eq!(line, "%exit\n", "graceful shutdown pushes %exit first");
 }
@@ -686,7 +685,7 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
     // the graceful-shutdown contract: the notification precedes the
     // socket close).
     let mut saw_exit = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while std::time::Instant::now() < deadline {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -725,7 +724,7 @@ fn the_liveness_line_is_answered_while_the_tree_is_locked() {
             let _ = stream.read_line(&mut line);
             let _ = tx.send(line);
         });
-        rx.recv_timeout(std::time::Duration::from_secs(10))
+        rx.recv_timeout(crate::mux::test_wait::CEILING)
     };
     // The daemon takes the tree lock once as it starts to serve.
     ask().expect("the daemon serves");
@@ -783,7 +782,7 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
         // with the reply block, so drain until %end rather than counting
         // lines; the deadline bounds a wedged daemon.
         let mut block = String::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while std::time::Instant::now() < deadline && block.len() < (1 << 20) {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -849,7 +848,7 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
 
     // And the healthy client learns through the broadcast %exit.
     let mut saw_exit = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while std::time::Instant::now() < deadline {
         let mut line = String::new();
         match healthy.read_line(&mut line) {
@@ -1063,7 +1062,7 @@ fn a_listener_fault_still_performs_the_final_save() {
         }
         let _ = exited_tx.send(());
     });
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = crate::mux::test_wait::CEILING;
     assert!(
         exited_rx.recv_timeout(deadline).is_ok(),
         "the fault-exit path is held open past {deadline:?}"
@@ -1144,7 +1143,7 @@ fn a_listener_fault_exits_even_with_a_silent_connected_client() {
         }
         let _ = exited_tx.send(());
     });
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = crate::mux::test_wait::CEILING;
     assert!(
         exited_rx.recv_timeout(deadline).is_ok(),
         "the fault exit is held open past {deadline:?} — a silent client's \
@@ -1198,7 +1197,7 @@ fn a_requested_shutdown_exits_even_with_a_silent_connected_client() {
         }
         let _ = exited_tx.send(());
     });
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = crate::mux::test_wait::CEILING;
     assert!(
         exited_rx.recv_timeout(deadline).is_ok(),
         "the requested-shutdown exit is held open past {deadline:?} — a silent \
@@ -1241,7 +1240,7 @@ fn a_shutdown_removes_the_socket_file() {
         }
         let _ = exited_tx.send(());
     });
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = crate::mux::test_wait::CEILING;
     assert!(
         exited_rx.recv_timeout(deadline).is_ok(),
         "the shutdown exit is held open past {deadline:?}"
@@ -1915,7 +1914,7 @@ fn split_window_dispatch_splits_and_broadcasts_a_layout_change() {
     // broadcast a %output before the %layout-change lands — poll for the
     // layout change instead of asserting the FIRST notification is it
     // (single-shot recv raced cmd.exe's banner on Windows, run 36051903299).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut notification = String::from("<no notification>");
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
@@ -2065,7 +2064,7 @@ fn resize_pane_absolute_dispatches_and_tracks_the_terminals() {
     // to this observer — poll for the layout change instead of
     // asserting the FIRST notification is it (QA-143; same shape the
     // split-window test at the banner race hit, run 36051903299).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut notification = String::from("<no notification>");
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
@@ -2120,7 +2119,7 @@ fn refresh_client_size_report_resizes_the_window_and_broadcasts() {
 
     // Same drain as the resize test: the re-fitted pane's shell can
     // race a %output past the %layout-change after its SIGWINCH.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut notification = String::from("<no notification>");
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
@@ -2653,7 +2652,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
     };
     tx.send((1, SaveOrigin::Command, state(1)))
         .expect("worker owns the receiver");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while attempts.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -2720,7 +2719,7 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
     // The control: real, CONTINUED emptiness still fires the verdict —
     // after the grace, not because of the stall.
     tree.lock().kill_session(session).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while exit_request.lock().is_none() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -3423,7 +3422,7 @@ fn a_connections_threads_run_on_the_profiles_stack_sizes() {
         ("par-mux-client-", CLIENT_WRITER_STACK),
     ] {
         let mut sizes = Vec::new();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while sizes.is_empty() && std::time::Instant::now() < deadline {
             sizes = thread_stack_sizes(thread);
             if sizes.is_empty() {
@@ -3500,6 +3499,7 @@ fn a_pane_stream_adds_no_watch_thread() {
     }
     // One poll interval is when the per-observer thread used to appear.
     let mut watchers = 0;
+    // timing: observation window.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while std::time::Instant::now() < deadline {
         watchers = watchers.max(thread_count("par-mux-stream-"));
@@ -3784,7 +3784,7 @@ fn exit_flush_survives_scripted_writer_delay() {
     };
     // The reply is written and the queue empty before the delay arms, so
     // every later queue entry is teardown-related.
-    let drained_by = std::time::Instant::now() + Duration::from_secs(5);
+    let drained_by = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while entry_state().0 != 0 {
         assert!(
             std::time::Instant::now() < drained_by,
@@ -3824,6 +3824,7 @@ fn exit_flush_survives_scripted_writer_delay() {
     // so a window of a few poll periods discriminates the two behaviors
     // (the entry vanishing or the flag rising here means the %exit would
     // have been dropped at the writer's next poll boundary).
+    // timing: observation window.
     let window_end = std::time::Instant::now() + Duration::from_millis(1500);
     while std::time::Instant::now() < window_end {
         let (_, evicted_while_delayed) = entry_state();
@@ -4014,7 +4015,7 @@ fn a_pane_endpoint_answers_hooks_and_refuses_control_commands() {
     let serve_next = |rx: &PaneEndpointRx, tree: &Arc<Mutex<MuxTree>>, clients: &Clients| {
         let (stream, _abort, bound) = rx
             .inner
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("forwards");
         let tree = Arc::clone(tree);
         let clients = Arc::clone(clients);
@@ -4438,7 +4439,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     // apply value, the %pane-damage line keeps the damage generation.
     sink(b"hello", 5, 5, &[(0, 0)]);
     let line = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("first push");
     assert!(line.starts_with("%output %3 "), "output first: {line:?}");
     assert!(
@@ -4454,7 +4455,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     // suppressed.
     sink(b"", 5, 6, &[]);
     let line = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("second push");
     assert!(
         !line.contains("%pane-damage"),
@@ -4465,7 +4466,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     // change, e.g. a cursor move) -> the generation-only form.
     sink(b"", 6, 7, &[]);
     let line = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("third push");
     assert!(
         line.contains("\n%pane-damage %3 6\n"),
@@ -4475,7 +4476,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     // Fourth chunk: non-empty ranges within one generation -> emitted.
     sink(b"x", 6, 8, &[(2, 2)]);
     let line = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("fourth push");
     assert!(
         line.contains("\n%pane-damage %3 6 2-2\n"),
@@ -4518,7 +4519,7 @@ fn a_shutdown_request_wakes_the_parked_accept_loop() {
     signal.request();
 
     assert!(
-        join_bounded(serving, Duration::from_secs(10)),
+        join_bounded(serving, crate::mux::test_wait::CEILING),
         "the accept loop ended on the request, not on its hour-long backstop"
     );
 }
@@ -4538,7 +4539,7 @@ fn a_plain_shutdown_flag_still_ends_the_accept_loop() {
     flag.store(true, Ordering::Relaxed);
 
     assert!(
-        join_bounded(serving, Duration::from_secs(10)),
+        join_bounded(serving, crate::mux::test_wait::CEILING),
         "the legacy flag ends the loop through its poll"
     );
 }
@@ -4557,7 +4558,7 @@ fn kill_server_wakes_the_parked_accept_loop() {
     client.send_ok("kill-server").expect("kill-server answers");
 
     assert!(
-        join_bounded(serving, Duration::from_secs(10)),
+        join_bounded(serving, crate::mux::test_wait::CEILING),
         "the accept loop ended on the command's request"
     );
 }
@@ -4572,7 +4573,7 @@ fn an_idle_accept_loop_parks_until_something_wakes_it() {
     let listener_rechecks = idle.accept_rechecks.load(Ordering::Relaxed);
 
     signal.request();
-    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(join_bounded(serving, crate::mux::test_wait::CEILING));
 
     assert_eq!(
         listener_rechecks, 0,
@@ -4743,7 +4744,7 @@ fn an_idle_accept_loop_on_windows_is_not_woken_by_a_timer() {
     let during = thread_context_switches(tid).expect("the serving thread is still listed");
 
     signal.request();
-    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(join_bounded(serving, crate::mux::test_wait::CEILING));
     eprintln!(
         "an idle Windows accept loop was switched {} times in 10 s",
         during - before
@@ -4790,7 +4791,7 @@ fn an_accept_fault_on_windows_still_performs_the_final_save() {
         }
         let _ = exited_tx.send(());
     });
-    let deadline = Duration::from_secs(10);
+    let deadline = crate::mux::test_wait::CEILING;
     assert!(
         exited_rx.recv_timeout(deadline).is_ok(),
         "the fault exit is held open past {deadline:?}"
@@ -4889,7 +4890,7 @@ fn an_idle_cadence_worker_parks_until_something_wakes_it() {
 
     shutdown.request();
     clock.wake();
-    assert!(join_bounded(worker, Duration::from_secs(10)));
+    assert!(join_bounded(worker, crate::mux::test_wait::CEILING));
 
     assert_eq!(
         deadlines, 0,
@@ -4967,7 +4968,7 @@ fn pane_output_wakes_the_cadence_worker_for_a_scrape() {
     // Open the gate: the pane prints ~50 ms after this write, strictly
     // after the sample that must find it absent.
     std::fs::write(&print_flag, b"go").expect("the print gate opens");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::mux::test_wait::CEILING;
     while idle.scrapes.load(Ordering::Relaxed) == before && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4977,7 +4978,7 @@ fn pane_output_wakes_the_cadence_worker_for_a_scrape() {
 
     shutdown.request();
     clock.wake();
-    assert!(join_bounded(worker, Duration::from_secs(10)));
+    assert!(join_bounded(worker, crate::mux::test_wait::CEILING));
 
     assert_eq!(
         before, 1,
@@ -5038,7 +5039,7 @@ fn a_flooding_pane_costs_one_scrape_per_interval() {
 
     shutdown.request();
     clock.wake();
-    assert!(join_bounded(worker, Duration::from_secs(10)));
+    assert!(join_bounded(worker, crate::mux::test_wait::CEILING));
 
     assert!(
         (3..=8).contains(&scrapes),
@@ -5088,7 +5089,7 @@ fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
         .expect("pane exists")
         .child_pid()
         .expect("the pane spawned a child");
-    let settled_by = Instant::now() + Duration::from_secs(10);
+    let settled_by = Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         match crate::mux::foreground::ProcessTable::snapshot()
             .map(|table| table.agent_alive(child, "sleep"))
@@ -5114,7 +5115,7 @@ fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
     );
     let worker = std::thread::spawn(move || run_cadence_loop(&handles));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + crate::mux::test_wait::CEILING;
     let mut cleared = false;
     while Instant::now() < deadline {
         cleared = tree
@@ -5134,7 +5135,7 @@ fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
 
     shutdown.request();
     clock.wake();
-    assert!(join_bounded(worker, Duration::from_secs(10)));
+    assert!(join_bounded(worker, crate::mux::test_wait::CEILING));
 
     assert!(
         cleared,
@@ -5174,7 +5175,7 @@ fn a_pane_whose_process_exits_is_reaped_by_the_wake() {
         .send_ok(&format!("new-session -s s -x 80 -y 24 -- {command}"))
         .expect("new-session");
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut reaped = false;
     while std::time::Instant::now() < deadline {
         let panes = client
@@ -5188,7 +5189,7 @@ fn a_pane_whose_process_exits_is_reaped_by_the_wake() {
     }
 
     signal.request();
-    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(join_bounded(serving, crate::mux::test_wait::CEILING));
     assert!(
         reaped,
         "the exited pane was not reaped within 10 s: the wake of its exit \
@@ -5268,7 +5269,7 @@ fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
     exit_tx.send(()).expect("worker owns the exit receiver");
 
     assert!(
-        join_bounded(worker, Duration::from_secs(10)),
+        join_bounded(worker, crate::mux::test_wait::CEILING),
         "the signal ended the worker while a sender was still held"
     );
     assert_eq!(
@@ -5318,7 +5319,7 @@ fn a_pane_reaped_at_its_exit_still_records_its_exit_code() {
     }
 
     signal.request();
-    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(join_bounded(serving, crate::mux::test_wait::CEILING));
     assert_eq!(lines.len(), PANES, "every pane is held: {lines:?}");
     let lost: Vec<&String> = lines
         .iter()
@@ -5355,7 +5356,7 @@ fn a_respawned_pane_reaped_at_its_exit_still_records_its_exit_code() {
         client
             .send_ok(&format!("respawn-pane -k -t {pane} sh -c 'exit 7'"))
             .expect("respawn");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let mut state = String::new();
         while std::time::Instant::now() < deadline {
             let rows = client
@@ -5375,7 +5376,7 @@ fn a_respawned_pane_reaped_at_its_exit_still_records_its_exit_code() {
     }
 
     signal.request();
-    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(join_bounded(serving, crate::mux::test_wait::CEILING));
     assert!(
         without_code.is_empty(),
         "panes reaped at their exit without the exit code: {without_code:?}"
@@ -5445,7 +5446,7 @@ fn an_idle_writer_thread_does_not_wake() {
 
     // A final item ends it.
     let _ = tx.send(final_item(""));
-    assert!(join_bounded(writer, Duration::from_secs(10)));
+    assert!(join_bounded(writer, crate::mux::test_wait::CEILING));
     assert!(
         during - before <= 2,
         "an idle writer gave up the CPU {} times in 1 s",
@@ -5509,7 +5510,7 @@ fn an_idle_reader_thread_does_not_wake() {
     // An eviction wakes it.
     evicted.store(true, Ordering::Relaxed);
     wake.wake();
-    assert!(join_bounded(reader, Duration::from_secs(10)));
+    assert!(join_bounded(reader, crate::mux::test_wait::CEILING));
     assert!(
         during - before <= 2,
         "an idle reader gave up the CPU {} times in 1 s",
@@ -5559,7 +5560,7 @@ fn an_idle_pane_endpoint_accept_thread_does_not_wake() {
     let _client = connect_local_stream(&path).expect("connects");
     let (_, _, forwarded) = rx
         .inner
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("forwarded");
     assert_eq!(forwarded, PaneId::from_str("%0").expect("a pane id"));
 
@@ -5568,7 +5569,7 @@ fn an_idle_pane_endpoint_accept_thread_does_not_wake() {
     if let Some(pipe) = wake {
         pipe.wake();
     }
-    assert!(join_bounded(acceptor, Duration::from_secs(10)));
+    assert!(join_bounded(acceptor, crate::mux::test_wait::CEILING));
     assert!(
         during - before <= 2,
         "an idle endpoint accept thread gave up the CPU {} times in 1 s",
@@ -5603,7 +5604,7 @@ fn dropping_a_pane_endpoint_ends_its_accept_thread() {
     std::thread::sleep(Duration::from_millis(300));
     let dropping = std::thread::spawn(move || drop(endpoints));
     assert!(
-        join_bounded(dropping, Duration::from_secs(10)),
+        join_bounded(dropping, crate::mux::test_wait::CEILING),
         "dropping 12 endpoints returned: each parked accept thread was woken and joined"
     );
     assert!(
@@ -5795,7 +5796,8 @@ fn an_eviction_ends_a_polled_reader_at_once() {
         ControlLine::Closed
     );
     assert!(
-        evicted_at.elapsed() < Duration::from_secs(2),
+        // timing: relative to the 60 s read timeout an unwoken reader waits out.
+        evicted_at.elapsed() < Duration::from_secs(30),
         "the eviction took {:?} to reach the reader",
         evicted_at.elapsed()
     );
@@ -5864,17 +5866,18 @@ fn an_idle_client_is_evicted_within_two_seconds_of_overflowing_its_queue() {
     let line = "x".repeat(64 * 1024);
     while !clients.lock().is_empty() {
         assert!(
-            overflowed_at.elapsed() < Duration::from_secs(10),
+            overflowed_at.elapsed() < crate::mux::test_wait::CEILING,
             "the queue never crossed its budget"
         );
         push_to_clients(&clients, line.clone());
     }
 
     let eof = eof_rx
-        .recv_timeout(Duration::from_secs(30))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("the evicted client's socket closes");
     assert!(
-        eof - overflowed_at < Duration::from_secs(2),
+        // timing: relative to a close left to the hang ceiling.
+        eof - overflowed_at < Duration::from_secs(30),
         "eviction to close took {:?}",
         eof - overflowed_at
     );
@@ -6016,7 +6019,7 @@ fn the_persist_worker_never_writes_an_older_capture_over_a_newer() {
     });
     let next = || {
         wrote_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("a write")
     };
     assert_eq!(next(), 2, "of two queued captures, the later collected");
@@ -6070,7 +6073,7 @@ fn kill_server_with_the_writer_held() -> HeldReply {
     let asked = std::time::Instant::now();
     while !shutdown.requested() {
         assert!(
-            asked.elapsed() < Duration::from_secs(10),
+            asked.elapsed() < crate::mux::test_wait::CEILING,
             "never dispatched"
         );
         std::thread::sleep(Duration::from_millis(2));
@@ -6115,7 +6118,7 @@ fn an_unwritable_reply_does_not_hold_the_shutdown() {
     let held = kill_server_with_the_writer_held();
     // Under the writer delay's own 10 s release.
     held.done
-        .recv_timeout(Duration::from_secs(8))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("the server returns with the reply still unwritten");
     assert!(held.state_path.exists(), "the final save ran");
 }

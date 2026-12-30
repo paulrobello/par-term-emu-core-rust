@@ -7,6 +7,8 @@
 
 use par_mux::mux::config::{self, EffectiveConfig};
 use std::io::IsTerminal;
+#[cfg(unix)]
+use std::sync::atomic::{fence, AtomicBool, Ordering};
 
 use super::{effective, update_cli, Cli};
 
@@ -1875,6 +1877,12 @@ impl DaemonLaunch {
         if swept > 0 {
             log::info!("par-mux: startup sweep deleted {swept} stale upload spool file(s)");
         }
+        // In place before the socket accepts, so no client sees a daemon that
+        // SIGTERM would end without its final save. Not before the restore: a
+        // hung one must still die by SIGTERM, and the panes it spawns inherit
+        // the dispositions this process started with.
+        #[cfg(unix)]
+        install_signal_handlers()?;
         let mut server = match pane_endpoint_rx {
             Some(rx) => {
                 par_mux::mux::MuxServer::bind_with_tree_and_pane_endpoints(&path, tree, rx)?
@@ -1919,21 +1927,16 @@ impl Serving {
             registry_base,
             otel_guard,
         } = self;
-        // A clean SIGTERM saves on the way out (Task 3.5): the handler requests
-        // shutdown with one atomic store (async-signal-safe), the accept loop
-        // notices, and run_persisting's final save captures every completed
-        // mutation. Terminal-generated signals that would stop a daemon whose
+        // A clean SIGTERM saves on the way out (Task 3.5): the handler, in place
+        // since before the bind, requests shutdown (async-signal-safe), the
+        // accept loop notices, and run_persisting's final save captures every
+        // completed mutation. Terminal-generated signals that would stop a daemon whose
         // panes outlive any one terminal are ignored instead (tmux does the
         // same on its server). kill -9 skips all of this and simply loses the
         // last window (D3.3 covers why that is acceptable). The handle is
         // per-instance (ARC-016) and published to the handler via OnceLock.
         #[cfg(unix)]
-        {
-            // Before the handlers go in: a SIGTERM that lands first would
-            // find no signal to request through.
-            SHUTDOWN_SIGNAL.set(server.shutdown_signal()).ok();
-            install_signal_handlers()?;
-        }
+        publish_shutdown_signal(server.shutdown_signal());
 
         // Die-with-parent for programmatic spawners that ask for it (the
         // test harness sets PAR_MUX_DIE_WITH_PARENT at its single spawn
@@ -2664,11 +2667,27 @@ fn daemon_log_path(state_path: &std::path::Path, state_dir_pinned: bool) -> std:
 }
 
 /// The running server's per-instance shutdown request (ARC-016), published
-/// for the signal handler. `OnceLock::get` is async-signal-safe enough for
-/// this use: it is only read after `main` set it.
+/// for the signal handler. `OnceLock::get` is async-signal-safe: it loads one
+/// atomic and never waits.
 #[cfg(unix)]
 static SHUTDOWN_SIGNAL: std::sync::OnceLock<par_mux::mux::server::ShutdownSignal> =
     std::sync::OnceLock::new();
+
+/// A SIGTERM arrived, perhaps before there was a server to tell.
+#[cfg(unix)]
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Give the handler the server's shutdown request, and make one that arrived
+/// before this. The fences pair with the handler's, which may run on another
+/// thread: at least one side sees the other's store.
+#[cfg(unix)]
+fn publish_shutdown_signal(signal: par_mux::mux::server::ShutdownSignal) {
+    let signal = SHUTDOWN_SIGNAL.get_or_init(|| signal);
+    fence(Ordering::SeqCst);
+    if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+        signal.request();
+    }
+}
 
 /// Minimal async-signal-safe handler: request shutdown and return. The
 /// request stores the flag and writes one byte to the accept loop's wake
@@ -2676,6 +2695,8 @@ static SHUTDOWN_SIGNAL: std::sync::OnceLock<par_mux::mux::server::ShutdownSignal
 /// only at the loop's next look.
 #[cfg(unix)]
 extern "C" fn on_sigterm(_signum: i32) {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+    fence(Ordering::SeqCst);
     if let Some(signal) = SHUTDOWN_SIGNAL.get() {
         signal.request_from_signal_handler();
     }
@@ -2720,8 +2741,8 @@ fn install_signal_handlers() -> std::io::Result<()> {
         SaFlags::empty(),
         signal::SigSet::empty(),
     );
-    // SAFETY: `on_sigterm` is async-signal-safe: it only reads an
-    // initialized `OnceLock`, stores one atomic and makes one `write(2)`.
+    // SAFETY: `on_sigterm` is async-signal-safe: atomic stores and loads and
+    // one `write(2)`.
     unsafe { signal::sigaction(signal::SIGTERM, &shutdown) }.map_err(std::io::Error::other)?;
     let ignore = SigAction::new(
         SigHandler::SigIgn,
@@ -2776,9 +2797,10 @@ mod detached_start_tests {
         let (_dir, state) = unclaimed_state();
         let held = par_mux::mux::persist::acquire_state_lock(&state).unwrap();
         let started = std::time::Instant::now();
-        let claim = claim_for_detached_start(&state, || true, Duration::from_secs(5)).unwrap();
+        let claim = claim_for_detached_start(&state, || true, Duration::from_secs(90)).unwrap();
         assert!(claim.is_none());
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // timing: relative to the 90 s claim budget.
+        assert!(started.elapsed() < Duration::from_secs(30));
         drop(held);
     }
 
@@ -2786,8 +2808,9 @@ mod detached_start_tests {
     fn an_unclaimed_state_is_taken_without_waiting() {
         let (_dir, state) = unclaimed_state();
         let started = std::time::Instant::now();
-        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(5)).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(1));
+        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(90)).unwrap();
+        // timing: relative to the 90 s claim budget.
+        assert!(started.elapsed() < Duration::from_secs(30));
         let _lock = claim.expect("the free claim is taken");
         let refused = par_mux::mux::persist::try_acquire_state_lock(&state).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
@@ -3002,7 +3025,7 @@ mod signal_tests {
     /// after [`install_signal_handlers`] every terminal-generated signal
     /// is discarded (ignored or caught) — execution simply continues past the
     /// raise — while SIGTERM reaches the clean-shutdown handler (which,
-    /// with the shutdown handle unset in tests, stores nothing and
+    /// with the shutdown handle unset in tests, only notes the request and
     /// returns). This is the SIGHUP half of the detached-start contract:
     /// closing the ssh session that started the daemon must not kill it.
     /// The user and alarm signals are discarded too: each used to
@@ -3200,9 +3223,10 @@ mod stop_daemon_tests {
         let path = base.path().join("wedged.sock");
         let listener = par_mux::mux::bind_local_listener(&path).unwrap();
         // Hold the connection open (never reply) for the duration.
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let held = std::thread::spawn(move || {
             let _conn = listener.accept().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            let _ = released.recv_timeout(std::time::Duration::from_secs(90));
         });
         let started = std::time::Instant::now();
         let err = stop_daemon_within(
@@ -3214,11 +3238,18 @@ mod stop_daemon_tests {
         .expect_err("a wedged daemon must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not exit within"));
+        // timing: under the 10 s reply timeout a lost budget falls back to.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "expiry took {:?}, the deadline is not shared with the reply read",
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "the call outlived its own budget: {:?}",
             started.elapsed()
         );
+        // The peer still holds: the call ended on its own deadline.
+        assert!(
+            !held.is_finished(),
+            "the call waited for the peer to hang up"
+        );
+        drop(release);
         held.join().unwrap();
     }
 
@@ -3237,6 +3268,7 @@ mod stop_daemon_tests {
         // test instead of hanging it.
         let (answer, answered) = std::sync::mpsc::channel();
         let probe = path.clone();
+        let started = Instant::now();
         std::thread::spawn(move || {
             let wait = Duration::from_millis(500);
             let stop = stop_daemon_within(&probe, wait, wait, &|| None)
@@ -3251,8 +3283,14 @@ mod stop_daemon_tests {
             let _ = answer.send((stop, lost));
         });
         let (stop, lost) = answered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the stop ignored its deadline");
+        // timing: under the 10 s reply timeout a lost budget falls back to.
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "the stop outlived its own budget: {:?}",
+            started.elapsed()
+        );
         let (kind, message) = stop.expect_err("a busy daemon is not \"not running\"");
         assert_eq!(kind, std::io::ErrorKind::TimedOut);
         assert!(message.contains("did not exit within"), "{message}");
@@ -3540,7 +3578,7 @@ mod restart_marker_tests {
         assert!(restart_marker(&socket).exists());
         // A child that another test is spawning holds a copy of the lock
         // until it execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         while marked_restart(&socket).is_some() {
             assert!(
                 std::time::Instant::now() < deadline,

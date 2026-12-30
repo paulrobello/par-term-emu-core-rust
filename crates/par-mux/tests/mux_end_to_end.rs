@@ -4,6 +4,8 @@
 
 #![cfg(feature = "mux")]
 
+mod common;
+
 use interprocess::TryClone as _;
 use par_mux::mux::{connect_local_stream, MuxServer};
 use std::io::{BufRead, BufReader, Write};
@@ -33,7 +35,7 @@ fn connect(
     par_mux::mux::LocalStream,
     BufReader<par_mux::mux::LocalStream>,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     let stream = loop {
         match connect_local_stream(path) {
             Ok(stream) => break stream,
@@ -91,7 +93,7 @@ fn client_creates_a_session_and_receives_pushed_output() {
     writeln!(writer, "send-keys -t %0 'echo par-mux-marker' Enter").expect("write send-keys");
     writer.flush().expect("flush");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let mut saw_marker = false;
     let mut line = String::new();
     while Instant::now() < deadline && !saw_marker {
@@ -312,7 +314,7 @@ fn a_slow_spawn_does_not_stall_other_clients() {
     // Deterministic readiness: the dispatcher has REACHED the factory —
     // no sleep, no clock.
     entered_rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(common::CEILING)
         .expect("the dispatcher never reached the factory");
 
     // While the spawn is parked in the gate, client B's list-panes must
@@ -333,7 +335,7 @@ fn a_slow_spawn_does_not_stall_other_clients() {
         let body = read_reply_block(&mut reader_bg);
         let _ = body_tx.send(body);
     });
-    let body_b = body_rx.recv_timeout(Duration::from_secs(10)).expect(
+    let body_b = body_rx.recv_timeout(common::CEILING).expect(
         "list-panes did not answer while the spawn was parked in the gate; \
          the spawn must run off the tree lock",
     );
@@ -427,7 +429,7 @@ fn a_new_panes_first_output_is_pushed_even_when_wiring_lags() {
     let mut issuer = MuxClient::connect(&path).expect("issuer connects");
     issuer.send("new-session -s lag").expect("new-session");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let mut seen = String::new();
     while !seen.contains("EARLY-MARK") {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -480,7 +482,7 @@ fn a_dropped_mux_client_withdraws_its_viewer_claim() {
     drop(control);
 
     let mut probe = MuxClient::connect(&path).expect("probe connects");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let line = viewer_line(&mut probe);
         if !line.contains("viewers=attach:") {
@@ -497,7 +499,7 @@ fn a_dropped_mux_client_withdraws_its_viewer_claim() {
 /// Wait until the server's socket accepts a connection.
 #[cfg(unix)]
 fn wait_for_socket(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     while connect_local_stream(path).is_err() {
         assert!(Instant::now() < deadline, "server never listened");
         std::thread::sleep(Duration::from_millis(25));

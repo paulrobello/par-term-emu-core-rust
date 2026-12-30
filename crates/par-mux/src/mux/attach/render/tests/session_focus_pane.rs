@@ -81,7 +81,7 @@ fn exit_drained_in_a_resize_parks_pending_end() {
 #[test]
 fn the_view_records_why_it_ended() {
     let wait_for_end = |session: &mut WindowSession, conn: &mut _| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while std::time::Instant::now() < deadline && !session.drain_pushes(conn).is_break() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -364,7 +364,7 @@ fn roster_click_landing_survives_the_parked_session_window_follow() {
             break;
         }
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < crate::mux::test_wait::CEILING,
             "the landing never started"
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -453,7 +453,7 @@ fn roster_click_landing_survives_the_parked_client_session_follow() {
             break;
         }
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < crate::mux::test_wait::CEILING,
             "the landing never started"
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -641,7 +641,8 @@ fn slow_daemon_does_not_block_key_forwarding() {
     let started = std::time::Instant::now();
     session.route_stdin_bytes(&mut conn, b"abc");
     let typed = started.elapsed();
-    let limit = std::time::Duration::from_millis(200);
+    // timing: under the 1 s interactive bound a blocking send waits out.
+    let limit = crate::mux::attach::conn::INTERACTIVE_TIMEOUT.mul_f32(0.9);
     assert!(click < limit, "the click blocked the pump for {click:?}");
     assert!(typed < limit, "typing blocked the pump for {typed:?}");
 

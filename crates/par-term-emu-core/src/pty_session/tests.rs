@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_time::TEST_DEADLINE;
 
 /// Every PTY-holding test funnels through here so the NOFILE raise runs
 /// once: parallel test binaries inherit the OS soft limit (256 on macOS)
@@ -158,7 +159,7 @@ fn poll_running_reports_exit_despite_a_stale_reader_flag() {
 
     // Wait for the real exit, then simulate the ConPTY reader that never
     // noticed: the flag goes back up while the OS holds exit status.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while !matches!(session.try_wait(), Ok(Some(_))) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -185,7 +186,7 @@ fn poll_running_reports_exit_despite_a_stale_reader_flag() {
 fn spawn_and_reap_exit_3() -> PtySession {
     let mut session = new_test_session(80, 24, 1000);
     session.spawn("/bin/sh", &["-c", "exit 3"]).expect("spawn");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     loop {
         match session.try_wait() {
             Ok(Some(code)) => {
@@ -302,22 +303,13 @@ fn resize_records_one_recording_event_per_call() {
     assert_eq!(resizes, vec![Some((100, 30)), Some((120, 40))]);
 }
 
-/// Poll `export_text()` until `marker` appears (5s deadline), then
+/// Poll `export_text()` until `marker` appears (or [`TEST_DEADLINE`]), then
 /// return the final text — the shared shape for spawn-then-assert tests.
 fn wait_for_text(session: &PtySession, marker: &str) -> String {
-    wait_for_text_within(session, marker, std::time::Duration::from_secs(5))
-}
-
-/// [`wait_for_text`] with its own deadline.
-fn wait_for_text_within(
-    session: &PtySession,
-    marker: &str,
-    timeout: std::time::Duration,
-) -> String {
     let start_wait = std::time::Instant::now();
     loop {
         let content = session.export_text();
-        if content.contains(marker) || start_wait.elapsed() > timeout {
+        if content.contains(marker) || start_wait.elapsed() > TEST_DEADLINE {
             return content;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -426,7 +418,7 @@ fn test_wait_for_update_some_after_output() {
     #[cfg(windows)]
     let result = session.spawn("cmd.exe", &["/C", "echo wait-marker"]);
     assert!(result.is_ok());
-    let waited = session.wait_for_update(since, std::time::Duration::from_secs(5));
+    let waited = session.wait_for_update(since, TEST_DEADLINE);
     assert!(waited.is_some(), "output should advance the generation");
 }
 
@@ -453,18 +445,15 @@ fn test_wait_for_update_none_promptly_when_child_exits() {
     let mut session = new_test_session(80, 24, 1000);
     assert!(session.spawn("/usr/bin/true", &[]).is_ok());
     // Wait out the child's lifetime (no output; EOF is the only signal).
-    let _ = session.wait_for_update(
-        session.update_generation(),
-        std::time::Duration::from_secs(5),
-    );
+    let _ = session.wait_for_update(session.update_generation(), TEST_DEADLINE);
     // A wait past the current generation must return on the EOF wake,
-    // not sit out the 30 s deadline: the child is gone, nothing coming.
+    // not sit out its deadline: the child is gone, nothing coming.
     let since = session.update_generation();
     let start = std::time::Instant::now();
-    let waited = session.wait_for_update(since, std::time::Duration::from_secs(30));
+    let waited = session.wait_for_update(since, TEST_DEADLINE);
     assert!(waited.is_none());
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
+        start.elapsed() < TEST_DEADLINE,
         "EOF must wake the waiter, not the deadline"
     );
 }
@@ -480,7 +469,7 @@ fn test_wait_until_predicate_on_content() {
     // 30 s budget: the marker arrives in milliseconds unloaded, but the
     // echo child can be starved past 5 s under gate load (observed
     // 2026-09-23 alongside the generation-poll flakes).
-    assert!(session.wait_until(std::time::Duration::from_secs(30), |t| {
+    assert!(session.wait_until(TEST_DEADLINE, |t| {
         t.content().contains("wait-until-marker")
     }));
 }
@@ -623,9 +612,7 @@ fn test_spawn_with_env() {
 
     assert!(result.is_ok());
     assert!(
-        session.wait_until(std::time::Duration::from_secs(30), |t| t
-            .content()
-            .contains("hello")),
+        session.wait_until(TEST_DEADLINE, |t| t.content().contains("hello")),
         "the spawned command's output never arrived"
     );
 }
@@ -664,7 +651,7 @@ fn test_spawn_with_env_cwd() {
 
     // Wait for expected output with timeout
     let start_wait = std::time::Instant::now();
-    let timeout = std::time::Duration::from_secs(5);
+    let timeout = TEST_DEADLINE;
     let mut content = String::new();
     let mut found = false;
 
@@ -756,9 +743,7 @@ fn test_spawn_with_env_and_set_env_combined() {
 
     assert!(result.is_ok());
     assert!(
-        session.wait_until(std::time::Duration::from_secs(30), |t| t
-            .content()
-            .contains("test")),
+        session.wait_until(TEST_DEADLINE, |t| t.content().contains("test")),
         "the spawned command's output never arrived"
     );
 }
@@ -851,10 +836,7 @@ fn output_has_not_ended_while_the_reader_is_behind_an_exited_child() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let gate = std::sync::Mutex::new(gate);
     session.set_output_callback(std::sync::Arc::new(move |_: &[u8]| {
-        let _ = gate
-            .lock()
-            .expect("gate")
-            .recv_timeout(std::time::Duration::from_secs(30));
+        let _ = gate.lock().expect("gate").recv_timeout(TEST_DEADLINE);
     }));
     session
         .spawn("/bin/echo", &["LATE-READ-MARKER"])
@@ -866,7 +848,7 @@ fn output_has_not_ended_while_the_reader_is_behind_an_exited_child() {
     );
     drop(release);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while !session.output_ended() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -893,7 +875,7 @@ fn output_of_a_child_that_exits_before_the_first_read_is_kept() {
         .spawn("/bin/echo", &["EARLY-EXIT-MARKER"])
         .expect("spawn echo");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while session.is_running() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -937,7 +919,7 @@ fn test_generation_counter_increments_on_pty_output() {
     // The deadline is a starvation bound, not a timing assertion —
     // green runs finish in milliseconds — so allow the same 30 s the
     // wait_for_update EOF test budgets above.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     let gen_after = loop {
         let gen = session.update_generation();
         if gen > gen_before || std::time::Instant::now() > deadline {
@@ -1004,7 +986,7 @@ fn test_generation_advances_after_content_applied() {
     // this deadline is a starvation bound, and the 5 s bound still
     // expired under back-to-back gate load (2026-09-23) while green
     // runs finish in milliseconds.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     let observed = loop {
         let observed = observed_in_callback.load(Ordering::SeqCst);
         let final_gen = session.update_generation();
@@ -1079,7 +1061,7 @@ fn output_callback_sees_applied_terminal_state() {
         .expect("session wait should not fail for a printf");
     assert_eq!(code, 0, "printf failed, no marker can arrive");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while outcome.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -1117,7 +1099,7 @@ fn test_generation_counter_after_ctrl_c() {
     // first update is its own setup output on a still-empty screen, and a
     // Ctrl+C then ends cmd.exe with STATUS_CONTROL_C_EXIT.
     assert!(
-        session.wait_until(std::time::Duration::from_secs(30), |t| {
+        session.wait_until(TEST_DEADLINE, |t| {
             let content = t.content();
             let content = content.trim_end();
             #[cfg(windows)]
@@ -1133,7 +1115,7 @@ fn test_generation_counter_after_ctrl_c() {
     // cmd.exe draws its prompt before it starts to read: a Ctrl+C in that gap
     // draws nothing, so send it again until the shell answers.
     let gen_before_ctrl_c = session.update_generation();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     loop {
         session.write(b"\x03").unwrap();
         if session
@@ -1153,9 +1135,7 @@ fn test_generation_counter_after_ctrl_c() {
     session.write(b"echo TEST_GENERATION\r\n").unwrap();
 
     assert!(
-        session.wait_until(std::time::Duration::from_secs(30), |t| t
-            .content()
-            .contains("TEST_GENERATION")),
+        session.wait_until(TEST_DEADLINE, |t| t.content().contains("TEST_GENERATION")),
         "the echo never reached the screen after Ctrl+C"
     );
 
@@ -1235,7 +1215,7 @@ fn test_observer_dispatch_does_not_hold_write_lock() {
     assert!(result.is_ok(), "spawn should succeed: {:?}", result);
 
     // Wait for the reader thread to read the BEL byte and dispatch it.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while !probe.saw_any_invocation.load(Ordering::SeqCst) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1865,7 +1845,7 @@ fn par_mux_env_does_not_leak_into_spawned_ptys() {
     );
     session.spawn(shell, &[flag, probe]).expect("probe spawns");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     loop {
         let screen = session.with_terminal(|term| term.content());
         if screen.contains("LEAK=[") {
@@ -1926,7 +1906,7 @@ fn outer_agent_identity_env_does_not_leak_into_spawned_ptys() {
     );
     session.spawn(shell, &[flag, probe]).expect("probe spawns");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     loop {
         let screen = session.with_terminal(|term| term.content());
         if screen.contains("CC=[") {
@@ -2070,7 +2050,7 @@ fn damage_ranges_are_in_bounds_ascending_and_generations_monotonic() {
         )
         .expect("spawn");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the final marker chunk", deadline, || {
         chunks
             .lock()
@@ -2110,7 +2090,7 @@ fn wholesale_changes_report_the_whole_viewport() {
         )
         .expect("spawn");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the alt-screen exit chunk", deadline, || {
         chunks
             .lock()
@@ -2189,7 +2169,7 @@ fn resize_marks_the_whole_viewport_for_the_next_chunk() {
     session
         .spawn("/bin/sh", &["-c", "printf 'FIRST-MARK\\n'; sleep 5"])
         .expect("spawn");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the first chunk", deadline, || {
         chunks
             .lock()
@@ -2200,7 +2180,7 @@ fn resize_marks_the_whole_viewport_for_the_next_chunk() {
 
     session.resize(100, 30).expect("resize");
     session.write(b"RESIZED-MARK\n").expect("write");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the post-resize chunk", deadline, || {
         chunks
             .lock()
@@ -2235,7 +2215,7 @@ fn plain_output_callback_still_receives_the_bytes() {
     session
         .spawn("/bin/sh", &["-c", "printf 'PLAIN-MARK\\n'; sleep 5"])
         .expect("spawn");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the plain callback bytes", deadline, || {
         String::from_utf8_lossy(&collected.lock()).contains("PLAIN-MARK")
     });
@@ -2257,7 +2237,7 @@ fn damage_callback_takes_precedence_over_the_plain_one() {
     session
         .spawn("/bin/sh", &["-c", "printf 'PRECEDENCE-MARK\\n'; sleep 5"])
         .expect("spawn");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the damage callback bytes", deadline, || {
         chunks
             .lock()
@@ -2358,14 +2338,15 @@ fn write_without_recording_needs_no_terminal_write_lock() {
     session.spawn("cat", &[]).expect("spawn cat");
 
     let term = Arc::clone(&session.terminal);
+    let (release, released) = mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
         let _guard = term.write();
-        std::thread::sleep(Duration::from_millis(400));
+        let _ = released.recv();
     });
     // Deterministic: wait until the holder actually owns the write lock
     // (try_write fails exactly then), so the write below always races a
     // held lock.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + TEST_DEADLINE;
     while session.terminal.try_write().is_some() {
         assert!(Instant::now() < deadline, "lock holder never acquired");
         std::thread::sleep(Duration::from_millis(2));
@@ -2378,9 +2359,10 @@ fn write_without_recording_needs_no_terminal_write_lock() {
         tx.send(result).expect("probe channel");
     });
     let result = rx
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(TEST_DEADLINE)
         .expect("write blocked on the Terminal lock while recording was off");
     result.expect("write with held Terminal lock");
+    drop(release);
     holder.join().expect("holder");
 }
 
@@ -2458,7 +2440,7 @@ fn input_queue_delivers_chunks_in_fifo_order() {
     // Drain time is bounded: 8 tiny chunks with echo on land in
     // milliseconds; poll the terminal content for the last chunk, then
     // verify full order.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TEST_DEADLINE;
     loop {
         let text = session.export_text();
         if text.contains("CHUNK07-END") {
@@ -2577,8 +2559,12 @@ fn closing_the_input_queue_releases_a_sender_while_the_tty_is_stuck() {
                 }
             }
         });
-        // One chunk in flight and a full queue behind it.
-        while results.recv_timeout(Duration::from_millis(500)) == Ok(true) {}
+        // One chunk in flight and a full queue behind it; the next one blocks.
+        // The queue's 16 chunks and the one in the tty writer.
+        for _ in 0..17 {
+            assert_eq!(results.recv_timeout(TEST_DEADLINE), Ok(true));
+        }
+        assert!(results.recv_timeout(Duration::from_millis(500)).is_err());
 
         let started = Instant::now();
         if abort {
@@ -2586,8 +2572,8 @@ fn closing_the_input_queue_releases_a_sender_while_the_tty_is_stuck() {
         } else {
             queue.shutdown(None);
         }
-        assert!(started.elapsed() < Duration::from_secs(5), "abort={abort}");
-        let blocked = results.recv_timeout(Duration::from_secs(5));
+        assert!(started.elapsed() < TEST_DEADLINE, "abort={abort}");
+        let blocked = results.recv_timeout(TEST_DEADLINE);
         drop(release);
         assert_eq!(
             blocked,
@@ -2748,7 +2734,7 @@ fn the_exit_callback_fires_when_the_reader_sees_eof() {
     }));
     session.spawn("/bin/echo", &["bye"]).expect("spawn");
 
-    rx.recv_timeout(std::time::Duration::from_secs(10))
+    rx.recv_timeout(TEST_DEADLINE)
         .expect("the reader's EOF ran the exit callback");
 }
 
@@ -2771,7 +2757,7 @@ fn the_exit_callback_fires_when_the_exit_is_observed() {
         .spawn("cmd.exe", &["/C", "echo bye"])
         .expect("spawn");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while session.poll_running() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -3045,12 +3031,10 @@ fn pty_recording_holds_each_output_chunk_once() {
     // Before wait(): reaping marks the session stopped, and wait_until then
     // gives up on output the reader has not applied yet.
     assert!(
-        session
-            .update_waiter()
-            .wait_until(std::time::Duration::from_secs(5), |t| {
-                // The line and its end can arrive in two reads.
-                t.content().contains("ONE") && t.cursor().row == 1
-            }),
+        session.update_waiter().wait_until(TEST_DEADLINE, |t| {
+            // The line and its end can arrive in two reads.
+            t.content().contains("ONE") && t.cursor().row == 1
+        }),
         "no output"
     );
     session.wait().unwrap();
@@ -3095,7 +3079,7 @@ fn drop_in_a_forked_child_leaves_the_parents_process_running() {
         unsafe { libc::_exit(0) };
     }
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     let mut status = 0;
     // SAFETY: `forked` is this test's own child and `status` is a live local.
     while unsafe { libc::waitpid(forked, &mut status, libc::WNOHANG) } == 0 {
@@ -3149,7 +3133,7 @@ fn output_listeners_add_to_the_callback_instead_of_replacing_it() {
     assert!(!session.remove_output_listener(first));
     session.spawn("/bin/sh", &["-c", "printf b"]).unwrap();
     session.wait().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while seen[2].lock().len() < 2 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -3225,7 +3209,7 @@ fn a_panic_while_handling_output_leaves_the_reader_running() {
         )
         .unwrap();
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while !exited.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -3250,7 +3234,7 @@ mod blocked_input {
     use std::sync::mpsc::{channel, Receiver};
     use std::time::{Duration, Instant};
 
-    const HELD_TTY: &str = "stty raw -echo; trap '' HUP; sleep 40 & printf ready; wait";
+    const HELD_TTY: &str = "stty raw -echo; trap '' HUP; sleep 200 & printf ready; wait";
     /// The bound of the queue in `pty_session/io.rs`.
     const INPUT_QUEUE_CHUNKS: usize = 16;
 
@@ -3264,7 +3248,7 @@ mod blocked_input {
     fn blocked_session_of(script: &str) -> (PtySession, u32, Receiver<usize>, usize) {
         let mut session = new_test_session(80, 24, 100);
         session.spawn("/bin/sh", &["-c", script]).expect("spawn sh");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TEST_DEADLINE;
         while !session.content().contains("ready") {
             assert!(Instant::now() < deadline, "the child never became ready");
             std::thread::sleep(Duration::from_millis(10));
@@ -3285,7 +3269,7 @@ mod blocked_input {
         });
         // A starved thread also holds the count still, so it counts only once
         // the queue is full and the writer holds one chunk more.
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + TEST_DEADLINE;
         let mut seen = sent.load(Ordering::SeqCst);
         loop {
             std::thread::sleep(Duration::from_millis(300));
@@ -3311,7 +3295,7 @@ mod blocked_input {
     }
 
     fn assert_writer_fails(pid: u32, failure: &Receiver<usize>, blocked_at: usize) {
-        let result = failure.recv_timeout(Duration::from_secs(5));
+        let result = failure.recv_timeout(TEST_DEADLINE);
         kill_group(pid);
         assert_eq!(
             result.expect("the blocked write never returned"),
@@ -3327,7 +3311,7 @@ mod blocked_input {
             teardown();
             let _ = done.send(());
         });
-        let result = finished.recv_timeout(Duration::from_secs(8));
+        let result = finished.recv_timeout(TEST_DEADLINE);
         if result.is_err() {
             kill_group(pid);
         }
@@ -3350,7 +3334,7 @@ mod blocked_input {
     fn an_exit_nobody_asked_for_releases_a_blocked_write() {
         let (session, pid, failure, _) =
             blocked_session_of("stty raw -echo; printf ready; exec sleep 10");
-        let result = failure.recv_timeout(Duration::from_secs(15));
+        let result = failure.recv_timeout(TEST_DEADLINE);
         kill_group(pid);
         result.expect("the blocked write never returned");
         assert!(!session.is_running());
@@ -3394,9 +3378,7 @@ fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
         .expect("spawn");
     let mut seen = Vec::new();
     loop {
-        let (data, locked, size) = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("end of output");
+        let (data, locked, size) = rx.recv_timeout(TEST_DEADLINE).expect("end of output");
         assert_eq!(size, (80, 24));
         match data {
             Some(data) => {
@@ -3412,6 +3394,29 @@ fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
     assert_eq!(seen, b"hello");
 }
 
+/// Drop `session` and check that it waited for its threads rather than giving
+/// up on one: the reader holds the input queue and the writer thread the PTY
+/// writer until they end.
+#[cfg(unix)]
+fn drop_joins_its_threads(session: PtySession) {
+    let queue = Arc::downgrade(session.input_queue.as_ref().expect("queue"));
+    let writer = Arc::downgrade(session.writer.as_ref().expect("writer"));
+    let dropping = std::time::Instant::now();
+    drop(session);
+    // A drop that waits out one of its 2 s bounds takes longer than this,
+    // even when the thread it gave up on has ended since.
+    let took = dropping.elapsed();
+    assert!(
+        took < std::time::Duration::from_millis(1900),
+        "drop took {took:?}"
+    );
+    assert!(queue.upgrade().is_none(), "the reader outlived the drop");
+    assert!(
+        writer.upgrade().is_none(),
+        "the writer thread outlived the drop"
+    );
+}
+
 /// BINDINGS-03: a child that never reads its replies does not stop the
 /// reader, so its later output still reaches the screen.
 #[cfg(unix)]
@@ -3423,19 +3428,13 @@ fn a_flood_of_queries_a_child_never_reads_does_not_stop_output() {
             "/bin/sh",
             &[
                 "-c",
-                "stty raw -echo; awk 'BEGIN{for(i=0;i<20000;i++)printf \"\\033[c\"}'; printf DONE; sleep 20",
+                "stty raw -echo; awk 'BEGIN{for(i=0;i<20000;i++)printf \"\\033[c\"}'; printf DONE; sleep 200",
             ],
         )
         .expect("spawn");
     let content = wait_for_text(&session, "DONE");
-    let dropping = std::time::Instant::now();
-    drop(session);
-    let dropped_in = dropping.elapsed();
     assert!(content.contains("DONE"), "the reader stopped: {content:?}");
-    assert!(
-        dropped_in < std::time::Duration::from_millis(1500),
-        "drop took {dropped_in:?}"
-    );
+    drop_joins_its_threads(session);
 }
 
 /// Host input its child never read does not hold up the drop either, and the
@@ -3447,23 +3446,12 @@ fn unread_host_input_does_not_delay_the_drop() {
     session
         .spawn(
             "/bin/sh",
-            &["-c", "stty raw -echo; printf ready; exec sleep 20"],
+            &["-c", "stty raw -echo; printf ready; exec sleep 200"],
         )
         .expect("spawn");
     assert!(wait_for_text(&session, "ready").contains("ready"));
     session.write(&vec![b'y'; 400_000]).expect("write");
-    let queue = Arc::downgrade(session.input_queue.as_ref().expect("queue"));
-    let dropping = std::time::Instant::now();
-    drop(session);
-    let dropped_in = dropping.elapsed();
-    assert!(
-        dropped_in < std::time::Duration::from_millis(1500),
-        "drop took {dropped_in:?}"
-    );
-    assert!(
-        queue.upgrade().is_none(),
-        "the input queue outlived the drop"
-    );
+    drop_joins_its_threads(session);
 }
 
 /// BINDINGS-03: a reply waiting behind blocked host input does not stop the
@@ -3485,7 +3473,7 @@ fn a_query_behind_blocked_host_input_does_not_stop_output() {
         .expect("spawn");
     assert!(wait_for_text(&session, "ready").contains("ready"));
     session.write(&vec![b'y'; 200_000]).expect("write");
-    let content = wait_for_text_within(&session, "ALLREAD", std::time::Duration::from_secs(20));
+    let content = wait_for_text(&session, "ALLREAD");
     assert!(content.contains("ALLREAD"), "the child never finished");
 }
 
@@ -3496,7 +3484,7 @@ fn drop_reaps_a_child_that_exited_by_itself() {
     let mut session = new_test_session(80, 24, 100);
     session.spawn("/usr/bin/true", &[]).expect("spawn");
     let pid = session.child_pid().expect("pid") as libc::pid_t;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while session.is_running() {
         assert!(std::time::Instant::now() < deadline, "no end of output");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -3627,7 +3615,6 @@ fn redaction_covers_assignments_after_a_comma() {
 #[cfg(unix)]
 #[test]
 fn a_respawn_ends_the_sequence_the_old_child_left_open() {
-    use std::time::Duration;
     for tail in [
         "\\033]0;half",
         "\\033Pq#0",
@@ -3641,7 +3628,7 @@ fn a_respawn_ends_the_sequence_the_old_child_left_open() {
         let script = format!("printf 'GO{tail}'; exec sleep 30");
         session.spawn("/bin/sh", &["-c", &script]).expect("spawn");
         assert!(
-            session.wait_until(Duration::from_secs(10), |t| t.content().contains("GO")),
+            session.wait_until(TEST_DEADLINE, |t| t.content().contains("GO")),
             "{tail}: no output"
         );
         session.kill().expect("kill");
@@ -3649,7 +3636,7 @@ fn a_respawn_ends_the_sequence_the_old_child_left_open() {
             .spawn("/bin/sh", &["-c", "printf '\\rNEW'; exec sleep 30"])
             .expect("respawn");
         assert!(
-            session.wait_until(Duration::from_secs(10), |t| t.content().contains("NEW")),
+            session.wait_until(TEST_DEADLINE, |t| t.content().contains("NEW")),
             "{tail}: {:?}",
             session.content()
         );
@@ -3662,7 +3649,6 @@ fn a_respawn_ends_the_sequence_the_old_child_left_open() {
 #[cfg(unix)]
 #[test]
 fn a_respawn_ends_the_open_input_of_applied_output_copies_too() {
-    use std::time::Duration;
     for tail in [
         "\\303",
         "\\033[3",
@@ -3698,18 +3684,18 @@ fn a_respawn_ends_the_open_input_of_applied_output_copies_too() {
         }));
         let script = format!("printf 'ab{tail}'");
         session.spawn("/bin/sh", &["-c", &script]).expect("spawn");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + TEST_DEADLINE;
         wait_for(tail, deadline, || ended.load(Ordering::SeqCst));
         session
             .spawn("/bin/sh", &["-c", "printf XY; exec sleep 30"])
             .expect("respawn");
         assert!(
-            session.wait_until(Duration::from_secs(10), |t| t.content().contains("XY")),
+            session.wait_until(TEST_DEADLINE, |t| t.content().contains("XY")),
             "{tail}: {:?}",
             session.content()
         );
         let want = session.terminal().read().content();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + TEST_DEADLINE;
         wait_for(tail, deadline, || copy.lock().content() == want);
         session.kill().expect("kill");
     }
@@ -3721,7 +3707,6 @@ fn a_respawn_ends_the_open_input_of_applied_output_copies_too() {
 #[test]
 fn a_respawn_tells_output_consumers_before_the_new_program_prints() {
     use std::sync::{Arc, Mutex as StdMutex};
-    use std::time::Duration;
     let mut session = PtySession::new(40, 8, 100);
     let ended = Arc::new(AtomicBool::new(false));
     let end = Arc::clone(&ended);
@@ -3733,7 +3718,7 @@ fn a_respawn_tells_output_consumers_before_the_new_program_prints() {
     session
         .spawn("/bin/sh", &["-c", "printf 'ab\\033]0;ti'"])
         .expect("spawn");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the end of output", deadline, || {
         ended.load(Ordering::SeqCst)
     });
@@ -3750,7 +3735,7 @@ fn a_respawn_tells_output_consumers_before_the_new_program_prints() {
     session
         .spawn("/bin/sh", &["-c", "exec sleep 30"])
         .expect("respawn");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     wait_for("the end of the old input", deadline, || {
         *called.lock().unwrap() == b"\x18\x1b\\" && *heard.lock().unwrap() == b"\x18\x1b\\"
     });
@@ -3791,7 +3776,7 @@ fn a_child_reaped_elsewhere_counts_as_exited() {
     assert_eq!(session.signals_sent.load(Ordering::SeqCst), 0);
     // Nothing on the session observed this exit, so `spawn()` accepts a new
     // child only once the reader has seen the end of the output.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     while session.is_running() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -3908,7 +3893,7 @@ fn a_forked_process_does_not_report_a_live_child_as_exited() {
         unsafe { libc::_exit(i32::from(claimed)) };
     }
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TEST_DEADLINE;
     let mut status = 0;
     // SAFETY: `forked` is this test's own child and `status` is a live local.
     while unsafe { libc::waitpid(forked, &mut status, libc::WNOHANG) } == 0 {

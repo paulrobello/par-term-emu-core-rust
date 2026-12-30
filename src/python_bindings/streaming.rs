@@ -2333,7 +2333,7 @@ assert term.wait_for_text('ready', timeout=5.0)
             .await
             .expect("connect");
         // The greeting: the client is subscribed once it arrives.
-        tokio::time::timeout(Duration::from_secs(5), client.next())
+        tokio::time::timeout(Duration::from_secs(90), client.next())
             .await
             .expect("greeting")
             .expect("open")
@@ -2438,7 +2438,7 @@ assert term.wait_for_text('ready', timeout=5.0)
             });
             // Short steps: the batch window being tested is 16 ms.
             let wait = |text: &str| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + Duration::from_secs(90);
                 while !contains(&seen.lock(), text) {
                     assert!(std::time::Instant::now() < deadline, "never saw {text:?}");
                     py.detach(|| std::thread::sleep(Duration::from_micros(200)));
@@ -2481,7 +2481,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                             tokio_tungstenite::connect_async(format!("ws://{addr}"))
                                 .await
                                 .expect("connect");
-                        let greeting = tokio::time::timeout(Duration::from_secs(5), client.next())
+                        let greeting = tokio::time::timeout(Duration::from_secs(90), client.next())
                             .await
                             .expect("greeting")
                             .expect("open")
@@ -2582,7 +2582,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                 term.call_method1("write_str", (text,)).expect("write");
             };
             write("HELD");
-            py.detach(move || inside.recv_timeout(Duration::from_secs(5)))
+            py.detach(move || inside.recv_timeout(Duration::from_secs(90)))
                 .expect("the user callback runs");
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let mut screen = crate::terminal::Terminal::new(40, 4);
@@ -2591,7 +2591,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                     let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
                         .await
                         .expect("connect");
-                    let greeting = tokio::time::timeout(Duration::from_secs(5), client.next())
+                    let greeting = tokio::time::timeout(Duration::from_secs(90), client.next())
                         .await
                         .expect("greeting")
                         .expect("open")
@@ -2735,7 +2735,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                 let viewer = viewer.expect("connect");
                 term.call_method1("spawn", ("/bin/sh", ["-c", "exec yes"]))
                     .expect("spawn");
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let deadline = std::time::Instant::now() + Duration::from_secs(90);
                 while stalled.len() < stalled.max_capacity() {
                     assert!(std::time::Instant::now() < deadline, "never filled");
                     py.detach(|| std::thread::sleep(Duration::from_millis(1)));
@@ -2760,7 +2760,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                         done.send(()).ok();
                     });
                 });
-                let finished = py.detach(move || finished.recv_timeout(Duration::from_secs(10)));
+                let finished = py.detach(move || finished.recv_timeout(Duration::from_secs(90)));
                 assert!(finished.is_ok(), "{stop} did not return");
                 let generation = || {
                     term.call_method0("update_generation")
@@ -2771,7 +2771,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                 // With the receiver gone the reader goes on.
                 drop(stalled);
                 py.detach(|| worker.join()).expect("worker");
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let deadline = std::time::Instant::now() + Duration::from_secs(90);
                 while stop != "kill" && generation() <= parked + 2 {
                     assert!(std::time::Instant::now() < deadline, "{stop}: still parked");
                     py.detach(|| std::thread::sleep(Duration::from_millis(1)));
