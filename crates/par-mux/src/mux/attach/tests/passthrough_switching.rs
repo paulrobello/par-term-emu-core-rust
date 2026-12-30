@@ -886,3 +886,53 @@ fn reverse_video_leaves_with_its_pane_and_returns_with_it() {
     let exit = String::from_utf8_lossy(&passthrough_exit_reset(80, false)).into_owned();
     assert!(exit.contains("\x1b[?5l"), "a detach turns it off: {exit:?}");
 }
+
+/// Another client kills the window shown here: the view says so, keeps the
+/// session while it is listed, and prefix n lands on its active window.
+#[test]
+fn a_closed_shown_window_shows_the_exit_and_a_window_chord_leaves_it() {
+    let (_rx, mut session) = scripted_passthrough(
+        "pt-closed",
+        &[
+            ("pane-info -t %0", "!err"),
+            ("list-sessions", "$0: work"),
+            ("list-windows -t $0", "@1 * two"),
+            ("list-panes -t @1", "%1 0 *"),
+        ],
+    );
+    let closed = TmuxNotification::WindowClose {
+        window_id: "@0".to_string(),
+    };
+    assert!(session.handle_event(&closed, &mut StatusDirty(false)));
+    assert_eq!(session.exited, Some(None), "the exit cue");
+    session.refresh_status();
+    assert_eq!(session.session_id.as_deref(), Some("$0"));
+    assert!(!session.route_bytes(&[0x02, b'n']));
+    assert_eq!((session.window.as_str(), session.pane.as_str()), ("@1", "%1"));
+}
+
+/// The shown pane of a split is killed and the window survives: the layout
+/// change moves the view to the window's marked pane.
+#[test]
+fn a_killed_pane_of_a_split_moves_the_view_to_the_marked_pane() {
+    let (_rx, mut session) = scripted_passthrough(
+        "pt-split",
+        &[
+            ("pane-info -t %0", "!err"),
+            ("list-panes -t @0", "%1 0 *"),
+        ],
+    );
+    session.layout_changed = true;
+    session.follow_pane_size();
+    assert_eq!(session.pane, "%1");
+}
+
+/// The chord that cycles panes leaves a pane the window no longer lists, even
+/// when only one remains.
+#[test]
+fn prefix_o_leaves_an_unlisted_pane_for_the_only_one_left() {
+    let (_rx, mut session) =
+        scripted_passthrough("pt-lone", &[("list-panes -t @0", "%1 0 *")]);
+    assert!(!session.route_bytes(&[0x02, b'o']));
+    assert_eq!(session.pane, "%1");
+}

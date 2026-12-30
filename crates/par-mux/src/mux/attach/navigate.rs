@@ -25,12 +25,15 @@ impl Session {
             .filter(|p| p.starts_with('%'))
             .map(str::to_string)
             .collect();
-        if panes.len() < 2 {
-            return;
+        // A shown pane the window no longer lists was killed: any listed
+        // one is a move.
+        let next = match panes.iter().position(|p| *p == self.pane) {
+            Some(current) => (current + 1) % panes.len(),
+            None => 0,
+        };
+        if let Some(pane) = panes.get(next).filter(|pane| **pane != self.pane) {
+            self.switch_to_pane(pane);
         }
-        let current = panes.iter().position(|p| *p == self.pane).unwrap_or(0);
-        let next = (current + 1) % panes.len();
-        self.switch_to_pane(&panes[next]);
     }
 
     /// prefix n/p: move to the next/previous window of the session and
@@ -41,9 +44,13 @@ impl Session {
         };
         // A timed-out resolve (ARC-137's interactive bound) moves nowhere,
         // like a refused one.
-        if let Ok(Some(landing)) =
-            window_switch_target(&mut self.conn, &session, &self.window, direction > 0)
-        {
+        let landing =
+            match window_switch_target(&mut self.conn, &session, &self.window, direction > 0) {
+                // The window shown here closed: back to the session's own.
+                Ok(None) if self.exited.is_some() => session_landing(&mut self.conn, &session),
+                other => other,
+            };
+        if let Ok(Some(landing)) = landing {
             self.land_on(landing);
         }
     }

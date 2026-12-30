@@ -705,11 +705,18 @@ impl Session {
                 // dropped, keyboard requests and all, which no replay
                 // carries.
                 self.output_fence = None;
-                self.reset_dead_process();
-                self.emulator.feed(PANE_LOOKS_OFF);
-                self.reporting.shown = Default::default();
-                self.border_queries = Default::default();
-                self.dead_reset = true;
+                self.end_shown_program();
+                status_dirty.mark();
+            }
+            // Another client closed the window shown here, and no
+            // `%pane-exited` says so. A pane that moved elsewhere first
+            // still answers, under its new window.
+            TmuxNotification::WindowClose { window_id } if *window_id == self.window => {
+                if !self.read_pane_info() {
+                    self.exited = Some(None);
+                    self.output_fence = None;
+                    self.end_shown_program();
+                }
                 status_dirty.mark();
             }
             TmuxNotification::PaneRespawned { pane_id } if *pane_id == self.pane => {
@@ -822,6 +829,15 @@ impl Session {
                 .conn
                 .has_command_feature("set-client-cell-borders", "features"),
         }
+    }
+
+    /// Take back what the shown pane's program, now gone, held on the host.
+    fn end_shown_program(&mut self) {
+        self.reset_dead_process();
+        self.emulator.feed(PANE_LOOKS_OFF);
+        self.reporting.shown = Default::default();
+        self.border_queries = Default::default();
+        self.dead_reset = true;
     }
 
     /// Turn off on the host what the shown pane's finished process turned on.

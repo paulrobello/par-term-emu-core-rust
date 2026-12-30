@@ -204,6 +204,13 @@ impl Session {
         write_host(&replay);
     }
 
+    /// Whether the daemon answered that it does not know the shown pane.
+    fn pane_is_refused(&mut self) -> bool {
+        self.conn
+            .send_checked(&format!("pane-info -t {}", self.pane))
+            .is_ok_and(|reply| !reply.ok)
+    }
+
     fn read_pane_size(&mut self) -> Option<(u16, u16)> {
         let reply = self
             .conn
@@ -236,6 +243,12 @@ impl Session {
             return;
         }
         let Some(size) = self.read_pane_size() else {
+            // Another client killed the shown pane of a split, which no
+            // exit announces: show what the window shows now.
+            if self.exited.is_none() && self.pane_is_refused() {
+                let window = self.window.clone();
+                self.attach_window_active_pane(&window);
+            }
             return;
         };
         let (cols, rows) = conn::terminal_grid();
@@ -396,8 +409,8 @@ impl Session {
     /// the workspace roster, pane-title, list-agents.
     fn refresh_status_legacy(&mut self) -> bool {
         self.read_pane_info();
-        self.session_name.clear();
-        self.session_id = None;
+        let name = std::mem::take(&mut self.session_name);
+        let known = self.session_id.take().map(|id| (id, name));
         if let Ok(reply) = self.conn.send_checked("list-sessions") {
             if reply.ok {
                 if reply.body.is_empty() {
@@ -420,6 +433,22 @@ impl Session {
                         if !windows.ok {
                             break;
                         }
+                    }
+                }
+                // No session owns a closed window: the view stays in the one
+                // it was in while that is listed, so the window chords have
+                // somewhere to start.
+                if self.session_id.is_none() {
+                    let listed = |(id, _): &(String, String)| {
+                        reply
+                            .body
+                            .iter()
+                            .filter_map(|l| parse_session_line(l))
+                            .find(|(sid, _)| sid == id)
+                    };
+                    if let Some((sid, name)) = known.as_ref().and_then(listed) {
+                        self.session_id = Some(sid);
+                        self.session_name = name;
                     }
                 }
             }
