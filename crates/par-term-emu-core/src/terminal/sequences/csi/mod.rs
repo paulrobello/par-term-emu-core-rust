@@ -355,7 +355,10 @@ impl Terminal {
         } else {
             crate::unicode_width_config::char_width(c, &self.unicode_state.width_config)
         };
-        if width == 0 {
+        // Nor is a skin tone, which has a width but joins the cell before it.
+        if width == 0
+            || crate::terminal::write::joins_previous_cell(c, self.unicode_state.codepoint_widths)
+        {
             return;
         }
         // One screenful of cells at most, as in VTE: repeats past it only add

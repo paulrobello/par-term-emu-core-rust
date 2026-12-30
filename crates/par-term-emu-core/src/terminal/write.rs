@@ -81,6 +81,11 @@ fn attach_role(c: char, codepoint_widths: bool) -> AttachRole {
     }
 }
 
+/// Whether `c` always joins the cell before it, so it has no cell to repeat.
+pub(in crate::terminal) fn joins_previous_cell(c: char, codepoint_widths: bool) -> bool {
+    attach_role(c, codepoint_widths) == AttachRole::Mark
+}
+
 /// Whether a wide character at `col` cannot fit and must wrap first.
 #[inline]
 fn wide_char_needs_wrap(char_width: usize, col: usize, cols: usize, auto_wrap: bool) -> bool {

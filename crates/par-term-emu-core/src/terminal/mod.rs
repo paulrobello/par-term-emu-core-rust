@@ -1236,6 +1236,9 @@ impl Terminal {
     #[cold]
     #[inline(never)]
     fn handle_kitty_apc_payload(&mut self, payload_bytes: &[u8]) {
+        if !self.security_state.graphics_enabled {
+            return;
+        }
         // Kitty payloads are ASCII text (key=value pairs + base64). Any
         // non-UTF-8 byte indicates a malformed APC; reset and skip.
         let payload = match std::str::from_utf8(payload_bytes) {
@@ -1278,6 +1281,8 @@ impl Terminal {
                             .check_query(&self.graphics.graphics_store)
                             .map(|()| crate::graphics::kitty::KittyGraphicResult::None)
                     } else {
+                        // reset() clears it, so it is handed over per command.
+                        self.kitty_parser.cell_dimensions = self.graphics.cell_dimensions;
                         self.kitty_parser
                             .build_graphic(position, &mut self.graphics.graphics_store)
                     };
@@ -1807,6 +1812,7 @@ impl Terminal {
         fresh.security_state.accept_osc7 = self.security_state.accept_osc7;
         fresh.security_state.disable_insecure_sequences =
             self.security_state.disable_insecure_sequences;
+        fresh.security_state.graphics_enabled = self.security_state.graphics_enabled;
         fresh.security_state.max_osc_data_length = self.security_state.max_osc_data_length;
 
         // Kitty host policy survives; parser transmission state resets.
