@@ -849,3 +849,21 @@ fn an_unstyled_row_exports_without_escape_bytes() {
     );
     assert!(styled.contains("中 plain"), "{styled:?}");
 }
+
+#[test]
+fn a_blank_row_belongs_to_no_paragraph() {
+    let mut term = Terminal::with_scrollback(20, 7, 0);
+    term.process(b"\r\none\r\ntwo\r\n\r\nthree\r\nfour");
+    assert_eq!(term.get_paragraph_at(3), "", "between two paragraphs");
+    assert_eq!(term.get_paragraph_at(0), "", "at the top");
+    assert_eq!(term.get_paragraph_at(7), "", "below the screen");
+    let trimmed = |row| {
+        term.get_paragraph_at(row)
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(trimmed(1), "one\ntwo");
+    assert_eq!(trimmed(5), "three\nfour");
+}

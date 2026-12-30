@@ -916,7 +916,7 @@ Save and restore terminal state:
 
 Extended text manipulation beyond basic extraction:
 
-- `get_paragraph_at(row: int) -> str | None`: Extract the paragraph containing a row
+- `get_paragraph_at(row: int) -> str`: Extract the paragraph containing a row (consecutive non-empty lines); an empty row, or a row outside the screen, gives an empty string
 - `get_logical_lines() -> list[str]`: Get all logical lines (respecting wrapping, each string is a joined logical line)
 - `join_wrapped_lines(start_row: int) -> JoinedLines | None`: Join wrapped lines from start position (returns None if row is out of bounds)
 - `is_line_start(row: int) -> bool`: Check if row is start of logical line

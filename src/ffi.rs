@@ -3813,7 +3813,7 @@ mod host_report_tests {
         feed(term, b"one");
         feed(term, b"\x1b[?2026h two");
         assert_eq!(row(term), "one");
-        // The wait is the contract: the hold ends by age, on the next feed.
+        // timing: the wait is the contract; the hold ends by age, on the next feed.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         // SAFETY: a NULL pointer returns at once.
         unsafe { ptec_terminal_feed(term, std::ptr::null(), 0) };
