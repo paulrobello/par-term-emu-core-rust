@@ -169,6 +169,12 @@ describe('origin mode is saved with the cursor', () => {
     expect(alternate.modes.originMode).toBe(true);
   });
 
+  // xterm.js replaces its mode object on a reset.
+  it.each(pairs)('%s still works after a full reset', async (_name, save, restore) => {
+    expect((await run(`\x1bc${on}${save}\x1b[?6l${restore}`)).modes.originMode).toBe(true);
+    expect((await run(`\x1bc${save}${on}${restore}`)).modes.originMode).toBe(false);
+  });
+
   it('forgets it at DECSTR', async () => {
     expect((await run(`${on}\x1b7\x1b[!p\x1b8`)).modes.originMode).toBe(false);
   });

@@ -101,15 +101,16 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   term.parser.registerCsiHandler({ final: 'Z' }, ends);
   // The server saves origin mode with the cursor, per screen; xterm.js does not.
   // Set as a field: CSI ? 6 h would home the cursor.
-  const modes = core?.coreService?.decPrivateModes;
+  // Read through the service each time: a reset replaces the mode object.
+  const modes = core?.coreService;
   const origins = new WeakMap<object, boolean>();
   const saveOrigin = (): boolean => {
-    if (modes) origins.set(service.buffer, modes.origin);
+    if (modes) origins.set(service.buffer, modes.decPrivateModes.origin);
     return false;
   };
   // Off for the built-in restore, which else limits the row to the region.
   const originOff = (): void => {
-    if (modes) modes.origin = false;
+    if (modes) modes.decPrivateModes.origin = false;
   };
   term.parser.registerEscHandler({ final: '7' }, saveOrigin);
   term.parser.registerCsiHandler({ final: 's' }, saveOrigin);
@@ -143,8 +144,8 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   // A restored cursor waits if it did when saved, unless autowrap is now off.
   const restored = (): void => {
     if (modes) {
-      modes.origin = origins.get(service.buffer) ?? false;
-      if (modes.origin) service.buffer.y = Math.min(service.buffer.y, service.buffer.scrollBottom);
+      modes.decPrivateModes.origin = origins.get(service.buffer) ?? false;
+      if (modes.decPrivateModes.origin) service.buffer.y = Math.min(service.buffer.y, service.buffer.scrollBottom);
     }
     if (service.buffer.savedX === service.cols && term.modes.wraparoundMode) waitAgain();
   };
