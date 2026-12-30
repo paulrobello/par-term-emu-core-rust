@@ -1,6 +1,10 @@
 #!/usr/bin/env fish
 # par-term-emu-core-rust Shell Integration for Fish
 #
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from iTerm2's shell integration. The GPL-2.0 text is in
+# shell_integration/LICENSE. The rest of par-term-emu-core-rust is MIT.
+#
 # This script provides shell integration markers for par-term-emu-core-rust terminal.
 # Based on OSC 133 standard (also used by iTerm2, VSCode, etc.)
 #

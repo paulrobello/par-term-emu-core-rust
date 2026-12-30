@@ -1,6 +1,10 @@
 #!/bin/bash
 # par-term-emu-core-rust Shell Integration Installer
 #
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from iTerm2's shell integration. The GPL-2.0 text is in
+# shell_integration/LICENSE. The rest of par-term-emu-core-rust is MIT.
+#
 # This script installs shell integration for par-term-emu-core-rust terminal emulator.
 # It auto-detects your shell and installs the appropriate integration script.
 #

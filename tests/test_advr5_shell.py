@@ -62,9 +62,7 @@ NON_ASCII_DIR = "d\u00e9 \u0416"
 @pytest.mark.parametrize("shell", ALL_BASHES + ([ZSH] if ZSH else []))
 @pytest.mark.parametrize("posix", ["", "set -o posix"], ids=["default", "posix"])
 @pytest.mark.parametrize("locale", ["C.UTF-8", "C"])
-def test_readonly_lc_all(
-    shell: str, locale: str, posix: str, tmp_path: Path
-) -> None:
+def test_readonly_lc_all(shell: str, locale: str, posix: str, tmp_path: Path) -> None:
     if shell.endswith("zsh") and posix:
         pytest.skip("a bash option")
     before = f"{posix}\nLC_ALL={locale}; readonly LC_ALL"
@@ -167,9 +165,7 @@ def _fish_until(sh: _Fish, done: Callable[[bytes], bool]) -> bytes:
     ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
     ids=["no-mode-prompt", "mode-prompt"],
 )
-def test_fish_prompt_ends_a_command_without_postexec(
-    mode: str, tmp_path: Path
-) -> None:
+def test_fish_prompt_ends_a_command_without_postexec(mode: str, tmp_path: Path) -> None:
     if FISH_NATIVE_MARKS:
         pytest.skip("fish sends these marks itself")
     rc = tmp_path / ".config" / "fish" / "config.fish"
@@ -205,7 +201,7 @@ def test_fish_prompt_run_by_hand_does_not_end_the_command(tmp_path: Path) -> Non
     rc = tmp_path / ".config" / "fish" / "config.fish"
     rc.parent.mkdir(parents=True)
     rc.write_text(
-        f'function fish_prompt; echo -n "> "; end\nsource \'{SCRIPTS["fish"]}\'\n'
+        f"function fish_prompt; echo -n \"> \"; end\nsource '{SCRIPTS['fish']}'\n"
     )
     sh = _Fish(tmp_path)
     try:
@@ -318,7 +314,10 @@ def test_installer_without_a_bashrc(existing: list[str], tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     "text",
-    [". ~/.bashrc\n", 'source "${XDG_CONFIG_HOME}/par-term-emu-core-rust/shell_integration.bash"\n'],
+    [
+        ". ~/.bashrc\n",
+        'source "${XDG_CONFIG_HOME}/par-term-emu-core-rust/shell_integration.bash"\n',
+    ],
     ids=["reads-bashrc", "installed"],
 )
 def test_installer_leaves_a_login_file_that_needs_no_block(
@@ -355,3 +354,20 @@ def test_readme_troubleshooting_check(shell: str, tmp_path: Path) -> None:
 
     value = (tmp_path / "check").read_text()
     assert "133;A" in value and "133;B" in value, value
+
+
+# r5-embed-04
+@pytest.mark.parametrize(
+    "name",
+    [
+        "README.md",
+        "install.sh",
+        *(f"par_term_emu_core_rust_shell_integration.{e}" for e in SCRIPTS),
+    ],
+)
+def test_shell_integration_file_names_its_licence(name: str) -> None:
+    text = (SI / name).read_text()
+
+    assert "GPL-2.0-or-later" in text, name
+    if name.endswith(".bash"):
+        assert "Permission is hereby granted" in text, name

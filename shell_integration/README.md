@@ -341,4 +341,9 @@ See `../examples/shell_integration.py` for a demonstration of how the terminal e
 
 ## License
 
-Shell integration scripts are licensed under GPL-2.0-or-later, same as the par-term-emu project.
+The shell integration scripts and the installer are licensed under
+GPL-2.0-or-later (the text is in [LICENSE](LICENSE)), because they derive from
+iTerm2's shell integration. The bash script also contains code from
+[bash-preexec](https://github.com/rcaloras/bash-preexec) (MIT, Copyright (c) 2017
+Ryan Caloras and contributors). The rest of the par-term-emu-core-rust project is
+licensed under MIT.
