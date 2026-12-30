@@ -1202,6 +1202,11 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
     ctl.command(&format!("send-keys -t {a} Enter"));
     ctl.command(&format!("wait-output -t {a} -m READYNOW"));
     let (mut reader, _writer) = open(fixture.socket(), &a, false).expect("stream opens");
+    // `open` only sends the request: the seed says the daemon has taken it.
+    let mut expected = match reader.next_event().expect("stream reads") {
+        Some(StreamEvent::Seed { seed, .. }) => seed,
+        other => panic!("the seed opens the stream: {other:?}"),
+    };
     let mut piped = Command::new(env!("CARGO_BIN_EXE_par-mux"))
         .args(["observe", "-t", &a, "--socket"])
         .arg(fixture.socket())
@@ -1217,10 +1222,8 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
     ctl.command(&format!("send-keys -t {a} Enter"));
     ctl.command(&format!("wait-output -t {a} -m got-LASTLINE"));
     ctl.command(&format!("kill-pane -t {a}"));
-    let mut expected = Vec::new();
     loop {
         match reader.next_event().expect("stream reads") {
-            Some(StreamEvent::Seed { seed, .. }) => expected.extend(seed),
             Some(StreamEvent::Output(bytes)) => expected.extend(bytes),
             Some(StreamEvent::Closed) | None => break,
             Some(_) => {}
