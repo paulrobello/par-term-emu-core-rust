@@ -2436,13 +2436,37 @@ Raises `ValueError` for an integer out of range for its field, an unknown keywor
 Encode a client message to the binary protobuf wire format the server accepts on the WebSocket.
 
 **Args:**
-- `message_type`: Client message type string (e.g. `"input"`, `"resize"`, `"subscribe"`). Unknown types raise `RuntimeError` listing the valid types.
+- `message_type`: Client message type string, from the table below. Unknown types raise `RuntimeError` listing the valid types.
 - `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize). The `data` of `"input"` takes `bytes` or `bytearray`, sent unchanged, or `str`, sent as UTF-8.
 
 **Returns:** The protobuf-encoded bytes.
 
 **Raises:**
 - `RuntimeError`: If the type is unknown, encoding fails, or the streaming feature is not enabled.
+
+**Types and fields.** These names are also what `decode_client_message` returns. They differ from the protobuf names in [STREAMING.md](STREAMING.md) for `focus_change`, `selection_request` and `clipboard_request`.
+
+| Type | Fields |
+|---|---|
+| `"viewer_identity"` | `kind` |
+| `"input"` | `data` |
+| `"resize"` | `cols` (default 80), `rows` (default 24) |
+| `"ping"` | none |
+| `"refresh"` | none |
+| `"subscribe"` | `events` |
+| `"mouse"` | `col`, `row`, `button`, `shift`, `ctrl`, `alt`, `event_type` |
+| `"focus_change"` | `focused` (default `True`) |
+| `"paste"` | `content` |
+| `"selection_request"` | `start_col`, `start_row`, `end_col`, `end_row`, `mode` (default `"chars"`) |
+| `"clipboard_request"` | `operation`, `content`, `target` |
+| `"snapshot_request"` | `scope` (default `"visible"`), `max_commands` |
+| `"upload_begin"` | `filename`, `total_bytes` |
+| `"upload_chunk"` | `data` |
+| `"upload_commit"` | `drop_col`, `drop_row` |
+| `"upload_abort"` | none |
+| `"mux_tree_request"` | none |
+| `"pane_create_request"` | `correlation_id`, `session_id`, `name` |
+| `"cell_border_support"` | `features` (default `""`) |
 
 ```python
 data = encode_client_message("input", data="ls\r")

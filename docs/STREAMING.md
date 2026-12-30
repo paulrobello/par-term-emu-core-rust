@@ -1015,6 +1015,15 @@ The replies to `refresh` and the lag resync replay the stored images the same wa
 > (`user_var_changed`, `zone_opened`, `file_transfer_started`, ...). The
 > WebSocket wire protocol itself is protobuf — this divergence only affects
 > code that serde-serializes `ServerMessage`/`ClientMessage` to JSON.
+>
+> **Python names.** The `type` strings of `encode_client_message`, `encode_server_message` and the decode functions differ from the protobuf names in four places:
+>
+> | Protobuf name | Python `type` |
+> |---|---|
+> | `focus` | `focus_change` |
+> | `selection` | `selection_request` |
+> | `clipboard` | `clipboard_request` |
+> | `shell_integration_event` | `shell_integration` |
 
 ### ThemeInfo Structure
 
