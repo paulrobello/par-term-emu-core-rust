@@ -87,7 +87,7 @@ VT220 insert/delete operations.
 - `CSI <n> @` - Insert n blank characters (ICH)
 - `CSI <n> P` - Delete n characters (DCH)
 - `CSI <n> X` - Erase n characters (ECH)
-- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence writes at most one screenful of cells (columns x rows), so a wide character repeats half as many times; larger counts are cut to that. The REP sequences of one read share a budget of four screenfuls; past it, each writes at most one row
+- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence writes at most one screenful of cells (columns x rows), so a wide character repeats half as many times; larger counts are cut to that. The REP sequences of one read share a budget of four screenfuls; past it, each writes at most one row. Only the last code point repeats, and one that joins the cell before it (a combining mark, a skin tone) repeats nothing
 
 ## Rectangle Operations
 

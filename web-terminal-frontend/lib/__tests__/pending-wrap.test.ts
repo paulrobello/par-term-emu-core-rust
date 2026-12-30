@@ -61,3 +61,126 @@ describe('a pending wrap the server keeps', () => {
 it('does nothing to a terminal without the internals', () => {
   expect(() => endPendingWrapLikeTheServer({} as Terminal)).not.toThrow();
 });
+
+async function run(data: string): Promise<Terminal> {
+  const term = new Terminal({ cols: 10, rows: 4, allowProposedApi: true });
+  endPendingWrapLikeTheServer(term);
+  await new Promise<void>((done) => term.write(data, done));
+  return term;
+}
+
+const rows = (term: Terminal): string[] =>
+  Array.from(
+    { length: term.rows },
+    (_, row) => term.buffer.active.getLine(term.buffer.active.baseY + row)?.translateToString(true) ?? '',
+  );
+
+describe.each([
+  ['the main screen', ''],
+  ['the alternate screen', '\x1b[?1049h'],
+])('erasing to the cursor in the last column of %s', (_name, screen) => {
+  it.each([
+    ['ED 1', '\x1b[1J'],
+    ['DECSED 1', '\x1b[?1J'],
+  ])('%s at the bottom right corner leaves the page running', async (_form, erase) => {
+    const term = await run(`${screen}abc\x1b[4;10H${erase}\x1b[HNEXT`);
+    expect(rows(term)).toEqual(['NEXT', '', '', '']);
+  });
+
+  it.each([
+    ['ED 1', '\x1b[1J'],
+    ['DECSED 1', '\x1b[?1J'],
+  ])('%s keeps a pending wrap in the corner', async (_form, erase) => {
+    const term = await run(`${screen}\x1b[4;1H${FULL}${erase}Z`);
+    expect(rows(term)).toEqual(['', '', '', 'Z']);
+  });
+});
+
+it('unwraps the row below the erase, counted from the screen and not from the history', async () => {
+  const history = '\r\n'.repeat(6);
+  const term = await run(`${history}\x1b[H${'x'.repeat(25)}\x1b[1;10H\x1b[1J`);
+  const buffer = term.buffer.active;
+  expect(buffer.baseY).toBeGreaterThan(0);
+  expect(buffer.getLine(buffer.baseY + 1)?.isWrapped).toBe(false);
+  expect(buffer.getLine(buffer.baseY + 2)?.isWrapped).toBe(true);
+});
+
+it('keeps protected cells through DECSED 1 in the last column', async () => {
+  const term = await run('\x1b[1"qP\x1b[0"qab\x1b[2;10H\x1b[1"qQ\x1b[0"q\x1b[2;10H\x1b[?1J');
+  expect(rows(term).slice(0, 2)).toEqual(['P', '         Q']);
+});
+
+describe('a pending wrap ends on a screen switch', () => {
+  it.each([
+    ['DECSET 1049', `${FULL}\x1b[?1049h`],
+    ['DECSET 47', `${FULL}\x1b[?47h`],
+    ['DECSET 1047', `${FULL}\x1b[?1047h`],
+    ['DECRST 47', `\x1b[?47h${FULL}\x1b[?47l`],
+    ['DECRST 1047', `\x1b[?1047h${FULL}\x1b[?1047l`],
+  ])('on %s', async (_name, data) => {
+    expect(await zAfter(data)).toEqual([0, 9]);
+  });
+
+  it('a second DECSET 1049 clears the alternate screen with the default background', async () => {
+    const term = await run('\x1b[?1049habc\x1b[41m\x1b[?1049h');
+    expect(rows(term)).toEqual(['', '', '', '']);
+    expect(term.buffer.active.getLine(0)?.getCell(0)?.isBgDefault()).toBeTruthy();
+  });
+
+  it('DECSET 47 on the alternate screen keeps it', async () => {
+    expect(rows(await run('\x1b[?47habc\x1b[?47h'))[0]).toBe('abc');
+  });
+});
+
+describe('origin mode is saved with the cursor', () => {
+  // Region rows 2..3: with origin mode on, CSI H goes to row index 1.
+  const on = '\x1b[2;3r\x1b[?6h';
+  const pairs = [
+    ['DECSC/DECRC', '\x1b7', '\x1b8'],
+    ['SCOSC/SCORC', '\x1b[s', '\x1b[u'],
+    ['1048', '\x1b[?1048h', '\x1b[?1048l'],
+  ];
+
+  it.each(pairs)('%s brings it back', async (_name, save, restore) => {
+    const term = await run(`${on}${save}\x1b[?6l${restore}`);
+    expect(term.modes.originMode).toBe(true);
+    expect(await zAfter(`${on}${save}\x1b[?6l${restore}\x1b[H`)).toEqual([1, 0]);
+  });
+
+  it.each(pairs)('%s turns it off again, without clamping the row', async (_name, save, restore) => {
+    const data = `\x1b[4;5H${save}${on}${restore}`;
+    expect((await run(data)).modes.originMode).toBe(false);
+    expect(await zAfter(data)).toEqual([3, 4]);
+  });
+
+  it.each(pairs)('%s restore without a save turns it off', async (_name, _save, restore) => {
+    expect((await run(`${on}${restore}`)).modes.originMode).toBe(false);
+  });
+
+  it('1049 brings it back on leaving the alternate screen', async () => {
+    const term = await run(`${on}\x1b[?1049h\x1b[?6l\x1b[?1049l`);
+    expect(term.modes.originMode).toBe(true);
+  });
+
+  it('keeps one save per screen', async () => {
+    const term = await run(`${on}\x1b7\x1b[?47h\x1b[?6l\x1b7\x1b[?47l\x1b8`);
+    expect(term.modes.originMode).toBe(true);
+    const alternate = await run(`\x1b[?6l\x1b7\x1b[?47h\x1b[?6h\x1b7\x1b[?6l\x1b8`);
+    expect(alternate.modes.originMode).toBe(true);
+  });
+
+  // xterm.js replaces its mode object on a reset.
+  it.each(pairs)('%s still works after a full reset', async (_name, save, restore) => {
+    expect((await run(`\x1bc${on}${save}\x1b[?6l${restore}`)).modes.originMode).toBe(true);
+    expect((await run(`\x1bc${save}${on}${restore}`)).modes.originMode).toBe(false);
+  });
+
+  it('forgets it at DECSTR', async () => {
+    expect((await run(`${on}\x1b7\x1b[!p\x1b8`)).modes.originMode).toBe(false);
+  });
+
+  it('limits a restored row to the bottom of the region', async () => {
+    const data = '\x1b[?6h\x1b[4;1H\x1b7\x1b[1;2r\x1b8';
+    expect(await zAfter(data)).toEqual([1, 0]);
+  });
+});

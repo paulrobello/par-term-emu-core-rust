@@ -10,13 +10,28 @@ import type { Terminal } from '@xterm/xterm';
 type Params = (number | number[])[];
 
 interface Core {
-  _bufferService?: { cols: number; buffer: { x: number; savedX: number } };
+  _bufferService?: {
+    cols: number;
+    buffer: {
+      x: number;
+      y: number;
+      ybase: number;
+      scrollBottom: number;
+      savedX: number;
+      lines: { get(row: number): { isWrapped: boolean } | undefined };
+    };
+  };
+  coreService?: { decPrivateModes: { origin: boolean } };
   _inputHandler?: {
     tab(): boolean;
     deleteChars(params: unknown): boolean;
     insertChars(params: unknown): boolean;
     restoreCursor(): boolean;
+    eraseInDisplay(params: unknown, selective: boolean): boolean;
+    eraseInLine(params: unknown, selective: boolean): boolean;
     resetModePrivate(params: unknown): boolean;
+    setModePrivate(params: unknown): boolean;
+    _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
 }
@@ -30,9 +45,16 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     !service?.buffer ||
     !input ||
     typeof parser?.setExecuteHandler !== 'function' ||
-    [input.tab, input.deleteChars, input.insertChars, input.restoreCursor, input.resetModePrivate].some(
-      (method) => typeof method !== 'function',
-    )
+    [
+      input.tab,
+      input.deleteChars,
+      input.insertChars,
+      input.restoreCursor,
+      input.resetModePrivate,
+      input.eraseInDisplay,
+      input.eraseInLine,
+      input.setModePrivate,
+    ].some((method) => typeof method !== 'function')
   ) {
     return;
   }
@@ -43,6 +65,21 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   const has = (params: Params, mode: number): boolean =>
     params.includes(mode);
 
+  // ED 1 with the cursor in the last column: xterm.js unwraps the next row
+  // counted from the top of the history, and throws when there is none, which
+  // stops all later output. Its handler runs one column short of that.
+  const eraseToLastColumn = (selective: boolean): void => {
+    const buffer = service.buffer;
+    const x = buffer.x;
+    const toCursor = { params: [1], length: 1 };
+    buffer.x = service.cols - 2;
+    input.eraseInDisplay(toCursor, selective);
+    buffer.x = x;
+    input.eraseInLine(toCursor, selective);
+    const next = buffer.lines.get(buffer.ybase + buffer.y + 1);
+    if (next && buffer.y + 1 < term.rows) next.isWrapped = false;
+  };
+
   // Ended by the server, kept by xterm.js. xterm.js's own handler still runs.
   for (const prefix of ['', '?']) {
     for (const final of ['J', 'K']) {
@@ -50,7 +87,9 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
         // 1 (erase to the cursor) keeps the wait in both.
         const mode = params[0] || 0;
         if (mode === 0 || mode === 2) end();
-        return false;
+        if (final !== 'J' || mode !== 1 || service.buffer.x < service.cols - 1) return false;
+        eraseToLastColumn(prefix === '?');
+        return true;
       });
     }
   }
@@ -60,7 +99,25 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   };
   term.parser.registerCsiHandler({ final: 'I' }, ends);
   term.parser.registerCsiHandler({ final: 'Z' }, ends);
-  term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, ends);
+  // The server saves origin mode with the cursor, per screen; xterm.js does not.
+  // Set as a field: CSI ? 6 h would home the cursor.
+  // Read through the service each time: a reset replaces the mode object.
+  const modes = core?.coreService;
+  const origins = new WeakMap<object, boolean>();
+  const saveOrigin = (): boolean => {
+    if (modes) origins.set(service.buffer, modes.decPrivateModes.origin);
+    return false;
+  };
+  // Off for the built-in restore, which else limits the row to the region.
+  const originOff = (): void => {
+    if (modes) modes.decPrivateModes.origin = false;
+  };
+  term.parser.registerEscHandler({ final: '7' }, saveOrigin);
+  term.parser.registerCsiHandler({ final: 's' }, saveOrigin);
+  term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, () => {
+    origins.delete(service.buffer);
+    return ends();
+  });
   parser.setExecuteHandler('\t', () => {
     end();
     return input.tab();
@@ -86,9 +143,14 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
 
   // A restored cursor waits if it did when saved, unless autowrap is now off.
   const restored = (): void => {
+    if (modes) {
+      modes.decPrivateModes.origin = origins.get(service.buffer) ?? false;
+      if (modes.decPrivateModes.origin) service.buffer.y = Math.min(service.buffer.y, service.buffer.scrollBottom);
+    }
     if (service.buffer.savedX === service.cols && term.modes.wraparoundMode) waitAgain();
   };
   const restore = (): boolean => {
+    originOff();
     input.restoreCursor();
     restored();
     return true;
@@ -97,9 +159,32 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   term.parser.registerCsiHandler({ final: 'u' }, restore);
   term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
     if (has(params, 7)) end();
+    if ((has(params, 47) || has(params, 1047)) && term.buffer.active.type === 'alternate') end();
     if (!has(params, 1048) && !has(params, 1049)) return false;
+    originOff();
     input.resetModePrivate(raw(params));
     restored();
     return true;
   });
+
+  // A screen switch ends the wait. The built-in saves the cursor with it first.
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+    if (has(params, 1048) || has(params, 1049)) saveOrigin();
+    const alternate = term.buffer.active.type === 'alternate';
+    if (!has(params, 1049) && (alternate || (!has(params, 47) && !has(params, 1047)))) return false;
+    input.setModePrivate(raw(params));
+    end();
+    if (alternate) clearScreen();
+    return true;
+  });
+  // A second DECSET 1049 clears the alternate screen for the server, with the
+  // default background rather than the pen's.
+  const clearScreen = (): void => {
+    const pen = input._curAttrData;
+    if (!pen) return;
+    const bg = pen.bg;
+    pen.bg = 0;
+    input.eraseInDisplay({ params: [2], length: 1 }, false);
+    pen.bg = bg;
+  };
 }

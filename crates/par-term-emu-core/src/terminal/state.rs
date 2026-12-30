@@ -531,7 +531,7 @@ impl TitleState {
 /// stack pop, which stays on OSC 23).
 ///
 /// Extracted from `Terminal` for cohesion (ARC-001).
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct PointerShapeState {
     /// The requested shape name (`ew-resize`, `text`, …); `None` = the
     /// terminal's own pointer (the empty-shape reset).
@@ -1428,7 +1428,7 @@ impl Default for HostConfig {
 }
 
 /// Progress bars (OSC 9;4 + named OSC 934) + bell event counter (ARC-001 sub-struct)
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ProgressBellState {
     /// Progress bar state from OSC 9;4 sequences (ConEmu/Windows Terminal style)
     pub(crate) progress_bar: ProgressBar,
@@ -1582,6 +1582,10 @@ pub(crate) struct SecurityFlagsState {
     pub(crate) accept_osc7: bool,
     /// Disable potentially insecure escape sequences
     pub(crate) disable_insecure_sequences: bool,
+    /// Accept inline graphics from terminal output. Defaults to `true`; a
+    /// host that does not draw images turns it off with
+    /// [`Terminal::set_graphics_enabled`].
+    pub(crate) graphics_enabled: bool,
     /// Maximum total OSC data length in bytes before a sequence is rejected as
     /// a memory-exhaustion guard (QA-012/SEC-003). Defaults to 1 MiB; the
     /// pre-SEC-003 default of 128 MiB only bounded the *dispatch* check while
@@ -1613,6 +1617,7 @@ impl Default for SecurityFlagsState {
         Self {
             accept_osc7: false,
             disable_insecure_sequences: false,
+            graphics_enabled: true,
             max_osc_data_length: DEFAULT_MAX_OSC_DATA_LENGTH,
             osc_seen_esc: false,
             osc_in_osc: false,
@@ -1630,6 +1635,7 @@ impl Default for SecurityFlagsState {
 pub const DEFAULT_MAX_OSC_DATA_LENGTH: usize = 1024 * 1024;
 
 /// OSC 1337 badge format string + session variables for evaluation (ARC-001 sub-struct)
+#[derive(Debug, Clone)]
 pub(crate) struct BadgeState {
     /// Badge format string (from OSC 1337 SetBadgeFormat)
     /// Contains template with \(variable) placeholders

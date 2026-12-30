@@ -34,10 +34,106 @@ const wcwidth = (cp: number): 0 | 1 | 2 => {
   return inTable(WIDE, cp) ? 2 : 1;
 };
 
+const isSkinTone = (cp: number): boolean => cp >= 0x1f3fb && cp <= 0x1f3ff;
 const isRegional = (cp: number): boolean => cp >= 0x1f1e6 && cp <= 0x1f1ff;
 const isEmoji = (cp: number): boolean => (cp >= 0x2600 && cp <= 0x27bf) || (cp >= 0x1f000 && cp <= 0x1ffff);
 
+interface Core {
+  _bufferService?: { cols: number; buffer: { x: number } };
+  _inputHandler?: {
+    print(data: Uint32Array, start: number, end: number): void;
+    _parser?: {
+      precedingJoinState: number;
+      setPrintHandler(handler: (data: Uint32Array, start: number, end: number) => void): void;
+    };
+  };
+}
+
+const isMark = (cp: number): boolean => wcwidth(cp) === 0 || inTable(MARKS_WITH_WIDTH, cp);
+
+/**
+ * Returns what charProperties calls for a character that takes cells of its own.
+ *
+ * A wide character that does not fit makes xterm.js clear the rest of the row
+ * before it wraps; the server, like xterm, keeps the last cell. With the cursor
+ * already past it there is nothing to clear.
+ *
+ * Also, xterm.js forgets the character before the cursor at every escape sequence, so
+ * a mark printed after one gets a column of its own. The server attaches it to
+ * the cell before the cursor whatever came between, and drops it in column 0.
+ */
+function patchPrint(term: Terminal): (width: number) => void {
+  // Set only while printing: the WebGL renderer asks for widths too.
+  let printing = false;
+  const core = (term as unknown as { _core?: Core })._core;
+  const service = core?._bufferService;
+  const input = core?._inputHandler;
+  const parser = input?._parser;
+  const skipLastColumn = (width: number): void => {
+    if (printing && width === 2 && service && service.buffer.x === service.cols - 1 && term.modes.wraparoundMode) {
+      service.buffer.x = service.cols;
+    }
+  };
+  if (!service?.buffer || typeof input?.print !== 'function' || typeof parser?.setPrintHandler !== 'function') {
+    return skipLastColumn;
+  }
+
+  // What charProperties would have handed on after the cell before the cursor.
+  const stateBefore = (): number => {
+    const buffer = term.buffer.active;
+    const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+    let cell = line?.getCell(buffer.cursorX - 1);
+    if (cell?.getWidth() === 0) cell = line?.getCell(buffer.cursorX - 2);
+    if (!cell) return 0;
+    const cps = [...cell.getChars()].map((c) => c.codePointAt(0) ?? 0);
+    if (cps.length === 0) return value(0, cell.getWidth());
+    const state =
+      (isEmoji(cps[0]) ? EMOJI : 0) |
+      (cps.length === 1 && isRegional(cps[0]) ? REGIONAL : 0) |
+      (cps[cps.length - 1] === 0x200d ? ZWJ : 0);
+    return value(state, cell.getWidth());
+  };
+
+  const print = (data: Uint32Array, start: number, end: number): void => {
+    printing = true;
+    try {
+      input.print(data, start, end);
+    } finally {
+      printing = false;
+    }
+  };
+
+  // REP: the server repeats the last code point only, and nothing when that one
+  // joins the cell before it. xterm.js repeats the whole cluster.
+  let last = 0;
+  term.parser.registerCsiHandler({ final: 'b' }, (params) => {
+    // Nothing right before it, or ASCII, which the built-in maps to the charset.
+    if (!parser.precedingJoinState) return true;
+    if (last < 0x80) return false;
+    if (!isMark(last) && !isSkinTone(last)) {
+      const count = Number(params[0]) || 1;
+      print(new Uint32Array(count).fill(last), 0, count);
+    }
+    return true;
+  });
+
+  parser.setPrintHandler((data, start, end) => {
+    if (end > start) last = data[end - 1];
+    if (parser.precedingJoinState === 0 && data[start] >= 0x80) {
+      if (service.buffer.x === 0) while (start < end && isMark(data[start])) start++;
+      else parser.precedingJoinState = stateBefore();
+    }
+    if (start < end) print(data, start, end);
+  });
+  return skipLastColumn;
+}
+
 export function applyServerWidths(term: Terminal): void {
+  const skipLastColumn = patchPrint(term);
+  const own = (state: number, width: number): number => {
+    skipLastColumn(width);
+    return value(state, width);
+  };
   if (typeof term.unicode?.register !== 'function') return;
   // A cluster widens only while the column after its first cell is free.
   const columnFree = (): boolean => term.buffer.active.cursorX < term.cols;
@@ -51,9 +147,9 @@ export function applyServerWidths(term: Terminal): void {
       const state = preceding >> 3;
       if (isRegional(cp)) {
         // A pair may wrap: xterm.js then moves its first half along.
-        return before && state & REGIONAL ? value(EMOJI, 2, true) : value(REGIONAL | EMOJI, width);
+        return before && state & REGIONAL ? value(EMOJI, 2, true) : own(REGIONAL | EMOJI, width);
       }
-      if (width === 0 || inTable(MARKS_WITH_WIDTH, cp)) {
+      if (isMark(cp)) {
         if (!before) return value(0, width);
         const zwj = cp === 0x200d;
         const widens = cp === 0xfe0f || before + width >= 2 || (zwj && (state & EMOJI) !== 0);
@@ -63,7 +159,7 @@ export function applyServerWidths(term: Terminal): void {
       if (before && state & ZWJ && state & EMOJI && isEmoji(cp)) {
         return value(EMOJI, before === 1 && columnFree() ? 2 : before, true);
       }
-      return value(isEmoji(cp) ? EMOJI : 0, width);
+      return own(isEmoji(cp) ? EMOJI : 0, width);
     },
   });
   term.unicode.activeVersion = VERSION;

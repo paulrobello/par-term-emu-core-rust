@@ -349,6 +349,34 @@ describe('output the page asks the screen for', () => {
   });
 });
 
+// xterm.js keeps new line mode through a full reset; the server's terminal does
+// not, and sends CSI 20 h with a screen only while the mode is on.
+describe('new line mode', () => {
+  const lf = () => {
+    output('\x1b[Habc\ndef');
+    run();
+    return lines();
+  };
+
+  it.each([
+    ['a program reset', () => output('\x1bc')],
+    ['refresh content', () => refresh('')],
+  ])('ends at %s', (_name, reset) => {
+    output('\x1b[20h');
+    run();
+    expect(term().options.convertEol).toBe(true);
+    reset();
+    run();
+    expect(lf()).toBe('abc\n   def');
+  });
+
+  it('stays on when refresh content turns it on', () => {
+    refresh('\x1b[20h');
+    run();
+    expect(lf()).toBe('abc\ndef');
+  });
+});
+
 // The server counts selection rows from the top of the screen. The terminal is
 // never opened, so it keeps no selection: the rows handed to it are read back.
 describe('a selection the server reports', () => {
