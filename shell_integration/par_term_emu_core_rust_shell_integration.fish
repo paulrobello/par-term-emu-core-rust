@@ -226,9 +226,19 @@ if begin; status --is-interactive; and \
         case 1
           eval $copy '$argv'
         case '*'
+          set -l code $status
           set -g __par_term_emu_in_prompt 1
+          # Nothing ahead of the user's prompt: it would replace $pipestatus
           set -l out (eval $copy '$argv')
           set -e __par_term_emu_in_prompt
+          # fish 3.1 and older run no fish_postexec after a Ctrl-C that ends the
+          # job: a prompt that fish draws ends the command then. To the
+          # terminal, not into the prompt text, which fish can draw again.
+          if set -q __par_term_emu_ran; and status is-command-substitution
+            set -e __par_term_emu_ran
+            set -e __par_term_emu_mode_marked
+            par_term_emu_status $code >/dev/tty
+          end
           # The mode prompt is drawn first and may have done this already
           if set -q __par_term_emu_mode_marked
             set -e __par_term_emu_mode_marked

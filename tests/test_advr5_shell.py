@@ -4,11 +4,25 @@ A shell that is not installed is skipped.
 """
 
 import os
+import select
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from test_advr3_shell import PROMPT_END, SCRIPTS, ZSH, Shell, _bash_rc, _major_minor, _zsh_rc
+from test_advr3_shell import (
+    FISH,
+    FISH_NATIVE_MARKS,
+    PROMPT_END,
+    SCRIPTS,
+    ZSH,
+    Shell,
+    _bash_rc,
+    _Fish,
+    _major_minor,
+    _zsh_rc,
+)
 from test_advr4_shell import ALL_BASHES, PROMPT_START, _marks
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix PTY")
@@ -121,3 +135,81 @@ def test_second_source_gives_one_set_of_marks(
     assert _marks(failed, b"C") == [b"false"], failed
     assert _marks(failed, b"D") == [b"1"], failed
     assert failed.count(PROMPT_START) == 1 and failed.count(PROMPT_END) == 1, failed
+
+
+def _fish_until(sh: _Fish, done: Callable[[bytes], bool]) -> bytes:
+    """Read from fish, answering its terminal queries, until ``done``."""
+    out = b""
+    deadline = time.monotonic() + 60
+    while not done(out):
+        assert time.monotonic() < deadline, out
+        if select.select([sh.fd], [], [], 0.05)[0]:
+            data = os.read(sh.fd, 65536)
+            assert data, out
+            if b"\x1b[6n" in data:
+                os.write(sh.fd, b"\x1b[1;1R")
+            if b"\x1b[c" in data or b"\x1b[0c" in data:
+                os.write(sh.fd, b"\x1b[?62;c")
+            out += data
+    return out
+
+
+# r5-embed-01: fish 3.1 and older run no fish_postexec after a Ctrl-C that ends
+# the job. Erasing the handler gives a newer fish the same order of events.
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.parametrize(
+    "mode",
+    ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
+    ids=["no-mode-prompt", "mode-prompt"],
+)
+def test_fish_prompt_ends_a_command_without_postexec(
+    mode: str, tmp_path: Path
+) -> None:
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(
+        f'function fish_prompt; echo -n "> "; end\n{mode}\n'
+        f"source '{SCRIPTS['fish']}'\nfunctions -e par_term_emu_postexec\n"
+    )
+
+    def prompt_after(mark: bytes) -> Callable[[bytes], bool]:
+        return lambda out: mark in out and PROMPT_END in out.split(mark, 1)[1]
+
+    sh = _Fish(tmp_path)
+    try:
+        _fish_until(sh, lambda out: PROMPT_END in out)
+        os.write(sh.fd, b"false\r")
+        failed = _fish_until(sh, prompt_after(b"133;C;false"))
+        os.write(sh.fd, b"true\r")
+        ran = _fish_until(sh, prompt_after(b"133;C;true"))
+    finally:
+        sh.close()
+
+    for out, status in ((failed, b"1"), (ran, b"0")):
+        assert _marks(out, b"D") == [status], out
+        assert out.count(PROMPT_START) == 1, out
+        assert out.index(b"133;D") < out.index(PROMPT_START), out
+
+
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_fish_prompt_run_by_hand_does_not_end_the_command(tmp_path: Path) -> None:
+    if FISH_NATIVE_MARKS:
+        pytest.skip("fish sends these marks itself")
+    rc = tmp_path / ".config" / "fish" / "config.fish"
+    rc.parent.mkdir(parents=True)
+    rc.write_text(
+        f'function fish_prompt; echo -n "> "; end\nsource \'{SCRIPTS["fish"]}\'\n'
+    )
+    sh = _Fish(tmp_path)
+    try:
+        _fish_until(sh, lambda out: PROMPT_END in out)
+        os.write(sh.fd, b"fish_prompt; false\r")
+        ran = _fish_until(
+            sh, lambda out: b"133;D" in out and PROMPT_END in out.split(b"133;D")[-1]
+        )
+    finally:
+        sh.close()
+
+    assert _marks(ran, b"D") == [b"1"], ran
