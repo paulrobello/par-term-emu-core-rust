@@ -267,9 +267,10 @@ fn a_mirrors_replay_request_moves_its_output_to_that_pane() {
     let mut mirrored = mirror.command(&format!("refresh-client -t {b} -G"));
     plain.command(&format!("refresh-client -t {b} -G"));
 
-    ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
-    ctl.command(&format!("send-keys -t {b} Enter"));
-    ctl.until_output(&b, "BMARKB");
+    // The output can be read ahead of either reply.
+    let mut typed = ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
+    typed.extend(ctl.command(&format!("send-keys -t {b} Enter")));
+    ctl.until_output_after(typed, &b, "BMARKB");
     // Queued behind the output for every client, filtered or not.
     ctl.command("new-window");
     mirrored.extend(mirror.until(|l| l.starts_with("%window-add"), "the new window"));
