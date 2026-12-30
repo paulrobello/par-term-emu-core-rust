@@ -1199,7 +1199,8 @@ impl GraphicsStore {
                     let old = std::mem::replace(&mut self.placements.recorded()[index], graphic);
                     self.ledger.unplace(&old.pixels);
                     self.sync_shared_budget();
-                    self.settle_relatives();
+                    // Not settled here: `Terminal::add_placement` calls
+                    // `settle_children_of` next.
                     return;
                 }
             }

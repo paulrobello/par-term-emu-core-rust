@@ -338,3 +338,26 @@ fn a_chain_keeps_the_depth_limit_in_either_order() {
         assert!(depth <= 8, "{start} has {depth} ancestors");
     }
 }
+
+#[test]
+fn placing_again_beside_a_chain_settles_at_most_once() {
+    let mut term = Terminal::with_scrollback(80, 24, 50);
+    chain(&mut term, 9, (1..9).rev());
+    command(&mut term, "a=p,i=1,p=20,C=1,q=2");
+    // One placement nothing hangs from, and the root of the chain.
+    for (again, at_most) in [(20, 0), (9, 1)] {
+        term.process(b"\x1b[12;30H");
+        let before = term.graphics_store().relative_passes();
+        command(&mut term, &format!("a=p,i=1,p={again},C=1,q=2"));
+        let passes = term.graphics_store().relative_passes() - before;
+        assert!(passes <= at_most, "p={again}: {passes} passes");
+    }
+    let mut cols: Vec<_> = placed(&term)
+        .iter()
+        .filter(|p| p.1 <= 9)
+        .map(|p| (p.1, p.2, p.3))
+        .collect();
+    cols.sort_unstable();
+    let expected: Vec<_> = (1..=9).map(|p| (p, 38 - p as usize, 11)).collect();
+    assert_eq!(cols, expected);
+}
