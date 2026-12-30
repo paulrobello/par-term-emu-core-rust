@@ -8,6 +8,7 @@ use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::layout::LayoutTree;
 use crate::mux::pane::{MuxError, MuxPane, SpawnContext};
 use crate::mux::strip_controls;
+use std::sync::Arc;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -254,17 +255,23 @@ impl MuxTree {
         let mut n = 0u64;
         loop {
             let name = n.to_string();
-            if !self.sessions.values().any(|s| s.name == name) {
+            if !self.session_name_taken(&name) {
                 return name;
             }
             n += 1;
         }
     }
 
-    /// Whether another live session already holds `name`.
+    /// Whether a live session, or one being created, holds `name`.
     pub fn session_name_taken(&self, name: &str) -> bool {
         let name = strip_controls(name);
-        self.sessions.values().any(|s| s.name == name)
+        self.sessions.values().any(|s| s.name == name) || self.session_name_reserved(&name)
+    }
+
+    fn session_name_reserved(&self, name: &str) -> bool {
+        self.reserved_names
+            .iter()
+            .any(|reserved| reserved.upgrade().is_some_and(|held| *held == *name))
     }
 
     /// Phase 1 of `new-session` (ARC-022): resolve the workspace, then
@@ -299,9 +306,12 @@ impl MuxTree {
         env: &BTreeMap<String, String>,
     ) -> Result<SessionSpawn, MuxError> {
         let name = strip_controls(name).into_owned();
-        if self.sessions.values().any(|s| s.name == name) {
+        if self.session_name_taken(&name) {
             return Err(MuxError::DuplicateSessionName(name));
         }
+        let name: Arc<str> = name.into();
+        self.reserved_names.retain(|held| held.strong_count() > 0);
+        self.reserved_names.push(Arc::downgrade(&name));
         Ok(SessionSpawn {
             session_id: self.ids.next_session(),
             window_id: self.ids.next_window(),
@@ -318,8 +328,8 @@ impl MuxTree {
     }
 
     /// Phase 3 of `new-session`: insert the spawned pane and its window and
-    /// session. Infallible by construction (fresh ids), `Err` only for
-    /// shape symmetry with the other completions.
+    /// session. A layout loaded while the pane spawned may hold the name by
+    /// now; the pane is then killed and the create refused.
     pub fn complete_session(
         &mut self,
         plan: SessionSpawn,
@@ -340,6 +350,11 @@ impl MuxTree {
             workspace_id,
             detached,
         } = plan;
+        let name = name.to_string();
+        if self.sessions.values().any(|s| s.name == name) {
+            self.kills.kill(pane);
+            return Err(MuxError::DuplicateSessionName(name));
+        }
         let window_name = window_name.unwrap_or_else(|| name.clone());
         self.configure_pane_borders(&pane, Some(session_id));
         self.panes.insert(pane_id, pane);
@@ -787,11 +802,11 @@ impl MuxTree {
     /// spawned with (the fixed-at-spawn contract, MUX.md).
     pub fn rename_session(&mut self, session_id: SessionId, name: &str) -> Result<(), MuxError> {
         let name = strip_controls(name).into_owned();
-        if self
+        let kept = self
             .sessions
-            .iter()
-            .any(|(id, session)| *id != session_id && session.name == name)
-        {
+            .get(&session_id)
+            .is_some_and(|session| session.name == name);
+        if !kept && self.session_name_taken(&name) {
             return Err(MuxError::DuplicateSessionName(name));
         }
         let session = self

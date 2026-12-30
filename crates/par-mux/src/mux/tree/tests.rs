@@ -3746,3 +3746,31 @@ fn declared_dividers_take_the_painted_line_from_the_left_and_top_pane() {
         assert_eq!(size(&tree, first), ringed);
     }
 }
+
+/// r6-daemon-01: a session name is taken from the moment a create plans it,
+/// and free again once that plan is gone.
+#[test]
+fn a_planned_session_reserves_its_name_until_the_plan_drops() {
+    let mut tree = tree();
+    let other = tree.new_session("other", 80, 24).unwrap();
+    let workspace = tree.active_workspace().unwrap();
+    let begin = |tree: &mut MuxTree, name: &str| {
+        tree.begin_session_at(workspace, name, 80, 24, &BTreeMap::new())
+    };
+    let plan = begin(&mut tree, "dup").unwrap();
+    assert!(matches!(
+        begin(&mut tree, "dup"),
+        Err(MuxError::DuplicateSessionName(_))
+    ));
+    assert!(matches!(
+        tree.rename_session(other, "dup"),
+        Err(MuxError::DuplicateSessionName(_))
+    ));
+    let first = tree.next_session_name();
+    let _nameless = begin(&mut tree, &first).unwrap();
+    assert_ne!(tree.next_session_name(), first);
+    drop(plan);
+    assert!(!tree.session_name_taken("dup"));
+    begin(&mut tree, "dup").unwrap();
+    tree.rename_session(other, "other").unwrap();
+}

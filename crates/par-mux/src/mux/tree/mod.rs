@@ -217,7 +217,9 @@ pub struct SessionSpawn {
     pub cols: u16,
     /// Initial grid height in rows.
     pub rows: u16,
-    name: String,
+    /// Held by the plan alone: [`MuxTree::reserved_names`] sees it until the
+    /// plan is dropped, so every failure path frees the name.
+    name: Arc<str>,
     /// The first window's name; the session's own name when `None`.
     window_name: Option<String>,
     env: BTreeMap<String, String>,
@@ -480,6 +482,8 @@ pub struct MuxTree {
     // the tree wholesale; the field set IS the save format's source.
     pub(crate) workspaces: HashMap<WorkspaceId, MuxWorkspace>,
     pub(crate) sessions: HashMap<SessionId, MuxSession>,
+    /// Names of sessions planned and not inserted yet.
+    pub(crate) reserved_names: Vec<std::sync::Weak<str>>,
     pub(crate) windows: HashMap<WindowId, MuxWindow>,
     pub(crate) panes: HashMap<PaneId, MuxPane>,
     pub(crate) ids: IdAllocator,
@@ -616,6 +620,7 @@ impl MuxTree {
             claims_unsaved: Default::default(),
             kills: Arc::default(),
             buffers: HashMap::new(),
+            reserved_names: Vec::new(),
             client_cell_pixels: None,
             client_fg: None,
             client_bg: None,
@@ -658,6 +663,7 @@ impl MuxTree {
             live.2.max(stored.2),
             live.3.max(stored.3),
         ));
+        self.reserved_names = std::mem::take(&mut old.reserved_names);
         // `self` was built with a factory that holds its programs back.
         self.factory = Arc::clone(&old.factory);
         self.events = std::mem::take(&mut old.events);
