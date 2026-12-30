@@ -10,12 +10,23 @@ import type { Terminal } from '@xterm/xterm';
 type Params = (number | number[])[];
 
 interface Core {
-  _bufferService?: { cols: number; buffer: { x: number; savedX: number } };
+  _bufferService?: {
+    cols: number;
+    buffer: {
+      x: number;
+      y: number;
+      ybase: number;
+      savedX: number;
+      lines: { get(row: number): { isWrapped: boolean } | undefined };
+    };
+  };
   _inputHandler?: {
     tab(): boolean;
     deleteChars(params: unknown): boolean;
     insertChars(params: unknown): boolean;
     restoreCursor(): boolean;
+    eraseInDisplay(params: unknown, selective: boolean): boolean;
+    eraseInLine(params: unknown, selective: boolean): boolean;
     resetModePrivate(params: unknown): boolean;
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
@@ -30,9 +41,15 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     !service?.buffer ||
     !input ||
     typeof parser?.setExecuteHandler !== 'function' ||
-    [input.tab, input.deleteChars, input.insertChars, input.restoreCursor, input.resetModePrivate].some(
-      (method) => typeof method !== 'function',
-    )
+    [
+      input.tab,
+      input.deleteChars,
+      input.insertChars,
+      input.restoreCursor,
+      input.resetModePrivate,
+      input.eraseInDisplay,
+      input.eraseInLine,
+    ].some((method) => typeof method !== 'function')
   ) {
     return;
   }
@@ -43,6 +60,21 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   const has = (params: Params, mode: number): boolean =>
     params.includes(mode);
 
+  // ED 1 with the cursor in the last column: xterm.js unwraps the next row
+  // counted from the top of the history, and throws when there is none, which
+  // stops all later output. Its handler runs one column short of that.
+  const eraseToLastColumn = (selective: boolean): void => {
+    const buffer = service.buffer;
+    const x = buffer.x;
+    const toCursor = { params: [1], length: 1 };
+    buffer.x = service.cols - 2;
+    input.eraseInDisplay(toCursor, selective);
+    buffer.x = x;
+    input.eraseInLine(toCursor, selective);
+    const next = buffer.lines.get(buffer.ybase + buffer.y + 1);
+    if (next && buffer.y + 1 < term.rows) next.isWrapped = false;
+  };
+
   // Ended by the server, kept by xterm.js. xterm.js's own handler still runs.
   for (const prefix of ['', '?']) {
     for (const final of ['J', 'K']) {
@@ -50,7 +82,9 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
         // 1 (erase to the cursor) keeps the wait in both.
         const mode = params[0] || 0;
         if (mode === 0 || mode === 2) end();
-        return false;
+        if (final !== 'J' || mode !== 1 || service.buffer.x < service.cols - 1) return false;
+        eraseToLastColumn(prefix === '?');
+        return true;
       });
     }
   }

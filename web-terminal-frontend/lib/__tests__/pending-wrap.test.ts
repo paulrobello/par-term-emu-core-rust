@@ -61,3 +61,51 @@ describe('a pending wrap the server keeps', () => {
 it('does nothing to a terminal without the internals', () => {
   expect(() => endPendingWrapLikeTheServer({} as Terminal)).not.toThrow();
 });
+
+async function run(data: string): Promise<Terminal> {
+  const term = new Terminal({ cols: 10, rows: 4, allowProposedApi: true });
+  endPendingWrapLikeTheServer(term);
+  await new Promise<void>((done) => term.write(data, done));
+  return term;
+}
+
+const rows = (term: Terminal): string[] =>
+  Array.from(
+    { length: term.rows },
+    (_, row) => term.buffer.active.getLine(term.buffer.active.baseY + row)?.translateToString(true) ?? '',
+  );
+
+describe.each([
+  ['the main screen', ''],
+  ['the alternate screen', '\x1b[?1049h'],
+])('erasing to the cursor in the last column of %s', (_name, screen) => {
+  it.each([
+    ['ED 1', '\x1b[1J'],
+    ['DECSED 1', '\x1b[?1J'],
+  ])('%s at the bottom right corner leaves the page running', async (_form, erase) => {
+    const term = await run(`${screen}abc\x1b[4;10H${erase}\x1b[HNEXT`);
+    expect(rows(term)).toEqual(['NEXT', '', '', '']);
+  });
+
+  it.each([
+    ['ED 1', '\x1b[1J'],
+    ['DECSED 1', '\x1b[?1J'],
+  ])('%s keeps a pending wrap in the corner', async (_form, erase) => {
+    const term = await run(`${screen}\x1b[4;1H${FULL}${erase}Z`);
+    expect(rows(term)).toEqual(['', '', '', 'Z']);
+  });
+});
+
+it('unwraps the row below the erase, counted from the screen and not from the history', async () => {
+  const history = '\r\n'.repeat(6);
+  const term = await run(`${history}\x1b[H${'x'.repeat(25)}\x1b[1;10H\x1b[1J`);
+  const buffer = term.buffer.active;
+  expect(buffer.baseY).toBeGreaterThan(0);
+  expect(buffer.getLine(buffer.baseY + 1)?.isWrapped).toBe(false);
+  expect(buffer.getLine(buffer.baseY + 2)?.isWrapped).toBe(true);
+});
+
+it('keeps protected cells through DECSED 1 in the last column', async () => {
+  const term = await run('\x1b[1"qP\x1b[0"qab\x1b[2;10H\x1b[1"qQ\x1b[0"q\x1b[2;10H\x1b[?1J');
+  expect(rows(term).slice(0, 2)).toEqual(['P', '         Q']);
+});
