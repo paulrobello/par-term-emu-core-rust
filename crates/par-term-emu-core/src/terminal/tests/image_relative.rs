@@ -416,3 +416,39 @@ fn a_relative_parent_above_the_history_keeps_its_child() {
     term.process(b"\x1b[3J");
     assert_eq!(placed(&term), []);
 }
+
+/// A resize finds the same: a relative parent above a short history stays
+/// for its child.
+#[test]
+fn a_resize_keeps_a_relative_parent_above_the_history_for_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
+        term.process(
+            format!(
+                "\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\"
+            )
+            .as_bytes(),
+        );
+    }
+    term.resize(10, 8);
+    assert_eq!(term.grid().scrollback_len(), 0);
+    assert_eq!(placed(&term), [(1, 1, 0, 0), (3, 1, 4, 3)]);
+    assert_eq!(term.scrollback_graphics_count(), 1);
+    term.process(b"\x1b[3J");
+    assert_eq!(placed(&term), [(1, 1, 0, 0)]);
+}
+
+/// A parent that is not relative and whose line the resize trimmed off the
+/// history takes its child along.
+#[test]
+fn a_resize_that_trims_a_parents_line_takes_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 1);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=T,i=2,p=1,f=32,s=1,v=1,P=1,Q=1,V=7,q=2;/wAA/w==\x1b\\");
+    term.process(format!("\x1b[2;1H{}", "abcdefghijkl".repeat(6)).as_bytes());
+    assert_eq!(term.graphics_count(), 2);
+    term.resize(6, 8);
+    assert_eq!(placed(&term), []);
+    assert_eq!(term.scrollback_graphics_count(), 0);
+}
