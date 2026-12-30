@@ -205,15 +205,6 @@ fn type_marker(marker: &str) -> String {
     format!("send-keys -t %0 echo Space {marker} Enter")
 }
 
-/// The `%output` payload text of `lines` for `pane`, octal escapes left in.
-fn output_of(lines: &[String], pane: &str) -> String {
-    let prefix = format!("%output {pane} ");
-    lines
-        .iter()
-        .filter_map(|l| l.strip_prefix(&prefix))
-        .collect()
-}
-
 #[test]
 fn several_observers_each_get_only_their_panes_output() {
     let (fixture, _daemon, mut ctl, a, b) = two_panes("obs-multi");
@@ -245,7 +236,7 @@ fn several_observers_each_get_only_their_panes_output() {
     ctl.command(&format!("send-keys -t {a} Enter"));
 
     for observer in [&mut first, &mut second] {
-        let lines = observer.until(|l| l.contains("AMARKA"), "pane A's marker on its observer");
+        let lines = observer.until_output(&a, "AMARKA");
         assert!(
             !lines.iter().any(|l| l.contains("BMARKB")),
             "pane B's output leaked into an observer of A: {lines:?}"
@@ -259,7 +250,6 @@ fn several_observers_each_get_only_their_panes_output() {
             }),
             "an observer only carries its own pane's output and damage: {lines:?}"
         );
-        assert!(output_of(&lines, &a).contains("AMARKA"));
     }
     // The control client is not narrowed: it saw both panes.
     let (rest, _) = ctl.drain(Duration::from_millis(600));
@@ -311,16 +301,14 @@ fn a_mirror_gets_only_its_panes_output() {
     for pane in [&a, &b] {
         wait_prompt(fixture.socket(), pane);
     }
-    ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
-    ctl.command(&format!("send-keys -t {b} Enter"));
-    ctl.until(
-        |l| l.contains("BMARKB"),
-        "pane B's marker on a control client",
-    );
+    // The output can be read ahead of either reply.
+    let mut typed = ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
+    typed.extend(ctl.command(&format!("send-keys -t {b} Enter")));
+    ctl.until_output_after(typed, &b, "BMARKB");
     ctl.command(&format!("send-keys -t {a} -l 'echo AMARK''A'"));
     ctl.command(&format!("send-keys -t {a} Enter"));
 
-    let lines = mirror.until(|l| l.contains("AMARKA"), "pane A's marker on its mirror");
+    let lines = mirror.until_output(&a, "AMARKA");
     let other = [format!("%output {b} "), format!("%pane-damage {b} ")];
     assert!(
         !lines.iter().any(|l| other.iter().any(|p| l.starts_with(p))),
