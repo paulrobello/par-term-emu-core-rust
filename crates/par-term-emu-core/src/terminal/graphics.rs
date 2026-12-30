@@ -1352,9 +1352,7 @@ mod tests {
             "Graphic should end at row 38"
         );
 
-        // The graphic spans to row 224, so any row >= 225 would not show it
-        // But our terminal only has 40 rows, so we can't test row 225
-        // Instead verify the graphic height is still 225 rows
+        // The cut leaves the image itself whole
         assert_eq!(
             term.graphics.graphics_store.all_graphics()[0].height,
             450,
