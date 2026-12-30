@@ -10,8 +10,8 @@
 //! - Legacy (flags 0, what a plain shell expects): xterm sequences —
 //!   `ESC [ A` arrows, `ESC O A` under application cursor keys, control
 //!   bytes for Ctrl+letters, `ESC` prefix for Alt.
-//! - Kitty disambiguate mode (flags & 1): `CSI unicode-codepoint;mods u`
-//!   for keys with Ctrl/Alt and for Esc, per the kitty keyboard protocol
+//! - Kitty disambiguate mode (flag 1, or flag 8, which implies it):
+//!   `CSI unicode-codepoint;mods u` for keys with Ctrl/Alt and for Esc, per the kitty keyboard protocol
 //!   level 1. Text keys without Ctrl/Alt stay plain text so typing is
 //!   unaffected, and unmodified Enter/Tab/Backspace keep their legacy bytes
 //!   (unless flag 8 is set) so a shell stays usable after a program leaves
@@ -34,9 +34,10 @@
 //!   characters), Esc (ESC-prefix the base character). Per side, selected
 //!   by the [`modifiers::ALT_RIGHT`] bit.
 //!
-//! Kitty protocol levels 2-4 (report event types, alternate keys, all keys
-//! as escapes, associated text) are not implemented; the kitty branch here
-//! is level 1 (disambiguate) only.
+//! Kitty protocol levels above 1 (report event types, alternate keys, all
+//! keys as escapes, associated text) are not implemented; the kitty branch
+//! here is level 1 (disambiguate) only, so under flag 8 plain text keys are
+//! still sent as text, which differs from the protocol.
 
 use crate::terminal::Terminal;
 
@@ -653,7 +654,8 @@ fn encode_with_modes(
     opts: &KeyEncodeOptions,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(8);
-    if keyboard_flags & 0x1 != 0 {
+    // Flag 8 (all keys as escape codes) implies flag 1.
+    if keyboard_flags & 0x9 != 0 {
         encode_kitty(ev, keyboard_flags, &mut out);
     } else {
         encode_legacy(ev, app_cursor, mok, opts, &mut out);
@@ -779,6 +781,40 @@ mod tests {
             enc(&TermKeyEvent::functional(TermKey::Up, modifiers::CTRL), &t),
             b"\x1b[1;5A"
         );
+    }
+
+    /// Flag 8 implies disambiguation, so it selects the kitty branch alone.
+    /// Plain text keys stay text: reporting them as `CSI u` is not implemented.
+    #[test]
+    fn kitty_all_keys_flag_alone_selects_the_kitty_encoding() {
+        let mut t = legacy();
+        t.set_keyboard_flags(0x8);
+        for (key, code) in [
+            (TermKey::Enter, 13),
+            (TermKey::Tab, 9),
+            (TermKey::Backspace, 127),
+            (TermKey::Escape, 27),
+        ] {
+            assert_eq!(
+                enc(&TermKeyEvent::functional(key, 0), &t),
+                format!("\x1b[{code}u").into_bytes()
+            );
+        }
+        assert_eq!(
+            enc(&TermKeyEvent::char_('i', modifiers::CTRL), &t),
+            b"\x1b[105;5u"
+        );
+        assert_eq!(enc(&TermKeyEvent::char_('a', 0), &t), b"a");
+
+        // Flags 2, 4 and 16 alone keep the legacy bytes.
+        for flags in [0x2, 0x4, 0x10] {
+            t.set_keyboard_flags(flags);
+            assert_eq!(
+                enc(&TermKeyEvent::char_('i', modifiers::CTRL), &t),
+                b"\t",
+                "flags {flags}"
+            );
+        }
     }
 
     #[test]

@@ -374,7 +374,7 @@ A host that frames the text itself must remove both the `ESC [201~` and the U+00
 
 `ptec_terminal_encode_key(term, &ev, out, cap)` encodes a key event against the terminal's **negotiated input state** (application cursor keys, kitty keyboard flags) — the exact bytes a frontend writes to the PTY. It uses the same cap/return-total protocol as the buffer reads: it writes up to `cap` bytes and returns the *total* encoded length; if the return exceeds `cap`, retry with a larger buffer. A return of 0 means the event encodes to nothing.
 
-With the kitty disambiguate flag (`kitty_flags & 1`), Escape and modified keys encode as `CSI ... u` or their table forms. Unmodified Enter, Tab and Backspace still send `CR`, `TAB` and `DEL`, so a shell stays usable after a program leaves the flag set; flag 8 (all keys as escape codes) reports them as `CSI 13 u`, `CSI 9 u` and `CSI 127 u`.
+With the kitty disambiguate flag (1) or the all-keys-as-escape-codes flag (8), which implies it (`kitty_flags & 9`), Escape and modified keys encode as `CSI ... u` or their table forms. Unmodified Enter, Tab and Backspace still send `CR`, `TAB` and `DEL`, so a shell stays usable after a program leaves the flag set; flag 8 reports them as `CSI 13 u`, `CSI 9 u` and `CSI 127 u`. Under flag 8 plain text keys are still sent as text, which differs from the protocol.
 
 ```c
 #include "terminal_core.h"

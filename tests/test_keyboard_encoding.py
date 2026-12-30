@@ -124,6 +124,16 @@ def test_kitty_enter_tab_backspace(term, key, plain, code):
     assert term.encode_key(key, 0) == f"\x1b[{code}u".encode()
 
 
+def test_kitty_flag_8_alone_selects_the_kitty_encoding(term):
+    term.set_keyboard_flags(8)
+    assert term.encode_key(ENTER, 0) == b"\x1b[13u"
+    assert term.encode_key(TAB, 0) == b"\x1b[9u"
+    assert term.encode_key(BACKSPACE, 0) == b"\x1b[127u"
+    assert term.encode_key(ESCAPE, 0) == b"\x1b[27u"
+    assert term.encode_key(CHAR, CTRL, ord("i")) == b"\x1b[105;5u"
+    assert term.encode_key(CHAR, 0, ord("a")) == b"a"
+
+
 def test_unknown_key_encodes_to_nothing(term):
     assert term.encode_key(0, 0) == b""
     assert term.encode_key(57388, 0) == b""
