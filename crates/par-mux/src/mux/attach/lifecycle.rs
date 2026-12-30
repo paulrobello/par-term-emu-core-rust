@@ -41,6 +41,11 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 /// ours.
 static CONTINUED: AtomicBool = AtomicBool::new(false);
 
+/// A SIGCONT arrived after the last SIGTSTP. [`CONTINUED`] leaves out one the
+/// hold answers, which is all a shell's `fg` sends a client a wrapper has
+/// already stopped out of the foreground.
+static CONTINUED_SINCE_ASKED: AtomicBool = AtomicBool::new(false);
+
 /// The terminal has been given back for a stop: nothing may write to it.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
@@ -77,6 +82,7 @@ pub(crate) fn stopping() -> bool {
 extern "C" fn record_stop(signal: std::ffi::c_int) {
     if signal == libc::SIGTSTP {
         ASKED.store(true, Ordering::SeqCst);
+        CONTINUED_SINCE_ASKED.store(false, Ordering::SeqCst);
     }
     HOLDING.store(true, Ordering::SeqCst);
     set_background_stops();
@@ -328,7 +334,16 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         if continued && orphaned_group() {
             return Stopped::End;
         }
-        stop_now(stopped || continued);
+        // The continue for this request can come while the terminal is still
+        // being given back, and nothing would continue a stop made after it.
+        let overtaken = !stopped
+            && ASKED.load(Ordering::SeqCst)
+            && CONTINUED_SINCE_ASKED.swap(false, Ordering::SeqCst);
+        if overtaken && in_foreground() {
+            STOP.store(false, Ordering::Relaxed);
+            break;
+        }
+        stop_now(stopped || continued || overtaken);
         stopped = true;
         #[cfg(unix)]
         await_taken_signal();
@@ -498,6 +513,7 @@ fn install_signal_handlers() {
     }
 
     extern "C" fn record_continue(_: std::ffi::c_int) {
+        CONTINUED_SINCE_ASKED.store(true, Ordering::SeqCst);
         // A background read can raise SIGTTIN on another thread before this
         // runs: that hold alone does not answer the continue.
         let answered = HOLDING.load(Ordering::SeqCst)
@@ -768,6 +784,56 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "mux::attach::lifecycle::tests::a_continue_recorded_while_giving_back_cancels_the_stop",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SIGNALS_CHILD, "1")
+            .stdin(std::process::Stdio::from(pty.slave))
+            .process_group(0)
+            .spawn()
+            .expect("child test run");
+        let pid = child.id() as libc::pid_t;
+        let mut status = 0;
+        // SAFETY: waits for the child just spawned, or for it to stop.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+            pid
+        );
+        if libc::WIFSTOPPED(status) {
+            // SAFETY: ends and reaps that child.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &mut status, 0);
+            }
+            panic!("the client stopped itself after the continue");
+        }
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    }
+
+    /// A continue that comes while the terminal is being given back for a
+    /// SIGTSTP answers it: stopping after it would leave the client stopped.
+    #[cfg(unix)]
+    #[test]
+    // `waitpid` reaps the child: `Child::wait` cannot report a stop.
+    #[allow(clippy::zombie_processes)]
+    fn a_continue_while_giving_back_cancels_an_asked_stop() {
+        use nix::sys::signal::{raise, Signal};
+        use std::os::unix::process::CommandExt as _;
+        if std::env::var_os(SIGNALS_CHILD).is_some() {
+            install_signal_handlers();
+            own_terminal();
+            raise(Signal::SIGTSTP).expect("raise");
+            assert!(take_stop());
+            let done = stop(|| raise(Signal::SIGCONT).expect("raise"));
+            assert!(matches!(done, Stopped::SetUp));
+            assert!(!take_stop(), "a stop was left over");
+            std::process::exit(0);
+        }
+        let pty = nix::pty::openpty(None, None).expect("openpty");
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "mux::attach::lifecycle::tests::a_continue_while_giving_back_cancels_an_asked_stop",
                 "--exact",
                 "--nocapture",
                 "--test-threads=1",

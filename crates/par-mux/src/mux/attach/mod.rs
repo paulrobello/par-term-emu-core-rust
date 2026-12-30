@@ -705,11 +705,20 @@ impl Session {
                 // dropped, keyboard requests and all, which no replay
                 // carries.
                 self.output_fence = None;
-                self.reset_dead_process();
-                self.emulator.feed(PANE_LOOKS_OFF);
-                self.reporting.shown = Default::default();
-                self.border_queries = Default::default();
-                self.dead_reset = true;
+                self.end_shown_program();
+                status_dirty.mark();
+            }
+            // Another client closed the window shown here, and no
+            // `%pane-exited` says so. A pane that moved elsewhere first
+            // still answers, under its new window.
+            TmuxNotification::WindowClose { window_id } if *window_id == self.window => {
+                if !self.read_pane_info() {
+                    self.exited.get_or_insert(None);
+                    self.output_fence = None;
+                    if !self.dead_reset {
+                        self.end_shown_program();
+                    }
+                }
                 status_dirty.mark();
             }
             TmuxNotification::PaneRespawned { pane_id } if *pane_id == self.pane => {
@@ -822,6 +831,15 @@ impl Session {
                 .conn
                 .has_command_feature("set-client-cell-borders", "features"),
         }
+    }
+
+    /// Take back what the shown pane's program, now gone, held on the host.
+    fn end_shown_program(&mut self) {
+        self.reset_dead_process();
+        self.emulator.feed(PANE_LOOKS_OFF);
+        self.reporting.shown = Default::default();
+        self.border_queries = Default::default();
+        self.dead_reset = true;
     }
 
     /// Turn off on the host what the shown pane's finished process turned on.
@@ -1230,6 +1248,9 @@ impl Stdin {
         if !primer.is_empty() {
             let _ = tx.send(Ok(primer));
         }
+        #[cfg(unix)]
+        Self::spawn_reader(HostStdin::open(), tx);
+        #[cfg(not(unix))]
         Self::spawn_reader(std::io::stdin(), tx);
         Self { rx, front: None }
     }
@@ -1315,6 +1336,43 @@ impl Stdin {
                 // empty read as EOF and detaches.
                 None
             }
+        }
+    }
+}
+
+/// The pump's host input: a wait in `poll`, then a read that cannot block. A
+/// read parked on the terminal is admitted while the client has it and takes
+/// what is typed after a stop gave it to the shell, the `fg` included.
+#[cfg(unix)]
+struct HostStdin {
+    /// Stdin's terminal, non-blocking; `None` reads stdin itself.
+    tty: Option<std::fs::File>,
+}
+
+#[cfg(unix)]
+impl HostStdin {
+    fn open() -> Self {
+        use std::os::fd::AsFd as _;
+        Self {
+            tty: lifecycle::reopen_nonblocking(std::io::stdin().as_fd()).ok(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl std::io::Read for HostStdin {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use nix::poll::{poll, PollFd, PollFlags};
+        use std::os::fd::AsFd as _;
+        let stdin = std::io::stdin();
+        let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+        let ready = poll(&mut fds, 100u16)?;
+        match &mut self.tty {
+            // Also with nothing to read: from the background the read is what
+            // raises SIGTTIN, and it cannot take the shell's input.
+            Some(tty) => tty.read(buf),
+            None if ready == 0 => Err(std::io::ErrorKind::WouldBlock.into()),
+            None => nix::unistd::read(stdin.as_fd(), buf).map_err(std::io::Error::from),
         }
     }
 }

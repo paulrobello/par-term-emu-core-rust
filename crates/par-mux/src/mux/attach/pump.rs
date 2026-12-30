@@ -5,6 +5,38 @@
 use super::*;
 use std::io::Write as _;
 
+/// `colors` in place of the colors a terminal holds. Entries from 16 up stay
+/// unless `colors` names them, since `HostModes` restores those: no bare
+/// `OSC 104`.
+fn replaced_colors(colors: &str) -> Vec<u8> {
+    let entries: String = (0..16).map(|index| format!(";{index}")).collect();
+    format!("\x1b]104{entries}\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07{colors}").into_bytes()
+}
+
+/// What gives the host's main screen the pane's keyboard `stack` and `flags`
+/// there. Where the client's `old` shadow held a state for that screen the
+/// host has it, and pushing again would grow its stack on every redraw.
+fn main_screen_keys(
+    old: &par_term_emu_core::terminal::Terminal,
+    stack: &[u16],
+    flags: u16,
+) -> String {
+    let held = if old.is_alt_screen_active() {
+        old.hidden_keyboard_state().is_some()
+    } else {
+        old.keyboard_flags() != 0 || !old.keyboard_stack().is_empty()
+    };
+    if held {
+        return format!("\x1b[={flags}u");
+    }
+    let pushes = par_term_emu_core::terminal::keyboard_push_sequences(stack, flags);
+    // A bottom entry of 0 stands for what the host already has.
+    match pushes.strip_prefix("\x1b[=0u") {
+        Some(rest) => rest.to_string(),
+        None => pushes,
+    }
+}
+
 impl Session {
     /// Resync the target pane's screen: the replay body goes to stdout
     /// verbatim (each reply line plus its newline — the draw's absolute
@@ -136,12 +168,39 @@ impl Session {
             self.emulator.feed(&keys);
             keys
         };
+        // The main screen's keyboard state, which leaving the alternate
+        // screen brings back. A reply that names none leaves the pair the
+        // old shadow holds.
+        let hidden = reply.hidden_keyboard.clone().or_else(|| {
+            // A dead process's reporting was taken back at its exit.
+            let held = old.terminal().hidden_keyboard_state();
+            let (stack, flags) = held.filter(|_| self.exited.is_none())?;
+            Some((stack.to_vec(), flags))
+        });
+        let mut host_hidden = String::new();
+        if let Some((stack, flags)) = hidden {
+            if self.emulator.terminal().is_alt_screen_active() {
+                self.emulator
+                    .terminal_mut()
+                    .set_hidden_keyboard_state(&stack, flags);
+                host_hidden = main_screen_keys(old.terminal(), &stack, flags);
+            }
+        }
         // The host kept the pane's colors across the redraw.
         self.emulator.feed(&reporting::colors(old.terminal()));
         let returned = self
             .reporting
             .restore(self.emulator.terminal(), reply.keyboard.is_none());
         self.emulator.feed(&returned);
+        // The daemon's word on the program's colors, set before this client
+        // saw the pane or reset while it did not.
+        let recolor = reply
+            .colors
+            .as_deref()
+            .filter(|colors| *colors != self.emulator.terminal().program_color_sequences())
+            .map(replaced_colors)
+            .unwrap_or_default();
+        self.emulator.feed(&recolor);
         self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
         // 01a20644); a reply without one (a pre-fence daemon) proves no
@@ -166,6 +225,8 @@ impl Session {
             &screen[..]
         };
         let mut replay = passthrough_replay(&[], cols, shadow_rows, reset_tabs);
+        // The body enters the alternate screen: this goes to the main one.
+        replay.extend_from_slice(host_hidden.as_bytes());
         let mut pane_bytes = body.join("\n").into_bytes();
         pane_bytes.extend_from_slice(&keys);
         // The replay can end inside a sequence the next output completes, so
@@ -175,6 +236,7 @@ impl Session {
         // The client's own, not the pane's: it can restore the host's title,
         // which the filter would drop.
         replay.extend_from_slice(&returned);
+        replay.extend_from_slice(&recolor);
         // A redraw of the same pane comes inside the link its program has
         // open, which neither the replay nor the reset before it closes.
         if let Some(link) = super::status_row::open_link(old.terminal()) {
@@ -184,6 +246,13 @@ impl Session {
             self.emulator.feed(link.as_bytes());
         }
         write_host(&replay);
+    }
+
+    /// Whether the daemon answered that it does not know the shown pane.
+    fn pane_is_refused(&mut self) -> bool {
+        self.conn
+            .send_checked(&format!("pane-info -t {}", self.pane))
+            .is_ok_and(|reply| !reply.ok)
     }
 
     fn read_pane_size(&mut self) -> Option<(u16, u16)> {
@@ -218,6 +287,12 @@ impl Session {
             return;
         }
         let Some(size) = self.read_pane_size() else {
+            // Another client killed the shown pane of a split, which no
+            // exit announces: show what the window shows now.
+            if self.exited.is_none() && self.pane_is_refused() {
+                let window = self.window.clone();
+                self.attach_window_active_pane(&window);
+            }
             return;
         };
         let (cols, rows) = conn::terminal_grid();
@@ -378,8 +453,8 @@ impl Session {
     /// the workspace roster, pane-title, list-agents.
     fn refresh_status_legacy(&mut self) -> bool {
         self.read_pane_info();
-        self.session_name.clear();
-        self.session_id = None;
+        let name = std::mem::take(&mut self.session_name);
+        let known = self.session_id.take().map(|id| (id, name));
         if let Ok(reply) = self.conn.send_checked("list-sessions") {
             if reply.ok {
                 if reply.body.is_empty() {
@@ -402,6 +477,22 @@ impl Session {
                         if !windows.ok {
                             break;
                         }
+                    }
+                }
+                // No session owns a closed window: the view stays in the one
+                // it was in while that is listed, so the window chords have
+                // somewhere to start.
+                if self.session_id.is_none() {
+                    let listed = |(id, _): &(String, String)| {
+                        reply
+                            .body
+                            .iter()
+                            .filter_map(|l| parse_session_line(l))
+                            .find(|(sid, _)| sid == id)
+                    };
+                    if let Some((sid, name)) = known.as_ref().and_then(listed) {
+                        self.session_id = Some(sid);
+                        self.session_name = name;
                     }
                 }
             }
@@ -673,9 +764,10 @@ impl Session {
 
     /// One reconnect-and-requery after a connection loss: re-handshake on
     /// the same socket, verify the pane still exists (a held pane keeps
-    /// its id), and resync. `Err` is how the pump ends: the daemon is really
-    /// gone or too busy to take the connection, or `interrupted` ended the
-    /// wait, which is a detach.
+    /// its id, a gone one is left for where the exit cascade lands), and
+    /// resync. `Err` is how the pump ends: nothing is left to show, the
+    /// daemon is really gone or too busy to take the connection, or
+    /// `interrupted` ended the wait, which is a detach.
     pub(super) fn reconnect(
         &mut self,
         interrupted: &mut dyn FnMut() -> bool,
@@ -701,8 +793,36 @@ impl Session {
             self.draw_status();
             Ok(())
         } else {
-            Err(PumpOutcome::ConnectionClosed)
+            self.land_on_survivor()
         }
+    }
+
+    /// The shown pane went while the connection was down: show the marked
+    /// pane where the exit cascade lands.
+    fn land_on_survivor(&mut self) -> Result<(), PumpOutcome> {
+        let lost = |_| PumpOutcome::ConnectionClosed;
+        let window = super::targets::cascade_landing(
+            &mut self.conn,
+            self.session_id.as_deref(),
+            self.session_workspace.as_deref(),
+        )
+        .map_err(lost)?;
+        let Some(window) = window else {
+            // A lost connection answers nothing too.
+            self.conn.send_checked("list-sessions").map_err(lost)?;
+            return Err(PumpOutcome::SessionEnded);
+        };
+        let panes = self
+            .conn
+            .send_checked(&format!("list-panes -t {window}"))
+            .map_err(lost)?;
+        let pane = super::targets::marked_pane(&panes.body, &window)
+            .map_err(|_| PumpOutcome::ConnectionClosed)?;
+        self.window = window;
+        // Nothing of the gone pane is kept for a return to it.
+        self.exited = Some(None);
+        self.switch_to_pane(&pane);
+        Ok(())
     }
 
     /// Read available stdin bytes and route them. Returns true on detach

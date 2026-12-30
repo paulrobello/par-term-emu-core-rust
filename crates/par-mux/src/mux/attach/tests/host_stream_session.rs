@@ -809,3 +809,69 @@ fn a_layout_change_moves_the_region_with_the_pane() {
     assert_eq!(session.emulator.terminal().size(), (80, 23));
     assert_eq!(pane_rows_of(&host)[22], "bottom");
 }
+
+/// A daemon taking one connection, answering each exact line from `replies`
+/// (`!err` is a refusal, anything else an ok empty reply).
+fn second_daemon(tag: &str, replies: &'static [(&str, &str)]) -> std::path::PathBuf {
+    let path = test_socket(tag);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    std::thread::spawn(move || {
+        use interprocess::TryClone as _;
+        let Ok(stream) = listener.accept() else {
+            return;
+        };
+        let mut writer = stream.try_clone().expect("clone stream");
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(stream));
+        for (number, line) in (1u32..).zip(lines.map_while(Result::ok)) {
+            let reply = replies
+                .iter()
+                .find(|(asked, _)| *asked == line)
+                .map_or("", |(_, reply)| reply);
+            let ok = reply != "!err";
+            let reply = if ok { reply } else { "" };
+            let block = crate::mux::emit_block(number, reply, ok);
+            if std::io::Write::write_all(&mut writer, block.as_bytes()).is_err() {
+                return;
+            }
+        }
+    });
+    path
+}
+
+/// The shown pane and its window went while the client was disconnected: the
+/// reconnect lands on the session's active window.
+#[test]
+fn a_reconnect_after_the_window_closed_lands_on_the_session() {
+    let mut session = passthrough_session(prefix_and_resync::test_dead_conn("land"), "@0", "%0");
+    session.session_id = Some("$0".to_string());
+    session.socket_path = second_daemon(
+        "hs-land",
+        &[
+            ("pane-info -t %0", "!err"),
+            ("list-windows -t $0", "@1 * two"),
+            ("list-panes -t @1", "%1 0 *"),
+            ("pane-info -t %1", "%1 @1 80x23"),
+            ("list-sessions", "$0: work"),
+        ],
+    );
+    assert_eq!(session.reconnect(&mut || false), Ok(()));
+    assert_eq!(
+        (session.window.as_str(), session.pane.as_str()),
+        ("@1", "%1")
+    );
+}
+
+/// With nothing left to show the reconnect is a clean end.
+#[test]
+fn a_reconnect_to_a_daemon_with_nothing_left_ends_the_session() {
+    let mut session = passthrough_session(prefix_and_resync::test_dead_conn("none"), "@0", "%0");
+    session.session_id = Some("$0".to_string());
+    session.socket_path = second_daemon(
+        "hs-none",
+        &[("pane-info -t %0", "!err"), ("list-windows -t $0", "!err")],
+    );
+    assert_eq!(
+        session.reconnect(&mut || false),
+        Err(PumpOutcome::SessionEnded)
+    );
+}

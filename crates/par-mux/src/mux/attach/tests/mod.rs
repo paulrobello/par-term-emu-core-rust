@@ -312,9 +312,14 @@ fn scripted_passthrough(
             // A scripted `!err` reply answers with an error block.
             let ok = reply != "!err";
             let reply = if ok { reply } else { String::new() };
-            writer
-                .write_all(emit_block(number, &reply, ok).as_bytes())
-                .ok();
+            // A reply scripted as `body\0flags` carries those closing flags.
+            let block = match reply.split_once('\0') {
+                Some((body, flags)) => {
+                    crate::mux::emit_block_flags(number, body, ok, &format!("1 {flags}"))
+                }
+                None => emit_block(number, &reply, ok),
+            };
+            writer.write_all(block.as_bytes()).ok();
             writer.flush().ok();
         }
     });
