@@ -180,6 +180,7 @@ pub(crate) fn scrape_tick_with(
             if let (Some(table), Some(child)) = (table, pane.child_pid()) {
                 if let Some(kind) = table.first_agent_kind(child, &kinds) {
                     pane.set_metadata("agent", kind);
+                    pane.matched_agent = Some(kind.to_string());
                     agent = Some(kind.to_string());
                 }
             }
@@ -191,31 +192,39 @@ pub(crate) fn scrape_tick_with(
             continue;
         };
         let prior_source = pane.metadata().get("agent_state_source").cloned();
-        if matches!(prior_source.as_deref(), Some("hook") | Some("self")) {
-            // Hook and self authority are never scraped — but a claim whose
-            // agent provably left the pane's process tree is cleared here. A
-            // crashed agent's hook never sends `pane.release_agent`; see
-            // `foreground.rs` for why the sweep asks the descendant tree,
-            // not the foreground process.
-            if let Some(table) = table {
-                if let Some(child_pid) = pane.child_pid() {
-                    match table.agent_alive(child_pid, &agent) {
-                        Liveness::Matches => reset_liveness_misses(pane),
-                        // Unknown keeps the current count: the probe went
-                        // blind, which is neither liveness nor death.
-                        Liveness::Unknown => {}
-                        Liveness::Mismatch => {
-                            if bump_liveness_misses(pane, &agent) >= LIVENESS_MISSES_TO_CLEAR {
-                                clear_agent_claim(pane);
-                                notifications.push(TmuxNotification::AgentReleased {
-                                    pane_id: pane_id.to_string(),
-                                    agent: agent.clone(),
-                                });
-                            }
-                        }
+        let authoritative = matches!(prior_source.as_deref(), Some("hook") | Some("self"));
+        // A claim whose agent provably left the pane's process tree is
+        // cleared here: a crashed agent's hook never sends
+        // `pane.release_agent`, and an agent without hooks sends none. See
+        // `foreground.rs` for why the sweep asks the descendant tree, not
+        // the foreground process. Without hook authority only a label the
+        // table has matched before is swept (`MuxPane::matched_agent`).
+        if let (Some(table), Some(child_pid)) = (table, pane.child_pid()) {
+            match table.agent_alive(child_pid, &agent) {
+                Liveness::Matches => {
+                    pane.matched_agent = Some(agent.clone());
+                    reset_liveness_misses(pane);
+                }
+                // Unknown keeps the current count: the probe went blind,
+                // which is neither liveness nor death.
+                Liveness::Unknown => {}
+                Liveness::Mismatch => {
+                    if (authoritative || pane.matched_agent.as_ref() == Some(&agent))
+                        && bump_liveness_misses(pane, &agent) >= LIVENESS_MISSES_TO_CLEAR
+                    {
+                        clear_agent_claim(pane);
+                        pane.clear_metadata(SCRAPE_KEYS);
+                        notifications.push(TmuxNotification::AgentReleased {
+                            pane_id: pane_id.to_string(),
+                            agent,
+                        });
+                        continue;
                     }
                 }
             }
+        }
+        if authoritative {
+            // Hook and self authority are never scraped.
             if prior_source.as_deref() == Some("hook") {
                 hook_screen_override(
                     pane,
@@ -1362,6 +1371,66 @@ mod tests {
             .expect("pane exists")
             .child_pid()
             .expect("spawned pane has a child")
+    }
+
+    /// A label the process sweep itself wrote goes once the process is
+    /// gone for two ticks, so the pane is free again.
+    #[test]
+    #[cfg(unix)]
+    fn a_scraped_label_is_released_after_its_process_is_gone() {
+        let (tree, pane_id) = tree_with_pane();
+        let child = fixture_child(&tree, pane_id);
+        let engine = ScrapeEngine::load(None);
+        let alive = table_running(child, &["codex"]);
+        let dead = ProcessTable::with_fixed_argv(&[(child as i32, 1, argv(&["-bash"]))]);
+        let label = || {
+            let guard = tree.lock();
+            let metadata = guard.pane(pane_id).expect("pane exists").metadata();
+            metadata.get("agent").cloned()
+        };
+        scrape_tick_with(&tree, &engine, Some(&alive));
+        assert_eq!(label().as_deref(), Some("codex"));
+
+        // One miss, then alive again: the count starts over.
+        scrape_tick_with(&tree, &engine, Some(&dead));
+        scrape_tick_with(&tree, &engine, Some(&alive));
+        scrape_tick_with(&tree, &engine, Some(&dead));
+        assert_eq!(label().as_deref(), Some("codex"), "one miss keeps it");
+
+        let out = scrape_tick_with(&tree, &engine, Some(&dead));
+        assert_eq!(label(), None);
+        assert!(
+            out.contains(&TmuxNotification::AgentReleased {
+                pane_id: pane_id.to_string(),
+                agent: "codex".to_string(),
+            }),
+            "{out:?}"
+        );
+        let guard = tree.lock();
+        let metadata = guard.pane(pane_id).expect("pane exists").metadata();
+        for key in SCRAPE_KEYS {
+            assert!(!metadata.contains_key(*key), "{key} left behind");
+        }
+    }
+
+    /// An agent behind ssh, a wrapper, or not yet started never matches the
+    /// table: its label stays.
+    #[test]
+    #[cfg(unix)]
+    fn a_label_the_table_never_matched_stays() {
+        let (tree, pane_id) = tree_with_pane();
+        tree.lock()
+            .pane_mut(pane_id)
+            .expect("pane exists")
+            .set_metadata("agent", "codex");
+        let child = fixture_child(&tree, pane_id);
+        let dead = ProcessTable::with_fixed_argv(&[(child as i32, 1, argv(&["-bash"]))]);
+        for _ in 0..3 {
+            scrape_tick_with(&tree, &ScrapeEngine::load(None), Some(&dead));
+        }
+        let guard = tree.lock();
+        let metadata = guard.pane(pane_id).expect("pane exists").metadata();
+        assert_eq!(metadata.get("agent").map(String::as_str), Some("codex"));
     }
 
     /// A fresh pane nobody claimed (card 01a19ec3): the tick resolves the

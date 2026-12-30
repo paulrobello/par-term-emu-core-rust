@@ -493,6 +493,7 @@ pub(crate) fn clear_agent_claim(pane: &mut MuxPane) {
     pane.clear_metadata(&["agent_launch_argv"]);
     pane.telemetry = None;
     pane.seq_by_source.clear();
+    pane.matched_agent = None;
     // The progress baselines belong to the claim's session and process
     // tree; a fresh claim starts from fresh ones.
     pane.progress = Default::default();
