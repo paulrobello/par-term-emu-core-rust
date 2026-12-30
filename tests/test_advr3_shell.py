@@ -11,9 +11,11 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from conftest import WAIT
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix PTY")
 
@@ -49,7 +51,7 @@ def _fish_version() -> tuple[int, int]:
     if FISH is None:
         return (0, 0)
     out = subprocess.check_output(
-        [FISH, "--no-config", "-c", "echo $version"], timeout=15
+        [FISH, "--no-config", "-c", "echo $version"], timeout=WAIT
     )
     found = re.match(rb"(\d+)\.(\d+)", out)
     assert found, out
@@ -104,10 +106,10 @@ class Shell:
 
     def read_until(self, needle: bytes, count: int = 1) -> bytes:
         out = b""
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + WAIT
         while out.count(needle) < count:
             if time.monotonic() > deadline:
-                raise AssertionError(f"no {needle!r} within 15 s: {out!r}")
+                raise AssertionError(f"no {needle!r} within {WAIT:.0f} s: {out!r}")
             if select.select([self.fd], [], [], 0.05)[0]:
                 try:
                     data = os.read(self.fd, 65536)
@@ -125,6 +127,11 @@ class Shell:
     def close(self) -> None:
         os.close(self.fd)
         os.waitpid(self.pid, 0)
+
+
+def _command_done(out: bytes) -> bool:
+    """A finished command followed by the whole of the next prompt."""
+    return b"133;D" in out and PROMPT_END in out.rsplit(b"133;D", 1)[1]
 
 
 class _Fish:
@@ -147,11 +154,16 @@ class _Fish:
             os.chdir(home)
             os.execve(FISH, ["fish", "-i"], env)
 
-    def settle(self, quiet: float = 0.7) -> bytes:
+    def settle(
+        self, until: Callable[[bytes], bool] | None = None, quiet: float = 0.7
+    ) -> bytes:
+        """Read until ``until`` accepts the output and fish then stays quiet."""
+        until = until or _command_done
         out = b""
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + WAIT
         last = time.monotonic()
-        while time.monotonic() < deadline and time.monotonic() - last < quiet:
+        while not until(out) or time.monotonic() - last < quiet:
+            assert time.monotonic() < deadline, f"fish: incomplete output {out!r}"
             if select.select([self.fd], [], [], 0.05)[0]:
                 data = os.read(self.fd, 65536)
                 if not data:
@@ -164,9 +176,17 @@ class _Fish:
                 last = time.monotonic()
         return out
 
-    def send(self, data: bytes) -> bytes:
+    def send(self, data: bytes, until: Callable[[bytes], bool] | None = None) -> bytes:
         os.write(self.fd, data)
-        return self.settle()
+        return self.settle(until)
+
+    def run_line(self, line: str) -> bytes:
+        """Run a line whose prompt may lack its marks."""
+        marker = b"RAN-LINE\r\n"
+        return self.send(
+            f"{line}; echo RAN-''LINE\r".encode(),
+            lambda out: marker in out and b"> " in out.rsplit(marker, 1)[1],
+        )
 
     def close(self) -> None:
         os.kill(self.pid, 9)
@@ -497,7 +517,7 @@ def test_installer_adds_one_block(shell: str, tmp_path: Path) -> None:
             ["/bin/bash", str(SI / "install.sh"), shell],
             env=env,
             capture_output=True,
-            timeout=30,
+            timeout=WAIT,
             check=True,
         ).stderr
     rc = {
@@ -520,7 +540,7 @@ def test_installer_respects_a_manual_install(tmp_path: Path) -> None:
         ["/bin/bash", str(SI / "install.sh"), "fish"],
         env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
         capture_output=True,
-        timeout=30,
+        timeout=WAIT,
         check=True,
     )
 
@@ -566,7 +586,7 @@ def test_fish_marks_each_step_once(tmp_path: Path) -> None:
             [str(FISH), "--no-config", "-i", "-c", command],
             env=env,
             capture_output=True,
-            timeout=15,
+            timeout=WAIT,
             check=True,
         ).stdout
 
@@ -600,7 +620,7 @@ def test_fish_repaint_reports_the_exit_status_once(tmp_path: Path) -> None:
             [str(FISH), "--no-config", "-i", "-c", command],
             env=env,
             capture_output=True,
-            timeout=15,
+            timeout=WAIT,
             check=True,
         ).stdout
 
@@ -644,7 +664,11 @@ def test_bash_beside_an_existing_bash_preexec_calls_nothing_missing(
         ("while read x; end; false", [b"v\n", b"\x04"], b"1"),
         # The statuses fish itself has after Ctrl-C in each.
         ("read x", [b"\x03"], b"1"),
-        ("read x; sleep 30", [b"v\n", b"\x03"], b"130"),
+        (
+            "read x; sh -c 'echo slee\"\"ping; exec sleep 120'",
+            [b"v\n", b"\x03"],
+            b"130",
+        ),
     ],
     ids=["read", "while-read", "interrupt-read", "interrupt-after"],
 )
@@ -659,11 +683,18 @@ def test_fish_read_does_not_finish_the_command(
     rc.write_text(f"{setup}\nsource '{SCRIPTS['fish']}'\n")
     sh = _Fish(tmp_path)
     try:
-        sh.settle()
+        sh.settle(lambda out: PROMPT_END in out)
         sh.send(b"true\r")
-        asked = sh.send(command.encode() + b"\r")
+        asked = sh.send(command.encode() + b"\r", lambda out: b"133;C;" in out)
         assert b"133;C;" in asked and b"133;D" not in asked, asked
-        seen = b"".join(sh.send(a) for a in answers)
+        seen = b""
+        for answer in answers[:-1]:
+            # The ^C must not arrive before the command that it interrupts runs.
+            ready = b"sleeping\r\n" if "sleep" in command else b""
+            seen += sh.send(
+                answer, lambda out, ready=ready: ready in out and out != b""
+            )
+        seen += sh.send(answers[-1])
     finally:
         sh.close()
 
@@ -705,7 +736,7 @@ def test_hostname_is_looked_up_once_off_macos(
         )
         fish = _Fish(tmp_path)
         try:
-            seen = fish.settle()
+            seen = fish.settle(lambda out: PROMPT_END in out)
             loaded = count()
             seen += b"".join(fish.send(b"true\r") for _ in range(3))
         finally:

@@ -74,7 +74,7 @@ with open(log_file, 'w') as f:
     f.flush()
 
 # Keep running and logging
-for i in range(50):
+for i in range(1200):
     time.sleep(0.1)
 
 # Final size
@@ -116,9 +116,7 @@ with open(log_file, 'a') as f:
 
             # The grandchild must observe the resize: the kernel signals the
             # foreground process group, and its handler logs the new size.
-            assert wait_for(
-                lambda: "SIGWINCH:100x30" in read_log(log_file), timeout=2.0
-            )
+            assert wait_for(lambda: "SIGWINCH:100x30" in read_log(log_file))
 
             print("✓ SUCCESS: Python grandchild received resize!")
         finally:

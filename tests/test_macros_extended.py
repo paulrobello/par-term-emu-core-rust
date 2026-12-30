@@ -7,7 +7,7 @@ and advanced macro features.
 import time
 
 import pytest
-from conftest import wait_for
+from conftest import WAIT, wait_for
 from par_term_emu_core_rust import Macro, PtyTerminal
 
 # Edge Cases and Error Handling Tests
@@ -326,11 +326,11 @@ def test_macro_playback_very_fast_speed() -> None:
         return not term.is_macro_playing()
 
     start_time = time.monotonic()
-    assert wait_for(_advance, timeout=2.0, interval=0.0)
+    assert wait_for(_advance, interval=0.0)
     elapsed = time.monotonic() - start_time
 
-    # Should finish quickly
-    assert elapsed < 2.0
+    # A hang guard, not a speed measurement.
+    assert elapsed < WAIT / 2
     assert not term.is_macro_playing()
 
 
@@ -687,7 +687,7 @@ def test_macro_chained_execution() -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(30)
+@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 def test_macro_very_long_playback() -> None:
     """Test playing back a very long macro."""
     term = PtyTerminal(80, 24)
@@ -706,13 +706,13 @@ def test_macro_very_long_playback() -> None:
 
     # Play through; each tick advances at most one event, so poll back-to-back
     # (interval=0): the default 20 ms poll interval made the 550-event macro an
-    # ~11 s floor against the 20 s timeout, which macOS CI load pushed over.
+    # ~11 s floor against a 20 s timeout, which macOS CI load pushed over.
     # The macro's own gated time (~50 ms at speed 10) elapses between spins.
     def _advance() -> bool:
         term.tick_macro()
         return not term.is_macro_playing()
 
-    assert wait_for(_advance, timeout=20.0, interval=0.0)
+    assert wait_for(_advance, interval=0.0)
 
 
 if __name__ == "__main__":
