@@ -225,12 +225,27 @@ impl StreamingServer {
         // Send initial connection message. The pane-create signal mirrors
         // the `handle_pane_create` refusal ladder's first two rungs: the
         // allow flag AND the writable requirement (read-only forces false).
-        let (connect_msg, mut output_rx, mut output_cut) = session.join_output(
-            &client_id.to_string(),
-            read_only,
-            self.config.allow_pane_create,
-        );
-        client.send(connect_msg).await?;
+        // It exports the whole history, so it is built and encoded off the
+        // runtime. It subscribes there too, once the turn is held, so a
+        // queued join collects no backlog.
+        let slot = snapshot_slot(&session).await;
+        let joining = Arc::clone(&session);
+        let allow_pane_create = self.config.allow_pane_create;
+        let built = off_runtime(slot, move || {
+            let (connect, rx, cut) =
+                joining.join_output(&client_id.to_string(), read_only, allow_pane_create);
+            (encode_frames([connect]), rx, cut)
+        });
+        let Some((frames, mut output_rx, mut output_cut)) =
+            built.await.filter(|(frames, ..)| !frames.is_empty())
+        else {
+            return Err(StreamingError::ServerError(
+                "the connected message could not be built".to_string(),
+            ));
+        };
+        for frame in frames {
+            client.send_encoded(frame).await?;
+        }
 
         // Sync terminal mode state for existing sessions
         for mode_msg in session.build_mode_sync_messages() {
