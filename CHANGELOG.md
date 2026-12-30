@@ -418,6 +418,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments survive the logout or reboot race; and a pane that cannot be
   restored keeps one notice. (`b829d73a`, `890a79a5`, `770361f3`, `2481aa28`,
   `5e323d5a`)
+- par-mux attach: a render client no longer exits with `resize report failed`
+  when the daemon closes its connection during a resize. It reconnects.
+  (`0e5907db`, `52424a17`)
+- par-mux attach: continuing a client stopped by SIGSTOP with `bg` no longer
+  clears the shell's screen. (`e77b8747`)
+- Web terminal: after a workspace switch the page no longer turns the old pane's
+  mouse and paste modes on again, which typed mouse reports into the new pane's
+  shell. (`26355d0c`)
+- Tests: the Rust and Python suites wait for conditions with 60 s and 90 s
+  ceilings instead of short deadlines, so a busy machine no longer fails them,
+  and `make test-timing-check` stops new short ones. (`5b77eab8`, `75b9b0b1`,
+  `1a35867d`, `d27a15a3`)
 
 ### Changed
 - The graphics count limit applies to the primary and the alternate screen
