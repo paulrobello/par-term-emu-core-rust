@@ -345,14 +345,6 @@ impl Terminal {
         }
     }
 
-    /// REP (`CSI Ps b`): print the graphic character printed last `count`
-    /// more times, through the same path as printed text (charset, pen,
-    /// wrapping, wide characters). Programs whose terminfo lists `rep`
-    /// (xterm-256color does) draw runs with it: htop's meter bars, dialog
-    /// and mc lines. Nothing happens when the sequence does not directly
-    /// follow a printed character, or when that was a zero-width one.
-    /// Stays on `Terminal` because it prints through `Perform::print`, the
-    /// full print path.
     /// Whether the Kitty keyboard protocol and modifyOtherKeys are on.
     fn keyboard_protocols_on(&self) -> [bool; 2] {
         [
@@ -379,6 +371,15 @@ impl Terminal {
         }
     }
 
+    /// REP (`CSI Ps b`): print the graphic character printed last `count`
+    /// more times, through the same path as printed text (charset, pen,
+    /// wrapping, wide characters). Programs whose terminfo lists `rep`
+    /// (xterm-256color does) draw runs with it: htop's meter bars, dialog
+    /// and mc lines. Nothing happens when the sequence does not directly
+    /// follow a printed character, or when that was a zero-width one or one
+    /// that joins the cell before it (a skin tone).
+    /// Stays on `Terminal` because it prints through `Perform::print`, the
+    /// full print path.
     pub(crate) fn repeat_last_graphic(&mut self, count: usize) {
         let Some(c) = self.charset_state.rep_char else {
             return;
