@@ -1812,6 +1812,7 @@ fn parses_refresh_client_chrome_declaration() {
                 border: true,
                 gap: 0,
                 gutter: false,
+                divider: false,
             }),
             history: None,
             graphics: false,
@@ -1823,7 +1824,7 @@ fn parses_refresh_client_chrome_declaration() {
     let body = list_commands_body();
     assert!(
         body.lines()
-            .any(|l| l == "refresh-client cell-pixels chrome history tui"),
+            .any(|l| l == "refresh-client cell-pixels chrome divider history tui"),
         "{body}"
     );
 }

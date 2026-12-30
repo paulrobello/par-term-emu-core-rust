@@ -300,13 +300,17 @@ impl AttachConn {
     }
 
     /// The `refresh-client -C` size-report suffix declaring this client's
-    /// per-pane chrome (` -I border=B,gap=N,gutter=G`) — empty when the
-    /// daemon predates the `chrome` feature or when no chrome is painted.
+    /// per-pane chrome (` -I border=B,gap=N,gutter=G[,divider=1]`) — empty
+    /// when the daemon predates the `chrome` feature or when no chrome is
+    /// painted. A daemon without the `divider` feature is not told of
+    /// dividers: it would refuse the whole report over the unknown key.
     /// The gate is the feature token, not the flag's reception: an older
     /// daemon ignores `-I` and keeps full-rect PTYs, so the renderer must
     /// know whether the daemon reserves before it sizes its emulators to
     /// the interior.
     pub fn chrome_declaration(&self, chrome: crate::mux::layout::PaneChrome) -> String {
+        let mut chrome = chrome;
+        chrome.divider &= self.has_command_feature("refresh-client", "divider");
         if chrome.is_none() || !self.has_command_feature("refresh-client", "chrome") {
             String::new()
         } else {

@@ -611,3 +611,67 @@ fn render_resize_chord_sends_for_the_focused_pane() {
         "Right with the right pane focused shrinks it: the divider moves right"
     );
 }
+
+/// The size report's line for an 80x23 window under shared dividers, against a
+/// daemon whose `refresh-client` row lists `features`.
+fn divider_report(tag: &str, features: &str) -> (String, (usize, usize), (usize, usize)) {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "list-commands".to_string(),
+        format!("refresh-client {features}\nfeatures replay-held-state"),
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        tag,
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session
+        .resize_to(&mut conn, 80, 23, &mut RecordingSink::default())
+        .expect("resize");
+    let size = |pane| session.renderer.pane_terminal(pane).expect("pane").size();
+    (wait_recorded(&rx, "refresh-client"), size(1), size(2))
+}
+
+/// r5-attach-01: a daemon that knows the key is told of the dividers, and the
+/// left pane's emulator gives up the column the line is painted on. Against an
+/// older daemon neither happens.
+#[test]
+fn shared_dividers_are_declared_only_to_a_daemon_that_knows_them() {
+    assert_eq!(
+        divider_report("divider-new", "chrome divider"),
+        (
+            "refresh-client -t %1 -C 80x23 -I border=0,gap=0,gutter=0,divider=1".to_string(),
+            (39, 24),
+            (40, 24)
+        )
+    );
+    assert_eq!(
+        divider_report("divider-old", "chrome"),
+        (
+            "refresh-client -t %1 -C 80x23".to_string(),
+            (40, 24),
+            (40, 24)
+        )
+    );
+}
+
+/// The layout being installed decides who has a neighbour, not the one it
+/// replaces.
+#[test]
+fn a_new_layout_sizes_emulators_by_its_own_neighbours() {
+    let mut renderer = PaneRenderer::new(80, 24, Glyphs::Unicode);
+    renderer.set_reserved_chrome(true);
+    renderer.set_reserved_dividers(true);
+    let size = |r: &PaneRenderer| r.pane_terminal(1).expect("pane").size();
+    renderer.apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    assert_eq!(size(&renderer), (39, 24));
+    // A new frame geometry keeps the flag.
+    renderer.set_sidebar_width(0);
+    renderer.apply_layout(parse_layout("0000,80x24,0,0,1").expect("parses"));
+    assert_eq!(size(&renderer), (80, 24));
+    renderer
+        .apply_layout(parse_layout("0000,80x24,0,0[80x12,0,0,1,80x12,0,12,2]").expect("parses"));
+    assert_eq!(size(&renderer), (80, 11));
+}

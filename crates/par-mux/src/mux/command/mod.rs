@@ -248,8 +248,9 @@ pub enum MuxCommand {
         /// reported cells, a pixel report without `-C` re-fits at the
         /// current grid.
         cell_pixels: Option<(u16, u16)>,
-        /// `-I border=B,gap=N,gutter=G`: the per-pane chrome the client
-        /// paints inside every pane rect (feature token `chrome`). Rides
+        /// `-I border=B,gap=N,gutter=G[,divider=1]`: the per-pane chrome the
+        /// client paints inside every pane rect (feature token `chrome`;
+        /// `divider` has its own token `divider`). Rides
         /// with `-C`: the connection's sizing contribution records it,
         /// and the window's division sizes each pane's PTY to the rect
         /// minus the declared chrome ([`crate::mux::layout::PaneChrome`]).
@@ -1818,7 +1819,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     (
         "refresh-client",
         parse_refresh_client,
-        &["cell-pixels", "chrome", "history", "tui"],
+        &["cell-pixels", "chrome", "divider", "history", "tui"],
     ),
     ("send-keys", parse_send_keys, &[]),
     ("new-window", parse_new_window, &["detached", "transient"]),

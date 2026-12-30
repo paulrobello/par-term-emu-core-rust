@@ -12,6 +12,15 @@ use std::collections::HashMap;
 
 pub(super) use super::{pane_chrome::*, sink::*};
 // Reached only by the render tests (`map_color`).
+/// Whether `rect` has a neighbour to its right and one below: the panes of a
+/// layout tile the window, so any edge short of the layout's extent does.
+fn neighbours(rect: &PaneRect, layout: &[PaneRect]) -> (bool, bool) {
+    (
+        layout.iter().any(|r| r.x + r.width > rect.x + rect.width),
+        layout.iter().any(|r| r.y + r.height > rect.y + rect.height),
+    )
+}
+
 #[cfg(test)]
 pub(super) use super::paint::*;
 
@@ -387,7 +396,7 @@ impl PaneRenderer {
         // Create / re-fit the rest to the pane's PTY grid.
         let cell_px = self.image_cell_px();
         for rect in &layout {
-            let (cols, rows) = self.emulator_size(rect);
+            let (cols, rows) = self.emulator_size(rect, &layout);
             let emulator = self
                 .emulators
                 .entry(rect.pane)
@@ -563,6 +572,11 @@ impl PaneRenderer {
             border: self.pane_borders,
             gap: self.pane_gaps,
             gutter: self.scrollbar_gutter,
+            // With a ring, a gap or a gutter the line covers no content.
+            divider: self.geometry.reserved_dividers
+                && !self.pane_borders
+                && self.pane_gaps == 0
+                && !self.scrollbar_gutter,
         }
     }
 
@@ -576,7 +590,9 @@ impl PaneRenderer {
     /// sizes each pane's PTY with, so paint, mouse, cursor, and the PTY
     /// grid agree on one interior.
     pub(super) fn content_view(&self, rect: &PaneRect) -> (u16, u16, u16, u16) {
-        self.chrome().interior(rect.width, rect.height)
+        let (right, below) = neighbours(rect, &self.layout);
+        self.chrome()
+            .interior_beside(rect.width, rect.height, right, below)
     }
 
     /// The daemon reserves the declared chrome (it advertised the
@@ -590,12 +606,23 @@ impl PaneRenderer {
         }
     }
 
+    /// The daemon reserves shared dividers (it advertised the
+    /// `refresh-client` `divider` feature). Re-fits the existing emulators.
+    pub(crate) fn set_reserved_dividers(&mut self, on: bool) {
+        if self.geometry.reserved_dividers != on {
+            self.geometry.reserved_dividers = on;
+            self.refit_emulators();
+        }
+    }
+
     /// The grid a pane's emulator mirrors: the daemon's PTY size for the
-    /// rect — [`PaneChrome::pty_size`] under a reserving daemon, the full
-    /// rect otherwise.
-    fn emulator_size(&self, rect: &PaneRect) -> (u16, u16) {
+    /// rect — [`PaneChrome::pty_size_beside`] under a reserving daemon, the
+    /// full rect otherwise. `layout` is the one that holds `rect`.
+    fn emulator_size(&self, rect: &PaneRect, layout: &[PaneRect]) -> (u16, u16) {
         if self.reserved_chrome {
-            self.chrome().pty_size(rect.width, rect.height)
+            let (right, below) = neighbours(rect, layout);
+            self.chrome()
+                .pty_size_beside(rect.width, rect.height, right, below)
         } else {
             (rect.width, rect.height)
         }
@@ -616,7 +643,7 @@ impl PaneRenderer {
     /// sized differently.
     pub(crate) fn mark_skipped_layout(&mut self, skipped: &[PaneRect]) {
         for rect in skipped {
-            let (cols, rows) = self.emulator_size(rect);
+            let (cols, rows) = self.emulator_size(rect, skipped);
             if let Some(emulator) = self.emulators.get_mut(&rect.pane) {
                 if emulator.terminal().size() != (usize::from(cols), usize::from(rows)) {
                     emulator.mark_resized();
@@ -631,7 +658,7 @@ impl PaneRenderer {
         let sizes: Vec<(u32, (u16, u16))> = self
             .layout
             .iter()
-            .map(|r| (r.pane, self.emulator_size(r)))
+            .map(|r| (r.pane, self.emulator_size(r, &self.layout)))
             .collect();
         for (pane, (cols, rows)) in sizes {
             if let Some(emulator) = self.emulators.get_mut(&pane) {
@@ -736,7 +763,7 @@ impl PaneRenderer {
             .emulators
             .get(&pane)
             .is_some_and(|emulator| emulator.terminal().xterm_resize());
-        let (cols, rows) = self.emulator_size(&rect);
+        let (cols, rows) = self.emulator_size(&rect, &self.layout);
         let mut emulator = PaneEmulator::with_cell_px(cols, rows, self.image_cell_px());
         emulator.set_xterm_resize(reflow);
         self.emulators.insert(pane, emulator);

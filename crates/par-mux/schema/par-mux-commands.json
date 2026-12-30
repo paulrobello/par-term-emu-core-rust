@@ -384,6 +384,7 @@
       "features": [
         "cell-pixels",
         "chrome",
+        "divider",
         "history",
         "tui"
       ],
@@ -396,7 +397,7 @@
         "-T",
         "-t"
       ],
-      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G] [-G] [-T] [-H lines] or [-C WxH] [-p WxH] [-I …]"
+      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G[,divider=1]] [-G] [-T] [-H lines] or [-C WxH] [-p WxH] [-I …]"
     },
     {
       "name": "reload-config",

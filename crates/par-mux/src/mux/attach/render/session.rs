@@ -601,6 +601,8 @@ impl WindowSession {
     ) -> String {
         self.renderer
             .set_reserved_chrome(conn.has_command_feature("refresh-client", "chrome"));
+        self.renderer
+            .set_reserved_dividers(conn.has_command_feature("refresh-client", "divider"));
         // A host no wider than the side panel leaves no columns; the daemon
         // refuses a zero size.
         let (cols, rows) = self.renderer.window_size();
