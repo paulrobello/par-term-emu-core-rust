@@ -27,7 +27,7 @@ use super::protocol::{AgentEntry, ServerMessage};
 use super::roster::{
     parse_agents_output, parse_titles_output, translate_notification, RosterDelta,
 };
-use super::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
+use super::watcher_common::{connect_watcher, next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::mux::crossbeam_channel::RecvTimeoutError;
 use crate::mux::{emit, MuxClient};
 use crate::tmux_control::TmuxNotification;
@@ -197,8 +197,7 @@ fn run(
 ) {
     let mut backoff = BACKOFF_INITIAL;
     while !stop.load(Ordering::Relaxed) {
-        let mut client = match MuxClient::connect_bounded(socket, Instant::now() + CONNECT_TIMEOUT)
-        {
+        let mut client = match connect_watcher(socket, Instant::now() + CONNECT_TIMEOUT) {
             Ok(client) => client,
             Err(_) => {
                 std::thread::sleep(backoff);
@@ -360,6 +359,10 @@ mod tests {
             for conn in conns {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read the prelude");
+                assert_eq!(line.trim(), crate::mux::client::COMMAND_ONLY_PRELUDE);
+                write!(stream, "%begin 1 0 1\n%end 1 0 1\n").expect("reply");
                 // The roster fetch is always two commands now: the agent
                 // list, then the bounded title query.
                 let mut line = String::new();
