@@ -194,12 +194,7 @@ SERVER_CASES = [
             "rows": 30,
             "initial_screen": "screen\x1b[m",
             "session_id": "sess-1",
-            # theme decode emits only name/background/foreground.
-            "theme": {
-                "name": "iterm2-dark",
-                "background": (10, 11, 12),
-                "foreground": (200, 201, 202),
-            },
+            "theme": THEME,
             "badge": None,
             "faint_text_alpha": None,
             "cwd": None,
@@ -652,13 +647,13 @@ def test_connected_generates_uuid_session_id_by_default() -> None:
 
 
 def test_connected_theme_roundtrip_keeps_extra_keys_out() -> None:
-    """Decode emits exactly name/background/foreground for the theme."""
+    """Decode emits exactly the ThemeInfo fields for the theme."""
     theme = dict(THEME)
     theme["unexpected"] = "dropped-by-encode"
     result = roundtrip_server(
         "connected", {"cols": 1, "rows": 1, "session_id": "s", "theme": theme}
     )
-    assert set(result["theme"].keys()) == {"name", "background", "foreground"}
+    assert set(result["theme"].keys()) == set(THEME)
 
 
 def test_connected_bad_theme_falls_back_to_none() -> None:
@@ -690,3 +685,20 @@ def test_decode_garbage_raises() -> None:
         decode_server_message(b"\xff\xff\xff\xff")
     with pytest.raises(RuntimeError, match="Decoding error"):
         decode_client_message(b"\xff\xff\xff\xff")
+
+
+@pytest.mark.parametrize(
+    "data", [b"\x1b[M \xf0\xf1", bytearray(b"\x1b[M \xf0\xf1"), "ls\r"]
+)
+def test_input_data_reaches_the_wire(data: bytes | bytearray | str) -> None:
+    """bytes and bytearray go unchanged, str as UTF-8."""
+    want = data.encode() if isinstance(data, str) else bytes(data)
+    assert want in encode_client_message("input", data=data)
+
+
+def test_decoded_theme_can_be_encoded_again() -> None:
+    message = {"cols": 1, "rows": 1, "session_id": "s", "theme": THEME}
+    theme = roundtrip_server("connected", message)["theme"]
+    assert theme == THEME
+    again = roundtrip_server("connected", {**message, "theme": theme})
+    assert again["theme"] == THEME
