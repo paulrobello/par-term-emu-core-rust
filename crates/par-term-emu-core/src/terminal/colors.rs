@@ -135,6 +135,33 @@ impl Terminal {
         )
     }
 
+    /// The title and palette stacks (XTWINOPS 22, XTPUSHCOLORS) as the
+    /// sequences that build them again on a terminal just reset, oldest
+    /// first; empty when both stacks are. It leaves the last pushed title as
+    /// the title and the program colours reset, so the caller applies the
+    /// current title, also an empty one, and
+    /// [`Self::program_color_sequences`] next.
+    pub fn saved_state_sequences(&self) -> String {
+        const RESET: &str = "\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+        let mut out = String::new();
+        for title in &self.title_state.title_stack {
+            out += &format!("\x1b]2;{title}\x07\x1b[22t");
+        }
+        for saved in &self.theme.palette_stack {
+            out += RESET;
+            out += &color_sequences(
+                &saved.program_palette,
+                [saved.default_fg, saved.default_bg, saved.cursor_color],
+                saved.program_dynamic,
+            );
+            out += "\x1b[#P";
+        }
+        if !self.theme.palette_stack.is_empty() {
+            out += RESET;
+        }
+        out
+    }
+
     /// The palette entries a program set with OSC 4, by index.
     pub fn program_palette(&self) -> &std::collections::BTreeMap<u8, (u8, u8, u8)> {
         &self.theme.program_palette

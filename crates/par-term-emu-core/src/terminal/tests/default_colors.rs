@@ -215,3 +215,30 @@ fn xtpopcolors_restores_which_defaults_are_the_programs() {
     assert_eq!(term.default_fg(), rgb((1, 2, 3)), "popped to the host's");
     assert_eq!(term.default_bg(), rgb(OLD), "popped to the program's");
 }
+
+#[test]
+fn the_saved_titles_and_palettes_are_built_again_on_a_reset_terminal() {
+    let mut source = hosted();
+    assert_eq!(source.saved_state_sequences(), "");
+    source.process(b"\x1b]2;one\x07\x1b[22t\x1b]2;two\x07\x1b[22t\x1b]2;now\x07");
+    source.process(b"\x1b]4;1;#010101\x07\x1b]11;#000000\x07\x1b[#P");
+    source.process(b"\x1b]104\x07\x1b]111\x07\x1b]10;#020202\x07\x1b]4;200;#030303\x07\x1b[#P");
+    source.process(b"\x1b]110\x07\x1b]12;#040404\x07");
+    let mut copy = hosted();
+    copy.process(source.saved_state_sequences().as_bytes());
+    assert_eq!(copy.program_color_sequences(), "", "the current colours");
+    copy.process(format!("\x1b]2;now\x07{}", source.program_color_sequences()).as_bytes());
+    assert_eq!(copy.saved_state_sequences(), source.saved_state_sequences());
+    for pop in ["", "\x1b[#Q\x1b[23t", "\x1b[#Q\x1b[23t"] {
+        source.process(pop.as_bytes());
+        copy.process(pop.as_bytes());
+        assert_eq!(copy.title(), source.title(), "{pop:?}");
+        assert_eq!(
+            copy.program_color_sequences(),
+            source.program_color_sequences(),
+            "{pop:?}"
+        );
+    }
+    assert_eq!(copy.title(), "one");
+    assert_eq!(copy.saved_state_sequences(), "");
+}

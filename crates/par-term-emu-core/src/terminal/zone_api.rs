@@ -21,6 +21,26 @@ impl Terminal {
         self.grid.zones()
     }
 
+    /// The zone no marker has closed yet: the newest one, unless OSC 133;D
+    /// closed it. Its `abs_row_end` is the absolute row of the primary
+    /// screen's cursor, where a close would put it.
+    pub fn open_zone(&self) -> Option<crate::zone::Zone> {
+        let zone = self.grid.zones().last()?;
+        if self.shell_state.closed_zone_id == Some(zone.id) {
+            return None;
+        }
+        // While the alternate screen is shown the primary cursor waits in
+        // `alt_cursor`.
+        let cursor = if self.alt_screen_active {
+            self.alt_cursor
+        } else {
+            self.cursor
+        };
+        let mut zone = zone.clone();
+        zone.close(self.grid.screen_top_row() + cursor.row);
+        Some(zone)
+    }
+
     /// Get the zone containing the given absolute row
     pub fn get_zone_at(&self, abs_row: usize) -> Option<&crate::zone::Zone> {
         self.grid.zone_at(abs_row)
