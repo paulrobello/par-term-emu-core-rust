@@ -681,6 +681,13 @@ impl Renderer {
             std::mem::swap(&mut fg_rgb, &mut bg);
         }
 
+        // Minimum contrast applies to the text colour, ahead of faint dimming
+        // (iTerm2 order), which may take it below the minimum.
+        if self.config.minimum_contrast > 0.0 {
+            fg_rgb =
+                crate::color_utils::adjust_contrast_rgb(fg_rgb, bg, self.config.minimum_contrast);
+        }
+
         // Handle dim/faint text by blending toward the background using configurable alpha
         if cell.flags.dim() {
             let faint_alpha = self.config.faint_alpha();
@@ -698,12 +705,6 @@ impl Renderer {
                         .clamp(0.0, 255.0)) as u8,
                 );
             }
-        }
-
-        // Apply minimum contrast adjustment if enabled
-        if self.config.minimum_contrast > 0.0 {
-            fg_rgb =
-                crate::color_utils::adjust_contrast_rgb(fg_rgb, bg, self.config.minimum_contrast);
         }
 
         (fg_rgb, bg)
@@ -1954,6 +1955,39 @@ mod tests {
         // b = 50*0.5 + 255*0.5 = 152.5 -> 153
         assert_eq!(fg, (100, 50, 153), "dim blends fg toward bg at 0.5 alpha");
         assert_eq!(bg, (0, 0, 255), "background passes through");
+    }
+
+    /// The minimum contrast applies to the text colour and the faint blend
+    /// comes after it, as in iTerm2.
+    #[test]
+    fn faint_text_is_blended_after_the_minimum_contrast() {
+        let resolve = |fg: (u8, u8, u8), bg: (u8, u8, u8), alpha: f32, reverse: bool| {
+            let mut config = create_test_config();
+            config.iterm2_color_boost = false;
+            config.minimum_contrast = 0.5;
+            config.faint_text_alpha = Some(alpha);
+            let renderer = Renderer::new(24, 80, config).expect("embedded fonts load");
+            let rgb = |(r, g, b)| Color::Rgb(r, g, b);
+            let mut cell = Cell::with_colors('X', rgb(fg), rgb(bg));
+            cell.flags.set_dim(true);
+            cell.flags.set_reverse(reverse);
+            renderer.resolve_colors(&cell).0
+        };
+        let white = (255, 255, 255);
+        let black = (0, 0, 0);
+        for (alpha, shade) in [(0.1, 26), (0.3, 77), (0.5, 128)] {
+            assert_eq!(resolve(white, black, alpha, false), (shade, shade, shade));
+            // Reversed, the text is the cell's background colour.
+            assert_eq!(resolve(black, white, alpha, true), (shade, shade, shade));
+        }
+        let low = (40, 40, 40);
+        let lifted = crate::color_utils::adjust_contrast_rgb(low, black, 0.5);
+        assert_ne!(lifted, low);
+        let half = |c: u8| (f32::from(c) * 0.5).round() as u8;
+        assert_eq!(
+            resolve(low, black, 0.5, false),
+            (half(lifted.0), half(lifted.1), half(lifted.2))
+        );
     }
 
     #[test]

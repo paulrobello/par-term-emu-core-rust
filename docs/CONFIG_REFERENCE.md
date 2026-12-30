@@ -531,6 +531,7 @@ The terminal core provides programmatic screenshot capabilities via Python and R
 - `0.0` - Disabled (use colors as-is)
 - `0.5` - Moderate contrast (default, matches iTerm2 • 50%)
 - `1.0` - Maximum contrast (ensures all text is readable)
+- Applies to the text colour before faint dimming, so faint text can end below it
 
 **Faint Text Alpha:**
 - Controls opacity of faint/dim text (SGR 2)
