@@ -23,7 +23,7 @@ pub(super) fn handle_state_report(
     params: &serde_json::Value,
     state_source: &str,
     tree: &Arc<Mutex<MuxTree>>,
-    _snapshot: &Snapshot,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let header = match parse_header(params) {
         Ok(header) => header,
@@ -86,6 +86,13 @@ pub(super) fn handle_state_report(
         }
     }
 
+    // `report-state` is the user's override; only a hook can be a nested
+    // agent's.
+    let hook = state_source == "hook";
+    let table = table_for(tree, header.pane_id, snapshot, |claim| {
+        hook && claim.agent != header.agent
+    });
+
     let notification = {
         let mut guard = tree.lock();
         // The owning workspace for the push, read before the pane_mut
@@ -119,6 +126,9 @@ pub(super) fn handle_state_report(
         }
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
+        }
+        if hook && from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+            return (ok_reply(id), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c): the
@@ -298,7 +308,7 @@ pub(super) fn handle_session_report(
     let table = match reported_pid {
         Some(_) => snapshot(),
         None => table_for(tree, header.pane_id, snapshot, |claim| {
-            fresh_start && claim.agent == header.agent && claim.agent_pid.is_some()
+            claim.agent != header.agent || (fresh_start && claim.agent_pid.is_some())
         }),
     };
     let needs_classify;
@@ -322,6 +332,9 @@ pub(super) fn handle_session_report(
         }
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
+        }
+        if from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+            return (ok_reply(id), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c), read
@@ -502,6 +515,17 @@ fn table_for(
             .is_some_and(|claim| needed(&claim))
     });
     wanted.then(snapshot).flatten()
+}
+
+/// Whether a hook report naming `agent` comes from an agent that the pane's
+/// claimed agent runs: such a child inherits the pane id and must not take
+/// its parent's claim.
+fn from_a_nested_agent(pane: &MuxPane, agent: &str, table: Option<&ProcessTable>) -> bool {
+    let (Some(claim), Some(table), Some(child)) = (pane.agent_claim(), table, pane.child_pid())
+    else {
+        return false;
+    };
+    claim.agent != agent && table.runs_below_agent(child, &claim.agent, claim.agent_pid, agent)
 }
 
 /// What of a claim decides what a restart resumes.

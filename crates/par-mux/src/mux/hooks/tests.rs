@@ -2723,3 +2723,89 @@ fn a_fresh_start_replaces_a_claim_only_when_its_stamped_process_is_gone() {
     assert_eq!(meta(&tree, pane_id, "agent_launch_argv"), None);
     assert_eq!(meta(&tree, pane_id, "agent_pid"), Some((child + 20).to_string()));
 }
+
+fn codex_report(pane: PaneId, method: &str, seq: u64) -> String {
+    format!(
+        r#"{{"id":"c-{seq}","method":"{method}","params":{{"pane_id":"{pane}","agent":"codex","seq":{seq},"source":"par-mux:codex","state":"working","agent_session_id":"CCCC","session_start_source":"startup"}}}}"#
+    )
+}
+
+/// A pane claude claims, with the launch flags a restart replays.
+fn claude_claimed_pane() -> (Arc<Mutex<MuxTree>>, PaneId, i32) {
+    let (tree, pane_id) = tree_with_pane();
+    let child = child_of(&tree, pane_id);
+    handle_report_with(
+        &claude_session(pane_id, "AAAA", "startup", Some(child + 10), 1),
+        &tree,
+        &table_below(child, &[(10, 0, "claude")]),
+    );
+    tree.lock()
+        .pane_mut(pane_id)
+        .expect("pane exists")
+        .set_metadata("agent_launch_argv", r#"["claude","--flag"]"#);
+    (tree, pane_id, child)
+}
+
+/// The codex that claude runs from a tool inherits the pane id.
+#[test]
+fn an_agent_run_by_the_claimed_agent_does_not_take_the_claim() {
+    let (tree, pane_id, child) = claude_claimed_pane();
+    let nested = table_below(child, &[(10, 0, "claude"), (11, 10, "codex")]);
+    let before = tree
+        .lock()
+        .pane(pane_id)
+        .expect("pane exists")
+        .metadata()
+        .clone();
+    for (method, seq) in [
+        ("pane.report_agent_session", 5),
+        ("pane.report_agent", 6),
+        ("pane.release_agent", 7),
+    ] {
+        let (reply, notification) =
+            handle_report_with(&codex_report(pane_id, method, seq), &tree, &nested);
+        assert!(reply.contains(r#""result":"ok""#), "{method}: {reply}");
+        assert!(notification.is_none(), "{method}");
+    }
+    let guard = tree.lock();
+    let pane = guard.pane(pane_id).expect("pane exists");
+    assert_eq!(pane.metadata(), &before);
+    assert!(!pane.seq_by_source.contains_key("par-mux:codex"));
+}
+
+/// Not nested: the claimed agent is suspended beside it, or has ended.
+#[test]
+fn an_agent_beside_or_after_the_claimed_one_takes_the_claim() {
+    for below in [
+        &[(10, 0, "claude"), (11, 0, "codex")][..],
+        &[(11, 0, "codex")][..],
+    ] {
+        for method in ["pane.report_agent_session", "pane.report_agent"] {
+            let (tree, pane_id, child) = claude_claimed_pane();
+            handle_report_with(
+                &codex_report(pane_id, method, 5),
+                &tree,
+                &table_below(child, below),
+            );
+            assert_eq!(meta(&tree, pane_id, "agent").as_deref(), Some("codex"));
+        }
+    }
+}
+
+/// `report-state` is an explicit override.
+#[test]
+fn a_self_report_from_a_nested_agent_still_takes_the_claim() {
+    let (tree, pane_id, child) = claude_claimed_pane();
+    let params = serde_json::json!({
+        "pane_id": pane_id.to_string(), "agent": "codex", "state": "working",
+        "seq": 5, "source": "self",
+    });
+    report::handle_state_report(
+        None,
+        &params,
+        "self",
+        &tree,
+        &table_below(child, &[(10, 0, "claude"), (11, 10, "codex")]),
+    );
+    assert_eq!(meta(&tree, pane_id, "agent").as_deref(), Some("codex"));
+}

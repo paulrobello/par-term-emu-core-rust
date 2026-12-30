@@ -238,6 +238,30 @@ impl ProcessTable {
         self.find_agent(root, label).0
     }
 
+    /// Whether a process matching `label` runs below the process of the
+    /// agent `claimed` in `root`'s tree: `claimed_pid` while it is still in
+    /// the tree, else the first process matching `claimed`. That process
+    /// itself does not count.
+    pub(crate) fn runs_below_agent(
+        &self,
+        root: u32,
+        claimed: &str,
+        claimed_pid: Option<i32>,
+        label: &str,
+    ) -> bool {
+        let parent = claimed_pid
+            .filter(|pid| self.pid_in_tree(root, *pid) == Some(true))
+            .or_else(|| self.agent_pid(root, claimed));
+        parent.is_some_and(|parent| {
+            self.descendants(parent as u32)
+                .into_iter()
+                .flatten()
+                .filter(|pid| *pid != parent)
+                .filter_map(|pid| self.argv_of(pid))
+                .any(|argv| argv_matches_excluding_shell_payloads(&argv, label))
+        })
+    }
+
     /// The [`Self::agent_alive`] walk, returning the first matching pid
     /// plus whether the walk hit an unreadable argv (a present-but-
     /// unreadable descendant cannot be proven absent — the `Unknown`
