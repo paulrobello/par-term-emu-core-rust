@@ -114,7 +114,9 @@ def test_omitted_theme_arguments_follow_the_terminal(
 def test_svg_takes_the_link_and_bold_colors_and_the_faint_alpha() -> None:
     link = b"\x1b]8;;http://example.com\x1b\\"
     term = Terminal(20, 3)
-    term.process(b"\x1b[1;31mBOLD\x1b[0m " + link + b"LINK\x1b[7mREV\x1b[0m\x1b]8;;\x1b\\")
+    term.process(
+        b"\x1b[1;31mBOLD\x1b[0m " + link + b"LINK\x1b[7mREV\x1b[0m\x1b]8;;\x1b\\"
+    )
     body = _svg_body(
         term, link_color=(1, 2, 3), bold_color=(4, 5, 6), use_bold_color=True
     )
@@ -129,3 +131,14 @@ def test_svg_takes_the_link_and_bold_colors_and_the_faint_alpha() -> None:
     term.set_faint_text_alpha(0.75)
     themed = bytes(term.screenshot(format="svg")).decode()
     assert ".dim { opacity: 0.75; }" in themed
+
+
+def test_placeholder_cells_show_their_image() -> None:
+    def shot(image_id: int) -> bytes:
+        term = Terminal(10, 3)
+        term.process(b"\x1b_Ga=T,U=1,i=50,p=1,c=2,r=1,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\")
+        cells = "\U0010eeee\u0305\u0305\U0010eeee"
+        term.process(f"\x1b[38;2;0;0;{image_id}m{cells}".encode())
+        return bytes(term.screenshot(format="bmp"))
+
+    assert shot(50) != shot(51)

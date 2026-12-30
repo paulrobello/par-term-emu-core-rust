@@ -14,6 +14,7 @@ use crate::grid::Grid;
 use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, CachedGlyph, FontCache};
+use super::placeholders::Tiles;
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
 use super::{cell_colors, themed_fg, DefaultColors};
@@ -74,6 +75,8 @@ pub struct Renderer {
     images_under_text: bool,
     /// The rendered terminal's default colours.
     defaults: Option<DefaultColors>,
+    /// The placeholder cells that draw part of an image.
+    placeholders: Tiles,
 }
 
 impl Renderer {
@@ -109,12 +112,18 @@ impl Renderer {
             shaper: None,
             images_under_text: false,
             defaults: None,
+            placeholders: Tiles::new(),
         })
     }
 
     /// Resolve cells' default colours as these from now on.
     pub(super) fn set_default_colors(&mut self, defaults: Option<DefaultColors>) {
         self.defaults = defaults;
+    }
+
+    /// Draw these cells' parts of images in place of their characters.
+    pub(super) fn set_placeholders(&mut self, placeholders: Tiles) {
+        self.placeholders = placeholders;
     }
 
     /// A shaper over the emoji font, the only one that is shaped: the main
@@ -521,8 +530,11 @@ impl Renderer {
         // Resolve effective colors
         let (fg, bg) = self.resolve_colors(cell);
 
-        // Render character (if not hidden)
-        if !cell.flags.hidden() {
+        if let Some(tile) = self.placeholders.get(&(col, row)) {
+            let size = (self.cell_width, self.cell_height);
+            tile.paint(image, (x, y), size, self.config.sixel_render_mode);
+        } else if !cell.flags.hidden() {
+            // Render character (if not hidden)
             let draw = GlyphDraw {
                 x,
                 y,

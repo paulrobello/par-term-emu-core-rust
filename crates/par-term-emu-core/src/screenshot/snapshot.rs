@@ -11,7 +11,7 @@
 #[cfg(test)]
 use super::with_border_ids;
 use super::{
-    render_view, wanted_history, Borders, DefaultColors, History, ScreenshotConfig,
+    render_view, wanted_history, Borders, DefaultColors, History, Images, ScreenshotConfig,
     ScreenshotResult, SixelRenderMode,
 };
 use crate::cell::Cell;
@@ -196,7 +196,7 @@ impl Terminal {
             graphics: if scrollback_offset == 0 {
                 self.graphics.graphics_store.snapshot()
             } else {
-                GraphicsStoreSnapshot::default()
+                GraphicsStoreSnapshot::virtual_only(&self.graphics.graphics_store)
             },
             borders: self.border_store().sets().to_vec(),
             theme: RenderTheme {
@@ -242,7 +242,10 @@ pub fn render_terminal_from_snapshot(
         &snap.grid,
         &history,
         cursor,
-        graphics,
+        Images {
+            placed: graphics,
+            placeholders: snap.graphics.virtual_images(),
+        },
         Some(Borders {
             store: &borders,
             default_fg: snap.theme.default_fg.to_rgb(),
@@ -374,7 +377,10 @@ mod tests {
             &grid,
             &history,
             cursor,
-            graphics,
+            Images {
+                placed: graphics,
+                placeholders: term.graphics_store().snapshot().virtual_images(),
+            },
             Some(borders),
             Some(defaults),
             config,

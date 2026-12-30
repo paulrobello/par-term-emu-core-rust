@@ -10,6 +10,22 @@
 use super::GraphicsStore;
 use crate::graphics::TerminalGraphic;
 
+/// A virtual placement with the pixels its image shows: what a Kitty
+/// placeholder cell draws a part of.
+#[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub(crate) struct VirtualImage {
+    pub(crate) image_id: u32,
+    pub(crate) placement_id: u32,
+    /// The placement's area in cells.
+    pub(crate) cols: u32,
+    pub(crate) rows: u32,
+    /// The image's size in pixels.
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) pixels: std::sync::Arc<Vec<u8>>,
+}
+
 /// The graphics state a screenshot render or graphics export reads, detached
 /// from the live [`GraphicsStore`]. Captured with
 /// [`GraphicsStore::snapshot`].
@@ -26,6 +42,8 @@ pub struct GraphicsStoreSnapshot {
     /// The store's scrollback row counter at capture time (see
     /// [`GraphicsStore::scrollback_position`]).
     scrollback_position: usize,
+    /// The virtual placements, by image id and placement id.
+    virtual_images: Vec<VirtualImage>,
 }
 
 impl GraphicsStoreSnapshot {
@@ -37,7 +55,23 @@ impl GraphicsStoreSnapshot {
             placements: store.all_graphics().to_vec(),
             scrollback: store.scrollback_entries().clone(),
             scrollback_position: store.scrollback_position(),
+            virtual_images: virtual_images(store),
         }
+    }
+
+    /// Only the virtual placements: what a view of the scrollback draws, as
+    /// its placeholder cells are text.
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(crate) fn virtual_only(store: &GraphicsStore) -> Self {
+        GraphicsStoreSnapshot {
+            virtual_images: virtual_images(store),
+            ..Default::default()
+        }
+    }
+
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(crate) fn virtual_images(&self) -> &[VirtualImage] {
+        &self.virtual_images
     }
 
     /// Visible-area placements in render (z) order.
@@ -60,6 +94,29 @@ impl GraphicsStoreSnapshot {
     pub fn is_empty(&self) -> bool {
         self.placements.is_empty() && self.scrollback.is_empty()
     }
+}
+
+/// The store's virtual placements whose image is there, sorted by key.
+fn virtual_images(store: &GraphicsStore) -> Vec<VirtualImage> {
+    let mut images: Vec<VirtualImage> = store
+        .all_virtual_placements()
+        .iter()
+        .filter_map(|(&(image_id, placement_id), placement)| {
+            let (width, height, pixels) = store.shown_kitty_image(image_id)?;
+            Some(VirtualImage {
+                image_id,
+                placement_id,
+                cols: u32::try_from(placement.width).unwrap_or(u32::MAX),
+                rows: u32::try_from(placement.height).unwrap_or(u32::MAX),
+                width,
+                height,
+                pixels,
+            })
+        })
+        .filter(|i| i.width > 0 && i.height > 0 && i.cols > 0 && i.rows > 0)
+        .collect();
+    images.sort_unstable_by_key(|i| (i.image_id, i.placement_id));
+    images
 }
 
 impl GraphicsStore {

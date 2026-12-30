@@ -1293,11 +1293,13 @@ For each cell containing U+10EEEE:
     Decode the image ID from the foreground color and optional third diacritic.
     Decode the placement ID from the underline color.
     Decode the row and column from the first two diacritics.
-    Resolve PlaceholderInfo with GraphicsStore::get_placeholder_graphic.
+    Look up the virtual placement with GraphicsStore::get_virtual_placement.
     Render the corresponding portion of the virtual placement.
 ```
 
 This is renderer pseudocode using the Rust graphics store, not a Python API.
+
+Raster screenshots draw placeholder cells this way: a diacritic a cell leaves out comes from the placeholder to its left, a placement id of 0 matches any placement of the image, and the image keeps its aspect ratio, centred in its `cols × rows` area. `sixel_mode="disabled"` leaves the cells blank, and SVG screenshots hold no images.
 
 ### File Transmission
 

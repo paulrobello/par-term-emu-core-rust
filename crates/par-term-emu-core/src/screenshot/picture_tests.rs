@@ -1176,3 +1176,92 @@ fn box_lines_join_between_rows() {
         }
     }
 }
+
+/// The diacritics for 0..4.
+const MARKS: [char; 4] = ['\u{305}', '\u{30D}', '\u{30E}', '\u{310}'];
+
+/// A terminal with image 50, one pixel wide and high and red, as a virtual
+/// placement of 4 by 2 cells, followed by `cells` in the image's colour.
+fn placeholder_screen(cells: &str) -> Terminal {
+    term_with(&format!(
+        "\x1b[?25l\x1b_Ga=T,U=1,i=50,p=1,c=4,r=2,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\
+         \x1b[38;2;0;0;50m{cells}"
+    ))
+}
+
+/// Which cells of the 4 by 2 area are red in the middle.
+fn red_cells(shot: &Shot) -> Vec<bool> {
+    (0..2)
+        .flat_map(|row| (0..4).map(move |col| (col, row)))
+        .map(|(col, row)| shot.at(col, row, shot.cw / 2, shot.ch / 2) == RED)
+        .collect()
+}
+
+#[test]
+fn placeholder_cells_show_their_part_of_the_image() {
+    // With every diacritic, and with those the cell to the left gives.
+    let full: Vec<String> = (0..2)
+        .map(|r| {
+            let row: String = (0..4)
+                .map(|c| format!("\u{10EEEE}{}{}", MARKS[r], MARKS[c]))
+                .collect();
+            row
+        })
+        .collect();
+    let inherited: Vec<String> = (0..2)
+        .map(|r| format!("\u{10EEEE}{}{}", MARKS[r], "\u{10EEEE}".repeat(3)))
+        .collect();
+    for rows in [full, inherited] {
+        let term = placeholder_screen(&rows.join("\r\n"));
+        for mode in MODES {
+            let config = ScreenshotConfig {
+                iterm2_color_boost: false,
+                ..mode_config(mode)
+            };
+            let shot = Shot::take(&term, config);
+            assert_eq!(red_cells(&shot), [true; 8], "{mode:?}");
+        }
+        let disabled = Shot::take(&term, mode_config(SixelRenderMode::Disabled));
+        assert!(!red_cells(&disabled).contains(&true));
+    }
+}
+
+/// A square image in a placement of 4 by 1 cells leaves its sides blank.
+#[test]
+fn a_placeholder_image_keeps_its_aspect_ratio() {
+    let cells: String = (0..4)
+        .map(|c| format!("\u{10EEEE}{}{}", MARKS[0], MARKS[c]))
+        .collect();
+    let term = term_with(&format!(
+        "\x1b[?25l\x1b_Ga=T,U=1,i=50,p=1,c=4,r=1,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\
+         \x1b[38;2;0;0;50m{cells}"
+    ));
+    let shot = Shot::take(&term, exact_colours());
+    let middle = [0, 1, 2, 3].map(|col| shot.at(col, 0, shot.cw / 2, shot.ch / 2) == RED);
+    assert_eq!(middle, [false, true, true, false]);
+}
+
+#[test]
+fn a_placeholder_of_an_unknown_image_or_outside_its_area_stays_blank() {
+    let blank = Shot::take(&term_with("\x1b[?25l"), exact_colours());
+    for cells in [
+        "\x1b[38;2;0;0;51m\u{10EEEE}\u{305}\u{30D}",
+        "\x1b[58;2;0;0;9m\u{10EEEE}\u{305}\u{30D}",
+        "\u{10EEEE}\u{30E}\u{30D}",
+    ] {
+        let shot = Shot::take(&placeholder_screen(cells), exact_colours());
+        assert_eq!(pixels_of(&shot, 0), pixels_of(&blank, 0), "{cells:?}");
+    }
+}
+
+#[test]
+fn placeholder_cells_in_the_scrollback_show_their_image() {
+    let mut term = placeholder_screen("\u{10EEEE}\u{305}\u{30D}");
+    term.process("\r\n".repeat(ROWS).as_bytes());
+    let config = ScreenshotConfig {
+        include_scrollback: true,
+        ..exact_colours()
+    };
+    let shot = Shot::take(&term, config);
+    assert_eq!(shot.top(0, 0), RED);
+}

@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod font_cache;
 mod formats;
+mod placeholders;
 mod renderer;
 mod shaper;
 mod snapshot;
@@ -27,6 +28,7 @@ use crate::cell::Cell;
 use crate::cell_borders::BorderStore;
 use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
+use crate::graphics::snapshot::VirtualImage;
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
 use crate::terminal::Terminal;
@@ -58,7 +60,11 @@ pub fn render_grid(
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
     let history = History::of_grid(grid, &config);
-    render_view(grid, &history, cursor, graphics, None, None, config)
+    let images = Images {
+        placed: graphics,
+        ..Default::default()
+    };
+    render_view(grid, &history, cursor, images, None, None, config)
 }
 
 /// Render a grid to an image, drawing the cell borders its cells carry.
@@ -86,7 +92,10 @@ pub fn render_grid_with_borders(
         grid,
         &history,
         cursor,
-        graphics,
+        Images {
+            placed: graphics,
+            ..Default::default()
+        },
         Some(borders),
         None,
         config,
@@ -214,13 +223,22 @@ fn with_border_ids<'a>(mut grid: Cow<'a, Grid>, remap: &[u32]) -> Cow<'a, Grid> 
     grid
 }
 
-/// Render `view` with `history` above it. The cursor and `graphics` are
-/// placed relative to the view.
+/// The images of a render.
+#[derive(Default)]
+struct Images<'a> {
+    /// Placed relative to the view.
+    placed: &'a [TerminalGraphic],
+    /// Drawn where placeholder cells name them.
+    placeholders: &'a [VirtualImage],
+}
+
+/// Render `view` with `history` above it. The cursor and the placed images
+/// are placed relative to the view.
 fn render_view(
     view: &Grid,
     history: &History,
     cursor: Option<&Cursor>,
-    graphics: &[TerminalGraphic],
+    images: Images,
     borders: Option<Borders>,
     defaults: Option<DefaultColors>,
     config: ScreenshotConfig,
@@ -254,6 +272,9 @@ fn render_view(
     let mut renderer = Renderer::new(rows, cols, config.clone())?;
     renderer.set_default_colors(defaults);
     let grid = lay_out();
+    if config.sixel_render_mode != SixelRenderMode::Disabled {
+        renderer.set_placeholders(placeholders::tiles(&grid, images.placeholders));
+    }
 
     // A graphic's scrolled-off rows are not drawn: they left the screen, or
     // a scroll region at its top margin. With history, one partly scrolled
@@ -266,7 +287,7 @@ fn render_view(
             Some((row, graphic, 0))
         }));
     }
-    placed.extend(graphics.iter().map(|graphic| {
+    placed.extend(images.placed.iter().map(|graphic| {
         let row = (above as i64).saturating_add(graphic.position.1 as i64);
         let hidden = graphic.scroll_offset_rows;
         let skip = match (above, graphic.position.1) {
