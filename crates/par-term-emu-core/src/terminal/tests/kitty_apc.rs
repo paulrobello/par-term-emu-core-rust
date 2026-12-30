@@ -533,70 +533,28 @@ fn failed_put_replies_enoent_and_q2_suppresses_it() {
 }
 
 #[test]
-fn placeholder_cells_skip_unicode_normalization() {
+fn placeholder_cells_skip_normalization_and_width_recalc() {
     // Placeholder cells (U+10EEEE base + combining diacritics) encode an image
-    // ID, not real text. The print/write_char path must accept them without
-    // running NFC normalization or grapheme width recalc — both would allocate
-    // strings per char and dominate frame time for an N×M placement.
-    use crate::graphics::placeholder::{number_to_diacritic, PLACEHOLDER_CHAR};
-
-    let mut term = Terminal::new(80, 24);
-
-    let row_diac = number_to_diacritic(0).unwrap();
-    let col_diac = number_to_diacritic(0).unwrap();
-    let id_diac = number_to_diacritic(0).unwrap();
-
-    let mut placeholder = String::new();
-    placeholder.push(PLACEHOLDER_CHAR);
-    placeholder.push(row_diac);
-    placeholder.push(col_diac);
-    placeholder.push(id_diac);
-
-    term.process(placeholder.as_bytes());
-
-    let grid = term.active_grid();
-    let cell = grid.get(0, 0).unwrap();
-    assert_eq!(cell.c, PLACEHOLDER_CHAR, "base char preserved");
-    assert_eq!(
-        cell.combining(),
-        [row_diac, col_diac, id_diac],
-        "combining marks preserved verbatim (no normalization rewrite)"
-    );
-    assert_eq!(cell.width(), 1, "no width recalc applied");
-}
-
-#[test]
-fn placeholder_cells_render_at_scale_quickly() {
-    // A 40x20 placeholder rectangle (800 cells x 4 chars = 3200 prints). The
-    // fast path skips normalizing and measuring the cell at each mark, so it
-    // costs far less than the same marks on an ordinary character.
-    use crate::graphics::placeholder::{number_to_diacritic, PLACEHOLDER_CHAR};
+    // ID, not text, so a mark is stored without normalizing or measuring the
+    // cell. NFC would swap U+0301 (class 230) with U+0316 (class 220), and
+    // U+FE0F would widen the cell; the 'x' cell shows that both happen.
+    use crate::graphics::placeholder::PLACEHOLDER_CHAR;
     use crate::unicode_normalization_config::NormalizationForm;
 
-    let rectangle = |base: char| {
-        let mut buf = String::with_capacity(40 * 20 * 8);
-        for r in 0..20u16 {
-            for c in 0..40u16 {
-                buf.push(base);
-                buf.push(number_to_diacritic(r).unwrap());
-                buf.push(number_to_diacritic(c).unwrap());
-                buf.push(number_to_diacritic(0).unwrap());
-            }
-            buf.push('\r');
-            buf.push('\n');
-        }
-        buf
-    };
-    let (placeholders, ordinary) = (rectangle(PLACEHOLDER_CHAR), rectangle('x'));
-    let time = |buf: &str| {
+    let written = |base: char| {
         let mut term = Terminal::new(80, 24);
         term.set_normalization_form(NormalizationForm::NFC);
-        let start = std::time::Instant::now();
-        term.process(buf.as_bytes());
-        start.elapsed()
+        term.process(format!("{base}\u{301}\u{316}\u{FE0F}").as_bytes());
+        let cell = term.active_grid().get(0, 0).unwrap();
+        assert_eq!(cell.c, base);
+        (cell.combining().to_vec(), cell.width(), term.cursor().col)
     };
-    // The placeholders take under two thirds of the ordinary time.
-    crate::test_time::assert_within(1, || time(&ordinary) * 2, || time(&placeholders) * 3);
+
+    assert_eq!(
+        written(PLACEHOLDER_CHAR),
+        (vec!['\u{301}', '\u{316}', '\u{FE0F}'], 1, 1)
+    );
+    assert_eq!(written('x'), (vec!['\u{316}', '\u{301}', '\u{FE0F}'], 2, 2));
 }
 
 #[test]
