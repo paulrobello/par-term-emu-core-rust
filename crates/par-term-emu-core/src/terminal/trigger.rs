@@ -524,16 +524,25 @@ impl TriggerEngine {
         ctx: &mut TriggerScanCtx<'_>,
         rows_to_scan: Vec<PendingRow>,
     ) {
-        let cols = grid.cols();
-
         // Collect row texts and their char-to-grid-col mappings
         let mut row_data = Vec::new();
         for (row, written) in &rows_to_scan {
-            let text = grid.row_text(*row);
+            // The unused cells behind the printed text are no text, or `$`
+            // would match only on a full row.
+            let used = grid.row_used(*row);
+            let text: String = grid.row(*row).map_or_else(String::new, |cells| {
+                let mut text = String::with_capacity(used);
+                for cell in cells[..used].iter() {
+                    if !cell.flags.wide_char_spacer() {
+                        cell.push_grapheme(&mut text);
+                    }
+                }
+                text
+            });
             if !text.trim().is_empty() {
                 let r = *row;
-                let mapping = build_char_to_grid_col_map(
-                    cols,
+                let mut mapping = build_char_to_grid_col_map(
+                    used,
                     |col| {
                         grid.get(col, r)
                             .is_some_and(|cell| cell.flags.wide_char_spacer())
@@ -544,6 +553,9 @@ impl TriggerEngine {
                             .unwrap_or(1)
                     },
                 );
+                // Where a match that ends the text ends: past the spacer of
+                // a last wide character.
+                mapping.push(used);
                 row_data.push((*row, text, mapping, *written));
             }
         }

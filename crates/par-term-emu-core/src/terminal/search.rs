@@ -144,6 +144,26 @@ impl LogicalLine<'_> {
             .collect()
     }
 
+    /// The bytes of `text` up to the end of the cells in use. Only the last
+    /// row can end early. A scrollback line keeps no used length, so its
+    /// trailing default cells count as unused.
+    fn used_len(&self, grid: &Grid) -> usize {
+        let Some(last) = self.rows.last() else {
+            return 0;
+        };
+        let used = match usize::try_from(last.row) {
+            Ok(row) => grid.row_used(row).min(last.cells.len()),
+            Err(_) => {
+                let blank = Cell::default();
+                last.cells
+                    .iter()
+                    .rposition(|c| *c != blank)
+                    .map_or(0, |i| i + 1)
+            }
+        };
+        last.start + RowText::new(&last.cells[..used]).text.len()
+    }
+
     fn index_of(&self, byte: usize) -> usize {
         let after = self.rows.partition_point(|r| r.start <= byte);
         after.saturating_sub(1)
@@ -242,7 +262,8 @@ impl Terminal {
     /// Search for a regex pattern in terminal content
     ///
     /// The pattern runs on whole logical lines, so a match can cross a soft
-    /// wrap. A match belongs to the row it starts in, which decides its place
+    /// wrap. The unused cells at the end of a line are no text, so `$` matches
+    /// behind the last character printed. A match belongs to the row it starts in, which decides its place
     /// in the order and whether `include_scrollback` admits it.
     ///
     /// Returns a list of matches with their positions and captured groups.
@@ -268,7 +289,7 @@ impl Terminal {
 
         let mut matches = Vec::new();
         for line in logical_lines(grid, first_row, usize::MAX, false) {
-            for caps in re.captures_iter(&line.text) {
+            for caps in re.captures_iter(&line.text[..line.used_len(grid)]) {
                 let Some(m) = caps.get(0) else { continue };
                 let (row, col) = line.start_of(m.start());
                 if row < first_row {

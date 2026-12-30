@@ -680,3 +680,57 @@ fn v211_split_characters_reach_the_macro_whole() {
     let m = convert(&[(10, true, b"a\xf0\x9f"), (40, false, b"x")]);
     assert_eq!(shape(&m), ["+10", "a", "\u{fffd}"]);
 }
+
+// --- $ and ^$ see the printed line, not the unused cells behind it ---
+
+fn found(t: &mut Terminal, pattern: &str) -> Vec<(isize, usize, String)> {
+    t.search(pattern, RegexSearchOptions::default())
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.row as isize, m.col, m.text))
+        .collect()
+}
+
+fn fired(cols: usize, pattern: &str, input: &str) -> Vec<(usize, usize, String)> {
+    use crate::terminal::TriggerEngine;
+    let mut t = Terminal::new(cols, 4);
+    TriggerEngine::add_trigger(&mut t, "t".into(), pattern.into(), vec![]).unwrap();
+    t.process(input.as_bytes());
+    TriggerEngine::process_trigger_scans(&mut t);
+    TriggerEngine::poll_trigger_matches(&mut t)
+        .into_iter()
+        .map(|m| (m.col, m.end_col, m.text))
+        .collect()
+}
+
+#[test]
+fn dollar_matches_at_the_end_of_the_printed_line() {
+    for (cols, input, pattern, col, end_col, text) in [
+        (20, "DONE", "DONE$", 0, 4, "DONE"),
+        (20, "DONE", "^DONE$", 0, 4, "DONE"),
+        (4, "DONE", "DONE$", 0, 4, "DONE"),
+        (20, "a 漢", "漢$", 2, 4, "漢"),
+        (20, "$ ", r"^\$ $", 0, 2, "$ "),
+        (20, "ab   ", r"ab +$", 0, 5, "ab   "),
+    ] {
+        let mut t = term(cols, 4, input);
+        assert_eq!(
+            found(&mut t, pattern),
+            [(0, col, text.to_string())],
+            "{input:?}"
+        );
+        assert_eq!(
+            fired(cols, pattern, input),
+            [(col, end_col, text.to_string())]
+        );
+    }
+    let mut t = term(20, 3, "x\r\n\r\ny");
+    assert_eq!(found(&mut t, "^$"), [(1, 0, String::new())]);
+    // A wrapped line ends on its last row.
+    let mut t = term(4, 3, "abcdef");
+    assert_eq!(found(&mut t, "cdef$"), [(0, 2, "cdef".to_string())]);
+    // A line in the history.
+    let mut t = term(20, 2, "DONE\r\n\r\nx\r\ny");
+    assert_eq!(found(&mut t, "^DONE$"), [(-2, 0, "DONE".to_string())]);
+    assert_eq!(found(&mut t, "^$"), [(-1, 0, String::new())]);
+}
