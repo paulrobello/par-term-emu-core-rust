@@ -902,3 +902,41 @@ fn a_cleared_history_redraws_the_copy_badge() {
     let after = status_after(&mut row, &mut session);
     assert!(!after.contains("V-LINE"), "{after:?}");
 }
+
+/// A count too large for the arithmetic ends at the edge the motion heads
+/// for, not somewhere else.
+#[test]
+fn a_huge_count_stops_at_the_edge() {
+    use super::copy_mode::CopyModeState;
+    let mut state = CopyModeState::new();
+    state.enter(5, 3, 40, 10, 100);
+    let (last_line, last_col) = (state.max_line(), 39);
+    for _ in 0..40 {
+        state.push_count_digit(9);
+    }
+    assert_eq!(state.count, Some(usize::MAX), "the typed count saturates");
+
+    type Motion = fn(&mut CopyModeState);
+    let motions: [(&str, Motion, usize, usize); 7] = [
+        ("j", CopyModeState::move_down, last_line, 5),
+        ("l", CopyModeState::move_right, 103, last_col),
+        ("ctrl-d", CopyModeState::half_page_down, last_line, 5),
+        ("ctrl-f", CopyModeState::page_down, last_line, 5),
+        ("ctrl-u", CopyModeState::half_page_up, 0, 5),
+        ("ctrl-b", CopyModeState::page_up, 0, 5),
+        ("k", CopyModeState::move_up, 0, 5),
+    ];
+    for (name, motion, line, col) in motions {
+        state.cursor_absolute_line = 103;
+        state.cursor_col = 5;
+        state.count = Some(usize::MAX);
+        motion(&mut state);
+        assert_eq!(
+            (state.cursor_absolute_line, state.cursor_col),
+            (line, col),
+            "{name}"
+        );
+    }
+    state.goto_line(usize::MAX);
+    assert_eq!(state.cursor_absolute_line, last_line, "G");
+}

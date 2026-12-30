@@ -210,6 +210,11 @@ impl WindowSession {
                         }
                     }
                 }
+                // A dialog the chord opened takes the rest of the run.
+                if !matches!(self.modals.current, Modal::None | Modal::Copy(_)) {
+                    self.forward_run(conn, &to_send);
+                    return self.route_plain(&bytes[at + 1..], conn);
+                }
             } else if byte == self.chords.input_route.prefix {
                 self.arm_prefix(true);
             } else if matches!(self.modals.current, Modal::Copy(_)) {

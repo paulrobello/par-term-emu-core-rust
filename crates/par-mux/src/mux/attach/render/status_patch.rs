@@ -53,7 +53,7 @@ impl WindowSession {
             .flatten();
         let stored = rgb.is_some().then(|| color.to_ascii_lowercase());
         self.status.patch_pane_color(pane, stored);
-        if self.palette_previews_pane(pane) {
+        if self.palette_holds_pane_color(pane, rgb) {
             return;
         }
         self.renderer.set_pane_color(pane, rgb);

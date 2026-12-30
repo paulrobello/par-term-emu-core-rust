@@ -640,14 +640,14 @@ impl WindowSession {
             // It is authoritative for the panes' own border colors too: a
             // pane without a `panecolor` row has none. A palette that is
             // previewing a pane's color owns it until it closes.
-            if !self.palette_previews_a_pane() {
-                for pane in &panes {
-                    let color = self
-                        .status
-                        .pane_colors()
-                        .iter()
-                        .find(|(p, _)| p == pane)
-                        .and_then(|(_, hex)| super::colors::rgb_of(hex));
+            for pane in &panes {
+                let color = self
+                    .status
+                    .pane_colors()
+                    .iter()
+                    .find(|(p, _)| p == pane)
+                    .and_then(|(_, hex)| super::colors::rgb_of(hex));
+                if !self.palette_holds_pane_color(*pane, color) {
                     self.renderer.set_pane_color(*pane, color);
                 }
             }

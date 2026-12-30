@@ -245,7 +245,9 @@ impl FrameBuffers {
     /// The frame cell `(x, y)` for the chrome to paint into, its border
     /// dropped: whatever pane cell was there no longer shows. Out of
     /// range is a scratch cell, so no chrome painter can index past a
-    /// host terminal smaller than its box.
+    /// host terminal smaller than its box. Taking the right half of a
+    /// wide character blanks its left half, which would otherwise be
+    /// drawn over the chrome.
     pub(super) fn chrome_cell(&mut self, x: u16, y: u16) -> &mut RtCell {
         if x >= self.width || y >= self.height {
             return &mut self.scratch;
@@ -254,6 +256,12 @@ impl FrameBuffers {
         self.borders[index] = BorderRef::default();
         self.links[index] = LinkRef::default();
         self.underlines[index] = Underline::default();
+        if x > 0 && self.buffer[(x, y)].diff_option == CellDiffOption::Skip {
+            let left = &mut self.buffer[(x - 1, y)];
+            if cluster_width(left.symbol()) == 2 {
+                left.set_symbol(" ");
+            }
+        }
         &mut self.buffer[(x, y)]
     }
 
@@ -278,6 +286,13 @@ impl FrameBuffers {
             }
             if at + width > end {
                 break;
+            }
+            // A mark left by the pane cells underneath would make the
+            // cluster's right half blank its own left half.
+            if y < self.height {
+                for column in at + 1..at + width {
+                    self.buffer[(column as u16, y)].set_diff_option(CellDiffOption::None);
+                }
             }
             for half in 0..width {
                 let column = (at + half) as u16;

@@ -749,3 +749,45 @@ fn a_refused_pane_color_puts_the_old_one_back() {
         session.chrome.flash_text()
     );
 }
+
+/// A colour changed elsewhere while the palette previews the pane leaves
+/// the preview alone, and Escape then shows that colour.
+#[test]
+fn escape_shows_the_color_pushed_while_the_palette_was_open() {
+    let (_rx, mut conn, mut session) = two_pane_session("panepush", FakeScript::default());
+    session.renderer.focus(1);
+    session.renderer.set_pane_color(1, Some(blue()));
+    for (pushed, after) in [("#00ff00", Some(rgb(0x00, 0xff, 0x00))), ("", None)] {
+        chord(&mut session, &mut conn, b'm');
+        session.route_stdin_bytes(&mut conn, b"l");
+        let previewed = session.renderer.pane_color(1);
+        session.handle_event(TmuxNotification::PaneBorderColor {
+            pane_id: "%1".to_string(),
+            color: pushed.to_string(),
+        });
+        assert_eq!(session.renderer.pane_color(1), previewed, "preview stays");
+        session.route_stdin_bytes(&mut conn, b"\x1b");
+        assert_eq!(session.renderer.pane_color(1), after, "pushed {pushed:?}");
+    }
+}
+
+/// The same through a client snapshot, which also still paints the panes
+/// the palette does not preview.
+#[test]
+fn escape_shows_the_color_a_snapshot_brought_while_the_palette_was_open() {
+    let (rx, mut conn) = fake_daemon("snapcolor-palette", color_snapshot_script());
+    let mut session = snapshot_session();
+    session.refresh_status_facts(&mut conn).expect("seed");
+    session.refresh_pane_titles(&mut conn).expect("pane facts");
+    session.renderer.focus(2);
+    session.renderer.set_pane_color(2, Some(blue()));
+    chord(&mut session, &mut conn, b'm');
+    let previewed = session.renderer.pane_color(2);
+    session.renderer.set_pane_color(1, Some(blue()));
+    session.refresh_pane_titles(&mut conn).expect("pane facts");
+    drained(&rx);
+    assert_eq!(session.renderer.pane_color(2), previewed, "preview stays");
+    assert_eq!(session.renderer.pane_color(1), None, "other panes follow");
+    session.route_stdin_bytes(&mut conn, b"\x1b");
+    assert_eq!(session.renderer.pane_color(2), Some(rgb(0xff, 0x88, 0x00)));
+}

@@ -99,9 +99,10 @@ impl WindowSession {
             (TermKey::Down, 0) => self.help_scroll_by(1),
             (TermKey::PageUp, 0) => self.help_scroll_by(-10),
             (TermKey::PageDown, 0) => self.help_scroll_by(10),
-            // Enter (arrives as a byte via route_plain) and everything
-            // else close the panel.
-            _ => self.leave_help(),
+            // Enter (arrives as a byte via route_plain) closes too; every
+            // other key is ignored.
+            (TermKey::Enter | TermKey::Escape, _) => self.leave_help(),
+            _ => {}
         }
     }
     /// Scroll the help panel's content window (clamped by the compose).
