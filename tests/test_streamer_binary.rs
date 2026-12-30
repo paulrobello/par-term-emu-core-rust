@@ -634,8 +634,8 @@ async fn a_macro_delay_is_waited_for_once() {
     let file = macro_events(
         "- type: delay\n  duration: 1000\n  timestamp: 1000\n\
          - type: key\n  key: QQQ\n  timestamp: 1000\n\
-         - type: delay\n  duration: 3000\n  timestamp: 4000\n\
-         - type: key\n  key: ZZZ\n  timestamp: 4000",
+         - type: delay\n  duration: 6000\n  timestamp: 7000\n\
+         - type: key\n  key: ZZZ\n  timestamp: 7000",
     );
     let path = file.path().to_str().expect("path");
     let server = serve(home.path(), &["--macro-file", path]);
@@ -645,9 +645,9 @@ async fn a_macro_delay_is_waited_for_once() {
     read_until(&mut socket, &mut streamed, "ZZZ").await;
     let gap = first.elapsed();
     assert!(
-        // timing: under the 6 s a delay waited twice takes.
-        gap > Duration::from_millis(2500) && gap < Duration::from_millis(5500),
-        "a 3 s delay took {gap:?}"
+        // timing: a delay waited twice makes this 11 s.
+        gap > Duration::from_millis(5500) && gap < Duration::from_millis(9000),
+        "a 6 s delay took {gap:?}"
     );
 }
 
