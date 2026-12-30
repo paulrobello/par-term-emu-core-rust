@@ -11,7 +11,9 @@
 
 use super::{Modal, WindowSession};
 use crate::mux::attach::panels::{spell_key, HelpRow};
-use crate::mux::attach::settings_write::{write_client_key, SettingValue};
+use crate::mux::attach::settings_write::{
+    toggle_client_list_entry, write_client_key, SettingValue,
+};
 use crate::mux::config::Management;
 use par_term_emu_core::keyboard::TermKeyEvent;
 
@@ -1253,19 +1255,9 @@ impl WindowSession {
                 let Some(choice) = section.choices().get(selected).copied() else {
                     return;
                 };
-                let mut states = self.notify.states.clone();
-                if let Some(at) = states.iter().position(|s| s == choice) {
-                    states.remove(at);
-                } else {
-                    states.push(choice.to_string());
-                }
-                // Keep the config's list in the canonical state order.
-                states.sort_by_key(|s| {
-                    crate::mux::config::NOTIFY_STATES
-                        .iter()
-                        .position(|known| known == s)
-                });
-                self.settings_write_and_reload(conn, "notify-states", SettingValue::List(states));
+                // On or off as the dialog shows it; the list is the file's.
+                let on = !self.notify.states.iter().any(|s| s == choice);
+                self.settings_toggle_entry(conn, "notify-states", choice, on);
             }
             SettingsSection::Integrations => self.settings_update_integrations(),
             section => {
@@ -1493,6 +1485,35 @@ impl WindowSession {
         }
         self.reload_config(conn);
         true
+    }
+
+    /// Put `entry` into the list `[client] <key>` or take it out, and reload.
+    fn settings_toggle_entry(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        key: &str,
+        entry: &str,
+        on: bool,
+    ) {
+        let Some(path) = self.settings_path.clone() else {
+            self.chrome
+                .flash("settings: no config file location known".to_string());
+            return;
+        };
+        let written = toggle_client_list_entry(
+            &path,
+            key,
+            entry,
+            on,
+            &self.notify.states,
+            crate::mux::config::NOTIFY_STATES,
+        );
+        if let Err(err) = written {
+            self.chrome.flash(format!("settings not saved: {err}"));
+            self.draw_status_row();
+            return;
+        }
+        self.reload_config(conn);
     }
 
     /// One key while the dialog is up: the arrows select, and ←/→ CHANGE

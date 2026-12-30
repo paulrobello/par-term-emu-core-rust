@@ -88,6 +88,131 @@ pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> 
     rewrite(path, |text| set_client_key(text, key, value))
 }
 
+/// Add `entry` to the list `[client] <key>` of the file at `path` (`on`), or
+/// remove it, against the list the file holds: `live` stands in while the key
+/// is absent. An added entry goes before the first that `order` ranks after
+/// it.
+pub(crate) fn toggle_client_list_entry(
+    path: &Path,
+    key: &str,
+    entry: &str,
+    on: bool,
+    live: &[String],
+    order: &[&str],
+) -> Result<(), String> {
+    rewrite(path, |text| {
+        let mut doc = parse_doc(text)?;
+        let held = doc
+            .get_mut("client")
+            .and_then(Item::as_table_like_mut)
+            .and_then(|client| client.get_mut(key));
+        let Some(held) = held else {
+            let value = SettingValue::List(live.to_vec());
+            let text = set_client_key(text, key, &value)?;
+            return toggle_in_text(&text, key, entry, on, order);
+        };
+        let list = held
+            .as_array_mut()
+            .ok_or_else(|| format!("config.toml's `{key}` is not a list"))?;
+        toggle_entry(list, entry, on, order);
+        Ok(doc.to_string())
+    })
+}
+
+/// [`toggle_entry`] on the `[client] <key>` array `text` holds.
+fn toggle_in_text(
+    text: &str,
+    key: &str,
+    entry: &str,
+    on: bool,
+    order: &[&str],
+) -> Result<String, String> {
+    let mut doc = parse_doc(text)?;
+    let client = table_like(&mut doc["client"], "client")?;
+    if let Some(list) = client.get_mut(key).and_then(Item::as_array_mut) {
+        toggle_entry(list, entry, on, order);
+    }
+    Ok(doc.to_string())
+}
+
+/// Add or remove one entry of `list`. A comment stays by the entry it
+/// follows.
+fn toggle_entry(list: &mut toml_edit::Array, entry: &str, on: bool, order: &[&str]) {
+    let raw = |raw: Option<&toml_edit::RawString>| {
+        raw.and_then(toml_edit::RawString::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let held = |list: &toml_edit::Array| list.iter().position(|v| v.as_str() == Some(entry));
+    if !on {
+        while let Some(at) = held(list) {
+            let gone = list.remove(at);
+            // The comments around the entry stay: what stood before it, and
+            // what was written after it, which the next one holds.
+            let before = raw(gone.decor().prefix());
+            let after = match list.get_mut(at) {
+                Some(next) => raw(next.decor().prefix()),
+                None => raw(Some(list.trailing())),
+            };
+            let kept = match (before.contains('#'), after.contains('#')) {
+                (true, true) => format!("{}\n{}", before.trim_end(), after.trim_start()),
+                (false, true) => after,
+                _ => before,
+            };
+            match list.get_mut(at) {
+                Some(next) if kept.contains('#') || at == 0 => next.decor_mut().set_prefix(kept),
+                None if kept.contains('#') => list.set_trailing(kept),
+                _ => {}
+            }
+        }
+        return;
+    }
+    if held(list).is_some() {
+        return;
+    }
+    let rank = |name: Option<&str>| order.iter().position(|known| Some(*known) == name);
+    let at = list
+        .iter()
+        .position(|v| rank(v.as_str()) > rank(Some(entry)))
+        .unwrap_or(list.len());
+    // The break and indent an entry of this list starts with.
+    let lead = list.iter().last().map(|v| raw(v.decor().prefix()));
+    let lead = match lead.as_deref().and_then(|p| p.rfind('\n').map(|i| &p[i..])) {
+        Some(lead) => lead.to_string(),
+        None if list.is_empty() => String::new(),
+        None => " ".to_string(),
+    };
+    let mut value = Value::from(entry);
+    if let Some(next) = list.get_mut(at) {
+        let before = raw(next.decor().prefix());
+        next.decor_mut().set_prefix(lead.clone());
+        value.decor_mut().set_prefix(before);
+    } else {
+        value.decor_mut().set_prefix(lead.clone());
+        if let Some(last) = at.checked_sub(1).and_then(|i| list.get_mut(i)) {
+            let after = raw(last.decor().suffix());
+            if after.contains('\n') {
+                // No trailing comma: what closed the list follows the new one.
+                last.decor_mut().set_suffix("");
+                if after.contains('#') {
+                    value
+                        .decor_mut()
+                        .set_prefix(format!("{}{lead}", after.trim_end()));
+                }
+                value.decor_mut().set_suffix("\n");
+            }
+        }
+        let trailing = raw(Some(list.trailing()));
+        if trailing.contains('#') {
+            value
+                .decor_mut()
+                .set_prefix(format!("{}{lead}", trailing.trim_end()));
+            list.set_trailing("\n");
+        }
+    }
+    list.insert_formatted(at, value);
+}
+
 /// One change to the file's `[[client.popup]]` list. An existing entry is
 /// named by its key, never by a position another writer may have moved.
 #[derive(Debug, Clone, Copy)]
@@ -502,6 +627,53 @@ pub(crate) fn delete_theme(path: &Path, name: &str, base: &str) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// r6-attach-10: toggling one entry keeps the list's comments, its layout
+    /// and the canonical order.
+    #[test]
+    fn a_toggled_list_entry_keeps_the_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let order = ["a", "b", "c"];
+        let listed = "[client]\nk = [\n  \"a\", # one\n  \"c\", # three\n] # all\n";
+        let cases = [
+            (listed, "b", true, vec!["a", "b", "c"]),
+            (listed, "c", false, vec!["a"]),
+            (listed, "a", false, vec!["c"]),
+            (
+                "[client]\nk = [\n  \"a\" # one\n]\n",
+                "c",
+                true,
+                vec!["a", "c"],
+            ),
+            (
+                "[client]\nk = [\"b\"] # one # three\n",
+                "a",
+                true,
+                vec!["a", "b"],
+            ),
+            ("[client]\nk = []\n", "a", true, vec!["a"]),
+        ];
+        for (text, entry, on, want) in cases {
+            std::fs::write(&path, text).unwrap();
+            toggle_client_list_entry(&path, "k", entry, on, &[], &order).unwrap();
+            let out = std::fs::read_to_string(&path).unwrap();
+            let doc = parse_doc(&out).unwrap();
+            let got: Vec<_> = doc["client"]["k"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(got, want, "{out}");
+            for comment in ["# one", "# three", "# all"] {
+                assert_eq!(text.contains(comment), out.contains(comment), "{out}");
+            }
+        }
+        std::fs::write(&path, "[client\n").unwrap();
+        assert!(toggle_client_list_entry(&path, "k", "a", true, &[], &order).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[client\n");
+    }
 
     /// A key replaced in place keeps every comment and unrelated key; a
     /// new key lands in `[client]`; a missing table is created; a file
