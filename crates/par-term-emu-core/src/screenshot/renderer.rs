@@ -1482,7 +1482,9 @@ impl Renderer {
                 // How many terminal cells this graphic spans: by the
                 // original terminal's cell dimensions if available,
                 // otherwise by the screenshot's.
-                let cells = graphic.cell_span(self.cell_width, self.cell_height);
+                let mut plain = graphic.clone();
+                (plain.placement.x_offset, plain.placement.y_offset) = (0, 0);
+                let cells = plain.cell_span(self.cell_width, self.cell_height);
                 let below = (rows as i64).saturating_sub(base_row).max(0) as usize;
                 Some(HalfBlockImage {
                     graphic,

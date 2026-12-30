@@ -691,7 +691,9 @@ impl TerminalGraphic {
                 hidden.saturating_mul(cell_h).saturating_mul(width)
                     / (cols as usize).saturating_mul(cell_w)
             }
-            (None, None) => hidden.saturating_mul(cell_h),
+            (None, None) => hidden
+                .saturating_mul(cell_h)
+                .saturating_sub((self.placement.y_offset as usize).min(cell_h - 1)),
         };
         cut.min(height)
     }
@@ -785,8 +787,8 @@ impl TerminalGraphic {
             }
             (None, None) => {
                 let (src_w, src_h) = self.effective_source_dims();
-                let c = src_w.div_ceil(cell_w) as usize;
-                let r = src_h.div_ceil(cell_h) as usize;
+                let c = (src_w + self.placement.x_offset.min(cell_w - 1)).div_ceil(cell_w) as usize;
+                let r = (src_h + self.placement.y_offset.min(cell_h - 1)).div_ceil(cell_h) as usize;
                 (c, r)
             }
         }
