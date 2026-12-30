@@ -1454,7 +1454,7 @@ Layout, session, agent, and other panes' lines never reach a stream connection. 
 
 ## Notifications
 
-A one-shot `par-mux -c` connection opts out of live `%output` and its adjacent `%pane-damage` before sending the command. It still receives command replies and lifecycle notifications. Attach, raw pane streams, and ordinary control clients keep their existing subscriptions. Older daemons acknowledge the prelude as a no-op and continue sending live output.
+A one-shot `par-mux -c` connection, and each of the streamer's agent-roster and tree watcher connections, opts out of live `%output` and its adjacent `%pane-damage` before sending its first command. It still receives command replies and lifecycle notifications. Attach, raw pane streams, and ordinary control clients keep their existing subscriptions. Older daemons acknowledge the prelude as a no-op and continue sending live output.
 
 A connection that declared itself a streaming mirror (`pane-info -M`) gets `%output` and `%pane-damage` of its own pane only; every other notification still reaches it. A `refresh-client -t %N -G` without a size from such a connection also makes `%N` its own pane for this output, ahead of the replay.
 
