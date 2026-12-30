@@ -585,6 +585,30 @@ void ptec_terminal_set_cell_borders(Terminal *term, bool on);
 void ptec_terminal_set_accept_osc7(Terminal *term, bool on);
 
 /**
+ * Drop potentially hostile escape sequences before their handlers run
+ * (`Terminal::set_disable_insecure_sequences`): OSC 8, 9, 52, 99 and 777,
+ * the color changes, Sixel graphics, and the OSC 1337 file and image
+ * commands; "Escape Sequence Output Gating" in docs/SECURITY.md has the
+ * list. Kitty graphics are not gated. Off by default; survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_disable_insecure_sequences(Terminal *term, bool on);
+
+/**
+ * Whether Kitty graphics commands may name a file. True, the default, allows
+ * only the temp-file medium (`t=t`): a `tty-graphics-protocol` file under a
+ * temp directory, which is deleted once it decodes. False refuses every file
+ * medium, so no file is opened or deleted. This call cannot widen access
+ * beyond the default. Survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_allow_file_media(Terminal *term, bool on);
+
+/**
  * Enable the opt-in per-code-point emoji width mode
  * (`Terminal::set_codepoint_widths`): ZWJ sequences and VS16 emoji take
  * one cell per code point instead of one wide cell per cluster, so a

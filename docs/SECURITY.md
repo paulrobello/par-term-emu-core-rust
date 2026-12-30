@@ -591,6 +591,14 @@ filter, OSC 7 acceptance, and clipboard read policy. All are methods on
 `reset()` (RIS), so a program running in the session cannot undo the
 embedder's policy.
 
+The C API has `ptec_terminal_set_disable_insecure_sequences(term, true)` for
+the insecure-sequence filter, `ptec_terminal_set_accept_osc7` for OSC 7, and
+`ptec_terminal_set_allow_file_media(term, false)`, which refuses the Kitty
+file media described under
+[Graphics Protocol File Loading Security](#graphics-protocol-file-loading-security).
+Clipboard reads are always off in C. A clipboard write reaches a C host only
+as an event, which the host applies under its own policy.
+
 ### Insecure Sequence Filter
 
 `Terminal.set_disable_insecure_sequences(True)` drops potentially hostile

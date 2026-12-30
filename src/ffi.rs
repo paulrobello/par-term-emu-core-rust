@@ -29,6 +29,7 @@ fn to_c_string(s: &str) -> (*mut c_char, u32) {
 }
 
 use crate::color::Color;
+use crate::graphics::kitty::FileMediaMode;
 use crate::mouse::MouseMode;
 use crate::observer::{HostNotice, TerminalObserver};
 use crate::terminal::{grid_size_supported, Terminal, TerminalEvent, TerminalEventKind, Urgency};
@@ -900,8 +901,10 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// documented maximum; adds `ptec_terminal_drain_responses` and the
 /// notification and clipboard-write observer events. Version 10 (additive):
 /// `ptec_terminal_encode_paste`, `ptec_terminal_mouse_encoding`,
-/// `ptec_terminal_focus_tracking`, `ptec_terminal_set_pixel_size` and
-/// `ptec_terminal_set_default_colors`.
+/// `ptec_terminal_focus_tracking`, `ptec_terminal_set_pixel_size`,
+/// `ptec_terminal_set_default_colors`,
+/// `ptec_terminal_set_disable_insecure_sequences` and
+/// `ptec_terminal_set_allow_file_media`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1115,6 +1118,56 @@ pub unsafe extern "C" fn ptec_terminal_set_accept_osc7(term: *mut Terminal, on: 
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
         term_ref.set_accept_osc7(on);
+    });
+}
+
+/// Drop potentially hostile escape sequences before their handlers run
+/// (`Terminal::set_disable_insecure_sequences`): OSC 8, 9, 52, 99 and 777,
+/// the color changes, Sixel graphics, and the OSC 1337 file and image
+/// commands; "Escape Sequence Output Gating" in docs/SECURITY.md has the
+/// list. Kitty graphics are not gated. Off by default; survives RIS.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_disable_insecure_sequences(
+    term: *mut Terminal,
+    on: bool,
+) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_disable_insecure_sequences(on);
+    });
+}
+
+/// Whether Kitty graphics commands may name a file. True, the default, allows
+/// only the temp-file medium (`t=t`): a `tty-graphics-protocol` file under a
+/// temp directory, which is deleted once it decodes. False refuses every file
+/// medium, so no file is opened or deleted. This call cannot widen access
+/// beyond the default. Survives RIS.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_allow_file_media(term: *mut Terminal, on: bool) {
+    if term.is_null() {
+        return;
+    }
+    let mode = if on {
+        FileMediaMode::TempOnly
+    } else {
+        FileMediaMode::Off
+    };
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_allow_file_media(mode);
     });
 }
 
@@ -3825,5 +3878,35 @@ mod host_report_tests {
         feed(term, b"\x1b[?2026h three");
         feed(term, b"\x1b[?2026l");
         assert_eq!(row(term), "one two three");
+    }
+}
+
+#[cfg(test)]
+mod host_control_tests {
+    use super::*;
+
+    #[test]
+    fn security_controls_are_opt_in_and_reach_the_terminal() {
+        let mut term = Terminal::new(20, 4);
+        assert!(!term.disable_insecure_sequences());
+        assert_eq!(term.allow_file_media(), FileMediaMode::TempOnly);
+        let term: *mut Terminal = &mut term;
+        // SAFETY: `term` is live; NULL is a documented no-op.
+        unsafe {
+            ptec_terminal_set_disable_insecure_sequences(std::ptr::null_mut(), true);
+            ptec_terminal_set_allow_file_media(std::ptr::null_mut(), false);
+            ptec_terminal_set_disable_insecure_sequences(term, true);
+            ptec_terminal_set_allow_file_media(term, false);
+            assert!((*term).disable_insecure_sequences());
+            assert_eq!((*term).allow_file_media(), FileMediaMode::Off);
+            // A program's reset keeps the host's policy.
+            ptec_terminal_feed(term, b"\x1bc".as_ptr(), 2);
+            assert!((*term).disable_insecure_sequences());
+            assert_eq!((*term).allow_file_media(), FileMediaMode::Off);
+            ptec_terminal_set_disable_insecure_sequences(term, false);
+            ptec_terminal_set_allow_file_media(term, true);
+            assert!(!(*term).disable_insecure_sequences());
+            assert_eq!((*term).allow_file_media(), FileMediaMode::TempOnly);
+        }
     }
 }
