@@ -674,7 +674,14 @@ async fn macro_viewers_get_system_stats() {
     let path = file.path().to_str().expect("path");
     let server = serve(home.path(), &[&STATS[..], &["--macro-file", path]].concat());
     let (mut socket, _) = join(&server.1).await;
-    assert!(stats_within(&mut socket, std::time::Duration::from_secs(90)).await > 0);
+    let told = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while !matches!(
+            next_message(&mut socket).await,
+            ServerMessage::SystemStats { .. }
+        ) {}
+    })
+    .await;
+    assert!(told.is_ok(), "no system stats");
 }
 
 /// A session that ended leaves no collector behind, so a reused id gets one
