@@ -375,7 +375,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `bold_brightening() -> bool`: Check if bold text with colors 0-7 is brightened to 8-15
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (legacy behavior)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is ignored and keeps the current value)
 
 #### Shell Integration (OSC 133 & OSC 7)
 - `current_directory() -> str | None`: Get current working directory (OSC 7)
@@ -1223,7 +1223,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 #### Appearance Settings (PTY-Specific)
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (ANSI colors 0-7 → 8-15)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is ignored and keeps the current value)
 
 **Note:** appearance settings such as `set_default_fg()`, `set_default_bg()`, and the other shared setters from the Terminal section are available on `PtyTerminal` too (shared definitions emit them for both classes). The [Method Availability](#method-availability) list covers the Terminal-only surface.
 
