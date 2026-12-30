@@ -36,8 +36,9 @@ pub(super) enum PaletteTarget {
     ThemeColor { slot: usize, back: SettingsState },
 }
 
-/// The open palette: what it colors, the selected entry, and the color
-/// in force when it opened (Escape puts it back).
+/// The open palette: what it colors, the selected entry, and `before`,
+/// the color Escape puts back: the one in force when it opened, replaced
+/// by what the daemon reports while the palette previews a pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PaletteState {
     pub(super) target: PaletteTarget,

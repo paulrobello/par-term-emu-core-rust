@@ -1206,15 +1206,14 @@ fn render_mode_reports_the_focus_again_after_a_reconnect() {
     let (fixture, _daemon, mut client) = fixture_with_session("refocus");
     let pane = session_first_pane(&mut client, "$0");
     let got = fixture.dir().join("got");
-    client
-        .send(&format!(
+    wait_pane_output(&mut client, &pane);
+    common::send(&mut client, &format!(
             "send-keys -t {pane} \"stty raw -echo; printf '\\033[?1004hREA%s' DY; cat >> {}\" Enter",
             got.display()
         ))
         .expect("reader");
     let end = Instant::now() + common::CEILING;
-    while !client
-        .send(&format!("capture-pane -t {pane}"))
+    while !common::send(&mut client, &format!("capture-pane -t {pane}"))
         .expect("capture")
         .join("\n")
         .contains("READY")
@@ -1240,22 +1239,24 @@ fn render_mode_reports_the_focus_again_after_a_reconnect() {
     // Three times the daemon's per-client budget, in a second window. A
     // file marks the flood's end.
     let done = fixture.dir().join("flooded");
-    client.send("new-window -t $0").expect("window");
-    let flood = client
-        .send("list-panes -a")
+    common::send(&mut client, "new-window -t $0").expect("window");
+    let flood = common::send(&mut client, "list-panes -a")
         .expect("list-panes")
         .iter()
         .filter_map(|line| line.split_whitespace().find(|word| word.starts_with('%')))
         .map(|word| word.trim_end_matches(':').to_string())
         .find(|id| *id != pane)
         .expect("the second window's pane");
+    wait_pane_output(&mut client, &flood);
     let line = "A".repeat(64);
-    client
-        .send(&format!(
+    common::send(
+        &mut client,
+        &format!(
             "send-keys -t {flood} \"yes {line} | head -n 400000; touch {}\" Enter",
             done.display()
-        ))
-        .expect("flood");
+        ),
+    )
+    .expect("flood");
     let end = Instant::now() + common::CEILING;
     while !done.exists() {
         assert!(Instant::now() < end, "the flood never finished");
@@ -1263,7 +1264,7 @@ fn render_mode_reports_the_focus_again_after_a_reconnect() {
     }
     // The flood evicted this control client too.
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
-    client.send("select-window -t @0").expect("back");
+    common::send(&mut client, "select-window -t @0").expect("back");
     let before = std::fs::read(&got).expect("got").len();
     drop(resume);
     expect_output(
