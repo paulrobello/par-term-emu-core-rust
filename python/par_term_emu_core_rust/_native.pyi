@@ -9393,8 +9393,11 @@ class TmuxNotification:
         """Command number (for `begin`, `reply-body`, `end` and `error`)"""
     @property
     def damage_generation(self) -> Any:
-        """Damage generation (for `pane-damage`): the pane terminal's damage
-        generation after the adjacent `%output` applied
+        """For `output`, the line's `gen=` stamp (None when the line has none):
+        compare it only with the `gen=` of a replay's closing line, and drop
+        output stamped at or before it. For `pane-damage`, the pane's damage
+        generation after the adjacent `%output` applied. These are different
+        counters: never compare one with the other
         """
     @property
     def damage_rows(self) -> Any:
