@@ -6405,6 +6405,8 @@ class Terminal:
         Returns:
             Paragraph text as string
 
+        An empty row, or a row outside the screen, gives an empty string.
+
         Example:
             ```python
             from par_term_emu_core_rust import Terminal
