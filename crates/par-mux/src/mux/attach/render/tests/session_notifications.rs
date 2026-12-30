@@ -534,3 +534,35 @@ fn rename_and_title_events_patch_without_a_query() {
     assert_eq!(session.renderer.border_label(1), "deploy");
     assert!(received_within_300ms(&rx).is_empty(), "no round trip");
 }
+
+/// r6-attach-08: the toast's title and detail are built from their parts, so
+/// a colon and a blank in the workspace name stay in the name.
+#[test]
+fn the_toast_keeps_a_workspace_name_with_a_colon_whole() {
+    use super::super::notify::NotifyDelivery;
+    let mut script = snapshot_script();
+    for reply in script.replies.values_mut() {
+        *reply = reply.replace("workspace +0 * main", "workspace +0 * a: b");
+    }
+    let (_rx, mut conn) = fake_daemon("toast-colon", script);
+    let mut session = snapshot_session();
+    session.notify.delivery = NotifyDelivery::Inside;
+    session.notify.states = vec!["blocked".to_string()];
+    session.refresh_status_facts(&mut conn).expect("seed");
+    session
+        .renderer
+        .apply_layout(parse_layout("0000,80x24,0,0,9").expect("parses"));
+    session.handle_event(TmuxNotification::AgentStateChanged {
+        pane_id: "%1".to_string(),
+        agent: "claude".to_string(),
+        state: "blocked".to_string(),
+        source: "hook".to_string(),
+        ws: "+0".to_string(),
+        msg: String::new(),
+    });
+    let toast = session.renderer.toast.as_ref().expect("a toast");
+    assert_eq!(
+        (toast.title.as_str(), toast.body.as_str()),
+        ("claude blocked", "a: b \u{b7} claude")
+    );
+}
