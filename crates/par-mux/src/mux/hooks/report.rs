@@ -4,8 +4,10 @@
 
 use super::{
     check_identity_value, check_source_room, check_value_len, error_reply, is_stale, ok_reply,
-    parse_header, record_seq, stale_reply, AgentClaim, ReplyId,
+    parse_header, record_seq, stale_reply, AgentClaim, ReplyId, Snapshot,
 };
+use crate::mux::foreground::ProcessTable;
+use crate::mux::pane::MuxPane;
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
@@ -21,6 +23,7 @@ pub(super) fn handle_state_report(
     params: &serde_json::Value,
     state_source: &str,
     tree: &Arc<Mutex<MuxTree>>,
+    _snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let header = match parse_header(params) {
         Ok(header) => header,
@@ -162,6 +165,15 @@ pub(super) fn handle_state_report(
         if claim.session_id != prior_session_id || claim.session_path != prior_session_path {
             claim.agent_pid = None;
         }
+        // The argv names the session it was reported with. A path added to
+        // the same id is no change of session.
+        let rekeyed = match &prior_session_id {
+            Some(_) => claim.session_id != prior_session_id,
+            None => prior_session_path.is_some() && claim.session_path != prior_session_path,
+        };
+        if rekeyed {
+            claim.resume_argv = None;
+        }
         // A report that TOOK an identity the pane did not hold before is a
         // taking: the pane is the fresh owner, so its duplicate marker (if
         // any) clears. A re-report of the identity it already holds is
@@ -222,6 +234,7 @@ pub(super) fn handle_session_report(
     id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let header = match parse_header(params) {
         Ok(header) => header,
@@ -281,6 +294,13 @@ pub(super) fn handle_session_report(
     // no state, and the roster lists only panes WITH state — so without a
     // classification here, a resumed agent stays invisible until its first
     // state event, which a quiet session may not fire for hours.
+    let fresh_start = matches!(start_source, Some("startup") | Some("new"));
+    let table = match reported_pid {
+        Some(_) => snapshot(),
+        None => table_for(tree, header.pane_id, snapshot, |claim| {
+            fresh_start && claim.agent == header.agent && claim.agent_pid.is_some()
+        }),
+    };
     let needs_classify;
     let notification = {
         let mut guard = tree.lock();
@@ -307,9 +327,9 @@ pub(super) fn handle_session_report(
         // The whole claim renders through the typed claim (ARC-113c), read
         // first so the writes below can compare against the prior identity.
         let mut claim = pane.agent_claim().unwrap_or_default();
-        let prior_resume = resume_key(&claim);
-        let prior_session_id = claim.session_id.clone();
-        let prior_session_path = claim.session_path.clone();
+        let mut prior_resume = resume_key(&claim);
+        let mut prior_session_id = claim.session_id.clone();
+        let mut prior_session_path = claim.session_path.clone();
 
         // A FRESH session report that would REPLACE a live identity under
         // the same agent label is a nested agent's report: a pane runs one
@@ -321,7 +341,6 @@ pub(super) fn handle_session_report(
         // passes: a claim-less pane, a same-id re-report, and the
         // resume/fork/compact/clear start sources, which legitimately
         // re-key identity (`claude --resume <id>` after a hard kill).
-        let fresh_start = matches!(start_source, Some("startup") | Some("new"));
         let identity_change = match (session_id, session_path) {
             (Some(id), _) => prior_session_id.as_deref() != Some(id),
             (None, Some(path)) => prior_session_path.as_deref() != Some(path),
@@ -332,7 +351,22 @@ pub(super) fn handle_session_report(
             && prior_session_id.is_some()
             && identity_change
         {
-            return (ok_reply(id), None);
+            // Unless the claimed process is provably gone: then this is the
+            // next agent in the pane, and nothing of the dead claim is its.
+            let gone = match (claim.agent_pid, pane.child_pid(), &table) {
+                (Some(pid), Some(child), Some(table)) => {
+                    table.pid_in_tree(child, pid) == Some(false)
+                }
+                _ => false,
+            };
+            if !gone {
+                return (ok_reply(id), None);
+            }
+            super::clear_agent_claim(pane);
+            claim = AgentClaim::default();
+            prior_resume = resume_key(&claim);
+            prior_session_id = None;
+            prior_session_path = None;
         }
 
         // A report that moves the pane to a DIFFERENT agent ends the
@@ -394,7 +428,8 @@ pub(super) fn handle_session_report(
         // tree (Windows) the stamp clears, and the save gate falls back to
         // label liveness exactly as before v5.
         claim.agent_pid = match (reported_pid, pane.child_pid()) {
-            (Some(pid), Some(child)) => crate::mux::foreground::ProcessTable::snapshot()
+            (Some(pid), Some(child)) => table
+                .as_ref()
                 .and_then(|table| table.pid_in_tree(child, pid))
                 .and_then(|in_tree| in_tree.then_some(pid)),
             _ => None,
@@ -451,6 +486,22 @@ pub(super) fn handle_session_report(
         }
     });
     (ok_reply(id), notification)
+}
+
+/// The process table for judging a report, read off the tree lock and only
+/// when the pane's current claim calls for it.
+fn table_for(
+    tree: &Arc<Mutex<MuxTree>>,
+    pane_id: crate::mux::ids::PaneId,
+    snapshot: &Snapshot,
+    needed: impl Fn(&AgentClaim) -> bool,
+) -> Option<ProcessTable> {
+    let wanted = crate::mux::tree::with_tree(tree, |t| {
+        t.pane(pane_id)
+            .and_then(MuxPane::agent_claim)
+            .is_some_and(|claim| needed(&claim))
+    });
+    wanted.then(snapshot).flatten()
 }
 
 /// What of a claim decides what a restart resumes.
@@ -582,6 +633,7 @@ pub(super) fn handle_session_report_cwd(
     id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let Some(cwd) = params
         .get("cwd")
@@ -630,7 +682,7 @@ pub(super) fn handle_session_report_cwd(
     // resolved pane_id keeps every downstream rule identical by construction.
     let mut injected = params.clone();
     injected["pane_id"] = serde_json::json!(pane_id.to_string());
-    handle_session_report(id, &injected, tree)
+    handle_session_report(id, &injected, tree, snapshot)
 }
 
 /// The pane a cwd-keyed report belongs to, or `None`. Three tiers in

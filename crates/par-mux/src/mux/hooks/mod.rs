@@ -36,6 +36,7 @@ use release::handle_release_report;
 use report::{handle_session_report, handle_session_report_cwd, handle_state_report};
 use telemetry::handle_telemetry_report;
 
+use crate::mux::foreground::ProcessTable;
 use crate::mux::ids::PaneId;
 use crate::mux::json_strict::StrictJsonError;
 use crate::mux::pane::MuxPane;
@@ -56,7 +57,24 @@ use std::sync::Arc;
 /// before the notification leaves.
 pub fn handle_report(line: &str, tree: &Arc<Mutex<MuxTree>>) -> (String, Option<TmuxNotification>) {
     match parse_envelope(line) {
-        Ok((id, report)) => dispatch_report(id, &report, tree),
+        Ok((id, report)) => dispatch_report(id, &report, tree, &ProcessTable::snapshot),
+        Err(reply) => (reply, None),
+    }
+}
+
+/// Where a report reads the process table: [`ProcessTable::snapshot`], or a
+/// test's fixed one. Called off the tree lock.
+type Snapshot = dyn Fn() -> Option<ProcessTable>;
+
+/// [`handle_report`] with the process table injected.
+#[cfg(test)]
+fn handle_report_with(
+    line: &str,
+    tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
+) -> (String, Option<TmuxNotification>) {
+    match parse_envelope(line) {
+        Ok((id, report)) => dispatch_report(id, &report, tree, snapshot),
         Err(reply) => (reply, None),
     }
 }
@@ -111,6 +129,7 @@ fn dispatch_report(
     id: ReplyId,
     report: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let method = report
         .get("method")
@@ -123,9 +142,9 @@ fn dispatch_report(
     };
 
     let (reply, notification) = match method {
-        "pane.report_agent" => handle_state_report(id, params, "hook", tree),
-        "pane.report_agent_session" => handle_session_report(id, params, tree),
-        "pane.report_agent_session_cwd" => handle_session_report_cwd(id, params, tree),
+        "pane.report_agent" => handle_state_report(id, params, "hook", tree, snapshot),
+        "pane.report_agent_session" => handle_session_report(id, params, tree, snapshot),
+        "pane.report_agent_session_cwd" => handle_session_report_cwd(id, params, tree, snapshot),
         "pane.report_agent_telemetry" => handle_telemetry_report(id, params, tree),
         "pane.release_agent" => handle_release_report(id, params, tree),
         other => (error_reply(id, &format!("unknown method: {other}")), None),
@@ -156,7 +175,7 @@ pub(crate) fn handle_self_state_report(
 ) -> Result<Option<TmuxNotification>, String> {
     params["seq"] = serde_json::json!(epoch_nanos());
     params["source"] = serde_json::json!("self");
-    let (reply, notification) = report::handle_state_report(None, &params, "self", tree);
+    let (reply, notification) = report::handle_state_report(None, &params, "self", tree, &ProcessTable::snapshot);
     // The reply is the hook path's JSON: surface its error message as the
     // verb's %error body instead of discarding it.
     match serde_json::from_str::<serde_json::Value>(reply.trim()) {
@@ -626,7 +645,7 @@ pub fn handle_report_for(
     }
     // The (possibly pane-filled) report goes through the unbound dispatch:
     // same method table, same validation, same per-source seq rule.
-    dispatch_report(id, &report, tree)
+    dispatch_report(id, &report, tree, &ProcessTable::snapshot)
 }
 
 #[cfg(test)]
