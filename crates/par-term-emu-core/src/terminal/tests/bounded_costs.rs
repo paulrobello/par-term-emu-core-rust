@@ -201,3 +201,58 @@ fn distinct_kitty_image_ids_do_not_cost_a_recount_each() {
     };
     assert_within(15, || time(false), || time(true));
 }
+
+/// Decode allowance left after `data` was decoded, or refused, from a budget
+/// holding `MAX_IMAGE_PIXELS`.
+fn allowance_after(data: &[u8]) -> usize {
+    let budget = crate::graphics::OutputMemoryBudget::new(1 << 20);
+    let _ = crate::graphics::decode_bounded_rgba(data, Some(&budget));
+    budget.spend_pixels(usize::MAX).unwrap_err()
+}
+
+#[test]
+fn a_jpeg_pays_for_its_scans() {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::GrayImage::new(64, 64)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = jpeg.into_inner();
+    let once = crate::graphics::MAX_IMAGE_PIXELS - 64 * 64;
+    assert_eq!(allowance_after(&jpeg), once);
+    // Markers past the end of the image: counted before the decode.
+    let with_scans = |more: usize| [jpeg.clone(), [0xff, 0xda].repeat(more)].concat();
+    // An ordinary progressive JPEG has about ten scans.
+    assert_eq!(allowance_after(&with_scans(9)), once);
+    assert_eq!(
+        allowance_after(&with_scans(89)),
+        crate::graphics::MAX_IMAGE_PIXELS - 3 * 64 * 64
+    );
+}
+
+#[test]
+fn grey_images_decode_to_the_bytes_of_to_rgba8() {
+    use image::{DynamicImage, ImageBuffer, Luma, LumaA};
+    // Every 16 bit value, so that the rounding to 8 bits is pinned.
+    let wide = |x: u32, y: u32| (y * 256 + x) as u16;
+    let narrow = |x: u32, y: u32| (x + y) as u8;
+    for image in [
+        DynamicImage::ImageLuma8(ImageBuffer::from_fn(256, 256, |x, y| Luma([narrow(x, y)]))),
+        DynamicImage::ImageLumaA8(ImageBuffer::from_fn(256, 256, |x, y| {
+            LumaA([narrow(x, y), x as u8])
+        })),
+        DynamicImage::ImageLuma16(ImageBuffer::from_fn(256, 256, |x, y| Luma([wide(x, y)]))),
+        DynamicImage::ImageLumaA16(ImageBuffer::from_fn(256, 256, |x, y| {
+            LumaA([wide(x, y), wide(y, x)])
+        })),
+    ] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert_eq!(
+            image::load_from_memory(&png).unwrap().color(),
+            image.color()
+        );
+        let decoded = crate::graphics::decode_bounded_rgba(&png, None).unwrap();
+        assert!(decoded == image.to_rgba8(), "{:?}", image.color());
+    }
+}

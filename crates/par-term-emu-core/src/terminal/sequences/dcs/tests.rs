@@ -1130,3 +1130,13 @@ fn sixel_colour_percentages_saturate() {
     let hls = sixel_image(0, "#1;1;0;356;0#1~");
     assert_eq!(rgba(&hls, 0, 0), [255, 255, 255, 255]);
 }
+
+#[test]
+fn test_sixel_color_definition_selects_the_color() {
+    let mut term = create_test_terminal();
+    // A red column, then green defined in another register and drawn.
+    term.process(b"\x1bPq#1;2;100;0;0#1~#2;2;0;100;0~\x1b\\");
+    let graphics = term.all_graphics();
+    assert_eq!(graphics[0].get_pixel(0, 0), Some((255, 0, 0, 255)));
+    assert_eq!(graphics[0].get_pixel(1, 0), Some((0, 255, 0, 255)));
+}

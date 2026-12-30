@@ -1712,3 +1712,23 @@ fn deleting_the_frames_puts_the_image_back_on_screen() {
         assert_eq!(term.graphics_store().ledger_rebuilds(), rebuilds);
     }
 }
+
+#[test]
+fn an_image_id_of_zero_is_no_id() {
+    let mut term = Terminal::new(20, 6);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=0,q=2;/wAA/w==\x1b\\\r\n");
+    // A chunked upload names i=0 on every chunk.
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=0,q=2,m=1;/wAA\x1b\\");
+    term.process(b"\x1b_Gi=0,q=2,m=0;/w==\x1b\\");
+    assert_eq!(term.graphics_count(), 2);
+    term.process(b"\x1b_Ga=d,d=i,i=0\x1b\\");
+    assert_eq!(term.graphics_count(), 2);
+}
+
+#[test]
+fn a_parent_id_of_zero_is_no_parent() {
+    let mut term = Terminal::new(20, 6);
+    term.process(b"\x1b_Ga=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=p,i=1,P=0,q=2\x1b\\");
+    assert_eq!(term.graphics_count(), 1);
+}

@@ -40,9 +40,11 @@ pub(crate) fn handle_csi_erase(
             match n {
                 0 => {
                     grid.clear_screen_below_with_pen(cursor_col, cursor_row, bg, border_id);
+                    erase_graphics_in_range(grid, graphics_store, cursor, n);
                 }
                 1 => {
                     grid.clear_screen_above_with_pen(cursor_col, cursor_row, bg, border_id);
+                    erase_graphics_in_range(grid, graphics_store, cursor, n);
                 }
                 2 => {
                     grid.clear_with_pen(bg, border_id);
@@ -112,6 +114,24 @@ pub(crate) fn handle_csi_erase(
     }
 }
 
+/// The images ED 0 (`part` 0) or ED 1 removes: those that lie wholly in the
+/// cells it erases, in reading order from or up to the cursor.
+fn erase_graphics_in_range(
+    grid: &Grid,
+    graphics_store: &mut GraphicsStore,
+    (col, row): (usize, usize),
+    part: u16,
+) {
+    let cursor = (row, col);
+    graphics_store.erase_inline_placements((grid.cols(), grid.rows()), |first, last| {
+        if part == 0 {
+            first >= cursor
+        } else {
+            last <= cursor
+        }
+    });
+}
+
 /// The images a whole-screen erase removes: those of the screen in use,
 /// and from the primary screen those in its scrollback too.
 fn erase_screen_graphics(graphics_store: &mut GraphicsStore) {
@@ -145,10 +165,12 @@ pub(crate) fn handle_csi_selective_erase(
         .unwrap_or(0);
     match (action, n) {
         ('J', 0) => {
-            grid.selective_clear_screen_below_with_pen(cursor_col, cursor_row, bg, border_id)
+            grid.selective_clear_screen_below_with_pen(cursor_col, cursor_row, bg, border_id);
+            erase_graphics_in_range(grid, graphics_store, cursor, n);
         }
         ('J', 1) => {
-            grid.selective_clear_screen_above_with_pen(cursor_col, cursor_row, bg, border_id)
+            grid.selective_clear_screen_above_with_pen(cursor_col, cursor_row, bg, border_id);
+            erase_graphics_in_range(grid, graphics_store, cursor, n);
         }
         ('J', 2) => {
             grid.selective_clear_with_pen(bg, border_id);

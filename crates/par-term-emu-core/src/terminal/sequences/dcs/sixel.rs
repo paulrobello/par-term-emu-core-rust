@@ -34,20 +34,17 @@ pub(crate) fn process_sixel_command(dcs_state: &mut DcsState) {
                 // Color command: #Pc or #Pc;Pu;Px;Py;Pz
                 let params: Vec<&str> = buffer_str[1..].split(';').collect();
                 if let Ok(color_idx) = params[0].parse::<usize>() {
-                    if color_idx >= MAX_SIXEL_COLORS {
-                        // Reject out-of-range color indices
-                    } else if params.len() == 1 {
-                        // Select color
+                    // Out-of-range register numbers are ignored.
+                    if color_idx < MAX_SIXEL_COLORS {
+                        // A register number selects it, also when a
+                        // definition follows, as in xterm and libsixel.
                         parser.select_color(color_idx);
-                    } else if params.len() == 5 {
-                        // Define color
-                        if let (Ok(color_system), Ok(x), Ok(y), Ok(z)) = (
-                            params[1].parse::<u8>(),
-                            params[2].parse::<u16>(),
-                            params[3].parse::<u16>(),
-                            params[4].parse::<u16>(),
-                        ) {
-                            parser.define_color(color_idx, color_system, x, y, z);
+                        if let [_, system, x, y, z] = params[..] {
+                            if let (Ok(system), Ok(x), Ok(y), Ok(z)) =
+                                (system.parse(), x.parse(), y.parse(), z.parse())
+                            {
+                                parser.define_color(color_idx, system, x, y, z);
+                            }
                         }
                     }
                 }

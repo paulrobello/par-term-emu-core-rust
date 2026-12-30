@@ -126,7 +126,7 @@ impl GraphicsStore {
         if level.is_empty() {
             return 0;
         }
-        let parents = index(placements.iter());
+        let parents = index(placements.iter(), &names(placements));
         let mut height = 0;
         while !level.is_empty() && height <= MAX_PARENT_DEPTH {
             height += 1;
@@ -205,14 +205,29 @@ impl GraphicsStore {
             self.relative_passes += 1;
         }
         self.settle_ledger();
+        let names = names(&self.placements);
         loop {
             let orphans: HashSet<u64> = {
-                let parents = index(self.placements.iter());
-                let elsewhere = index(
-                    self.scrollback
-                        .iter()
-                        .chain(self.virtual_placements.values()),
-                );
+                let parents = index(self.placements.iter(), &names);
+                let missing: HashSet<(u32, u32)> = self
+                    .placements
+                    .iter()
+                    .filter_map(|child| {
+                        let key = parent_key(child)?;
+                        let name = (child.placement.buffer, key.0, key.1);
+                        (!parents.contains_key(&name)).then_some(key)
+                    })
+                    .collect();
+                let elsewhere = if missing.is_empty() {
+                    Index::new()
+                } else {
+                    index(
+                        self.scrollback
+                            .iter()
+                            .chain(self.virtual_placements.values()),
+                        &missing,
+                    )
+                };
                 self.placements
                     .iter()
                     .filter(|child| {
@@ -237,21 +252,29 @@ impl GraphicsStore {
             });
             self.sync_shared_budget();
         }
+        // `(child, parent)` by their index.
+        let pairs: Vec<(usize, usize)> = {
+            let parents = index(self.placements.iter(), &names);
+            self.placements
+                .iter()
+                .enumerate()
+                .filter_map(|(at, child)| {
+                    let key = parent_key(child)?;
+                    let (parent, _) = parents.get(&(child.placement.buffer, key.0, key.1))?;
+                    Some((at, *parent))
+                })
+                .collect()
+        };
         // One pass per level: a child may come before its parent.
         for _ in 0..MAX_PARENT_DEPTH {
-            let moves: Vec<(usize, Spot)> = {
-                let parents = index(self.placements.iter());
-                self.placements
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, child)| {
-                        let key = parent_key(child)?;
-                        let (_, parent) = parents.get(&(child.placement.buffer, key.0, key.1))?;
-                        let to = offset_from(parent, child);
-                        (to != (child.position, child.scroll_offset_rows)).then_some((at, to))
-                    })
-                    .collect()
-            };
+            let moves: Vec<(usize, Spot)> = pairs
+                .iter()
+                .filter_map(|&(at, parent)| {
+                    let child = &self.placements[at];
+                    let to = offset_from(&self.placements[parent], child);
+                    (to != (child.position, child.scroll_offset_rows)).then_some((at, to))
+                })
+                .collect();
             if moves.is_empty() {
                 break;
             }
@@ -325,7 +348,7 @@ impl GraphicsStore {
         {
             self.link_builds += 1;
         }
-        let parents = index(self.placements.iter());
+        let parents = index(self.placements.iter(), &names(&self.placements));
         let parent_of = |g: &TerminalGraphic| {
             let (image, placement) = parent_key(g)?;
             parents
@@ -346,19 +369,31 @@ impl GraphicsStore {
     }
 }
 
+/// The names the children among `placements` give their parents.
+fn names(placements: &[TerminalGraphic]) -> HashSet<(u32, u32)> {
+    placements.iter().filter_map(parent_key).collect()
+}
+
 /// Placements by the names a `P=`/`Q=` pair can give them, the first of
 /// each, with its index in the iteration.
 type Index<'a> = HashMap<(PlacementBuffer, u32, u32), (usize, &'a TerminalGraphic)>;
 
-fn index<'a>(placements: impl Iterator<Item = &'a TerminalGraphic>) -> Index<'a> {
+/// Only the names in `wanted`: most placements are nobody's parent.
+fn index<'a>(
+    placements: impl Iterator<Item = &'a TerminalGraphic>,
+    wanted: &HashSet<(u32, u32)>,
+) -> Index<'a> {
     let mut index = Index::new();
     for (at, g) in placements.enumerate() {
         let Some(image) = g.kitty_image_id else {
             continue;
         };
         let buffer = g.placement.buffer;
-        index.entry((buffer, image, 0)).or_insert((at, g));
-        if let Some(placement) = g.kitty_placement_id.filter(|&p| p != 0) {
+        if wanted.contains(&(image, 0)) {
+            index.entry((buffer, image, 0)).or_insert((at, g));
+        }
+        let placement = g.kitty_placement_id.filter(|&p| p != 0);
+        if let Some(placement) = placement.filter(|&p| wanted.contains(&(image, p))) {
             index.entry((buffer, image, placement)).or_insert((at, g));
         }
     }

@@ -64,6 +64,8 @@ VT100 screen clearing and erasing sequences.
 - `n=2` - Clear entire screen
 - `n=3` - Clear the scrollback and the images in it, as xterm and tmux do. The screen, the images on it and the cursor stay. An image cut by the top of the screen keeps the part showing. Zones, command output rows and bookmarks on the screen move with the restarted row numbers, and those in the scrollback are dropped. On the alternate screen it changes nothing on either screen. `CSI ? 3 J` (DECSED 3) is the same
 
+`n=0` and `n=1` (and DECSED 0 and 1) also remove the Sixel and iTerm2 images of the screen in use whose cells all lie in the erased range. Kitty images, images only partly in the range, the scrollback and the other screen stay. Two limits: text written over an image, EL and ECH do not cut it (xterm does), and a terminal that mirrors images from a stream labels every one of them as iTerm2, so there a Kitty image is removed too.
+
 ### Erase in Line (EL)
 
 `CSI <n> K`

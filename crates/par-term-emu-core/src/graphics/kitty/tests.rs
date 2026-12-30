@@ -3513,3 +3513,29 @@ fn test_loading_mode_survives_export_and_import() {
         .unwrap();
     assert!(!restored.get_animation(1).unwrap().loading);
 }
+
+#[test]
+fn a_root_gap_set_first_is_not_the_default_gap() {
+    for root_first in [true, false] {
+        let mut store = GraphicsStore::new();
+        let mut parser = KittyParser::new();
+        let mut run = |payload: &str| {
+            parser.reset();
+            parser.parse_chunk(payload).unwrap();
+            parser.build_graphic((0, 0), &mut store).unwrap();
+        };
+        run("a=t,f=32,s=1,v=1,i=1;/wAA/w==");
+        if root_first {
+            run("a=a,i=1,r=1,z=900");
+        }
+        run("a=f,i=1,s=1,v=1;/wAA/w==");
+        if !root_first {
+            run("a=a,i=1,r=1,z=900");
+        }
+        let animation = store.get_animation(1).unwrap();
+        assert_eq!(animation.frames[&1].delay_ms, 900, "{root_first}");
+        // Frame 2 names no gap, so it takes the default.
+        assert_eq!(animation.frames[&2].delay_ms, 0, "{root_first}");
+        assert_eq!(animation.default_delay_ms, 40, "{root_first}");
+    }
+}
