@@ -3701,7 +3701,15 @@ fn inherited_views_refit_their_windows() {
     let session = loaded.new_session("main", 160, 50).unwrap();
     let stored = loaded.session(session).unwrap().windows[0];
     assert_eq!(stored, window, "both trees number their first window alike");
+    old.set_buffer("default", "copied after the save".to_string());
+    loaded.set_buffer("default", "as saved".to_string());
+    loaded.set_buffer("saved-only", "as saved".to_string());
     loaded.inherit_daemon_state(&mut old);
+    assert_eq!(
+        loaded.buffers,
+        HashMap::from([("default".to_string(), "copied after the save".to_string())]),
+        "a load leaves the paste buffers alone"
+    );
     let extent = |tree: &MuxTree| {
         let win = tree.window(window).unwrap();
         let pane = win.panes()[0];

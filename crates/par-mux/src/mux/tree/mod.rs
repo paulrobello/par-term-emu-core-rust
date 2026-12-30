@@ -664,6 +664,8 @@ impl MuxTree {
             live.3.max(stored.3),
         ));
         self.reserved_names = std::mem::take(&mut old.reserved_names);
+        // A layout holds no paste buffers, so a load keeps the live ones.
+        self.buffers = std::mem::take(&mut old.buffers);
         // `self` was built with a factory that holds its programs back.
         self.factory = Arc::clone(&old.factory);
         self.events = std::mem::take(&mut old.events);
