@@ -103,6 +103,10 @@ pub(in crate::terminal) fn dcs_hook(
         return;
     }
 
+    if kind == DcsKind::Sixel && !security.graphics_enabled {
+        return;
+    }
+
     dcs_state.dcs_active = true;
     dcs_state.dcs_action = Some(action);
     dcs_state.dcs_kind = kind;

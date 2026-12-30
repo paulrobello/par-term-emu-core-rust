@@ -378,3 +378,38 @@ fn test_response_buffer_operations() {
     let response = term.drain_responses();
     assert_eq!(response, b"");
 }
+
+#[test]
+fn test_graphics_disabled_offers_and_draws_no_graphics() {
+    const DA: &[u8] = b"\x1b[62\"p\x1b[c";
+    // A Sixel image, a Kitty query and image, and an iTerm2 inline 1x1 GIF.
+    const IMAGES: &[u8] = b"\x1bPq#0;2;100;0;0#0~~\x1b\\\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\
+        \x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7;/wAA/w==\x1b\\\
+        \x1b]1337;File=inline=1:R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=\x07";
+    let mut term = Terminal::new(80, 24);
+    term.process(IMAGES);
+    assert_eq!(term.graphics_count(), 3, "the control draws all three");
+    term.drain_responses();
+
+    let mut term = Terminal::new(80, 24);
+    term.set_graphics_enabled(false);
+    for reset in [&b""[..], b"\x1bc"] {
+        term.process(reset);
+        term.process(DA);
+        assert_eq!(term.drain_responses(), b"\x1b[?62;1;6;9;15;22;52c");
+        term.process(IMAGES);
+        assert_eq!(term.graphics_count(), 0);
+        assert!(term.drain_responses().is_empty());
+    }
+
+    // A replayed frame keeps the host's choice.
+    let mut mgr = crate::terminal::snapshot_manager::SnapshotManager::with_defaults();
+    mgr.take_snapshot(&term);
+    mgr.record_input(IMAGES);
+    let frame = mgr.reconstruct_at(0, IMAGES.len()).unwrap();
+    assert_eq!(frame.graphics_count(), 0);
+
+    term.set_graphics_enabled(true);
+    term.process(DA);
+    assert_eq!(term.drain_responses(), b"\x1b[?62;1;4;6;9;15;22;52c");
+}

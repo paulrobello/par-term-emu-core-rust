@@ -42,6 +42,7 @@ pub(super) struct ReportCtx<'a> {
     margins: &'a MarginState,
     response: &'a mut Vec<u8>,
     conformance_level: ConformanceLevel,
+    graphics_enabled: bool,
 }
 
 /// Hand the report handler exactly the state it reads.
@@ -52,6 +53,7 @@ pub(super) fn report_ctx(term: &mut Terminal) -> ReportCtx<'_> {
         margins: &term.margins,
         response: &mut term.response_buffer,
         conformance_level: term.conformance_level,
+        graphics_enabled: term.security_state.graphics_enabled,
     }
 }
 
@@ -68,11 +70,14 @@ pub(super) fn handle_csi_report(
         margins,
         response,
         conformance_level,
+        graphics_enabled,
     } = ctx;
     let private = intermediates.contains(&b'?');
     match action {
         'n' => report_dsr(cursor, modes, margins, response, params, private),
-        'c' => report_device_attributes(conformance_level, response, intermediates),
+        'c' => {
+            report_device_attributes(conformance_level, graphics_enabled, response, intermediates)
+        }
         'q' => report_xtversion(response, intermediates, private),
         'x' => report_decreqtparm(response, params),
         _ => {}
@@ -189,6 +194,7 @@ fn report_dsr(
 /// DA - Device Attributes (`CSI c` primary, `CSI > c` secondary).
 fn report_device_attributes(
     conformance_level: ConformanceLevel,
+    graphics_enabled: bool,
     response: &mut Vec<u8>,
     intermediates: &[u8],
 ) {
@@ -198,9 +204,11 @@ fn report_device_attributes(
         response.extend_from_slice(b"\x1b[>82;10000;0c");
     } else {
         // Primary DA - response: CSI ? <id> ; 1 ; 4 ; 6 ; 9 ; 15 ; 22 ; 52 c
-        // <id> based on conformance level
+        // <id> based on conformance level; 4 (Sixel) only when the host
+        // accepts graphics
         let id = conformance_level.da_identifier();
-        let reply = format!("\x1b[?{};1;4;6;9;15;22;52c", id);
+        let sixel = if graphics_enabled { ";4" } else { "" };
+        let reply = format!("\x1b[?{id};1{sixel};6;9;15;22;52c");
         response.extend_from_slice(reply.as_bytes());
     }
 }

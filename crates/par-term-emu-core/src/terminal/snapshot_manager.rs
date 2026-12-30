@@ -53,6 +53,7 @@ struct HostSettings {
     disable_insecure_sequences: bool,
     max_osc_data_length: usize,
     file_media_off: bool,
+    graphics_enabled: bool,
     /// Holds the user variables, the one part a program can make large.
     badge: super::state::BadgeState,
     pointer: super::state::PointerShapeState,
@@ -73,6 +74,7 @@ impl HostSettings {
             disable_insecure_sequences: terminal.disable_insecure_sequences(),
             max_osc_data_length: terminal.max_osc_data_length(),
             file_media_off: terminal.allow_file_media() == FileMediaMode::Off,
+            graphics_enabled: terminal.graphics_enabled(),
             badge: terminal.badge_state.clone(),
             pointer: terminal.pointer_state.clone(),
             progress: terminal.progress_state.clone(),
@@ -117,6 +119,7 @@ impl HostSettings {
         terminal.set_codepoint_widths(self.codepoint_widths);
         terminal.set_cell_borders(self.cell_borders);
         terminal.theme = self.theme.clone();
+        terminal.set_graphics_enabled(self.graphics_enabled);
         terminal.badge_state = self.badge.clone();
         terminal.pointer_state = self.pointer.clone();
         terminal.progress_state = self.progress.clone();
@@ -210,7 +213,8 @@ impl SnapshotManager {
     ///
     /// Also notes the terminal's host settings (width, normalization, cell
     /// borders, colours, pixel and cell size, sixel limits, the insecure
-    /// sequence and OSC length limits, and Kitty file media set to `Off`)
+    /// sequence and OSC length limits, whether graphics are accepted, and
+    /// Kitty file media set to `Off`)
     /// and the pointer shape, badge format, session and user variables,
     /// progress bars and bell count, which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
     /// of this entry.

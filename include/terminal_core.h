@@ -665,6 +665,19 @@ void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 uint32_t ptec_terminal_take_transfer(Terminal *term, uint64_t id, uint8_t *out, uint32_t cap);
 
 /**
+ * Say whether this host draws images (`Terminal::set_graphics_enabled`). On
+ * by default. The C API cannot read images, so a host that does not draw
+ * them turns this off before the first feed. While off, the device
+ * attributes reply does not offer Sixel, Kitty graphics commands get no
+ * reply and open no file, Sixel data is discarded and an OSC 1337 inline
+ * image is dropped. File downloads still work. Survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_graphics_enabled(Terminal *term, bool on);
+
+/**
  * Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
  * color `OSC 104`, `OSC 4` resets and `ESC c` return to, and it replaces
  * the live entry too, a program's `OSC 4` color included. Call it before the

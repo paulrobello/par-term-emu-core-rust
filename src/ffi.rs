@@ -911,7 +911,8 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_set_palette_color`, and the hyperlink and underline reads
 /// `ptec_terminal_read_cell_hyperlink`, `ptec_terminal_read_cell_underline`,
 /// their scrollback counterparts and the `TERM_UNDERLINE_*` constants, and
-/// `ptec_terminal_take_transfer`.
+/// `ptec_terminal_take_transfer` and
+/// `ptec_terminal_set_graphics_enabled`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1296,6 +1297,28 @@ pub unsafe extern "C" fn ptec_terminal_take_transfer(
         drop(term_ref.take_completed_transfer(id));
         total
     })
+}
+
+/// Say whether this host draws images (`Terminal::set_graphics_enabled`). On
+/// by default. The C API cannot read images, so a host that does not draw
+/// them turns this off before the first feed. While off, the device
+/// attributes reply does not offer Sixel, Kitty graphics commands get no
+/// reply and open no file, Sixel data is discarded and an OSC 1337 inline
+/// image is dropped. File downloads still work. Survives RIS.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_graphics_enabled(term: *mut Terminal, on: bool) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_graphics_enabled(on);
+    });
 }
 
 /// Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
@@ -4261,6 +4284,31 @@ mod host_control_tests {
             assert!((*term).cancel_file_transfer(id));
             assert_eq!(size(), 0, "cancelled");
         }
+    }
+
+    #[test]
+    fn graphics_can_be_turned_off_from_c() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        let da = || {
+            let mut out = [0u8; 64];
+            // SAFETY: `term` is live; the buffers are valid for their lengths.
+            let n = unsafe {
+                ptec_terminal_feed(term, b"\x1b[c".as_ptr(), 3);
+                ptec_terminal_drain_responses(term, out.as_mut_ptr(), 64)
+            };
+            String::from_utf8_lossy(&out[..n as usize]).into_owned()
+        };
+        assert!(da().contains(";4;"));
+        // SAFETY: NULL is a documented no-op; `term` is live.
+        unsafe {
+            ptec_terminal_set_graphics_enabled(std::ptr::null_mut(), false);
+            ptec_terminal_set_graphics_enabled(term, false);
+        }
+        assert!(!da().contains(";4;"));
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_set_graphics_enabled(term, true) };
+        assert!(da().contains(";4;"));
     }
 
     #[test]
