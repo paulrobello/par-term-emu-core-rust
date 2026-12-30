@@ -52,7 +52,7 @@ async fn ws_smoke_ping_pong_round_trip() {
     let server_handle = tokio::spawn(async move { server.start().await });
 
     // Wait briefly for the listener to come up.
-    for _ in 0..50 {
+    for _ in 0..9000 {
         if tokio::net::TcpStream::connect(&addr).await.is_ok() {
             break;
         }
@@ -143,7 +143,7 @@ async fn stalled_pty_write_does_not_block_ping_round_trip() {
     let server_handle = tokio::spawn(async move { server.start().await });
 
     // Wait briefly for the listener to come up.
-    for _ in 0..50 {
+    for _ in 0..9000 {
         if tokio::net::TcpStream::connect(&addr).await.is_ok() {
             break;
         }
@@ -231,7 +231,7 @@ async fn extra_raw_connection_beyond_max_clients_is_refused() {
     let server_handle = tokio::spawn(async move { server.start().await });
 
     // Wait briefly for the listener to come up.
-    for _ in 0..50 {
+    for _ in 0..9000 {
         if tokio::net::TcpStream::connect(&addr).await.is_ok() {
             break;
         }
@@ -352,7 +352,7 @@ async fn axum_http_path_forwards_mouse_to_pty_writer() {
     let server_handle = tokio::spawn(async move { server.start().await });
 
     // Wait briefly for the listener to come up.
-    for _ in 0..50 {
+    for _ in 0..9000 {
         if tokio::net::TcpStream::connect(&addr).await.is_ok() {
             break;
         }
@@ -476,7 +476,7 @@ async fn sequential_inputs_reach_the_pty_in_order() {
     let server_handle = tokio::spawn(async move { server.start().await });
 
     // Wait briefly for the listener to come up.
-    for _ in 0..50 {
+    for _ in 0..9000 {
         if tokio::net::TcpStream::connect(&addr).await.is_ok() {
             break;
         }

@@ -2694,8 +2694,10 @@ async fn oversized_output_chunk_is_refused() {
     assert!(server.send_output("x".repeat(10 * 1024 * 1024)).is_err());
 }
 
-/// A daemon that is slow to answer `new-window`.
-struct SlowPaneFactory;
+/// A daemon that holds its answer to `new-window`.
+struct SlowPaneFactory {
+    released: parking_lot::Mutex<std::sync::mpsc::Receiver<()>>,
+}
 
 impl SessionFactory for SlowPaneFactory {
     fn create_session(
@@ -2720,7 +2722,11 @@ impl SessionFactory for SlowPaneFactory {
         _mux_session: &str,
         _name: Option<&str>,
     ) -> std::io::Result<(String, String)> {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Answers only once a timer on the same runtime has fired.
+        self.released
+            .lock()
+            .recv_timeout(std::time::Duration::from_secs(90))
+            .map_err(std::io::Error::other)?;
         Ok(("@1".to_string(), "%1".to_string()))
     }
 }
@@ -2730,13 +2736,16 @@ impl SessionFactory for SlowPaneFactory {
 async fn pane_create_does_not_block_the_runtime() {
     use crate::streaming::protocol::ClientMessage;
 
+    let (release, released) = std::sync::mpsc::channel();
     let server = Arc::new(StreamingServer::with_factory(
         "127.0.0.1:0".to_string(),
         crate::streaming::StreamingConfig {
             allow_pane_create: true,
             ..Default::default()
         },
-        Arc::new(SlowPaneFactory),
+        Arc::new(SlowPaneFactory {
+            released: parking_lot::Mutex::new(released),
+        }),
     ));
     let session = Arc::new(StreamSessionState::new(
         "viewer".to_string(),
@@ -2745,10 +2754,9 @@ async fn pane_create_does_not_block_the_runtime() {
         false,
     ));
 
-    let started = std::time::Instant::now();
     let ticked = async {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        started.elapsed()
+        let _ = release.send(());
     };
     let create = async {
         server
@@ -2770,14 +2778,10 @@ async fn pane_create_does_not_block_the_runtime() {
             )
             .await
     };
-    let (replies, waited) = tokio::join!(create, ticked);
+    let (replies, ()) = tokio::join!(create, ticked);
     assert!(
         matches!(replies.as_slice(), [ServerMessage::PaneCreated { .. }]),
         "{replies:?}"
-    );
-    assert!(
-        waited < std::time::Duration::from_secs(1),
-        "a 20 ms timer waited {waited:?}"
     );
 }
 
