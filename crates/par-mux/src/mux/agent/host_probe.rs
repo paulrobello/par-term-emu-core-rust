@@ -29,12 +29,12 @@ use crate::mux::server::{record_and_broadcast, Clients};
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One host-probed value and the wall-clock time it was sampled; each
@@ -507,49 +507,48 @@ const MEMO_RETRY: Duration = Duration::from_secs(600);
 /// Cross-sweep probe state (SEC-133), owned by the probe worker.
 #[derive(Default)]
 pub(crate) struct ProbeState {
-    /// Panes whose last probe outran its budget, keyed to the cwd that
-    /// wedged; skipped while the memo is fresh, retried after
-    /// [`MEMO_RETRY`].
-    timed_out: HashMap<PaneId, TimedOutMemo>,
+    /// Directories whose probe outran its budget. Every pane there is
+    /// skipped while the memo blocks (see [`TimedOutMemo::blocks`]).
+    timed_out: HashMap<PathBuf, TimedOutMemo>,
     /// Sweep rotation offset: every sweep rotates the target list one
     /// position further, so the panes a sweep deadline would cut change
     /// each sweep instead of starving the same trailing panes forever.
     rotate: usize,
     /// Probe threads that have not returned (see [`MAX_ABANDONED_PROBES`]).
     outstanding: Arc<AtomicUsize>,
+    /// Stands in for `Path::exists` in tests.
+    #[cfg(test)]
+    dir_check: Option<DirCheck>,
 }
 
-/// One pane's timed-out memo: the cwd that wedged and when the memo was
-/// written, so it ages out instead of sticking for the pane's lifetime.
+#[cfg(test)]
+type DirCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// One directory's timed-out memo: when it was written, so it ages out, and
+/// the token its worker holds until it returns.
 #[derive(Debug)]
 struct TimedOutMemo {
-    cwd: PathBuf,
     since: Instant,
+    worker: Weak<()>,
 }
 
 impl TimedOutMemo {
-    fn new(cwd: PathBuf) -> Self {
+    fn new(worker: Weak<()>) -> Self {
         Self {
-            cwd,
             since: Instant::now(),
+            worker,
         }
     }
 
-    /// The memo still suppresses re-probing while inside its retry window.
+    /// The memo suppresses re-probing inside its retry window, and for as
+    /// long as its worker has not returned: another one would only wedge
+    /// beside it.
     fn blocks(&self) -> bool {
-        self.since.elapsed() < MEMO_RETRY
+        self.since.elapsed() < MEMO_RETRY || self.worker.strong_count() > 0
     }
 }
 
 impl ProbeState {
-    /// Whether the sweep must skip (pane, cwd): a timed-out memo for the
-    /// same cwd that is still inside its retry window.
-    fn memo_blocks(&self, pane_id: &PaneId, cwd: &Path) -> bool {
-        self.timed_out
-            .get(pane_id)
-            .is_some_and(|memo| memo.cwd == cwd && memo.blocks())
-    }
-
     /// The position this sweep's target list rotates to; advances by one
     /// per sweep and wraps at the target count.
     fn rotation_offset(&self, len: usize) -> usize {
@@ -624,8 +623,8 @@ where
 /// there, and `%agent-telemetry-changed` stays the hook's signal.
 ///
 /// Bounded (SEC-133): each pane's probe runs through
-/// [`probe_pane_bounded`], so a wedged filesystem costs that pane's
-/// budget once. The pane is then skipped until its cwd changes, and
+/// [`probe_pane_bounded`], so a wedged filesystem costs that directory's
+/// budget once. Its panes are then skipped while the memo blocks, and
 /// shutdown is checked before every pane.
 pub(crate) fn host_probe_sweep(
     tree: &Arc<Mutex<MuxTree>>,
@@ -662,9 +661,7 @@ pub(crate) fn host_probe_sweep(
     }
     state.advance_rotation();
 
-    // A pane that left the roster (or died) forgets its wedged cwd.
-    let live: HashSet<PaneId> = targets.iter().map(|(pane_id, _)| *pane_id).collect();
-    state.timed_out.retain(|pane_id, _| live.contains(pane_id));
+    state.timed_out.retain(|_, memo| memo.blocks());
 
     let now_ms = unix_now_ms();
     let sweep_deadline = Instant::now() + SWEEP_DEADLINE;
@@ -688,13 +685,9 @@ pub(crate) fn host_probe_sweep(
         let Some(cwd) = parts.probe_cwd() else {
             continue;
         };
-        // PM-024: a vanished cwd is no data — the kernel's ' (deleted)'
-        // readlink suffix (or a stale handle) must never surface as a
-        // project name; the pane simply keeps its previous sample.
-        if !cwd.exists() {
-            continue;
-        }
-        if state.memo_blocks(pane_id, &cwd) {
+        // Nothing on this thread may touch the directory: a mount that
+        // does not answer would hold the whole sweep.
+        if state.timed_out.contains_key(&cwd) {
             continue;
         }
         let wait_until = sweep_deadline.min(Instant::now() + PANE_PROBE_BUDGET);
@@ -705,22 +698,38 @@ pub(crate) fn host_probe_sweep(
             outstanding: Arc::clone(&state.outstanding),
         };
         let probe_dir = cwd.clone();
+        let worker = Arc::new(());
+        let running = Arc::downgrade(&worker);
+        #[cfg(test)]
+        let dir_check = state.dir_check.clone();
         match probe_pane_bounded(
-            move || probe_cwd(&probe_dir, &bounds),
+            move || {
+                let _worker = worker;
+                #[cfg(test)]
+                let exists = dir_check
+                    .as_ref()
+                    .map_or_else(|| probe_dir.exists(), |check| check(&probe_dir));
+                #[cfg(not(test))]
+                let exists = probe_dir.exists();
+                // PM-024: a vanished cwd is no data — the kernel's
+                // ' (deleted)' readlink suffix (or a stale handle) must never
+                // surface as a project name; the pane keeps its sample.
+                exists.then(|| probe_cwd(&probe_dir, &bounds))
+            },
             wait_until,
             shutdown,
             &state.outstanding,
         ) {
-            Ok(probe) => {
-                state.timed_out.remove(pane_id);
+            Ok(Some(probe)) => {
                 results.push((*pane_id, HostTelemetry::from_probe(&probe, now_ms)));
             }
+            Ok(None) => {}
             Err(ProbeMiss::TimedOut) => {
                 par_term_emu_core::debug_error!(
                     "MUX",
                     "host probe of pane {pane_id} timed out; memoized against re-probing for 10 min"
                 );
-                state.timed_out.insert(*pane_id, TimedOutMemo::new(cwd));
+                state.timed_out.insert(cwd, TimedOutMemo::new(running));
             }
             Err(ProbeMiss::Shutdown) => break,
             Err(ProbeMiss::Failed) => {}
@@ -1118,9 +1127,9 @@ mod tests {
         }
     }
 
-    /// SEC-133: the sweep's skip rule. A (pane, cwd) pair recorded as
-    /// timed out is skipped while the memo is fresh; the same pane under a
-    /// new cwd is probed, which clears the record.
+    /// SEC-133: the sweep's skip rule. A directory recorded as timed
+    /// out is skipped while the memo blocks; the same pane under a new cwd
+    /// is probed, and an expired memo is forgotten.
     #[cfg(unix)]
     #[test]
     fn sweep_skips_a_wedged_cwd_and_resumes_on_a_new_one() {
@@ -1139,36 +1148,105 @@ mod tests {
         let mut state = ProbeState::default();
         state
             .timed_out
-            .insert(pane_id, TimedOutMemo::new(cwd.clone()));
+            .insert(cwd.clone(), TimedOutMemo::new(Weak::new()));
         host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
         assert!(
             tree.lock().pane(pane_id).unwrap().host_telemetry.is_none(),
-            "the wedged (pane, cwd) pair is not probed"
+            "the wedged cwd is not probed"
         );
-        assert_eq!(
-            state.timed_out.get(&pane_id).map(|memo| &memo.cwd),
-            Some(&cwd)
-        );
+        assert!(state.timed_out.contains_key(&cwd));
 
+        state.timed_out.clear();
         state.timed_out.insert(
-            pane_id,
-            TimedOutMemo::new(PathBuf::from("/a-cwd-the-pane-left")),
+            PathBuf::from("/a-cwd-the-pane-left"),
+            TimedOutMemo::new(Weak::new()),
         );
         host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
         assert!(
             tree.lock().pane(pane_id).unwrap().host_telemetry.is_some(),
             "a changed cwd is probed again"
         );
-        assert!(state.timed_out.is_empty(), "success clears the record");
 
-        state
-            .timed_out
-            .insert(crate::mux::ids::PaneId(9_999), TimedOutMemo::new(cwd));
+        for memo in state.timed_out.values_mut() {
+            memo.since = Instant::now() - MEMO_RETRY - Duration::from_secs(1);
+        }
         host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
-        assert!(
-            state.timed_out.is_empty(),
-            "a pane gone from the roster is forgotten"
-        );
+        assert!(state.timed_out.is_empty(), "an expired memo is forgotten");
+    }
+
+    /// A directory check that never answers costs one worker: the other
+    /// panes are still sampled, and no pane in that directory starts
+    /// another while the first runs, however old the memo is.
+    #[cfg(unix)]
+    #[test]
+    fn sweep_does_not_wait_for_a_blocked_directory_check() {
+        let (tree, first) = tree_with_pane();
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let elsewhere_path = elsewhere.path().canonicalize().expect("resolves");
+        let (second, other) = {
+            let mut guard = tree.lock();
+            let second = guard
+                .split_pane(first, crate::mux::layout::SplitDirection::Vertical, 0.5, None)
+                .expect("split spawns");
+            let command = format!("cd '{}' && exec sleep 600", elsewhere_path.display());
+            let other = guard
+                .split_pane(second, crate::mux::layout::SplitDirection::Vertical, 0.5, Some(&command))
+                .expect("split spawns");
+            (second, other)
+        };
+        let cwd_of = |pane| {
+            tree.lock()
+                .pane(pane)
+                .unwrap()
+                .snapshot_capture_parts()
+                .probe_cwd()
+        };
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
+        while cwd_of(other).as_deref() != Some(elsewhere_path.as_path()) {
+            assert!(Instant::now() < deadline, "the third pane changes directory");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let wedged = cwd_of(first).expect("live child");
+        assert_eq!(cwd_of(second), Some(wedged.clone()));
+        for pane in [first, second, other] {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane).unwrap();
+            pane.set_metadata("agent", "kimi");
+            pane.set_metadata("agent_state", "working");
+        }
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let mut state = ProbeState {
+            dir_check: Some({
+                let (checks, gave_up) = (Arc::clone(&checks), Arc::clone(&gave_up));
+                let (wedged, held) = (wedged.clone(), Mutex::new(held));
+                Arc::new(move |dir: &Path| {
+                    if dir == wedged {
+                        checks.fetch_add(1, Ordering::SeqCst);
+                        if held.lock().recv_timeout(crate::mux::test_wait::CEILING)
+                            == Err(RecvTimeoutError::Timeout)
+                        {
+                            gave_up.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    true
+                })
+            }),
+            ..ProbeState::default()
+        };
+        let shutdown = Arc::new(AtomicBool::new(false));
+        host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
+        for memo in state.timed_out.values_mut() {
+            memo.since = Instant::now() - MEMO_RETRY - Duration::from_secs(1);
+        }
+        host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
+
+        assert!(!gave_up.load(Ordering::SeqCst), "the sweep waited for the check");
+        assert_eq!(checks.load(Ordering::SeqCst), 1, "one worker per directory");
+        assert!(tree.lock().pane(other).unwrap().host_telemetry.is_some());
+        drop(release);
     }
 
     /// The retry rule (pane %50, 2026-12-12): a memo whose retry window
@@ -1192,10 +1270,10 @@ mod tests {
 
         let mut state = ProbeState::default();
         state.timed_out.insert(
-            pane_id,
+            cwd,
             TimedOutMemo {
-                cwd: cwd.clone(),
                 since: Instant::now() - MEMO_RETRY - Duration::from_secs(1),
+                worker: Weak::new(),
             },
         );
         host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
@@ -1203,7 +1281,7 @@ mod tests {
             tree.lock().pane(pane_id).unwrap().host_telemetry.is_some(),
             "the stale memo no longer blocks the sweep"
         );
-        assert!(state.timed_out.is_empty(), "success clears the record");
+        assert!(state.timed_out.is_empty(), "the expired memo is forgotten");
     }
 
     /// The fairness rule: each sweep advances the rotation, so the panes a
