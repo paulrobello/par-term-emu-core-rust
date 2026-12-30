@@ -13,7 +13,7 @@ use crate::grid::Grid;
 
 use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
-use super::font_cache::{BitmapFormat, FontCache};
+use super::font_cache::{BitmapFormat, CachedGlyph, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
 use super::{cell_colors, themed_fg, DefaultColors};
@@ -531,15 +531,19 @@ impl Renderer {
             if base != ' ' {
                 self.render_char(image, base, draw, bg, italic)?;
             }
-            // A mark has no advance and sits left of its origin, so its pen
-            // position is where the base glyph ends.
+            // A font draws its marks either inside their own cell or back
+            // from their origin, which then goes where the base glyph ends.
             let cells = if cell.flags.wide_char() { 2 } else { 1 };
-            let pen = GlyphDraw {
-                x: x + cells * self.cell_width,
-                ..draw
-            };
             for mark in marks {
-                self.render_char(image, mark, pen, bg, italic)?;
+                let found = self.font_cache.mark_glyph(base, mark, draw.bold, italic);
+                if let Some((glyph, at_origin)) = found {
+                    let back = if at_origin { 0 } else { cells };
+                    let pen = GlyphDraw {
+                        x: x + back * self.cell_width,
+                        ..draw
+                    };
+                    self.blit_glyph(image, mark, &glyph, pen);
+                }
             }
         }
 
@@ -550,9 +554,10 @@ impl Renderer {
 
     /// The character to draw for a cell and the combining marks to draw
     /// over it. A base and marks that the main font has composed (NFC) are
-    /// one character. What is left of the marks is drawn only when the main
-    /// font has it, so a selector or a joiner loads no fallback font. The
-    /// diacritics of a Kitty placeholder encode its row and column.
+    /// one character. [`FontCache::mark_glyph`] says which font draws each
+    /// mark that is left; a selector or a joiner is no mark it draws, and
+    /// none loads a fallback font. The diacritics of a Kitty placeholder
+    /// encode its row and column.
     fn compose(&self, cell: &Cell) -> (char, Vec<char>) {
         if cell.combining().is_empty() || cell.c == '\u{10EEEE}' {
             return (cell.c, Vec::new());
@@ -568,7 +573,7 @@ impl Renderer {
         };
         let drawn = marks
             .into_iter()
-            .filter(|&m| is_combining_mark(m) && self.font_cache.main_font_has(m))
+            .filter(|&m| is_combining_mark(m))
             // An enclosing keycap stays as it is.
             .filter(|&m| m != '\u{20E3}')
             .collect();
@@ -742,6 +747,25 @@ impl Renderer {
         bg: (u8, u8, u8),
         italic: bool,
     ) -> ScreenshotResult<()> {
+        let GlyphDraw { x, y, fg, bold, .. } = draw;
+        // For block-drawing characters, render them as filled rectangles for pixel-perfect rendering
+        // Font glyphs often have spacing/bearing that causes gaps
+        let is_block_element = matches!(c, '\u{2580}'..='\u{259F}');
+
+        if is_block_element {
+            self.render_block_element(image, c, x, y, fg, bg)?;
+            return Ok(());
+        }
+
+        let glyph = self.font_cache.get_glyph(c, bold, italic).clone();
+        self.blit_glyph(image, c, &glyph, draw);
+
+        Ok(())
+    }
+
+    /// Paint `glyph`, the glyph of `c`, with its pen at the [`GlyphDraw`]
+    /// cell's origin, within its clip edges.
+    fn blit_glyph(&mut self, image: &mut RgbaImage, c: char, glyph: &CachedGlyph, draw: GlyphDraw) {
         let GlyphDraw {
             x,
             y,
@@ -754,19 +778,8 @@ impl Renderer {
             clip_right.min(self.canvas_width),
             clip_bottom.min(self.canvas_height),
         );
-        // Get all needed values from font_cache first to avoid multiple mutable borrows
-        // For block-drawing characters, render them as filled rectangles for pixel-perfect rendering
-        // Font glyphs often have spacing/bearing that causes gaps
-        let is_block_element = matches!(c, '\u{2580}'..='\u{259F}');
-
-        if is_block_element {
-            self.render_block_element(image, c, x, y, fg, bg)?;
-            return Ok(());
-        }
-
         let ascent = self.font_cache.ascent();
         let descent = self.font_cache.descent(); // Note: negative value
-        let glyph = self.font_cache.get_glyph(c, bold, italic);
 
         // Calculate baseline position within the cell
         // The baseline is positioned to center the font's line height within the cell
@@ -869,8 +882,6 @@ impl Renderer {
                 }
             } // End of bold offset loop
         }
-
-        Ok(())
     }
 
     /// Check if a grid row contains Regional Indicator characters (flag emojis)

@@ -150,6 +150,8 @@ The main font renders all regular text. Emoji and CJK characters are always rout
 
 Other characters that the main font lacks (symbols, Braille, check marks) are searched the same way as emoji.
 
+**Combining marks** are drawn over their letter. A letter the main font has takes only the marks the main font has. A letter from a fallback font takes each mark from that font, else from the main font, and a mark neither has is left out. No font is loaded for a mark. A mark with a left bearing of 0 or more is drawn from the cell's left edge, one with a negative bearing from the end of the letter.
+
 ### Behavior Summary
 
 | Character Type | Primary Font | Complete Order |

@@ -113,9 +113,21 @@ pub struct GlyphMetrics {
     pub advance_width: f32,
 }
 
+/// The font a character's glyph came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FontSource {
+    Main,
+    Cjk(usize),
+    Emoji,
+    /// An index into `later_fonts`.
+    Later(usize),
+}
+
 /// Cached glyph data
 #[derive(Clone)]
 pub struct CachedGlyph {
+    /// The font that supplied it.
+    source: FontSource,
     /// Glyph metrics (width, height, etc.)
     pub metrics: GlyphMetrics,
     /// Bitmap data (grayscale or RGBA). Shared via `Arc` so cloning a
@@ -171,6 +183,8 @@ pub struct FontCache {
     cjk_fonts: Vec<SwashFont>,
     /// Cache mapping characters to their font index in cjk_fonts
     cjk_font_cache: HashMap<char, usize>,
+    /// Marks drawn from a fallback font: (font, mark, italic) -> glyph.
+    mark_cache: LruCache<(FontSource, char, bool), Option<CachedGlyph>>,
     /// Glyph cache: (char, size, bold, italic) -> glyph.
     /// Bounded LRU (ARC-017) — least-recently-used glyphs are evicted at
     /// `GLYPH_CACHE_CAPACITY` instead of clearing the whole cache.
@@ -210,6 +224,9 @@ impl FontCache {
             later_fonts: Vec::new(),
             cjk_fonts: Vec::new(),          // Lazy-loaded when needed
             cjk_font_cache: HashMap::new(), // Cache for character-to-font mapping
+            mark_cache: LruCache::new(
+                NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
+            ),
             cache: LruCache::new(
                 NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
             ),
@@ -278,8 +295,9 @@ impl FontCache {
             if let Some(font) = self.later_fonts[at].as_ref().filter(|f| f.has(c)) {
                 mapped = true;
                 let glyph = Self::fallback_glyph(&mut self.scaler, font, c, self.font_size);
-                if glyph.is_some() {
-                    return (glyph, mapped);
+                if let Some(mut glyph) = glyph {
+                    glyph.source = FontSource::Later(at);
+                    return (Some(glyph), mapped);
                 }
             }
             at += 1;
@@ -320,6 +338,7 @@ impl FontCache {
         }
 
         Some(CachedGlyph {
+            source: FontSource::Emoji,
             metrics,
             bitmap: bitmap.into(),
             format,
@@ -588,6 +607,7 @@ impl FontCache {
             self.cache.put(
                 key,
                 CachedGlyph {
+                    source: FontSource::Main,
                     metrics,
                     bitmap: bitmap.into(),
                     format,
@@ -634,6 +654,7 @@ impl FontCache {
                                     self.cache.put(
                                         key,
                                         CachedGlyph {
+                                            source: FontSource::Cjk(font_idx),
                                             metrics: cjk_metrics,
                                             bitmap: cjk_bitmap.into(),
                                             format: cjk_format,
@@ -667,6 +688,7 @@ impl FontCache {
                             self.cache.put(
                                 key,
                                 CachedGlyph {
+                                    source: FontSource::Cjk(font_idx),
                                     metrics: cjk_metrics,
                                     bitmap: cjk_bitmap.into(),
                                     format: cjk_format,
@@ -692,6 +714,7 @@ impl FontCache {
             // Then the main font's own glyph, then the other fonts, and the
             // main font's missing-glyph box for a character none of them has.
             let main = CachedGlyph {
+                source: FontSource::Main,
                 metrics,
                 bitmap: bitmap.into(),
                 format,
@@ -713,6 +736,7 @@ impl FontCache {
         } else {
             // Main font has the glyph
             CachedGlyph {
+                source: FontSource::Main,
                 metrics,
                 bitmap: bitmap.into(),
                 format,
@@ -732,10 +756,87 @@ impl FontCache {
             Self::rasterize_glyph_by_id(&mut self.scaler, &self.regular, 0, self.font_size, bold)
                 .ok()?;
         Some(CachedGlyph {
+            source: FontSource::Main,
             metrics,
             bitmap: bitmap.into(),
             format,
         })
+    }
+
+    /// The glyph of the combining mark `mark` over `base`, and whether it is
+    /// drawn from the cell's origin instead of from the end of the base.
+    ///
+    /// A base the main font lacks takes the mark from the font that supplied
+    /// its own glyph, else from the main font. `None` when neither has it:
+    /// the missing-glyph box would cover the letter. No font is loaded for a
+    /// mark.
+    pub(super) fn mark_glyph(
+        &mut self,
+        base: char,
+        mark: char,
+        bold: bool,
+        italic: bool,
+    ) -> Option<(CachedGlyph, bool)> {
+        if draws_nothing(mark) {
+            return None;
+        }
+        let source = if self.main_font_has(base) {
+            FontSource::Main
+        } else {
+            self.get_glyph(base, bold, italic).source
+        };
+        if source != FontSource::Main {
+            if let Some(glyph) = self.fallback_mark(source, mark, italic) {
+                // A mark drawn inside its own cell has a bearing of 0 or
+                // more; one that reaches back over the base has a negative
+                // one. Italic does not change the choice.
+                let at_origin = self.fallback_mark(source, mark, false)?.metrics.xmin >= 0;
+                return Some((glyph, at_origin));
+            }
+        }
+        if !self.main_font_has(mark) {
+            return None;
+        }
+        let at_origin = self.get_glyph(mark, false, false).metrics.xmin >= 0;
+        Some((self.get_glyph(mark, bold, italic).clone(), at_origin))
+    }
+
+    /// The glyph of `mark` in the fallback font `source`, if it has one.
+    fn fallback_mark(
+        &mut self,
+        source: FontSource,
+        mark: char,
+        italic: bool,
+    ) -> Option<CachedGlyph> {
+        if let Some(glyph) = self.mark_cache.get(&(source, mark, italic)) {
+            return glyph.clone();
+        }
+        let size = self.font_size;
+        let glyph = match source {
+            FontSource::Main => None,
+            FontSource::Cjk(at) => self.cjk_fonts.get(at).and_then(|font| {
+                let (metrics, bitmap, format) =
+                    Self::rasterize_glyph(&mut self.scaler, font, mark, size, false, italic)
+                        .ok()?;
+                (!Self::is_bitmap_empty(&bitmap)).then(|| CachedGlyph {
+                    source,
+                    metrics,
+                    bitmap: bitmap.into(),
+                    format,
+                })
+            }),
+            FontSource::Emoji => self
+                .emoji_font
+                .as_ref()
+                .and_then(|font| Self::fallback_glyph(&mut self.scaler, font, mark, size)),
+            FontSource::Later(at) => self
+                .later_fonts
+                .get(at)
+                .and_then(Option::as_ref)
+                .and_then(|font| Self::fallback_glyph(&mut self.scaler, font, mark, size)),
+        };
+        self.mark_cache.put((source, mark, italic), glyph.clone());
+        glyph
     }
 
     /// Rasterize a glyph by glyph ID (from shaped text)
@@ -892,6 +993,7 @@ impl FontCache {
             };
 
         let glyph = CachedGlyph {
+            source: FontSource::Emoji,
             metrics: final_metrics,
             bitmap: final_bitmap.into(),
             format,
@@ -991,6 +1093,23 @@ impl FontCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mark_loads_no_font() {
+        let mut cache = FontCache::new(None, 14.0).unwrap();
+        for base in ['\u{5E9}', '\u{4E2D}', '\u{280B}', 'x'] {
+            cache.get_glyph(base, false, false);
+            let loaded = (cache.cjk_fonts.len(), cache.later_fonts.len());
+            for mark in ['\u{5B8}', '\u{FE0F}', '\u{1E8D0}', '\u{301}'] {
+                cache.mark_glyph(base, mark, false, false);
+            }
+            assert_eq!(
+                (cache.cjk_fonts.len(), cache.later_fonts.len()),
+                loaded,
+                "{base:?}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

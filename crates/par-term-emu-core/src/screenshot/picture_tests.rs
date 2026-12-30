@@ -1020,3 +1020,47 @@ fn svg_draws_overlines_and_the_decorations_of_blanks() {
     }
     assert!(!svg("").contains("<text"));
 }
+
+/// The first two cells of `text` drawn with `font_path`.
+fn marked_cells(text: &str, font_path: Option<&str>) -> [Vec<[u8; 3]>; 2] {
+    let term = term_with(&format!("\x1b[?25l{text}"));
+    let config = ScreenshotConfig {
+        font_path: font_path.map(std::path::PathBuf::from),
+        font_size: 24.0,
+        ..exact_colours()
+    };
+    let shot = Shot::take(&term, config);
+    [pixels_of(&shot, 0), pixels_of(&shot, 1)]
+}
+
+#[test]
+fn a_mark_drawn_inside_its_cell_stays_over_its_letter() {
+    let font = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+    if !std::path::Path::new(font).exists() {
+        return;
+    }
+    for marked in ["x\u{323}", "x\u{301}", "\x1b[3mx\u{302}"] {
+        let bare: String = marked.chars().take(marked.chars().count() - 1).collect();
+        let [letter, next] = marked_cells(marked, Some(font));
+        let [plain, empty] = marked_cells(&bare, Some(font));
+        assert_ne!(letter, plain, "{marked:?} has no mark over its letter");
+        assert_eq!(next, empty, "{marked:?} inks the next cell");
+    }
+}
+
+#[test]
+fn a_fallback_letter_keeps_the_marks_of_its_font() {
+    if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").exists() {
+        return;
+    }
+    // U+1E8D0 is a mark that no font here has.
+    let cases = [("\u{5E9}", '\u{5B8}'), ("\u{628}", '\u{64E}')];
+    for (letter, mark) in cases {
+        let [marked, next] = marked_cells(&format!("{letter}{mark}"), None);
+        let [plain, empty] = marked_cells(letter, None);
+        assert_ne!(marked, plain, "{mark:?} is not drawn");
+        assert_eq!(next, empty, "{mark:?} inks the next cell");
+        let [unknown, _] = marked_cells(&format!("{letter}\u{1E8D0}"), None);
+        assert_eq!(unknown, plain, "a mark no font has");
+    }
+}
