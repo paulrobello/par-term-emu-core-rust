@@ -318,9 +318,10 @@ pub enum TmuxNotification {
         agent: String,
         /// Reported agent state.
         state: String,
-        /// Who asserted the state: `hook` (the agent claimed it) or
-        /// `scrape` (a pattern guessed it from pane content). Empty when
-        /// the line carried no `source=` token.
+        /// Who asserted the state: `hook` (the agent claimed it), `scrape`
+        /// (a pattern guessed it from pane content) or `self` (the pane's own
+        /// report through `report-state`). Empty when the line carried no
+        /// `source=` token.
         source: String,
         /// Owning workspace id (`+N`), the side panel's grouping key.
         /// Empty when the line carried no `ws=` token (a pre-ENH-061

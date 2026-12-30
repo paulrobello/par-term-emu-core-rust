@@ -38,13 +38,15 @@ pub struct PyTmuxNotification {
     /// Client name (for client-related notifications)
     pub client: Option<String>,
 
-    /// Output data (for output notifications, as bytes)
+    /// Data as bytes, for `output`, `extended-output`, `reply-body` (one raw
+    /// line of a command's output, without its line end) and
+    /// `terminal-output`
     pub data: Option<Vec<u8>>,
 
     /// Timestamp (for begin/end/error notifications)
     pub timestamp: Option<u64>,
 
-    /// Command number (for begin/end/error notifications)
+    /// Command number (for `begin`, `reply-body`, `end` and `error`)
     pub command_number: Option<u32>,
 
     /// Flags (for begin/end/error notifications)
