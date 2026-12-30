@@ -965,7 +965,7 @@ Register regex patterns to automatically match terminal output and execute actio
 
 Triggers allow you to create automated behaviors based on terminal content. Key features include:
 - **High-performance matching**: Uses `RegexSet` for scanning multiple patterns simultaneously
-- **Capture support**: Use `$1`, `$2` capture groups in action parameters
+- **Capture support**: Use `$1`, `$2` capture groups in action parameters. Captured text is inserted as it is, and `$10` is group 10 when the pattern has one
 - **Visual feedback**: Highlight matches with custom colors and optional expiry
 - **Integration**: Trigger notifications, bookmarks, and shell integration variables
 
@@ -1018,7 +1018,7 @@ results = term.poll_action_results()
 | `highlight` | `bg_r/g/b`, `fg_r/g/b`, `duration_ms` | Visually highlight the matched text |
 | `notify` | `title`, `message` | Emit a notification event |
 | `mark_line` | `label`, `color` | Add a bookmark at the matched line |
-| `set_variable` | `name`, `value` | Set a session variable (e.g., for badges) |
+| `set_variable` | `name`, `value` | Set a user variable (e.g., for badges), under the `SetUserVar` limits (256 variables, 1 MiB) |
 | `run_command` | `command`, `args` | Emit a command execution event |
 | `play_sound` | `sound_id`, `volume` | Emit a sound playback event |
 | `send_text` | `text`, `delay_ms` | Emit a text input event |
@@ -2740,7 +2740,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `ModeChanged`: Terminal mode changed (cursor visibility, mouse tracking, bracketed paste, etc.)
 - `GraphicsAdded`: Graphics/image added (Sixel, iTerm2, Kitty)
 - `HyperlinkAdded`: Hyperlink added (OSC 8)
-- `UserVarChanged`: User variable changed (OSC 1337 SetUserVar)
+- `UserVarChanged`: User variable set or changed (OSC 1337 SetUserVar or a trigger's `set_variable` action)
 - `ProgressBarChanged`: Named progress bar changed (OSC 934)
 - `BadgeChanged`: Badge text changed (OSC 1337 SetBadgeFormat)
 - `SelectionChanged`: Selection changed

@@ -209,10 +209,10 @@ badge = term.evaluate_badge()  # "prod::main"
 > **Note:** Built-in variable names are resolved from live terminal state and cannot be overridden via `set_badge_session_variable` — a custom variable stored under a built-in name is shadowed by the built-in. Use names outside the built-in list for custom values.
 
 #### User Variables (OSC 1337 SetUserVar)
-- `get_user_var(name: str) -> str | None`: Get a user variable set via OSC 1337 SetUserVar
+- `get_user_var(name: str) -> str | None`: Get a user variable
 - `get_user_vars() -> dict[str, str]`: Get all user variables as a dictionary
 
-User variables are set automatically when the terminal processes `OSC 1337 ; SetUserVar=<name>=<base64_value> ST` sequences from shell integration scripts. They are also accessible as badge session variables.
+User variables are set automatically when the terminal processes `OSC 1337 ; SetUserVar=<name>=<base64_value> ST` sequences from shell integration scripts. A trigger's `set_variable` action sets them too, under the same limits (256 variables, 1 MiB). They are also accessible as badge session variables.
 
 **Example:**
 ```python
@@ -465,9 +465,10 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `export_scrollback(format: str = "plain", max_lines: int | None = None) -> str`: Export scrollback buffer. Format can be "plain", "html", or "ansi" ("ansi" preserves SGR colors/attributes per run). Raises `ValueError` for any other format. Lines are newest-first (the line directly above the screen leads). `max_lines` is a tail limit: it keeps the newest `max_lines` scrollback rows, so the result is a prefix of the full export (its first `max_lines` rows; "ansi" joins soft-wrapped rows into one line, head row first, so it can hold fewer lines, and a cut inside a wrapped line keeps only that line's newest rows). If max_lines is None, exports all scrollback.
 
 #### Screenshots
-- `screenshot(format="png", font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=0.5, minimum_contrast=0.5) -> bytes`: Take screenshot and return image bytes
+- `screenshot(format="png", font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=None, minimum_contrast=0.5) -> bytes`: Take screenshot and return image bytes
+  - `use_bold_color`, `bold_brightening` and `faint_text_alpha` left as `None` take the terminal's setting.
   - Limits (otherwise `ValueError`): font size 1-512, line and column spacing multipliers 0.1-10, padding up to 4096, and 100 million pixels for raster formats.
-- `screenshot_to_file(path, format=None, font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=0.5, minimum_contrast=0.5)`: Take screenshot and save to file
+- `screenshot_to_file(path, format=None, font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=None, minimum_contrast=0.5)`: Take screenshot and save to file
 - `screenshot_config(config: ScreenshotConfig, scrollback_offset: int = 0) -> bytes`: Take a screenshot using a reusable `ScreenshotConfig` instead of repeating 16+ keyword args on every call (QA-005). Available on both `Terminal` and `PtyTerminal`.
 - `screenshot_to_file_config(path: str, config: ScreenshotConfig, scrollback_offset: int = 0)`: Take a screenshot to a file using a reusable `ScreenshotConfig`. Available on both `Terminal` and `PtyTerminal`.
 
@@ -481,7 +482,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 
 **Size limits:** an image of more than 100,000,000 pixels is refused (for SVG, when history is included), and JPEG also refuses a side over 65,535 pixels.
 
-**SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments. Underline, strikethrough and overline are drawn, on blanks too; every underline style is a straight line in the text color, and underline colors are not used.
+**SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors with bold brightening, the link color and the bold color, without the contrast or P3 adjustments. Faint text has the opacity `faint_text_alpha`. Underline, strikethrough and overline are drawn, on blanks too; every underline style is a straight line in the text color, and underline colors are not used.
 
 **Example:**
 ```python
@@ -507,7 +508,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 
 ### Advanced Search and Regex
 
-- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern. The pattern runs on whole logical lines, so a match can cross a soft wrap, and `^` and `$` mean the ends of a logical line, not of each row. A match belongs to the row it starts in: that row decides its order and whether `include_scrollback` admits it.
+- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern. The pattern runs on whole logical lines, so a match can cross a soft wrap, and `^` and `$` mean the ends of a logical line, not of each row. A match belongs to the row it starts in: that row decides its order and whether `include_scrollback` admits it. A line's unused cells are not text, so `$` matches behind the last printed character (triggers likewise); blanks the program printed stay, except default blanks at the end of a history line.
 - `get_regex_matches() -> list[RegexMatch]`: Get current regex matches
 - `clear_regex_matches()`: Clear regex match highlighting
 - `next_regex_match(from_row: int, from_col: int)`: Find the next regex match from a position
@@ -565,12 +566,14 @@ Actions are created using `TriggerAction(action_type, params)`:
 | `"highlight"` | `bg_r`, `bg_g`, `bg_b`, `fg_r`, `fg_g`, `fg_b`, `duration_ms` | Highlight matched text with colors |
 | `"notify"` | `title`, `message` | Emit notification event for frontend (supports `$1`, `$2` capture substitution) |
 | `"mark_line"` | `label`, `color` (r,g,b string) | Emit mark event for frontend (with optional color) |
-| `"set_variable"` | `name`, `value` | Set session variable (supports capture substitution) |
+| `"set_variable"` | `name`, `value` | Set a user variable (supports capture substitution), under the `SetUserVar` limits of 256 variables and 1 MiB; an empty name is skipped, and a change raises `user_var_changed` |
 | `"run_command"` | `command`, `args` (comma-separated) | Emit command event for frontend |
 | `"play_sound"` | `sound_id`, `volume` | Emit sound event for frontend |
 | `"send_text"` | `text`, `delay_ms` | Emit text input event for frontend |
 | `"split_pane"` | `direction` (`"horizontal"`/`"vertical"`), `focus_new_pane` (`"true"`/`"false"`), `target` (`"active"`/`"source"`), `command_type` (`"send_text"`/`"initial_command"`, optional), `command_text` (optional), `command_delay_ms` (optional), `command_args` (comma-separated, optional) | Emit split-pane event for frontend |
 | `"stop"` | *(none)* | Stop processing remaining actions |
+
+In a substitution `$0` is the whole match, and `$n` takes the longest run of digits that names a group (`$10` is group 10 if there is one, else group 1 then `0`). A `$` that names no group stays, and captured text is inserted as it is.
 
 ### Shell Integration Extended
 
@@ -589,7 +592,7 @@ Extended shell integration features beyond basic OSC 133:
 - `clear_cwd_history()`: Clear CWD history
 - `set_max_cwd_history(max: int)`: Set CWD history limit
 - `record_cwd_change(new_cwd: str, hostname: str | None = None, username: str | None = None)`: Record working directory change (same method as documented under Shell Integration)
-- `poll_events() -> list[dict]`: Returns `cwd_changed` events (`old_cwd`, `new_cwd`, `hostname`, `username`, `timestamp`) and `user_var_changed` events (`name`, `value`, `old_value` (optional)) when OSC 1337 SetUserVar sequences are received. Shell integration events include the `cursor_line` field on both `poll_events()` and `poll_subscribed_events()`
+- `poll_events() -> list[dict]`: Returns `cwd_changed` events (`old_cwd`, `new_cwd`, `hostname`, `username`, `timestamp`) and `user_var_changed` events (`name`, `value`, `old_value` (optional)) when a user variable is set or changed, by OSC 1337 SetUserVar or a trigger's `set_variable` action. Shell integration events include the `cursor_line` field on both `poll_events()` and `poll_subscribed_events()`
 - `poll_shell_integration_events() -> list[dict]`: Drain only shell integration events (keeping other events queued). Returns dicts with `event_type`, `command`, `exit_code`, `timestamp`, `cursor_line`. The `cursor_line` is the absolute cursor line (`scrollback_len + cursor_row`) captured at the exact moment each OSC 133 marker was parsed
 
 ### Semantic Zones
@@ -1002,6 +1005,8 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 - `detect_semantic_items() -> list[DetectedItem]`: Detect semantic items (URLs, paths, emails) in the visible screen
 
 The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one line. `row` and `col` are where an item starts, and `text` can be longer than the rest of that row, so `col + len(text)` is not a column on it. An item that starts in the scrollback and reaches the screen has its whole text at row 0, column 0. A line is followed at most 256 rows back into the scrollback. A line that a program breaks itself (tmux, editors) is not soft-wrapped and stays split.
+
+A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind or a bracket it did not open, and trailing `. , ; : ! ? '` are left out. An e-mail address loses its surrounding brackets, quotes and punctuation. A file path starts with `/`, `./` or `../` at the start of a word, outside any URL (a bare `src/main.rs` is not detected). A git hash is exactly 40 hex digits.
 
 - `get_all_hyperlinks() -> list[str]`: Get all OSC 8 hyperlinks in terminal
 - `generate_color_palette(r: int, g: int, b: int, mode: str) -> ColorPalette`: Generate a color palette from a base color (e.g. `generate_color_palette(255, 0, 0, "complementary")`)
@@ -1797,10 +1802,10 @@ ScreenshotConfig(
     sixel_mode: str = "halfblocks",
     link_color: tuple[int, int, int] | None = None,
     bold_color: tuple[int, int, int] | None = None,
-    use_bold_color: bool = False,
-    bold_brightening: bool = False,
+    use_bold_color: bool | None = None,
+    bold_brightening: bool | None = None,
     background_color: tuple[int, int, int] | None = None,
-    faint_text_alpha: float = 0.5,
+    faint_text_alpha: float | None = None,
     minimum_contrast: float = 0.5,
 )
 ```
@@ -1819,10 +1824,10 @@ All arguments are optional keyword arguments; only set the ones you need.
 - `sixel_mode: str`: Sixel graphics mode — `"disabled"` | `"pixels"` | `"halfblocks"`
 - `link_color: tuple[int, int, int] | None`: Hyperlink color (`None` = foreground)
 - `bold_color: tuple[int, int, int] | None`: Bold text color (`None` = foreground)
-- `use_bold_color: bool`: Whether `bold_color` overrides the cell color
-- `bold_brightening: bool`: Bold brightening (ANSI 0-7 → bright 8-15 when bold)
+- `use_bold_color: bool | None`: Whether `bold_color` overrides the cell color (`None` = the terminal's setting)
+- `bold_brightening: bool | None`: Bold brightening (ANSI 0-7 → bright 8-15 when bold; `None` = the terminal's setting)
 - `background_color: tuple[int, int, int] | None`: Background color override (`None` = terminal background)
-- `faint_text_alpha: float`: Faint/dim text alpha (0.0-1.0)
+- `faint_text_alpha: float | None`: Faint/dim text alpha (0.0-1.0; `None` = the terminal's setting)
 - `minimum_contrast: float`: Minimum contrast adjustment (0.0-1.0)
 
 ### PerformanceMetrics
@@ -1953,7 +1958,7 @@ A registered trigger pattern.
 - `name: str`: Trigger name
 - `pattern: str`: Regex pattern string
 - `enabled: bool`: Whether the trigger is active
-- `fire_once_per_line: bool`: Whether the trigger fires at most once per line
+- `fire_once_per_line: bool`: Whether the trigger fires at most once per line. A scan reports the first match of a row only, and a later write to the row fires again only when the matched text itself is written again or grows, so a redrawn line fires again
 - `match_count: int`: Number of times this trigger has matched
 
 ### TriggerAction
@@ -2357,7 +2362,7 @@ Encode a server message into binary protobuf format.
 | `"shell_integration"` | `event_type`, `command`, `exit_code`, `timestamp`, `cursor_line` | Shell integration event |
 | `"cwd_changed"` | `new_cwd`, `old_cwd`, `hostname`, `username`, `timestamp` | Working directory changed |
 | `"trigger_matched"` | `trigger_id`, `row`, `col`, `end_col`, `text`, `captures`, `timestamp` | Trigger pattern matched |
-| `"user_var_changed"` | `name`, `value`, `old_value` | User variable changed (OSC 1337 SetUserVar) |
+| `"user_var_changed"` | `name`, `value`, `old_value` | User variable changed (OSC 1337 SetUserVar or a trigger's `set_variable` action) |
 | `"progress_bar_changed"` | `action`, `id`, `state`, `percent`, `label` | Progress bar state changed (OSC 9;4 / OSC 934) |
 | `"file_transfer_started"` | `id`, `direction`, `filename`, `total_bytes` | A file download or upload has begun |
 | `"file_transfer_progress"` | `id`, `bytes_transferred`, `total_bytes` | Progress update during multipart transfer |

@@ -209,6 +209,8 @@ A program's own OSC 10/11 value is stored by value. Cells written under it keep 
 
 A host that reports its own theme, and must not replace a program's OSC 10/11 color, calls `set_host_default_colors(fg, bg)`. `program_palette()` returns the OSC 4 entries a program set.
 
+For a mirror that resets and rebuilds a terminal, `open_zone()` returns the semantic zone not yet closed, ending at the primary screen's cursor, and `saved_state_sequences()` returns the title and palette stacks as sequences for a terminal just reset (apply the current title and `program_color_sequences()` after it).
+
 `html_export::export_html` takes a bare grid, which has no configured colors, so it writes the marker's palette color. `Terminal::export_html` resolves your colors.
 
 ## Cell Borders (Experimental)
