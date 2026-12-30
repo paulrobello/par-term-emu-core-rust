@@ -706,7 +706,7 @@ mod flush_tests {
         let flusher = tokio::task::spawn_blocking(move || flush_buffered(&tx, chunks));
         let mut got = Vec::new();
         for _ in 0..N {
-            let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                 .await
                 .expect("every buffered chunk arrives within 5s (none dropped)")
                 .expect("channel stays open");

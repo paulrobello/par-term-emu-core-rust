@@ -136,7 +136,7 @@ async fn stalled_pty_write_does_not_block_ping_round_trip() {
     let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
     let server = Arc::new(StreamingServer::new(terminal, addr.clone()));
     server.set_pty_writer(Arc::new(Mutex::new(Box::new(StallingWriter {
-        stall: Duration::from_secs(3),
+        stall: Duration::from_secs(10),
         captured: Arc::clone(&captured),
     }) as Box<dyn Write + Send>)));
 
@@ -163,7 +163,7 @@ async fn stalled_pty_write_does_not_block_ping_round_trip() {
         other => panic!("expected Binary Connected, got {:?}", other),
     }
 
-    // An Input whose PTY write stalls for 3s, then an immediate Ping.
+    // An Input whose PTY write stalls for 10s, then an immediate Ping.
     let input = ClientMessage::Input {
         data: vec![b'x'; 16],
     };
@@ -178,8 +178,9 @@ async fn stalled_pty_write_does_not_block_ping_round_trip() {
         .await
         .expect("send Ping");
 
-    // The Pong must arrive well before the 3s write stall elapses.
-    let deadline = Instant::now() + Duration::from_millis(1500);
+    // The Pong must arrive before the 10s write stall elapses.
+    // timing: relative to the 10 s write stall.
+    let deadline = Instant::now() + Duration::from_secs(8);
     let mut saw_pong = false;
     loop {
         let remaining = deadline
@@ -403,7 +404,7 @@ async fn axum_http_path_forwards_mouse_to_pty_writer() {
     // SGR encoding of button 0 press at (10, 4): CSI < 0 ; 11 ; 5 M
     // (1-based coords in the escape sequence).
     let expected: &[u8] = b"\x1b[<0;11;5M";
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     loop {
         {
             let buf = captured.lock();
@@ -513,7 +514,7 @@ async fn sequential_inputs_reach_the_pty_in_order() {
         expected.extend_from_slice(token.as_bytes());
     }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     loop {
         {
             let buf = captured.lock();

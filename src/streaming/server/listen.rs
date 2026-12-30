@@ -786,6 +786,7 @@ mod accept_tests {
         let started = std::time::Instant::now();
         let made = calls(out_of_files, Duration::from_secs(10)).await;
         assert!((10..=20).contains(&made), "{made} accept calls in 10 s");
+        // timing: virtual time.
         assert!(started.elapsed() < Duration::from_secs(5), "virtual time");
     }
 

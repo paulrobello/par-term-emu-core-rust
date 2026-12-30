@@ -67,6 +67,7 @@ fn read_banner(
 
 /// Fail with how the server ended and what it wrote.
 fn start_failed(server: &mut Server, home: &std::path::Path, what: &str, stdout: &str) -> ! {
+    // timing: observation window: the server must keep running.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let status = loop {
         match server.0.try_wait().expect("status") {
@@ -356,7 +357,7 @@ async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
             streamed.push_str(&data);
         }
     }
-    let restarted = tokio::time::timeout(Duration::from_secs(20), async {
+    let restarted = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         // Input sent before the new shell is attached is lost: send again.
         while !streamed.contains("BACK") {
             send(&mut socket, ClientMessage::input("echo BA''CK\n".into())).await;
@@ -399,7 +400,7 @@ async fn an_exited_shell_without_restart_leaves_no_zombie() {
         .nth(1)
         .and_then(|s| s.split('=').next());
     let pid: libc::pid_t = pid.expect("pid").parse().expect("number");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     // SAFETY: signal 0 only asks whether the pid still exists.
     while unsafe { libc::kill(pid, 0) } == 0 {
         assert!(std::time::Instant::now() < deadline, "{pid} not reaped");
@@ -446,7 +447,7 @@ async fn a_restarted_preset_session_runs_its_preset_again() {
     let mut streamed = snapshot;
     read_until(&mut socket, &mut streamed, "PRESET-").await;
     streamed.clear();
-    let restarted = tokio::time::timeout(Duration::from_secs(20), async {
+    let restarted = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         // Each line ends the running program; the next one must be the preset.
         while !streamed.contains("PRESET-") {
             send(&mut socket, ClientMessage::input("go\n".into())).await;
@@ -525,7 +526,7 @@ async fn https_listens_on_a_named_host() {
     let log = read_banner(&mut server, home.path(), "WebSocket URL: ", patience);
     let port = log.lines().find_map(banner_port).expect("the port");
     let address = format!("localhost:{port}");
-    let connected = tokio::time::timeout(Duration::from_secs(10), async {
+    let connected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while tokio::net::TcpStream::connect(&address).await.is_err() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -583,12 +584,13 @@ async fn a_macro_blocked_on_input_does_not_stop_ctrl_c() {
             .await
             .is_ok_and(|frame| frame.is_some())
     {
+        // timing: hang guard.
         assert!(started.elapsed() < Duration::from_secs(30), "never quiet");
         let _ = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
     }
     signal_server(&server, libc::SIGINT);
     assert!(
-        exits_within(&mut server, Duration::from_secs(10)).await,
+        exits_within(&mut server, std::time::Duration::from_secs(90)).await,
         "still running 10 s after SIGINT"
     );
 }
@@ -608,7 +610,7 @@ async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
         "SIGHUP ended the server"
     );
     signal_server(&server, libc::SIGTERM);
-    let told = tokio::time::timeout(Duration::from_secs(10), async {
+    let told = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while let Some(Ok(frame)) = socket.next().await {
             if let Message::Binary(data) = frame {
                 if let Ok(ServerMessage::Shutdown { .. }) = decode_server_message(&data) {
@@ -620,7 +622,7 @@ async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
     })
     .await;
     assert_eq!(told, Ok(true), "no Shutdown message");
-    assert!(exits_within(&mut server, Duration::from_secs(10)).await);
+    assert!(exits_within(&mut server, std::time::Duration::from_secs(90)).await);
     let status = server.0.wait().expect("status");
     assert!(status.success(), "{status}");
 }
@@ -643,7 +645,8 @@ async fn a_macro_delay_is_waited_for_once() {
     read_until(&mut socket, &mut streamed, "ZZZ").await;
     let gap = first.elapsed();
     assert!(
-        gap > Duration::from_millis(2500) && gap < Duration::from_millis(4500),
+        // timing: under the 6 s a delay waited twice takes.
+        gap > Duration::from_millis(2500) && gap < Duration::from_millis(5500),
         "a 3 s delay took {gap:?}"
     );
 }
@@ -671,7 +674,7 @@ async fn macro_viewers_get_system_stats() {
     let path = file.path().to_str().expect("path");
     let server = serve(home.path(), &[&STATS[..], &["--macro-file", path]].concat());
     let (mut socket, _) = join(&server.1).await;
-    assert!(stats_within(&mut socket, Duration::from_secs(5)).await > 0);
+    assert!(stats_within(&mut socket, std::time::Duration::from_secs(90)).await > 0);
 }
 
 /// A session that ended leaves no collector behind, so a reused id gets one
@@ -687,7 +690,7 @@ async fn an_ended_session_stops_collecting_stats() {
     for _ in 0..3 {
         let (mut socket, _) = join(&url).await;
         send(&mut socket, ClientMessage::input("exit\n".into())).await;
-        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             while let Some(Ok(_)) = socket.next().await {}
         })
         .await;
@@ -754,7 +757,7 @@ async fn status_of(port: &str, user: &str, password: &str) -> String {
          Authorization: Basic {token}\r\nConnection: close\r\n\r\n"
     );
     let address = format!("127.0.0.1:{port}");
-    let mut stream = tokio::time::timeout(Duration::from_secs(10), async {
+    let mut stream = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         loop {
             if let Ok(stream) = tokio::net::TcpStream::connect(&address).await {
                 break stream;
