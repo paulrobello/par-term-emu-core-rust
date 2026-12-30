@@ -404,7 +404,7 @@ fn a_fifo_config_file_is_refused_without_blocking() {
     let reader = path.clone();
     std::thread::spawn(move || tx.send(load_file(&reader).map(|_| ())));
     let loaded = rx
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("the load returns");
     let err = loaded.expect_err("a FIFO is refused");
     assert!(err.contains("not a regular file"), "{err}");

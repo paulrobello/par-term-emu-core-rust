@@ -468,7 +468,7 @@ fn the_popup_mirror_takes_the_keyboard_state_the_seed_names() {
     let link = super::super::popup::open_stream(Some(&socket), "%9").expect("stream");
     let event = link
         .events
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("seed")
         .event;
     daemon.join().expect("daemon");
@@ -855,14 +855,13 @@ fn a_popups_clipboard_write_survives_its_close_and_a_detach() {
 #[test]
 fn a_popup_resize_replays_the_pane_and_fences_its_output() {
     use std::io::{BufRead, BufReader, Write};
-    use std::time::Duration;
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("s.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
     let daemon = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(crate::mux::test_wait::CEILING))
             .expect("timeout");
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut next = move || {
@@ -907,7 +906,7 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
             .map(|t| t.content())
             .unwrap_or_default()
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while !screen(&session).contains("fresh") && std::time::Instant::now() < deadline {
         session.drain_popup(&mut conn);
         std::thread::yield_now();

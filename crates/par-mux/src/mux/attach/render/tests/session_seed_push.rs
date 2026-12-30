@@ -210,7 +210,7 @@ fn a_push_handled_mid_seed_stays_out_of_the_baseline_and_its_rebroadcast_toasts(
     // reply block; the bounded drain waits out that write.
     session.seed_status_snapshot(&mut conn, Vec::new());
     assert!(session.status_inflight.flight.is_some());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while session.renderer.toast.is_none() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -250,7 +250,7 @@ fn a_push_handled_mid_seed_stays_out_of_the_baseline_and_its_rebroadcast_toasts(
     // refresh (the way a late registration replay arrives).
     session.status_inflight.dirty = true;
     assert_eq!(session.refresh_status(&mut conn), EventOutcome::Continue);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while session.notify.outbox.len() < 2 {
         assert!(
             std::time::Instant::now() < deadline,

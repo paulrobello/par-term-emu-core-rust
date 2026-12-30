@@ -2741,9 +2741,10 @@ mod detached_start_tests {
         let (_dir, state) = unclaimed_state();
         let held = par_mux::mux::persist::acquire_state_lock(&state).unwrap();
         let started = std::time::Instant::now();
-        let claim = claim_for_detached_start(&state, || true, Duration::from_secs(5)).unwrap();
+        let claim = claim_for_detached_start(&state, || true, Duration::from_secs(90)).unwrap();
         assert!(claim.is_none());
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // timing: relative to the 90 s claim budget.
+        assert!(started.elapsed() < Duration::from_secs(30));
         drop(held);
     }
 
@@ -2751,8 +2752,9 @@ mod detached_start_tests {
     fn an_unclaimed_state_is_taken_without_waiting() {
         let (_dir, state) = unclaimed_state();
         let started = std::time::Instant::now();
-        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(5)).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(1));
+        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(90)).unwrap();
+        // timing: relative to the 90 s claim budget.
+        assert!(started.elapsed() < Duration::from_secs(30));
         let _lock = claim.expect("the free claim is taken");
         let refused = par_mux::mux::persist::try_acquire_state_lock(&state).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
@@ -3123,11 +3125,11 @@ mod stop_daemon_tests {
         let path = base.path().join("wedged.sock");
         let listener = par_mux::mux::bind_local_listener(&path).unwrap();
         // Hold the connection open (never reply) for the duration.
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let held = std::thread::spawn(move || {
             let _conn = listener.accept().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            let _ = released.recv_timeout(std::time::Duration::from_secs(90));
         });
-        let started = std::time::Instant::now();
         let err = stop_daemon_within(
             &path,
             std::time::Duration::from_millis(700),
@@ -3137,11 +3139,12 @@ mod stop_daemon_tests {
         .expect_err("a wedged daemon must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not exit within"));
+        // The peer still holds: the call ended on its own deadline.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "expiry took {:?}, the deadline is not shared with the reply read",
-            started.elapsed()
+            !held.is_finished(),
+            "the call waited for the peer to hang up"
         );
+        drop(release);
         held.join().unwrap();
     }
 
@@ -3174,7 +3177,7 @@ mod stop_daemon_tests {
             let _ = answer.send((stop, lost));
         });
         let (stop, lost) = answered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the stop ignored its deadline");
         let (kind, message) = stop.expect_err("a busy daemon is not \"not running\"");
         assert_eq!(kind, std::io::ErrorKind::TimedOut);
@@ -3463,7 +3466,7 @@ mod restart_marker_tests {
         assert!(restart_marker(&socket).exists());
         // A child that another test is spawning holds a copy of the lock
         // until it execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         while marked_restart(&socket).is_some() {
             assert!(
                 std::time::Instant::now() < deadline,

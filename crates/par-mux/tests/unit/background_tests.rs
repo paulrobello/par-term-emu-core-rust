@@ -33,9 +33,10 @@ fn a_wake_ends_a_park_early() {
     clock.wake();
 
     let (by_deadline, elapsed) = rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("the parked worker returned");
     assert!(!by_deadline, "a wake, not the deadline, ended the park");
+    // timing: relative to the 60 s park deadline.
     assert!(
         elapsed < Duration::from_secs(30),
         "the wake ended the park at once, after {elapsed:?}"
@@ -53,6 +54,7 @@ fn a_wake_between_the_stamp_and_the_park_is_not_lost() {
 
     let started = Instant::now();
     assert!(!clock.park_until(taken, started + Duration::from_secs(60)));
+    // timing: relative to the 60 s park deadline.
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "the park returned at once"
@@ -93,7 +95,7 @@ fn a_wake_reaches_every_parked_worker() {
 
     for _ in 0..4 {
         assert!(
-            !rx.recv_timeout(Duration::from_secs(10))
+            !rx.recv_timeout(crate::mux::test_wait::CEILING)
                 .expect("every parked worker returned"),
             "a wake ended each park"
         );

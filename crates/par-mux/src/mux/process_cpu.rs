@@ -88,7 +88,6 @@ fn subtree_cpu_ms(processes: &HashMap<Pid, Entry>, root_pid: Pid) -> Option<u64>
 mod tests {
     use std::collections::HashMap;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use sysinfo::Pid;
 
@@ -112,7 +111,7 @@ mod tests {
         let (done, result) = mpsc::channel();
         std::thread::spawn(move || done.send(subtree_cpu_ms(&table(rows), Pid::from_u32(root))));
         result
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the walk ends")
     }
 

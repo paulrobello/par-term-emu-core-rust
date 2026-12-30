@@ -611,7 +611,7 @@ fn worktree_remove_force_closes_a_workspace_whose_checkout_is_gone() {
             tree.pane_mut(pane).unwrap().kill().unwrap();
         }
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while let Err(err) = std::fs::remove_dir_all(&checkout) {
         assert!(
             std::time::Instant::now() < deadline,

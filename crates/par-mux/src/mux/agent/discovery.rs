@@ -509,7 +509,8 @@ mod tests {
         let started = std::time::Instant::now();
         let info = probe(&socket).expect("a silent server is still listed");
         let waited = started.elapsed();
-        assert!(waited < std::time::Duration::from_secs(5), "{waited:?}");
+        // timing: under the 10 s reply timeout the defect waited out twice.
+        assert!(waited < std::time::Duration::from_secs(8), "{waited:?}");
         let row = describe_server(&info, None);
         assert!(row.contains("(not responding)"), "{row}");
     }

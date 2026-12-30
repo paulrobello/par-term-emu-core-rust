@@ -20,7 +20,8 @@ fn termination_signals_restore_the_host_terminal() {
             let (mut host, _) = spawn_attach_mode(&fixture, &[], mode);
             // The status row names the session once the pump is up.
             expect_output(&host, b"t", Duration::from_secs(10), "attached");
-            wait_for_output(&host, b"\x00-never", Duration::from_millis(500));
+            // Echoed input proves the startup is over and the pump runs.
+            expect_pumping(&mut host);
             let pid = host.child.process_id().expect("pid") as libc::pid_t;
             // SAFETY: signals the child this test spawned and still owns.
             assert_eq!(unsafe { libc::kill(pid, signal) }, 0);

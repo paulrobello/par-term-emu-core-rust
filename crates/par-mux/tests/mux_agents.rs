@@ -440,7 +440,7 @@ fn a_restart_resumes_the_agent_session_rather_than_starting_fresh() {
     wait_listening(path);
     let mut control = Control::connect(path);
     let mut resume_line = String::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         let screen = control
             .body_lines(&format!("capture-pane -t {pane}"))
@@ -734,7 +734,7 @@ fn client_snapshot_matches_the_individual_queries() {
             .body_lines(&format!("pane-title -t {pane}"))
             .join(" ")
     };
-    let settle_deadline = Instant::now() + Duration::from_secs(3);
+    let settle_deadline = Instant::now() + common::CEILING;
     let mut prev = title_of(&split_pane);
     loop {
         std::thread::sleep(Duration::from_millis(100));
@@ -888,7 +888,7 @@ fn pane_exits_replay_through_the_event_ring_after_a_reconnect() {
     // Reconnect repeatedly until the exit is in the ring; the pane may
     // need a reap tick to die and another to be recorded.
     let mut exited = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         let mut probe = Control::connect(path);
         let lines = probe.body_lines("events --since 0");

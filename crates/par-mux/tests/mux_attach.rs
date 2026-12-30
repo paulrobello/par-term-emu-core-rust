@@ -427,6 +427,17 @@ fn expect_output(host: &AttachHost, needle: &[u8], deadline: Duration, what: &st
     }
 }
 
+/// Type a command through the client and wait for its output: the client has
+/// finished starting and its pump handles input.
+#[cfg(unix)]
+fn expect_pumping(host: &mut AttachHost) {
+    host.to_child
+        .write_all(b"echo PUMP\"\"ING\r")
+        .expect("type");
+    host.to_child.flush().expect("flush");
+    expect_output(host, b"PUMPING", common::CEILING, "the client pumps input");
+}
+
 /// A pane's visible screen has the EXECUTED output of `echo <marker>`: the
 /// typed command line carries the marker once, so the output is the second
 /// occurrence.
@@ -831,7 +842,7 @@ fn session_picker_pick_attaches(mode: &str, tag: &str, ready: &[u8]) {
         "the client attached after the pick",
     );
     let pane = session_first_pane(&mut client, "second");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         host.to_child
             .write_all(b"echo PICKED-MARKER\r")
@@ -1118,7 +1129,7 @@ fn row24_furthest_col_on(bytes: &[u8], row_want: u16) -> usize {
 /// typed after it are read.
 #[cfg(unix)]
 fn wait_pane_output(client: &mut par_mux::mux::MuxClient, pane: &str) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         let screen = common::send(client, &format!("capture-pane -t {pane}"))
             .expect("capture-pane")
@@ -1184,7 +1195,7 @@ fn split_with_right_marker(client: &mut par_mux::mux::MuxClient, marker: &str) -
 /// `pane` (QA-232's capture barrier for helpers holding only the client).
 #[cfg(unix)]
 fn wait_pane_echo(client: &mut par_mux::mux::MuxClient, pane: &str, marker: &str) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         let screen = common::send(client, &format!("capture-pane -t {pane}"))
             .expect("capture-pane")
@@ -1701,7 +1712,7 @@ fn passthrough_flood_round_trip(shape: HostShape) {
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
 
-    let got = wait_for_output(&host, END, Duration::from_secs(60));
+    let got = expect_output(&host, END, Duration::from_secs(60), "awaiting end");
     // Let the tail (and any trailing status draw) land.
     // output settle: collect the trailing redraw burst before draining
     std::thread::sleep(Duration::from_millis(300));
@@ -1813,7 +1824,7 @@ fn flood_short_lines_do_not_evict_a_lagging_observer() {
         // post-flood drain reads; both are content-asserted, and a 200 ms
         // here died on WouldBlock during the registration reply at host
         // load 60+ (2026-11-13 synthetic-load evidence run).
-        .set_read_timeout(Some(Duration::from_millis(5000)))
+        .set_read_timeout(Some(common::CEILING))
         .expect("read timeout installs");
     let mut observer_writer = observer.try_clone().expect("clone for write");
     std::io::Write::write_all(&mut observer_writer, b"list-panes\n").expect("register");
@@ -1838,9 +1849,16 @@ fn flood_short_lines_do_not_evict_a_lagging_observer() {
     // the 90 s CEILING; harness override 30s x 12 in .config/nextest.toml)
     // because the sleep pacing stretches under host load — measured
     // gate-run failure at the 90 s ceiling, 2026-11-13.
+    // Perl paces with select, so a loaded host does not fork 5000 sleeps.
+    let flood_script = payload_path.with_file_name("flood.pl");
+    std::fs::write(
+        &flood_script,
+        "$| = 1; for (0..4999) { printf \"frag-%05d\\n\", $_; select(undef, undef, undef, 0.001) }\n",
+    )
+    .expect("write flood script");
     let flood_cmd = format!(
-        "i=0; while [ $i -lt 5000 ]; do printf frag-%05d\\n $i; sleep 0.001; i=$((i+1)); \
-         done; cat {}",
+        "perl {}; cat {}",
+        flood_script.display(),
         payload_path.display()
     );
     client

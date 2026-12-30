@@ -109,7 +109,7 @@ fn send_keys_does_not_stall_other_commands_behind_a_full_pty() {
         let _ = tx.send(reply);
     });
     let reply = rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(common::CEILING)
         .expect("list-sessions stalled behind the tree lock held across a PTY write");
     assert!(
         reply.iter().any(|l| l.contains("skf")),
@@ -140,7 +140,7 @@ fn quoted_literal_run_keeps_its_space_like_tmux() {
     command(&mut writer, &mut reader, "send-keys -t %0 Enter");
     // The shell's output "LEFT" only appears if the space survived the
     // payload parse; without it the shell would run `echoLEFT`.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + common::CEILING;
     let output = loop {
         let screen = command(&mut writer, &mut reader, "capture-pane -t %0").join("");
         // A line holding exactly LEFT (not the echoed command) means the

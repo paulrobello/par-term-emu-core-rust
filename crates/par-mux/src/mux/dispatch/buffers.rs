@@ -632,7 +632,7 @@ mod capture_lock_tests {
                 assert!(Instant::now() < deadline, "capture-pane never started");
                 std::thread::yield_now();
             }
-            let free = tree.try_lock_for(Duration::from_secs(5)).is_some();
+            let free = tree.try_lock_for(crate::mux::test_wait::CEILING).is_some();
             let listed = free.then(|| run("list-sessions"));
             // Released before any assert, so a failure cannot hang the scope.
             drop(held);

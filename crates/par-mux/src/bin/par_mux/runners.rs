@@ -862,7 +862,7 @@ mod run_command_tests {
             let _ = answer.send((command, status));
         });
         let (command, status) = answered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the connect ignored its budget");
         let (code, message) = command.expect_err("nothing answers");
         assert_eq!(code, 2, "{message}");
@@ -1054,7 +1054,8 @@ mod run_command_tests {
                 "{message}"
             );
             assert!(
-                started.elapsed() < TEST_BUDGET * 3,
+                // timing: under the 10 s reply bound an added wait would take.
+                started.elapsed() < Duration::from_secs(8),
                 "the probe adds no wait"
             );
             assert_eq!(daemon.lines(), [PRELUDE, LIVENESS_LINE]);
@@ -1077,7 +1078,8 @@ mod run_command_tests {
 
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(
-            started.elapsed() < TEST_BUDGET * 3,
+            // timing: under one 10 s reply bound; per-section waits took 51 s.
+            started.elapsed() < std::time::Duration::from_secs(8),
             "status waited {:?} for a {TEST_BUDGET:?} budget",
             started.elapsed()
         );

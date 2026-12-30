@@ -200,8 +200,13 @@ fn turn_modes_on(
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
-    read_until(host, seen, "the pane's modes", |bytes| {
-        plain_text(bytes).contains("MODESON")
+    // The prompt after the marker too: pane output still on its way reaches
+    // the host after a later stop.
+    read_until(host, seen, "the pane's modes and prompt", |bytes| {
+        host_terminal(bytes)
+            .content()
+            .rsplit_once("MODESON")
+            .is_some_and(|(_, after)| after.contains('$'))
     });
 }
 

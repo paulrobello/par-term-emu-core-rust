@@ -180,6 +180,7 @@ pub fn command(stream: &mut impl Write, reader: &mut impl BufRead, line: &str) -
         if done {
             return out;
         }
+        // timing: hang guard.
         assert!(
             started.elapsed() < COMMAND_DEADLINE,
             "command {line:?} never completed within {COMMAND_DEADLINE:?}: {out:?}"
@@ -443,8 +444,9 @@ fn spawn_daemon_on(
 pub const REEXEC_MARKER: &str = "PAR_TEST_REEXEC";
 
 /// Upper bound on one isolated re-run. A wedged child must fail the parent
-/// test, not hang the run.
-const REEXEC_DEADLINE: Duration = Duration::from_secs(60);
+/// test, not hang the run. Above [`CEILING`], so a wait inside the child
+/// fails with its own message first, and below the nextest kill.
+const REEXEC_DEADLINE: Duration = Duration::from_secs(150);
 
 /// Run `test` (exact name) in a fresh copy of this test binary with `set`
 /// and `unset` applied to the CHILD's environment, and return whether it
@@ -604,6 +606,8 @@ pub fn wait_daemon(
     let stream = connect_local_stream(socket).expect("connect for wait_daemon");
     let mut writer = stream.try_clone().expect("clone wait_daemon stream");
     let mut reader = std::io::BufReader::new(stream);
+    // A positive wait: `deadline` only catches a hang.
+    let deadline = deadline.max(CEILING);
     let end = Instant::now() + deadline;
     loop {
         let reply = command(&mut writer, &mut reader, cmd).join("");

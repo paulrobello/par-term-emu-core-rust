@@ -41,7 +41,7 @@ fn spawner_script(bin: &str, sock: &std::path::Path, dir: &std::path::Path) -> S
 /// Poll `probe` until true or the bound.
 #[cfg(unix)]
 fn poll_until(bound: Duration, what: &str, mut probe: impl FnMut() -> bool) {
-    let deadline = Instant::now() + bound;
+    let deadline = Instant::now() + bound.max(common::CEILING);
     while !probe() {
         assert!(Instant::now() < deadline, "never observed: {what}");
         std::thread::sleep(Duration::from_millis(50));
@@ -241,7 +241,7 @@ fn poll_until_find(
     what: &str,
     mut probe: impl FnMut() -> Option<u32>,
 ) -> Option<u32> {
-    let deadline = Instant::now() + bound;
+    let deadline = Instant::now() + bound.max(common::CEILING);
     loop {
         if let Some(v) = probe() {
             return Some(v);

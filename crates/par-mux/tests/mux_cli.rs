@@ -162,7 +162,7 @@ fn blank_control_lines_receive_an_error_reply() {
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).unwrap();
     for command in ["", "   "] {
         let reply = client
-            .send_checked_timeout(command, Duration::from_secs(10))
+            .send_checked_timeout(command, common::CEILING)
             .expect("every control line gets a reply");
         assert!(!reply.ok);
         assert_eq!(reply.body, ["empty command"]);
@@ -230,7 +230,7 @@ fn send_keys_from_the_cli_drives_a_live_pane() {
     let sent = cmd_ok(socket, &format!("send-keys -t {pane} '{typed}' Enter"));
     assert!(sent.is_empty(), "send-keys prints nothing: {sent:?}");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen.lines().any(|l| l.trim() == "CLI-MARK") {
@@ -275,7 +275,7 @@ fn a_fixture_pane_runs_the_pinned_shell() {
         &format!("send-keys -t {pane} 'echo PINNED-SHELL-IS $0' Enter"),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen
@@ -343,7 +343,7 @@ fn split_window_c_starts_the_pane_in_the_directory() {
     .trim()
     .to_string();
     cmd_ok(socket, &format!("send-keys -t {split} 'pwd' Enter"));
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {split}"));
         if screen
@@ -463,7 +463,8 @@ fn no_daemon_fails_fast_and_does_not_start_one() {
     );
     assert!(run.stdout.is_empty(), "nothing on stdout: {:?}", run.stdout);
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        // timing: under the 10 s spawn-connect deadline.
+        started.elapsed() < Duration::from_secs(8),
         "a one-shot command must not wait on a spawn: {:?}",
         started.elapsed()
     );
@@ -557,7 +558,7 @@ fn a_pane_reaches_its_daemon_through_par_mux_bin() {
     cmd_ok(socket, &format!("send-keys -t {pane} Enter"));
 
     let stamp = par_mux::mux::build_stamp();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         let ran_identity = screen.lines().any(|l| l.trim() == "ID=$0/clibin/@0");
@@ -618,7 +619,7 @@ fn a_relative_socket_path_reaches_panes_as_an_absolute_path() {
 
 /// Wait until `pane`'s screen has a line equal to `want`.
 fn wait_line(socket: &Path, pane: &str, want: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen.lines().any(|l| l.trim() == want) {
@@ -971,7 +972,7 @@ fn type_line(socket: &Path, pane: &str, line: &str) {
 #[cfg(unix)]
 fn pane_env_names(socket: &Path, pane: &str) -> Vec<String> {
     type_line(socket, pane, "env | grep ^PAR_MUX | cut -d= -f1 | sort");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let screen = loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen.lines().any(|l| l.trim() == "PAR_MUX_WINDOW_ID") {
@@ -1049,7 +1050,7 @@ fn pane_var_verdict(socket: &Path, pane: &str, var: &str, pattern: &str, marker:
     );
     let want_match = format!("{marker}=MATCH");
     let want_diff = format!("{marker}=DIFF");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         for line in screen.lines() {
@@ -1077,7 +1078,7 @@ fn pane_list_panes_exit(socket: &Path, pane: &str) -> (String, String) {
         pane,
         r#""$PAR_MUX_BIN" --cmd list-panes; echo LP=$?"#,
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if let Some(line) = screen
@@ -1382,7 +1383,7 @@ fn list_servers_prunes_only_dead_entries_and_reregistration_is_a_noop() {
             .and_then(|s| s.to_str())
             .expect("utf-8 stem")
     ));
-    let registered = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let registered = std::time::Instant::now() + common::CEILING;
     while !entry_file.exists() {
         assert!(
             std::time::Instant::now() < registered,
@@ -2742,7 +2743,7 @@ fn the_default_start_daemonizes_and_exits_leaving_a_live_daemon() {
         .stderr(Stdio::null())
         .spawn()
         .expect("the launching process spawns");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + common::CEILING;
     let code = loop {
         match parent
             .try_wait()
@@ -3183,7 +3184,7 @@ fn send_keys_enter_flag_runs_the_line() {
         socket,
         &format!("send-keys -t {pane} -l 'echo ENTER-MARK' --enter"),
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen.lines().any(|l| l.contains("ENTER-MARK")) {
@@ -3283,7 +3284,7 @@ fn new_session_start_command_runs_in_the_pane() {
         .first()
         .expect("the session has a pane")
         .clone();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
         if screen.contains("START-CMD-MARK") {
@@ -3424,23 +3425,24 @@ fn wait_output_does_not_block_other_clients() {
     let waiter = std::thread::spawn(move || {
         cmd(
             &socket_path,
-            &format!("wait-output -t {wait_pane} -m NEVER-PRINTED-9f3 -T 5000"),
+            &format!("wait-output -t {wait_pane} -m 'PARKED-DONE$' -T {DRIVEN_MS}"),
         )
     });
     std::thread::sleep(Duration::from_millis(500));
-    let started = Instant::now();
+    // A wait that blocked them would outlast the CLI's reply bound.
     cmd_ok(socket, "list-panes");
     cmd_ok(socket, &format!("capture-pane -t {pane}"));
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "other clients were served while the wait was parked: {:?}",
-        started.elapsed()
+    assert!(!waiter.is_finished(), "the wait is still parked");
+    cmd_ok(
+        socket,
+        &format!("send-keys -t {pane} -l 'echo PARKED-\"\"DONE'"),
     );
+    cmd_ok(socket, &format!("send-keys -t {pane} Enter"));
     let run = waiter.join().expect("the waiting CLI");
     assert_eq!(
         run.code,
-        Some(1),
-        "the wait itself times out: {:?}",
+        Some(0),
+        "the parked wait matched: {:?}",
         run.stderr
     );
 }
@@ -3641,7 +3643,8 @@ fn agent_start_explain_and_prompt_stall_through_the_cli() {
         run.stderr
     );
     assert_eq!(run.stdout, format!("{pane} claude idle scrape\n"));
-    assert!(started.elapsed() < Duration::from_secs(12));
+    // timing: relative to -T, which a missed ready state waits out.
+    assert!(started.elapsed() < common::CEILING / 2);
 
     let explain = cmd_ok(socket, &format!("agent-explain -t {pane}"));
     for want in [

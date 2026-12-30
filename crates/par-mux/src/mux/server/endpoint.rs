@@ -413,7 +413,7 @@ mod shared_endpoint_tests {
         writeln!(stream, "version").expect("write");
         crate::mux::test_wait::until(
             "the connection is queued",
-            std::time::Duration::from_secs(10),
+            crate::mux::test_wait::CEILING,
             || (!rx.inner.is_empty()).then_some(()),
             || "nothing queued".to_string(),
         );
@@ -424,7 +424,7 @@ mod shared_endpoint_tests {
         let shutdown = server.shutdown_signal();
         let running = std::thread::spawn(move || server.run());
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(crate::mux::test_wait::CEILING))
             .expect("timeout");
         let mut reply = String::new();
         std::io::BufReader::new(stream)

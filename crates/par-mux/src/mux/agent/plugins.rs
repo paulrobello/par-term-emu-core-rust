@@ -859,7 +859,7 @@ mod tests {
         let command = format!("sleep 20 & echo $! > {}; wait", pidfile.display());
         let engine = PluginEngine::default();
         let mut child = hook_command(&command).spawn().expect("hook spawns");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let pid: libc::pid_t = loop {
             let text = std::fs::read_to_string(&pidfile).unwrap_or_default();
             if let Ok(pid) = text.trim().parse() {
@@ -1076,7 +1076,7 @@ mod tests {
         let previous = swap_engine(Some(engine.clone()));
         dispatch_notification(&par_term_emu_core::tmux_control::TmuxNotification::SessionsChanged);
         // The hook writes synchronously in the test command; wait bounded.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         // The shell creates the file before printf fills it.
         while std::fs::read_to_string(&out).unwrap_or_default().is_empty()
             && std::time::Instant::now() < deadline
@@ -1118,7 +1118,7 @@ mod tests {
                 .filter(|hook| hook.plugin == "b")
                 .count()
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         for sent in 1..=16 {
             engine.dispatch("pane-exited", "%pane-exited %1");
             while healthy_running() > 0
@@ -1204,7 +1204,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || tx.send(PluginEngine::load(&dir)));
-        rx.recv_timeout(std::time::Duration::from_secs(10))
+        rx.recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the load blocked")
     }
 
@@ -1270,7 +1270,7 @@ mod tests {
         dispatch_notification(&par_term_emu_core::tmux_control::TmuxNotification::SessionsChanged);
         // The reap passes run on the cadence worker; drive them directly,
         // bounded, until both children are collected.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while engine.hooks_running() > 0 && std::time::Instant::now() < deadline {
             engine.reap_expired();
             std::thread::sleep(std::time::Duration::from_millis(20));

@@ -190,7 +190,7 @@ contains = ["Override Idle"]
         let path = dir.path().to_path_buf();
         std::thread::spawn(move || tx.send(ScrapeEngine::load(Some(&path))));
         let engine = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the load blocked");
         assert!(engine.set_for("claude").is_some());
         assert!(engine.set_for("unbundled").is_none());

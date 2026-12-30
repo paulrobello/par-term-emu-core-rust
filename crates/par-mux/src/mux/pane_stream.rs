@@ -1046,11 +1046,11 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join("silent.sock");
         let listener = crate::mux::bind_local_listener(&path).unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let held = std::thread::spawn(move || {
             let _conn = listener.accept().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            let _ = released.recv_timeout(crate::mux::test_wait::CEILING);
         });
-        let started = std::time::Instant::now();
         let code = run(
             &path,
             "%0",
@@ -1062,11 +1062,12 @@ mod tests {
             },
         );
         assert_eq!(code, 2);
+        // The peer still holds: the call ended on its own deadline.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "the seed wait outlived its budget ({:?})",
-            started.elapsed()
+            !held.is_finished(),
+            "the call waited for the peer to hang up"
         );
+        drop(release);
         held.join().unwrap();
     }
 

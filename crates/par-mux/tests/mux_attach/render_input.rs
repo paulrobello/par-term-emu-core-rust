@@ -83,20 +83,22 @@ fn render_mode_click_repaint_coalesces_into_one_frame() {
         while Instant::now() < end {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(c) => {
-                    let hit = out.windows(needle.len()).any(|w| w == needle);
                     out.extend_from_slice(&c);
-                    if hit {
+                    if out.windows(needle.len()).any(|w| w == needle) {
                         break;
                     }
                 }
-                Err(_) => break,
+                // Silence is not the needle: a loaded host leaves gaps
+                // longer than one receive slice.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         out
     };
 
     // Boot: htop's legend names Setup.
-    let _ = wait_for(b"Setup", Duration::from_secs(10));
+    let _ = wait_for(b"Setup", common::CEILING);
     let _ = drain(Duration::from_millis(500));
 
     // The legend's Setup cell opens the dialog; the Screens category row
@@ -112,12 +114,12 @@ fn render_mode_click_repaint_coalesces_into_one_frame() {
             .expect("release");
         to_child.flush().ok();
         if settle > 0 {
-            let _ = wait_for(b"[Setup]", Duration::from_secs(5));
+            let _ = wait_for(b"[Setup]", common::CEILING);
             let _ = drain(Duration::from_millis(500));
         }
     }
     // The release's trace line anchors the window; drain 400 ms of it.
-    let _ = wait_for(b"release=true", Duration::from_secs(5));
+    let _ = wait_for(b"release=true", common::CEILING);
     let window = drain(Duration::from_millis(400));
 
     let text = String::from_utf8_lossy(&window);
@@ -178,7 +180,7 @@ fn render_mode_prefix_flag_rebinds_the_detach_chord() {
     host.to_child.write_all(&[0x01, b'd']).expect("C-a d");
     host.to_child.flush().ok();
     assert_eq!(
-        child_exit(&mut host, Duration::from_secs(10)),
+        child_exit(&mut host, common::CEILING),
         Some(0),
         "C-a d must detach with exit 0. stderr: {}",
         stderr.lock().unwrap()
@@ -221,7 +223,7 @@ fn render_mode_arrow_keys_reencode_per_the_panes_decckm() {
     // follows it, so the shell's echo never matches) so the replay
     // carries it before the client mirrors the pane — a fixed sleep raced
     // a slow shell prompt under full-gate load.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -257,7 +259,7 @@ fn render_mode_arrow_keys_reencode_per_the_panes_decckm() {
 
     // `ESC O A` prints as `^[OA` under `cat -v`. The authority is the
     // pane itself: poll its capture for the SS3 spelling.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -308,7 +310,7 @@ fn render_mode_forward_delete_reaches_the_pane() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("enter");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -344,7 +346,7 @@ fn render_mode_forward_delete_reaches_the_pane() {
         .expect("csi-u delete");
     host.to_child.flush().ok();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -396,7 +398,7 @@ fn render_mode_forward_delete_reaches_the_pane() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("enter");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -413,7 +415,7 @@ fn render_mode_forward_delete_reaches_the_pane() {
     }
     host.to_child.write_all(b"\x1b[3~").expect("delete again");
     host.to_child.flush().ok();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -475,21 +477,28 @@ fn render_mode_wheel_scrolls_client_scrollback_without_mouse_mode() {
 
     let (mut host, _stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
     // Settle on the live paint.
-    expect_output(
+    let mut all = expect_output(
         &host,
         b"\x1b[?1002h",
-        Duration::from_secs(10),
+        common::CEILING,
         "render client enabled host mouse reporting",
     );
-    expect_output(
-        &host,
-        b"HISTLINE-40",
-        Duration::from_secs(10),
-        "HISTLINE-40 on the host screen",
-    );
-    // Drain the settle paint so the post-wheel read is wheel-attributable.
-    while host.output_rx.try_recv().is_ok() {}
-
+    // The oldest history line the host screen shows: a scroll lowers it.
+    let oldest = |screen: &str| {
+        screen
+            .split("HISTLINE-")
+            .skip(1)
+            .filter_map(|rest| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<u32>().ok()
+            })
+            .min()
+    };
+    let live = screen_until(&host, &mut all, common::CEILING, |s| {
+        s.contains("HISTLINE-40")
+    });
+    let live_oldest = oldest(&live).expect("history on the live screen");
+    screen_stable(&host, &mut all, Duration::from_millis(500), common::CEILING);
     // Wheel up over the pane: SGR wheel-up at (10, 5), 1-based. The view
     // shifts up 3 lines, so the pane rect's TOP view row repaints with
     // scrollback-only content. (Which history line lands there depends on
@@ -505,7 +514,7 @@ fn render_mode_wheel_scrolls_client_scrollback_without_mouse_mode() {
     // `after` capture differ spuriously (card 01a13c1f0c). Baseline only
     // once the daemon grid holds still — two identical captures 300ms
     // apart — so `after` can only differ by a real wheel effect.
-    let settle_deadline = Instant::now() + Duration::from_secs(10);
+    let settle_deadline = Instant::now() + common::CEILING;
     let before = loop {
         let a = client
             .send(&format!("capture-pane -t {pane}"))
@@ -529,10 +538,12 @@ fn render_mode_wheel_scrolls_client_scrollback_without_mouse_mode() {
         .write_all(b"\x1b[<64;10;5M")
         .expect("wheel up");
     host.to_child.flush().ok();
-    let scrolled = wait_for_output(&host, b"\x1b[1;", Duration::from_secs(5));
+    let scrolled = screen_until(&host, &mut all, common::CEILING, |s| {
+        oldest(s).is_some_and(|line| line < live_oldest)
+    });
     assert!(
-        !scrolled.is_empty(),
-        "the wheel must repaint the pane rect's top rows from scrollback"
+        oldest(&scrolled).is_some_and(|line| line < live_oldest),
+        "the wheel must repaint the pane rect's top rows from scrollback: {scrolled}"
     );
     let after = client
         .send(&format!("capture-pane -t {pane}"))
@@ -580,7 +591,7 @@ fn render_mode_mouse_forwards_pane_relative_when_pane_owns_mouse() {
     // Wait for the daemon's pane to show the marker (the DECSET precedes
     // it), then for the render client to paint it (its emulator consumed
     // the DECSET too) before clicking.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -618,7 +629,7 @@ fn render_mode_mouse_forwards_pane_relative_when_pane_owns_mouse() {
     host.to_child.flush().ok();
     // Poll the daemon's view of the pane: the client forwards the report,
     // `cat -v` echoes it, and the pane emulator records it.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -669,7 +680,7 @@ fn render_mode_wheel_forwards_to_a_pane_that_owns_mouse() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("enter");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -703,7 +714,7 @@ fn render_mode_wheel_forwards_to_a_pane_that_owns_mouse() {
     // ESC[<64;9;3M.
     host.to_child.write_all(b"\x1b[<64;10;5M").expect("wheel");
     host.to_child.flush().ok();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -753,7 +764,7 @@ fn render_mode_scroll_gesture_sends_nothing_but_the_reports() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("enter");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -770,7 +781,7 @@ fn render_mode_scroll_gesture_sends_nothing_but_the_reports() {
     }
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut painted: Vec<u8> = Vec::new();
     while !plain_text(&painted).contains("MOUSE-ON") {
         assert!(
@@ -869,42 +880,36 @@ fn render_mode_prefix_bracket_enters_scroll_mode_and_q_exits() {
     );
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
-    expect_output(
+    let mut all = expect_output(
         &host,
         b"\x1b[?1002h",
-        Duration::from_secs(10),
+        common::CEILING,
         "render client enabled host mouse reporting",
     );
-    expect_output(
-        &host,
-        b"HISTLINE-40",
-        Duration::from_secs(10),
-        "HISTLINE-40 on the host screen",
-    );
-    while host.output_rx.try_recv().is_ok() {}
+    let live = |s: &str| s.contains("HISTLINE-40") && !s.contains("-- COPY --");
+    let shown = screen_until(&host, &mut all, common::CEILING, live);
+    assert!(live(&shown), "HISTLINE-40 on the host screen: {shown}");
 
     // prefix [ (C-b then '['). The viewport jumps one viewport up and the
     // pane rect's top rows repaint from scrollback.
     host.to_child.write_all(&[0x02, b'[']).expect("prefix [");
     host.to_child.flush().ok();
-    let scrolled = wait_for_output(&host, b"scroll", Duration::from_secs(10));
+    let copying = |s: &str| s.contains("-- COPY --");
+    let shown = screen_until(&host, &mut all, common::CEILING, copying);
     assert!(
-        !scrolled.is_empty(),
-        "prefix [ must repaint the pane rect from scrollback (the [scroll +N] \
-         status cue or the history rows). stderr: {}\nbytes: {:?}",
-        stderr.lock().unwrap(),
-        String::from_utf8_lossy(&scrolled)
+        copying(&shown),
+        "prefix [ must enter copy mode. stderr: {}\nscreen: {shown}",
+        stderr.lock().unwrap()
     );
 
     // q exits: the live view returns (HISTLINE-40 repaints) and keys reach
     // the pane again.
     host.to_child.write_all(b"q").expect("q");
     host.to_child.flush().ok();
-    let restored = wait_for_output(&host, b"HISTLINE-40", Duration::from_secs(10));
+    let restored = screen_until(&host, &mut all, common::CEILING, live);
     assert!(
-        !restored.is_empty(),
-        "q must snap the view back to live (HISTLINE-40 repaints): {:?}",
-        String::from_utf8_lossy(&restored)
+        live(&restored),
+        "q must snap the view back to live: {restored}"
     );
 
     // Keys reach the pane again: an `echo` runs, the marker lands.
@@ -996,7 +1001,7 @@ fn render_mode_copy_mode_e_opens_the_scrollback_in_the_editor() {
     host.to_child.write_all(&[0x02, b'e']).expect("prefix e");
     host.to_child.flush().ok();
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while !copy.exists() {
         assert!(
             Instant::now() < deadline,

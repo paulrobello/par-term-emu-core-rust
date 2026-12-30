@@ -218,7 +218,7 @@ mod tests {
 
         // The shell needs a moment to run and flush. Poll rather than sleep a
         // fixed duration so a fast machine does not wait and a slow one does.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while seen.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
@@ -254,7 +254,7 @@ mod tests {
                 },
             )
             .expect("pane should spawn");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !String::from_utf8_lossy(&collected.lock()).contains("FIRST-BYTE-MARK") {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -292,7 +292,7 @@ mod tests {
         // The marker proves the trap is installed; a SIGHUP before it
         // kills the shell without running the trap. Read it off the screen:
         // the shell can print it before `on_output` registers.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !pane.terminal().read().content().contains("READY-MARK") {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -377,7 +377,7 @@ mod tests {
         // callback fires after the bytes are applied to the daemon terminal,
         // so complete sink bytes imply the graphic is already in the
         // daemon's store.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !sink_bytes.lock().ends_with(b"\x1b\\") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }

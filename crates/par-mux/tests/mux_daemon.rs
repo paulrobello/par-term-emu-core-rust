@@ -278,7 +278,7 @@ fn an_unclosed_synchronized_update_is_shown() {
     // its seed's tail, and has to be told to show them too.
     let mut late: Option<(MuxClient, par_term_emu_core::terminal::Terminal)> = None;
     let mut late_saw = false;
-    while started.elapsed() < Duration::from_secs(8)
+    while started.elapsed() < common::CEILING
         && (daemon_after.is_none() || copy_after.is_none() || !late_saw)
     {
         // The pane's copy has the bytes, so the update is open in the daemon.
@@ -374,7 +374,7 @@ fn pane_titles_broadcast_query_and_clear() {
     // assumption is the honest shape.
     let set_line = format!("%pane-title-changed {pane} My build pane");
     let mut seen = String::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         seen.push_str(&command(&mut writer_b, &mut reader_b, "list-panes").join(""));
         if seen.lines().any(|l| l == set_line) {
@@ -410,7 +410,7 @@ fn pane_titles_broadcast_query_and_clear() {
     );
     let clear_line = format!("%pane-title-changed {pane}");
     let mut seen = String::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         seen.push_str(&command(&mut writer_b, &mut reader_b, "list-panes").join(""));
         if seen.lines().any(|l| l == clear_line) {
@@ -591,7 +591,7 @@ fn sigterm_saves_state_on_the_way_out() {
         &mut reader,
         &format!("send-keys -t {pane} 'echo ZQX-SHUTDOWN-MARKER' Enter"),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = command(
             &mut writer,
@@ -672,7 +672,7 @@ fn exit_action_shell_respawns_the_dead_pane_into_a_shell() {
     std::thread::sleep(Duration::from_millis(1500));
     client.send("send-keys -t %0 'exit 7' Enter").expect("exit");
     use par_term_emu_core::tmux_control::TmuxNotification;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let (mut saw_exit_7, mut saw_respawn, mut saw_exit_9) = (false, false, false);
     let mut exit9_sent = false;
     while !(saw_exit_7 && saw_respawn && saw_exit_9) {
@@ -786,7 +786,7 @@ fn a_dead_pane_is_held_announced_and_respawnable() {
     client
         .send("send-keys -t %0 'echo RESPAWNED-OUT | tr A-Z a-z' Enter")
         .expect("send-keys");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut saw = false;
     while Instant::now() < deadline && !saw {
         if let Ok(par_term_emu_core::tmux_control::TmuxNotification::Output {
@@ -806,7 +806,7 @@ fn a_dead_pane_is_held_announced_and_respawnable() {
 
 /// Poll `list-panes` until `pane` is gone, panicking with `what` past 10 s.
 fn wait_pane_gone(client: &mut MuxClient, pane: &str, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let listed = client.send("list-panes").expect("list-panes").join("\n");
         if !pane_ids(&listed).iter().any(|p| p == pane) {
@@ -819,7 +819,7 @@ fn wait_pane_gone(client: &mut MuxClient, pane: &str, what: &str) {
 
 /// Poll `pane-info -t <pane>` until it reports `exited=<code>`.
 fn wait_pane_exited(client: &mut MuxClient, pane: &str, code: i32) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -865,7 +865,7 @@ fn the_auto_remove_default_deletes_a_dead_pane() {
     // The deterministic death: `-k` replaces the shell with `exit 3`, which
     // is gone before the next reap pass.
     command(&mut writer, &mut reader, "respawn-pane -t %0 -k exit 3");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let listed = command(&mut writer, &mut reader, "list-panes").join("");
         if !pane_ids(&listed).iter().any(|p| p == "%0") {
@@ -911,7 +911,7 @@ fn reload_config_flips_remain_on_exit_live() {
     // last pane, so auto-remove removes it without emptying anything.
     command(&mut writer, &mut reader, "new-session -s sibling");
     command(&mut writer, &mut reader, "respawn-pane -t %0 -k exit 3");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = command(&mut writer, &mut reader, "pane-info -t %0").join("");
         if info.contains(" exited=3") {
@@ -937,7 +937,7 @@ fn reload_config_flips_remain_on_exit_live() {
     // The next death is auto-removed with no restart.
     command(&mut writer, &mut reader, "respawn-pane -t %0");
     command(&mut writer, &mut reader, "respawn-pane -t %0 -k exit 4");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let listed = command(&mut writer, &mut reader, "list-panes").join("");
         if !listed.contains("%0") {
@@ -976,7 +976,7 @@ fn auto_remove_cascades_a_workspaces_last_pane_on_app_exit() {
 
     // The broadcast tail: the death, then the removal geometry — the same
     // lines an explicit kill-pane of the pane produces.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let (mut close, mut sessions, mut workspaces) = (false, false, false);
     while !(close && sessions && workspaces) {
         assert!(Instant::now() < deadline, "the cascade never completed");
@@ -1020,7 +1020,7 @@ fn auto_remove_cascades_a_workspaces_last_pane_on_app_exit() {
 fn wait_pane_respawned(client: &mut MuxClient, pane: &str) -> bool {
     use par_term_emu_core::tmux_control::TmuxNotification;
     let mut exited_first = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         assert!(
             Instant::now() < deadline,
@@ -1116,7 +1116,7 @@ fn workspace_respawn_restarts_the_last_pane_in_place() {
     client
         .send("send-keys -t %0 'echo RESPAWN-LIVE | tr A-Z a-z' Enter")
         .expect("send-keys");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let screen = client
             .send("capture-pane -p -t %0")
@@ -1189,7 +1189,7 @@ fn workspace_respawn_survives_a_daemon_restart() {
             .send("set-workspace-respawn -t main on")
             .expect("set on");
         let _ = client.send("kill-server");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + common::CEILING;
         while MuxClient::connect(fixture.socket()).is_ok() {
             assert!(Instant::now() < deadline, "the daemon never stopped");
             std::thread::sleep(Duration::from_millis(50));
@@ -1367,7 +1367,7 @@ fn respawn_pane_ignores_flags_inside_the_command() {
     client
         .send("respawn-pane -t %0 -k sh -c 'echo RESP-$((6*7))'")
         .expect("restart");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let (mut respawned, mut output) = (false, false);
     while Instant::now() < deadline && !(respawned && output) {
         match client
@@ -1420,7 +1420,7 @@ fn kill_server_stops_the_daemon_after_a_final_save() {
         "kill-server must succeed on a running server: {reply}"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while !handle.is_finished() {
         assert!(Instant::now() < deadline, "the server never stopped");
         std::thread::sleep(Duration::from_millis(50));
@@ -1474,7 +1474,7 @@ fn a_split_pane_pushes_its_output_to_clients() {
     client
         .send(&format!("send-keys -t {new_pane} '{marker_cmd}' Enter"))
         .expect("send-keys");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut saw = false;
     while Instant::now() < deadline && !saw {
         if let Ok(par_term_emu_core::tmux_control::TmuxNotification::Output {
@@ -1504,7 +1504,7 @@ fn next_layout_change(
     want_flags: &str,
     want_split: bool,
 ) -> (String, String) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         if let Ok(par_term_emu_core::tmux_control::TmuxNotification::LayoutChange {
             window_layout,
@@ -1577,7 +1577,7 @@ fn next_notification(
     client: &mut par_mux::mux::MuxClient,
     mut pred: impl FnMut(&par_term_emu_core::tmux_control::TmuxNotification) -> bool,
 ) -> par_term_emu_core::tmux_control::TmuxNotification {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         if let Ok(note) = client
             .notifications()
@@ -1872,7 +1872,7 @@ fn restart_detaches_before_serving() {
         .expect("--restart spawns");
     // Bounded: unfixed, --restart serves in this process forever, and a bare
     // wait() would hang the suite instead of reporting the failure.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let exited = loop {
         match restart.try_wait().expect("--restart is waitable") {
             Some(status) => break status,
@@ -1889,7 +1889,7 @@ fn restart_detaches_before_serving() {
     );
 
     // The serving half: a detached grandchild owns the socket.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while connect_local_stream(fixture.socket()).is_err() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1915,7 +1915,7 @@ fn restart_detaches_before_serving() {
     // then assert it leads its own session and is neither the exited
     // parent's pid nor the test's session.
     let mut daemon_pid = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while daemon_pid.is_none() && Instant::now() < deadline {
         let ps = Command::new("ps")
             .args(["-ww", "-axo", "pid=,args="])
@@ -1984,7 +1984,7 @@ fn restart_detaches_before_serving() {
         "--stop reaps the detached daemon: {status:?}"
     );
     // The stopped pid must be gone (bounded probe; init reaps the orphan).
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         if signal::kill(daemon_pid, Some(Signal::SIGCONT)).is_err() {
             break;
@@ -2058,6 +2058,7 @@ fn accept_emfile_keeps_the_daemon_serving() {
     // limit bites. Pre-fix, EMFILE breaks the accept loop and the daemon
     // exits within this window (observed via BrokenPipe on the established
     // client); post-fix it backs off and the deadline simply expires.
+    // timing: observation window.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if child.try_wait().expect("daemon is waitable").is_some() {
@@ -2191,7 +2192,7 @@ fn low_fd_daemon_keeps_serving(cap: libc::rlim_t) {
         .status()
         .expect("--stop runs");
     assert!(status.success(), "--stop reaches the daemon: {status:?}");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     while child.try_wait().expect("daemon is waitable").is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2225,7 +2226,7 @@ fn oversized_control_line_gets_error_and_close() {
         let _ = writer.flush();
 
         let mut reply = String::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + common::CEILING;
         while Instant::now() < deadline {
             let mut line = String::new();
             match reader.read_line(&mut line) {
@@ -2293,7 +2294,7 @@ fn an_unterminated_stream_over_budget_closes_the_connection() {
         // never answers from parking this test in `read_line` forever.
         let _ = stream.set_recv_timeout(Some(Duration::from_millis(250)));
         let mut writer = stream.try_clone().expect("clone");
-        let _ = writer.set_send_timeout(Some(Duration::from_secs(5)));
+        let _ = writer.set_send_timeout(Some(common::CEILING));
         let mut reader = BufReader::new(stream);
 
         let pushed = std::thread::spawn(move || {
@@ -2316,7 +2317,7 @@ fn an_unterminated_stream_over_budget_closes_the_connection() {
         // Outside the loop: a recv-timeout wake mid-line leaves the partial
         // in `line` for the next read to finish.
         let mut line = String::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + common::CEILING;
         while Instant::now() < deadline {
             match reader.read_line(&mut line) {
                 Ok(0) => {
@@ -2449,7 +2450,7 @@ fn pane_info_reports_the_panes_foreground_command() {
 
     // Idle: the token names the pane's own shell. The shell may take a
     // moment to appear in the process table, so poll for a non-empty name.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let idle_name = loop {
         let reply = client.send("pane-info -t %0").expect("info").join("");
         if let Some(name) = cmd_token(&reply).filter(|n| !n.is_empty()) {
@@ -2470,7 +2471,7 @@ fn pane_info_reports_the_panes_foreground_command() {
     client
         .send("send-keys -t %0 'sleep 15' Enter")
         .expect("send");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let reply = client.send("pane-info -t %0").expect("info").join("");
         if cmd_token(&reply).as_deref() == Some("sleep") {
@@ -3022,7 +3023,7 @@ fn workspace_commands_over_the_wire() {
         // The observer saw the %workspaces-changed broadcasts (new-workspace,
         // select, rename, and kill all cue the roster).
         let mut saw = 0;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + common::CEILING;
         while Instant::now() < deadline && saw < 2 {
             match observer
                 .notifications()
@@ -3070,7 +3071,7 @@ fn poll_until(
     needle: &str,
 ) -> String {
     let mut seen = String::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     while !seen.contains(needle) {
         seen.push_str(&command(writer, reader, probe).join(""));
         assert!(
@@ -3142,7 +3143,7 @@ fn window_sizes_to_the_smallest_viewing_client_and_grows_on_disconnect() {
     );
     let mut seen: Vec<String> = report;
     seen.extend(b_report);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     while !seen.join("").contains("%layout-change @0 0000,60x20") {
         seen.extend(command(&mut writer_a, &mut reader_a, "list-panes"));
         assert!(
@@ -3494,7 +3495,7 @@ fn a_following_client_reconstructs_the_switched_window_screen() {
     // replays the pane's screen-restore stream, which a REAL terminal
     // emulator reconstructs into a screen — no raw needle matching against
     // escape soup.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     let mut rendered_ok = false;
     while Instant::now() < deadline {
         let replay = command(
@@ -3708,7 +3709,7 @@ fn daemon_exits_log_their_reason() {
         .status()
         .expect("--stop runs");
     assert!(stop.success(), "--stop exits 0: {stop:?}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while daemon.try_wait().expect("waitable").is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -3738,7 +3739,7 @@ fn daemon_exits_log_their_reason() {
         .spawn()
         .expect("the empty daemon spawns");
     wait_listening(&socket);
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while daemon.try_wait().expect("waitable").is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -3787,7 +3788,7 @@ fn save_load_layout_round_trip() {
         "cmd={}",
         base64::engine::general_purpose::STANDARD.encode("sleep")
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -3940,7 +3941,7 @@ fn select_layout_e2e_tiled_via_control_socket() {
 
     // Tiled for three panes is a top-level stack `[row{p,p},p]`, while the
     // earlier split frames are top-level `{...}`.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut tiled = None;
     while Instant::now() < deadline && tiled.is_none() {
         if let Ok(par_term_emu_core::tmux_control::TmuxNotification::LayoutChange {
@@ -4085,7 +4086,7 @@ fn a_detached_keep_alive_start_survives_its_spawner_and_the_empty_grace() {
 
     // An exit-when-empty daemon self-exits ~5 s after going empty; the
     // keep-alive daemon must still accept across that whole window.
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         assert!(
             connect_local_stream(&sock).is_ok(),
@@ -4117,7 +4118,7 @@ fn a_detached_keep_alive_start_survives_its_spawner_and_the_empty_grace() {
         .output()
         .expect("run the stop");
     assert!(stopped.status.success(), "--stop must exit 0: {stopped:?}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while connect_local_stream(&sock).is_ok() {
         assert!(
             Instant::now() < deadline,
@@ -4174,7 +4175,7 @@ fn a_detached_start_without_keep_alive_exits_on_the_empty_grace() {
     // The grace is 5 s from the cadence's first empty observation; a
     // generous bound keeps a loaded host honest without weakening the
     // assertion: the daemon DOES go away on its own.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     while connect_local_stream(&sock).is_ok() {
         assert!(
             Instant::now() < deadline,
@@ -4185,7 +4186,7 @@ fn a_detached_start_without_keep_alive_exits_on_the_empty_grace() {
     // The log beside the state file carries the verdict line.
     let mut log = par_mux::mux::persist::state_file_in(&fixture.state_dir(), fixture.socket());
     log.as_mut_os_string().push(".log");
-    let verdict_deadline = Instant::now() + Duration::from_secs(5);
+    let verdict_deadline = Instant::now() + common::CEILING;
     let contents = loop {
         match std::fs::read_to_string(&log) {
             Ok(text) if text.contains("exit-when-empty") => break text,
@@ -4247,7 +4248,7 @@ fn the_daemon_tunes_its_glibc_allocator_unless_the_operator_did() {
         // The allocator lines come before the listener's, so the listening
         // line means the log is complete.
         let needle = "par-mux listening on";
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + common::CEILING;
         let log = loop {
             match std::fs::read_to_string(&stderr_path) {
                 Ok(text) if text.contains(needle) => break text,
@@ -4312,7 +4313,7 @@ fn the_daemon_trims_its_allocator_once_most_panes_have_closed() {
     use std::process::Stdio;
 
     fn wait_for_log(stderr_path: &std::path::Path, needle: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + common::CEILING;
         loop {
             match std::fs::read_to_string(stderr_path) {
                 Ok(text) if text.contains(needle) => break text,
@@ -4438,6 +4439,7 @@ fn a_save_past_the_file_size_limit_does_not_kill_the_daemon() {
         .send_ok(&format!("set-buffer {}", "x".repeat(90_000)))
         .expect("the buffer is stored");
 
+    // timing: observation window.
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         assert!(
