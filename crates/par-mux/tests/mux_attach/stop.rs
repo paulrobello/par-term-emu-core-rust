@@ -853,10 +853,8 @@ fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
     });
     wait_state(job.pid, "stopped again", |s| s.starts_with('T'));
     drain(&job.host, seen);
-    // Not for a render client: a frame it was drawing when the continue
-    // came can still reach the terminal.
     assert!(
-        mode == "render" || !seen[from..].contains(&0x1b),
+        !seen[from..].contains(&0x1b),
         "{mode}: {:?}",
         String::from_utf8_lossy(&seen[from..])
     );
@@ -957,4 +955,50 @@ fn a_wrapped_client_survives_bg_then_fg_or_a_termination() {
             resume(&mut job, &mut seen, &mut client, &pane, "AFTERWRAPBG");
         }
     }
+}
+
+/// The delete of the host's images is part of what a client continued without
+/// a stop gives back before it sets the terminal up again.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_render_client_deletes_its_image_after_sigstop_bg_fg() {
+    let (fixture, _daemon, mut client) = fixture_with_session("contimg");
+    let pane = session_first_pane(&mut client, "$0");
+    let script = kitty_image_script(fixture.client_config_path().parent().expect("dir"));
+    let mut job = spawn_job(&fixture, &["-t", &pane], "render", KITTY_CLIENT_CONFIG);
+    let mut seen = Vec::new();
+    // Answer the launch probe as a terminal with kitty graphics does.
+    read_until(&job.host, &mut seen, "the probe", |b| {
+        output_contains(b, KITTY_QUERY_PREFIX) && output_contains(b, b"\x1b[c")
+    });
+    job.host
+        .to_child
+        .write_all(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c")
+        .expect("answer");
+    wait_drawn(&job.host, &mut seen);
+    client
+        .send(&format!(
+            "send-keys -t {pane} -l \"cat {}\"",
+            script.display()
+        ))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    read_until(&job.host, &mut seen, "the image", |b| {
+        output_contains(b, b"\x1b_Ga=p")
+    });
+    drain(&job.host, &mut seen);
+    stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
+    background(&mut job, &mut seen, "render");
+    let from = seen.len();
+    step(&mut job, "fg");
+    let find = |b: &[u8], needle: &[u8]| b.windows(needle.len()).position(|w| w == needle);
+    read_until(&job.host, &mut seen, "the image again", |b| {
+        find(&b[from..], b"\x1b_Ga=p").is_some()
+    });
+    let after = &seen[from..];
+    let deleted = find(after, b"\x1b_Ga=d").expect("the image is deleted");
+    let left = find(after, b"\x1b[?1049l").expect("the alternate screen is left");
+    assert!(deleted < left, "{:?}", String::from_utf8_lossy(after));
 }

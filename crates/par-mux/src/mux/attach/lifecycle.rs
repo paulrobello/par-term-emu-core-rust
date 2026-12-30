@@ -121,6 +121,13 @@ fn release_background_stops() {
 
 /// Whether the kernel would let a background client change the modes without
 /// stopping it.
+#[cfg(not(unix))]
+fn background_stop_waived() -> bool {
+    false
+}
+
+/// Whether the kernel would let a background client change the modes without
+/// stopping it.
 #[cfg(unix)]
 fn background_stop_waived() -> bool {
     use nix::sys::signal::{SigSet, Signal};
@@ -208,9 +215,18 @@ pub(crate) fn take_stop() -> bool {
 }
 
 /// Whether the terminal is not ours to write to: the guards have given it
-/// back, or the client was continued in the background.
+/// back, or the client is in the background with raw mode still its own. The
+/// terminal is asked, because another thread can reach a write before the
+/// SIGCONT handler has run. Two exceptions, neither after a continue: a caught
+/// stop still hands the terminal back after a wrapper has given it to the
+/// shell, and a client the kernel lets set modes from the background was
+/// started that way on purpose.
 pub(crate) fn suspended() -> bool {
-    SUSPENDED.load(Ordering::SeqCst) || (CONTINUED.load(Ordering::SeqCst) && !in_foreground())
+    SUSPENDED.load(Ordering::SeqCst)
+        || (OWNED.load(Ordering::SeqCst)
+            && (CONTINUED.load(Ordering::SeqCst)
+                || !(HOLDING.load(Ordering::SeqCst) || background_stop_waived()))
+            && !in_foreground())
 }
 
 /// What a stop leaves the client to do.
@@ -297,9 +313,11 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         release_background_stops();
         return Stopped::CarryOn;
     }
+    // The terminal is ours again: a client continued with no stop gives back
+    // only now, and what `leave` writes through the guarded sinks must go out.
+    SUSPENDED.store(false, Ordering::SeqCst);
     give_back();
     RESUMES.fetch_add(1, Ordering::SeqCst);
-    SUSPENDED.store(false, Ordering::SeqCst);
     release_background_stops();
     Stopped::SetUp
 }

@@ -38,34 +38,28 @@ impl FlushSink for StdoutSink {
             diff.len(),
             out.len()
         ));
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(out.as_bytes());
-        let _ = stdout.flush();
+        write_host(&[out.as_bytes()]);
     }
 
     fn write_raw(&mut self, bytes: &[u8]) {
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(bytes);
-        let _ = stdout.flush();
+        write_host(&[bytes]);
     }
 
     fn repaint_all(&mut self) {
         super::trace_input(format_args!("repaint_all (clear screen)"));
-        let mut stdout = std::io::stdout().lock();
         // Reset whatever a pane app's passthrough bytes (or a previous
         // session) left borrowed on the host — a DECSTBM sized for a
         // pre-restart screen displaces every later scroll — then clear,
         // home, hide the cursor: the renderer owns the screen.
-        let _ = stdout.write_all(crate::mux::attach::HOST_TERMINAL_RESET);
-        let _ = stdout.write_all(b"\x1b[2J\x1b[H\x1b[?25l");
-        let _ = stdout.flush();
+        write_host(&[
+            crate::mux::attach::HOST_TERMINAL_RESET,
+            b"\x1b[2J\x1b[H\x1b[?25l",
+        ]);
     }
 
     fn anchor_hidden_cursor(&mut self, x: u16, y: u16) {
         super::trace_cursor(format_args!("anchor_hidden_cursor ({x}, {y})"));
-        let mut stdout = std::io::stdout().lock();
-        let _ = write!(stdout, "\x1b[{};{}H", y + 1, x + 1);
-        let _ = stdout.flush();
+        write_host(&[format!("\x1b[{};{}H", y + 1, x + 1).as_bytes()]);
     }
 
     fn place_cursor(&mut self, cursor: Option<(u16, u16, CursorStyle)>) {
@@ -81,10 +75,20 @@ impl FlushSink for StdoutSink {
             }
             None => out.push_str("\x1b[?25l"),
         }
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(out.as_bytes());
-        let _ = stdout.flush();
+        write_host(&[out.as_bytes()]);
     }
+}
+
+/// Every write of the sink: nothing goes out while the terminal is not ours.
+fn write_host(parts: &[&[u8]]) {
+    if crate::mux::attach::lifecycle::suspended() {
+        return;
+    }
+    let mut stdout = std::io::stdout().lock();
+    for part in parts {
+        let _ = stdout.write_all(part);
+    }
+    let _ = stdout.flush();
 }
 
 /// The DECSCUSR spelling for one core cursor shape (`CSI Ps SP q`, xterm
