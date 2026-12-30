@@ -6681,3 +6681,38 @@ fn a_remote_osc7_path_does_not_pick_a_live_panes_directory() {
         assert!(!screen.contains("is gone"), "{screen}");
     }
 }
+
+/// r6-daemon-03: a saved directory that does not answer holds only its own
+/// pane, with its record, and the others come back.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_does_not_answer_holds_only_its_own_pane() {
+    let good = tempfile::tempdir().unwrap();
+    let hung = tempfile::tempdir().unwrap();
+    let mut state = populated_tree().to_persist_state();
+    let panes = &mut state.sessions[0].windows[0].panes;
+    panes[0].cwd = Some(hung.path().display().to_string());
+    panes[1].cwd = Some(good.path().display().to_string());
+    let held = PaneId(panes[0].id);
+    let live = PaneId(panes[1].id);
+    let _block = crate::mux::dir_check::block_checks_of(hung.path());
+
+    let mut tree = MuxTree::from_persist_state_with_policy(
+        &state,
+        Box::new(ShellPaneFactory::default()),
+        true,
+        &crate::mux::config::AgentAppend::default(),
+        "",
+    )
+    .unwrap();
+
+    assert!(tree.pane_mut(live).unwrap().poll_running());
+    let pane = tree.pane(held).unwrap();
+    assert!(pane.dead(), "no process runs in another directory");
+    let screen = pane.terminal().read().content();
+    assert!(screen.contains("could not be restored"), "{screen}");
+    let saved = tree.to_persist_state();
+    let record = &saved.sessions[0].windows[0].panes[0];
+    assert_eq!(record.cwd.as_deref(), hung.path().to_str());
+    assert!(!record.dead, "the next start retries it");
+}
