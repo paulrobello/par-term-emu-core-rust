@@ -897,6 +897,8 @@ pub struct StreamSessionState {
     /// feed bytes into, or seal, another viewer's staged file. `None`
     /// between uploads.
     upload_owner: parking_lot::Mutex<Option<UploadClaim>>,
+    /// One permit: the session's turn at building a whole-history reply.
+    pub(crate) snapshot_turn: Arc<tokio::sync::Semaphore>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
 }
@@ -1001,6 +1003,7 @@ impl StreamSessionState {
             sent_shutdown: Mutex::new(None),
             output_batch: Mutex::default(),
             upload_owner: parking_lot::Mutex::new(None),
+            snapshot_turn: Arc::new(tokio::sync::Semaphore::new(1)),
             metrics: SessionMetrics::new(),
         }
     }

@@ -25,15 +25,32 @@ static SNAPSHOT_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     });
 
 /// One turn at building a whole-history reply, for [`off_runtime`].
-pub(super) async fn snapshot_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
-    Arc::clone(&SNAPSHOT_SLOTS).acquire_owned().await.ok()
+pub(super) struct SnapshotSlot {
+    _session: Option<tokio::sync::OwnedSemaphorePermit>,
+    _server: tokio::sync::OwnedSemaphorePermit,
+}
+
+pub(super) async fn snapshot_slot(session: &StreamSessionState) -> Option<SnapshotSlot> {
+    turn_then_slot(&session.snapshot_turn, &SNAPSHOT_SLOTS).await
+}
+
+/// The session's turn first, the server-wide slot second, in that order
+/// everywhere. A session then has one build at most waiting or running, so the
+/// queue of `slots` shares its turns between the sessions.
+async fn turn_then_slot(
+    turn: &Arc<tokio::sync::Semaphore>,
+    slots: &Arc<tokio::sync::Semaphore>,
+) -> Option<SnapshotSlot> {
+    let _session = Arc::clone(turn).acquire_owned().await.ok();
+    let _server = Arc::clone(slots).acquire_owned().await.ok()?;
+    Some(SnapshotSlot { _session, _server })
 }
 
 /// Run `build` on the blocking pool: a whole-history export and its encoding
 /// would hold a runtime worker that other viewers need. `None` if it failed,
 /// which ends the connection.
 pub(super) async fn off_runtime<T: Send + 'static>(
-    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    slot: Option<SnapshotSlot>,
     build: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let built = tokio::task::spawn_blocking(move || {
@@ -1640,5 +1657,35 @@ mod upload_error_tests {
             ),
             "upload failed: the file remains at /tmp/u/6-x\" failed: is incomplete"
         );
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use tokio::sync::Semaphore;
+
+    /// One session's queued builds do not all go ahead of another session's.
+    #[tokio::test]
+    async fn a_session_with_a_build_queued_takes_one_place_in_the_queue() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (a, b) = (Arc::new(Semaphore::new(1)), Arc::new(Semaphore::new(1)));
+        let (served, mut order) = tokio::sync::mpsc::unbounded_channel();
+        let first = turn_then_slot(&a, &slots).await.expect("open");
+        for (name, turn) in [("a2", &a), ("a3", &a), ("b1", &b)] {
+            let (turn, slots, served) = (Arc::clone(turn), Arc::clone(&slots), served.clone());
+            tokio::spawn(async move {
+                let _slot = turn_then_slot(&turn, &slots).await.expect("open");
+                served.send(name).expect("test waits");
+            });
+            // The runtime has one thread: the task is queued once this returns.
+            tokio::task::yield_now().await;
+        }
+        drop(first);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(order.recv().await.expect("served"));
+        }
+        assert_eq!(got, ["b1", "a2", "a3"]);
     }
 }

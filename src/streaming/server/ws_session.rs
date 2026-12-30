@@ -369,7 +369,7 @@ impl StreamingServer {
                                 ClientMessage::RequestRefresh => {
                                     // The turn first, then the position: it
                                     // must be current when the screen is read.
-                                    let slot = snapshot_slot().await;
+                                    let slot = snapshot_slot(&session).await;
                                     let at = session.output_position(&output_rx);
                                     let borders = session.viewer_declares_cell_borders(client_id);
                                     let shown = Arc::clone(&session);
@@ -393,7 +393,7 @@ impl StreamingServer {
                                     max_commands,
                                 } => {
                                     let terminal = Arc::clone(&session.terminal);
-                                    let built = off_runtime(snapshot_slot().await, move || {
+                                    let built = off_runtime(snapshot_slot(&session).await, move || {
                                         encode_frames([Self::build_snapshot_message(
                                             &terminal,
                                             &scope,
@@ -488,7 +488,7 @@ impl StreamingServer {
                             // transition.
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
-                            let slot = snapshot_slot().await;
+                            let slot = snapshot_slot(&session).await;
                             // Read before the snapshot: output ahead of a
                             // shutdown recorded by now is in the screen, and a
                             // later one is still to arrive on `output_rx`.
