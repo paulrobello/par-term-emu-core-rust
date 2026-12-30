@@ -64,3 +64,35 @@ describe('in the last column', () => {
 it('does nothing to a terminal that takes no provider', () => {
   expect(() => applyServerWidths({ unicode: { activeVersion: '' } } as unknown as Terminal)).not.toThrow();
 });
+
+describe('a joining character after an escape sequence', () => {
+  const SGR = '\x1b[31m';
+  it.each([
+    ['a combining mark', 'e', '\u0301', 1],
+    ['a mark on a wide character', '\u6f22', '\u0301', 2],
+    ['a skin tone', '\u{1f44d}', '\u{1f3fd}', 2],
+    ['U+FE0F', '\u26a0', '\ufe0f', 2],
+    ['the second half of a flag', '\u{1f1eb}', '\u{1f1f7}', 2],
+    ['an emoji after a joiner', '\u{1f468}\u200d', '\u{1f469}', 2],
+  ])('%s joins the cell before the cursor', async (_name, first, second, col) => {
+    const after = await screen(`${first}${SGR}${second}`);
+    expect([after.col, after.lines[0]]).toEqual([col, first + second]);
+  });
+
+  it('joins the last cell of a full line', async () => {
+    const after = await screen(`012345678e${SGR}\u0301`);
+    expect([after.row, after.lines]).toEqual([0, ['012345678e\u0301', '']]);
+  });
+
+  it('a third indicator does not join a flag', async () => {
+    expect((await screen(`\u{1f1eb}\u{1f1f7}${SGR}\u{1f1eb}`)).col).toBe(3);
+  });
+
+  it.each([
+    ['nothing', '\u0301', 0, ''],
+    ['text after it', '\u0301\u0301a', 1, 'a'],
+  ])('a mark in column 0 is dropped, with %s', async (_name, text, col, line) => {
+    const after = await screen(SGR + text);
+    expect([after.col, after.lines[0]]).toEqual([col, line]);
+  });
+});

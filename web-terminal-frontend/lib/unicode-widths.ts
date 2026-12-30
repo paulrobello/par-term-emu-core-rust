@@ -37,7 +37,60 @@ const wcwidth = (cp: number): 0 | 1 | 2 => {
 const isRegional = (cp: number): boolean => cp >= 0x1f1e6 && cp <= 0x1f1ff;
 const isEmoji = (cp: number): boolean => (cp >= 0x2600 && cp <= 0x27bf) || (cp >= 0x1f000 && cp <= 0x1ffff);
 
+interface Core {
+  _bufferService?: { cols: number; buffer: { x: number } };
+  _inputHandler?: {
+    print(data: Uint32Array, start: number, end: number): void;
+    _parser?: {
+      precedingJoinState: number;
+      setPrintHandler(handler: (data: Uint32Array, start: number, end: number) => void): void;
+    };
+  };
+}
+
+const isMark = (cp: number): boolean => wcwidth(cp) === 0 || inTable(MARKS_WITH_WIDTH, cp);
+
+/**
+ * xterm.js forgets the character before the cursor at every escape sequence, so
+ * a mark printed after one gets a column of its own. The server attaches it to
+ * the cell before the cursor whatever came between, and drops it in column 0.
+ */
+function joinAcrossSequences(term: Terminal): void {
+  const core = (term as unknown as { _core?: Core })._core;
+  const service = core?._bufferService;
+  const input = core?._inputHandler;
+  const parser = input?._parser;
+  if (!service?.buffer || typeof input?.print !== 'function' || typeof parser?.setPrintHandler !== 'function') {
+    return;
+  }
+
+  // What charProperties would have handed on after the cell before the cursor.
+  const stateBefore = (): number => {
+    const buffer = term.buffer.active;
+    const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+    let cell = line?.getCell(buffer.cursorX - 1);
+    if (cell?.getWidth() === 0) cell = line?.getCell(buffer.cursorX - 2);
+    if (!cell) return 0;
+    const cps = [...cell.getChars()].map((c) => c.codePointAt(0) ?? 0);
+    if (cps.length === 0) return value(0, cell.getWidth());
+    const state =
+      (isEmoji(cps[0]) ? EMOJI : 0) |
+      (cps.length === 1 && isRegional(cps[0]) ? REGIONAL : 0) |
+      (cps[cps.length - 1] === 0x200d ? ZWJ : 0);
+    return value(state, cell.getWidth());
+  };
+
+  parser.setPrintHandler((data, start, end) => {
+    if (parser.precedingJoinState === 0 && data[start] >= 0x80) {
+      if (service.buffer.x === 0) while (start < end && isMark(data[start])) start++;
+      else parser.precedingJoinState = stateBefore();
+    }
+    if (start < end) input.print(data, start, end);
+  });
+}
+
 export function applyServerWidths(term: Terminal): void {
+  joinAcrossSequences(term);
   if (typeof term.unicode?.register !== 'function') return;
   // A cluster widens only while the column after its first cell is free.
   const columnFree = (): boolean => term.buffer.active.cursorX < term.cols;
@@ -53,7 +106,7 @@ export function applyServerWidths(term: Terminal): void {
         // A pair may wrap: xterm.js then moves its first half along.
         return before && state & REGIONAL ? value(EMOJI, 2, true) : value(REGIONAL | EMOJI, width);
       }
-      if (width === 0 || inTable(MARKS_WITH_WIDTH, cp)) {
+      if (isMark(cp)) {
         if (!before) return value(0, width);
         const zwj = cp === 0x200d;
         const widens = cp === 0xfe0f || before + width >= 2 || (zwj && (state & EMOJI) !== 0);
