@@ -1191,13 +1191,37 @@ where
 /// Substitute capture groups in a template string
 ///
 /// Replaces `$0`, `$1`, `$2`, etc. with the corresponding capture group values.
+/// A `$` takes the longest run of digits that names a group, so `$10` is group
+/// 10 when there is one and group 1 followed by `0` otherwise. `$0` is always
+/// group 0, and a `$` that names no group stays as it is. Captured text is
+/// copied as it is: a `$1` inside it is not replaced.
 pub fn substitute_captures(template: &str, captures: &[String]) -> String {
-    let mut result = template.to_string();
-    // Replace in reverse order so $10 doesn't get partially replaced by $1
-    for (i, cap) in captures.iter().enumerate().rev() {
-        let placeholder = format!("${}", i);
-        result = result.replace(&placeholder, cap);
+    let mut result = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('$') {
+        result.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let mut group = 0;
+        let mut taken = 0;
+        for digit in rest.bytes().take_while(u8::is_ascii_digit) {
+            let longer = group * 10 + usize::from(digit - b'0');
+            if longer >= captures.len() {
+                break;
+            }
+            group = longer;
+            taken += 1;
+            // A leading zero is the whole number.
+            if group == 0 {
+                break;
+            }
+        }
+        match captures.get(group) {
+            Some(capture) if taken > 0 => result.push_str(capture),
+            _ => result.push('$'),
+        }
+        rest = &rest[taken..];
     }
+    result.push_str(rest);
     result
 }
 
@@ -1316,6 +1340,45 @@ mod tests {
             "got group1 and group2"
         );
         assert_eq!(substitute_captures("all: $0", &captures), "all: full match");
+    }
+
+    #[test]
+    fn substitute_captures_copies_captured_text_as_it_is() {
+        let group = |i: usize| format!("<$0 $1 $10 $12 $$ {i}>");
+        let captures: Vec<String> = (0..=12).map(group).collect();
+        for i in 0..=12 {
+            assert_eq!(
+                substitute_captures(&format!("a ${i} b"), &captures),
+                format!("a {} b", group(i))
+            );
+        }
+    }
+
+    #[test]
+    fn substitute_captures_takes_the_longest_group_number() {
+        let few: Vec<String> = ["all", "one", "two"].map(String::from).to_vec();
+        let many: Vec<String> = (0..=10).map(|i| format!("g{i}")).collect();
+        for (template, captures, expected) in [
+            ("$10", &few, "one0"),
+            ("$10", &many, "g10"),
+            ("$100", &many, "g100"),
+            ("$01", &few, "all1"),
+            ("$$1", &few, "$one"),
+            (
+                "$3 $19999999999999999999999",
+                &few,
+                "$3 one9999999999999999999999",
+            ),
+            ("$x é$", &few, "$x é$"),
+            ("cost $", &few, "cost $"),
+        ] {
+            assert_eq!(
+                substitute_captures(template, captures),
+                expected,
+                "{template}"
+            );
+        }
+        assert_eq!(substitute_captures("$0 $1", &[]), "$0 $1");
     }
 
     #[test]
