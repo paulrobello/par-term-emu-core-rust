@@ -984,7 +984,14 @@ fn restored_spawn_cwd(
     {
         return Some(dir.to_path_buf());
     }
-    match pane.cwd.as_deref().map(Path::new).filter(|_| !pane.dead) {
+    // A path another host reported names nothing here (SEC-128).
+    let local = par_term_emu_core::shell_integration::osc7_host_is_local(pane.cwd_host.as_deref());
+    match pane
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .filter(|_| !pane.dead && local)
+    {
         Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
         Some(dir) => {
             let home = dirs::home_dir().unwrap_or_default();

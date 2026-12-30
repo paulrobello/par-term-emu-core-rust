@@ -6629,3 +6629,55 @@ fn a_restore_drops_an_environment_value_too_long_to_exec() {
     assert_eq!(restored.restore_failures, 0);
     assert!(restored.panes.values().all(|pane| !pane.dead()));
 }
+
+/// r6-daemon-07: a path another host reported picks no local directory. The
+/// save keeps the child's own directory for a live pane, and a file written
+/// before that restores without it.
+#[cfg(unix)]
+#[test]
+fn a_remote_osc7_path_does_not_pick_a_live_panes_directory() {
+    let named = tempfile::tempdir().unwrap();
+    let restore = |state: &PersistState| {
+        let tree = MuxTree::from_persist_state_with_policy(
+            state,
+            Box::new(ShellPaneFactory::default()),
+            true,
+            &crate::mux::config::AgentAppend::default(),
+            "",
+        )
+        .unwrap();
+        let pane = state.sessions[0].windows[0].panes[0].id;
+        let pane = tree.pane(PaneId(pane)).unwrap();
+        let screen = pane.terminal().read().content();
+        (pane.snapshot_capture_parts().probe_cwd(), screen)
+    };
+    for remote in [named.path(), Path::new("/srv/only-on-the-other-host")] {
+        let mut tree = quiet_tree();
+        let session = tree.new_session("remote", 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let pane_id = tree.window(window).unwrap().panes()[0];
+        let local = tree
+            .pane(pane_id)
+            .unwrap()
+            .snapshot_capture_parts()
+            .probe_cwd()
+            .expect("the pane has a live child");
+        let terminal = tree.pane(pane_id).unwrap().terminal();
+        terminal.write().set_accept_osc7(true);
+        terminal
+            .write()
+            .process(format!("\x1b]7;file://remote-host{}\x1b\\", remote.display()).as_bytes());
+
+        let mut state = tree.to_persist_state();
+        let saved = &mut state.sessions[0].windows[0].panes[0];
+        assert_eq!(saved.cwd.as_deref(), local.to_str(), "{remote:?}");
+        assert_eq!(saved.cwd_host, None);
+
+        // The file an earlier build wrote.
+        saved.cwd = Some(remote.display().to_string());
+        saved.cwd_host = Some("remote-host".to_string());
+        let (cwd, screen) = restore(&state);
+        assert_ne!(cwd.as_deref(), Some(remote), "{remote:?}");
+        assert!(!screen.contains("is gone"), "{screen}");
+    }
+}

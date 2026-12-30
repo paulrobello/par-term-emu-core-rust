@@ -409,11 +409,8 @@ impl PersistCapture {
                                         // read (before the handle moves) so a pane
                                         // that moves between capture and write
                                         // keeps the cwd it was captured with.
-                                        let cwd = pane
-                                            .parts
-                                            .cwd()
-                                            .map(|dir| dir.to_string_lossy().into_owned());
-                                        let cwd_host = pane.parts.cwd_host();
+                                        let (cwd, cwd_host) = pane.parts.saved_cwd(pane.dead);
+                                        let cwd = cwd.map(|dir| dir.to_string_lossy().into_owned());
                                         let resumed_agent =
                                             pane.resumed_agent && pane.agent_session.is_none();
                                         let mut saved = PersistPane {

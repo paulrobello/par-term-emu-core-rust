@@ -83,13 +83,24 @@ impl PaneSnapshotParts {
         term.shell_integration().hostname().map(str::to_string)
     }
 
+    /// The directory and OSC 7 host a save records. A live pane restarts a
+    /// local process, so a path another host reported is not its directory
+    /// (SEC-128): the child's own is saved, with no host. A dead pane keeps
+    /// the report as it is.
+    pub(crate) fn saved_cwd(&self, dead: bool) -> (Option<std::path::PathBuf>, Option<String>) {
+        let host = self.cwd_host();
+        if dead || par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref()) {
+            return (self.cwd(), host);
+        }
+        let live = self.child_pid.and_then(crate::mux::dir_check::live_cwd);
+        (live.or_else(|| self.spawn_cwd.clone()), None)
+    }
+
     /// The host-probe target (SEC-115): only the child's kernel-reported
     /// cwd — pane output must never choose the directory the daemon runs
     /// git in, and OSC 7 is program output. `None` (no child, reaped pid,
     /// platform without a pid→cwd path) skips the pane entirely: absent
-    /// telemetry beats probing a directory output picked. Contrast
-    /// [`Self::cwd`], which keeps the OSC 7 preference where trust is not
-    /// load-bearing (persistence and session restore).
+    /// telemetry beats probing a directory output picked.
     pub(crate) fn probe_cwd(&self) -> Option<std::path::PathBuf> {
         self.child_pid.and_then(crate::mux::dir_check::live_cwd)
     }
