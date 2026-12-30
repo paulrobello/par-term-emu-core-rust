@@ -5477,3 +5477,61 @@ fn a_workspace_mirror_follows_every_change_of_the_active_pane() {
     assert_eq!(pinned.pane(), first, "a pane-{first} mirror moved");
     assert!(link.alive.load(Ordering::Relaxed));
 }
+
+/// r5-mirror-03: a title the program saves while a user title is set is the
+/// program's own, so restoring it after the clear does not bring the user
+/// title back. A second user title in between changes nothing about that.
+#[cfg(unix)]
+#[test]
+fn a_cleared_user_title_stays_gone_when_the_program_restores_its_title() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &pane[1..]));
+    let title = || session.terminal.read().title().to_string();
+    let wait_title = |want: &str| {
+        wait(want, || {
+            let title = title();
+            (title != want).then_some(title)
+        })
+    };
+    let label = |control: &mut MuxClient, label: &str| {
+        control
+            .send(&format!("select-pane -t {pane} -T {label}"))
+            .expect("select-pane -T");
+    };
+    // One program, which waits for Enter between its steps: a shell prompt
+    // would title the pane itself.
+    let next = |control: &mut MuxClient, marker: &str| {
+        control
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("enter");
+        wait_mirror(&session, marker);
+    };
+
+    await_shell(&mut control, &pane);
+    control
+        .send(&format!(
+            "send-keys -t {pane} -l \"clear; printf '\\033]2;prog\\007'; echo O''NE; read a; \
+             printf '\\033[22t\\033]2;inner\\007'; echo T''WO; read b; \
+             printf '\\033[23t'; echo THR''EE; cat\""
+        ))
+        .expect("type");
+    next(&mut control, "ONE");
+    label(&mut control, "first");
+    wait_title("first");
+    next(&mut control, "TWO");
+    assert_eq!(title(), "first");
+    label(&mut control, "second");
+    wait_title("second");
+    label(&mut control, "''");
+    wait_title("inner");
+    next(&mut control, "THREE");
+    assert_eq!(title(), "prog");
+}

@@ -194,9 +194,18 @@ pub(super) struct MirrorLink {
     /// snapshot read under that lock names exactly how much of the stream it
     /// already holds (ST-022).
     pub(super) output_applied: Arc<AtomicU64>,
-    /// The pane's user title (`select-pane -T`), which stays over the
-    /// titles its program sets. Taken under the terminal's lock.
-    pub(super) label: Mutex<Option<String>>,
+    /// The pane's user title, which stays over the titles its program sets.
+    /// Taken under the terminal's lock.
+    pub(super) label: Mutex<Option<UserTitle>>,
+}
+
+/// A `select-pane -T` title, and what the program's own title is under it.
+/// The terminal holds `label` whenever its lock is free, and `program` while
+/// the program's output is applied, so that the titles the program saves and
+/// restores are its own.
+pub(super) struct UserTitle {
+    pub(super) label: String,
+    pub(super) program: String,
 }
 
 impl MirrorLink {
@@ -416,32 +425,39 @@ pub(super) fn apply_user_title(
     socket: &std::path::Path,
     timeout: Duration,
 ) {
-    let title = if label.is_empty() {
-        // The daemon holds the program's title; ask on a connection of its
-        // own, as a retarget does.
+    // The daemon holds the program's title; ask on a connection of its own,
+    // as a retarget does.
+    let asked = label.is_empty().then(|| {
         let asked = (|| -> io::Result<String> {
             let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
             let mut writer = stream.try_clone()?;
             let reader = MuxLines::spawn(stream)?;
             pane_title(&mut writer, &reader, link.pane(), timeout)
         })();
-        match asked {
-            Ok(title) => title,
-            Err(err) => {
-                crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
-                *link.label.lock() = None;
-                return;
-            }
-        }
-    } else {
-        label.clone()
-    };
-    let changed = {
+        asked.map_err(|err| {
+            crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
+        })
+    });
+    let (changed, title) = {
         let mut term = link.terminal.write();
-        *link.label.lock() = (!label.is_empty()).then_some(label);
+        let mut held = link.label.lock();
+        let program = match held.take() {
+            Some(held) => held.program,
+            None => term.title().to_string(),
+        };
+        let title = match asked {
+            Some(asked) => asked.unwrap_or(program),
+            None => {
+                *held = Some(UserTitle {
+                    label: label.clone(),
+                    program,
+                });
+                label
+            }
+        };
         let changed = term.title() != title;
         term.set_title(title.clone());
-        changed
+        (changed, title)
     };
     if changed {
         send_chunk(link, OutputChunk::event(ServerMessage::title(title)));
@@ -1209,8 +1225,13 @@ fn apply_workspace_target(
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         term.set_title(target.title.clone());
+        // The daemon names only the user title here, so the program's is
+        // unknown until it sets one.
         *link.label.lock() = (parse_label_token(&target.status_line) && !target.title.is_empty())
-            .then(|| target.title.clone());
+            .then(|| UserTitle {
+                label: target.title.clone(),
+                program: String::new(),
+            });
         retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         link.seeded_on_alt

@@ -880,6 +880,10 @@ impl Drain {
         let (dispatch_batch, events, chunk, images, left_alt) = {
             let mut term = self.link.terminal.write();
             let was_alt = term.is_alt_screen_active();
+            // The program's output acts on its own title, not the user's.
+            if let Some(user) = self.link.label.lock().as_ref() {
+                term.set_title(user.program.clone());
+            }
             let batch = term.process_deferred(data);
             term.drain_responses();
             // The chunk is cut and counted under the same lock that
@@ -900,8 +904,9 @@ impl Drain {
             let mut events = term.poll_events();
             // A user title stays: the program's own is put back under the
             // same lock, and not announced.
-            if let Some(label) = self.link.label.lock().clone() {
-                term.set_title(label);
+            if let Some(user) = self.link.label.lock().as_mut() {
+                user.program = term.title().to_string();
+                term.set_title(user.label.clone());
                 events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
             }
             (batch, events, chunk, images, left_alt)
