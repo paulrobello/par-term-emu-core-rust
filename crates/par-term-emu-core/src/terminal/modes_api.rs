@@ -61,6 +61,15 @@ impl Terminal {
             debug::log_screen_switch(true, "use_alt_screen");
             self.alt_cursor = self.cursor;
             self.alt_screen_active = true;
+            let had_flags = self.keyboard_state.keyboard_flags != 0;
+            self.keyboard_state.enter_alternate();
+            if had_flags {
+                self.events
+                    .push(crate::terminal::TerminalEvent::ModeChanged(
+                        "keyboard_protocol".to_string(),
+                        false,
+                    ));
+            }
             self.graphics
                 .graphics_store
                 .set_active_buffer(PlacementBuffer::Alternate);
@@ -103,17 +112,18 @@ impl Terminal {
                 .set_active_buffer(PlacementBuffer::Primary);
             self.pending_wrap = false;
             self.invalidate_visible_screen();
-            // Reset keyboard protocol flags when exiting alternate screen
-            // TUI apps may enable Kitty keyboard protocol and fail to disable it on exit
-            if self.keyboard_state.keyboard_flags != 0 {
-                self.keyboard_state.keyboard_flags = 0;
+            // The alternate screen's keyboard flags and stack go with it, so a
+            // program that ends without its pop leaves none on in the shell.
+            let had_flags = self.keyboard_state.keyboard_flags != 0;
+            self.keyboard_state.leave_alternate();
+            let has_flags = self.keyboard_state.keyboard_flags != 0;
+            if had_flags != has_flags {
                 self.events
                     .push(crate::terminal::TerminalEvent::ModeChanged(
                         "keyboard_protocol".to_string(),
-                        false,
+                        has_flags,
                     ));
             }
-            self.keyboard_state.keyboard_stack_alt.clear();
             // Also reset modifyOtherKeys mode
             if self.keyboard_state.modify_other_keys_mode != 0 {
                 self.keyboard_state.modify_other_keys_mode = 0;

@@ -15,12 +15,9 @@ impl Terminal {
         &self.keyboard_state.keyboard_stack
     }
 
-    /// Push keyboard flags to stack
+    /// Push keyboard flags to stack. A full stack drops its oldest entry.
     pub fn push_keyboard_flags(&mut self, flags: u16) {
-        self.keyboard_state
-            .keyboard_stack
-            .push(self.keyboard_state.keyboard_flags);
-        self.keyboard_state.keyboard_flags = flags;
+        self.keyboard_state.push_flags(flags);
     }
 
     /// Pop keyboard flags from stack

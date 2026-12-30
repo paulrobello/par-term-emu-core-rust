@@ -362,3 +362,25 @@ fn a_restore_keeps_the_line_counts_of_a_valid_snapshot() {
     assert_eq!(again.total_lines_scrolled, snap.grid.total_lines_scrolled);
     assert_eq!(again.zones, snap.grid.zones);
 }
+
+#[test]
+fn a_snapshot_on_the_alternate_screen_keeps_the_main_keyboard_state() {
+    let mut live = crate::terminal::Terminal::new(10, 3);
+    live.process(b"\x1b[=1u\x1b[>2u\x1b[?1049h\x1b[>5u");
+    let snap = live.capture_snapshot();
+
+    let mut used = crate::terminal::Terminal::new(10, 3);
+    used.restore_from_snapshot(snap.clone());
+    assert_eq!(used.keyboard_flags(), 5);
+    used.process(b"\x1b[?1049l");
+    assert_eq!(used.keyboard_flags(), 2);
+    assert_eq!(used.keyboard_stack(), [1]);
+
+    // A new process gets none of the old one's flags.
+    let mut new = crate::terminal::Terminal::new(10, 3);
+    new.restore_for_new_process(snap);
+    assert_eq!(new.keyboard_flags(), 0);
+    assert!(new.keyboard_stack().is_empty());
+    new.process(b"\x1b[?1049h\x1b[?1049l");
+    assert_eq!(new.keyboard_flags(), 0);
+}

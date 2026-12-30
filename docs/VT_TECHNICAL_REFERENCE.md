@@ -521,7 +521,7 @@ All other mode numbers return state `0` (not recognized).
 | Other | No-op | None | Window manipulation (1-6, 9, 10) and resize (≥24) accepted as no-ops (headless core has no window to act on) |
 
 **Notes:**
-- A single title stack is used for both icon and window titles (no distinction)
+- A single title stack is used for both icon and window titles (no distinction). It holds 10 titles, and a further push drops the oldest
 - Window manipulation commands are accepted as no-ops because the library core has no window
 - Pixel dimensions default to 0 if not configured via `set_pixel_size`
 
@@ -555,8 +555,8 @@ All other mode numbers return state `0` (not recognized).
 | `CSI < count u` | Pop flags (count times, default 1) |
 
 **Notes:**
-- Separate stacks for primary and alternate screens
-- Stack grows dynamically as needed
+- Each screen has its own flags and stack. The alternate screen starts with flags 0 and an empty stack; leaving it drops them and brings back the main screen's
+- A stack holds 4096 entries; a further push drops the oldest
 - Flags control event reporting and key disambiguation
 - Pop with no saved state leaves flags unchanged
 
@@ -614,7 +614,7 @@ CSI 65 " p        # Set to VT520 (long form)
 - Values above 8 are clamped to 8
 - Default volume is 4 (moderate)
 
-**Implementation:** `handle_csi_cursor()` in `crates/par-term-emu-core/src/terminal/sequences/csi/cursor.rs` (dispatched from `csi_dispatch_impl()` in `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs`)
+**Implementation:** `handle_xtwinops()` in `crates/par-term-emu-core/src/terminal/sequences/csi/window.rs`. Without the space, `CSI Ps t` is a window operation and leaves the volume.
 
 **Example:**
 ```text

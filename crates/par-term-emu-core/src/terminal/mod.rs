@@ -1986,6 +1986,11 @@ impl Terminal {
         self.graphics
             .graphics_store
             .rebase_scrollback_after_shrink(excess);
+        // Bookmarks on the dropped lines leave with them.
+        if excess > 0 {
+            self.triggers
+                .drop_saved_bookmarks(&mut self.bookmarks_state, self.grid.scrollback_len());
+        }
     }
 
     /// Resize the screens the way xterm.js resizes its buffers

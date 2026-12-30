@@ -314,7 +314,7 @@ Progressive enhancement for keyboard handling with flags for disambiguation and 
 - `CSI = flags ; mode u` - Set keyboard protocol (mode: 1=set/replace, 2=add/OR, 3=report)
   - Flags (bitmask): 1=disambiguate, 2=report events, 4=alt keys, 8=all keys, 16=text
 - `CSI ? u` - Query current flags - Response: `CSI ? flags u`
-- `CSI > flags u` - Push current flags and set new
+- `CSI > flags u` - Push current flags and set new. Each screen has its own flags and a stack of 4096 entries (a further push drops the oldest); leaving the alternate screen drops its flags and brings back the main screen's
 - `CSI < count u` - Pop flags from stack
 
 > See [VT_TECHNICAL_REFERENCE.md#kitty-keyboard-protocol](VT_TECHNICAL_REFERENCE.md#kitty-keyboard-protocol) for detailed flag behavior and screen buffer handling.
@@ -365,7 +365,7 @@ Operating System Command sequences for advanced features (format: `OSC Ps ; Pt S
 
 - `OSC 0;title ST` - Set window and icon title
 - `OSC 2;title ST` - Set window title only
-- `OSC 21;title ST` - Push title to stack (or `OSC 21 ST` to push current title)
+- `OSC 21;title ST` - Push title to stack (or `OSC 21 ST` to push current title). The stack holds 10 titles; a further push drops the oldest
 - `OSC 23 ST` - Pop window/icon title from stack
 - `OSC 22;shape ST` - Pointer shape (kitty/ghostty/iTerm2 meaning — NOT xterm's stack pop): adopt `shape` (`ew-resize`, `text`, …); `OSC 22 ST` or an empty shape resets to the terminal's own pointer; surfaces as the `pointer_shape_changed` event
 - `OSC 7;file://[user@]host[:port]/path ST` - Set current working directory (percent-decoded; strips query/fragment; `localhost` is treated as None)
@@ -387,13 +387,15 @@ iTerm2/VSCode compatible shell integration markers:
   semicolons included, up to the parser's limit of 16 OSC parameters (the rest
   is lost). If the text is semantic-prompt options, only `cmdline_url=`
   (percent-encoded) and `cmdline=` name a command and the known options are
-  ignored. Empty text clears the stored command
+  ignored. Empty text clears the stored
+  command. A command longer than 4096 bytes is cut there, at a character
+  boundary, after any `cmdline_url=` decoding
 - `OSC 133;D;exit_code ST` - Command finished
 
 ### Color Operations
 
 **Palette (ANSI colors 0-15):**
-- `OSC 4;index;colorspec[;index;colorspec...] ST` - Set palette entries 0-255; any number of pairs, a bad one is skipped. Entries from 16 up are not rendered, only replayed to viewers (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
+- `OSC 4;index;colorspec[;index;colorspec...] ST` - Set palette entries 0-255; any number of pairs, a bad one is skipped. Entries from 16 up are not rendered by the core, only replayed to viewers; `par-mux attach` render mode paints the entries a program sets, from 16 up too (formats: `rgb:RR/GG/BB` or `#RRGGBB`)
 - `OSC 104 ST` - Reset all palette colors to the host's configured ones
 - `OSC 104;index[;index...] ST` - Reset the named palette colors to the host's configured ones
 

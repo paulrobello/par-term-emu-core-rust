@@ -25,15 +25,15 @@ pub(crate) fn handle_osc_title(
         "21" => {
             if params.len() >= 2 {
                 if let Ok(title) = std::str::from_utf8(params[1]) {
-                    title_state.title_stack.push(title.to_string());
+                    title_state.push_title(title.to_string());
                 }
             } else {
-                title_state.title_stack.push(title_state.title.clone());
+                title_state.push_title(title_state.title.clone());
             }
         }
         "22" | "23" => {
-            if let Some(title) = title_state.title_stack.pop() {
-                title_state.title = title;
+            if let Some(title) = title_state.pop_title() {
+                events.push(TerminalEvent::TitleChanged(title));
             }
         }
         _ => {}
