@@ -1931,7 +1931,7 @@ Tmux control mode notification.
 - `exit_code: int | None`: For `pane-exited`, the held pane's exit code; a child killed by a signal reports the negated signal number; `None` when it was unreadable (reaped before the daemon read it) and for every other notification type
 - `client: str | None`: Client name; for the par-mux `client-attached` and `client-left` types, the daemon's decimal connection id (only clients that reported a size are announced; `client-left` also sets `session_id`/`window_id` to the view the client was displaying)
 - `data: bytes | None`: For `output` and `extended-output`, the pane's bytes (one character can be split over two notifications). For `reply-body`, one raw line of a command's output without its line end
-- `damage_generation: int | None`: For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied; `None` for every other notification type
+- `damage_generation: int | None`: For `output`, the line's `gen=` stamp (`None` when the line has none): compare it only with the `gen=` of a replay's closing line, and drop output stamped at or before it. For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied. These are different counters, so never compare one with the other. `None` for every other notification type
 - `damage_rows: list[tuple[int, int]] | None`: For `pane-damage`, the inclusive 0-based viewport row ranges (ascending, non-overlapping) the adjacent `%output` changed; `None` for every other notification type
 - `timestamp: int | None`: Notification timestamp
 - `command_number: int | None`: Command number; set for `begin`, `reply-body`, `end` and `error`

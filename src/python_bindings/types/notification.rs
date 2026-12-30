@@ -82,8 +82,11 @@ pub struct PyTmuxNotification {
     /// too). None when the daemon sent no `msg=` token or empty body
     pub message: Option<String>,
 
-    /// Damage generation (for `pane-damage`): the pane terminal's damage
-    /// generation after the adjacent `%output` applied
+    /// For `output`, the line's `gen=` stamp (None when the line has none):
+    /// compare it only with the `gen=` of a replay's closing line, and drop
+    /// output stamped at or before it. For `pane-damage`, the pane's damage
+    /// generation after the adjacent `%output` applied. These are different
+    /// counters: never compare one with the other
     pub damage_generation: Option<u64>,
 
     /// Inclusive viewport row ranges (for `pane-damage`), 0-based and
