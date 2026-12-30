@@ -1007,7 +1007,7 @@ mod tests {
         let serving = Arc::clone(&server);
         let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
 
-        let title = tokio::time::timeout(Duration::from_secs(5), async {
+        let title = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             while let Some(Ok(Message::Binary(bytes))) = viewer.next().await {
                 if let Ok(ServerMessage::Title { title }) =
                     crate::streaming::proto::decode_server_message(&bytes)
@@ -1077,10 +1077,10 @@ mod tests {
 
         // The client must receive the shutdown reason, then the connection
         // must close (Close frame then end of stream) well under a second.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let mut shutdown_reason: Option<String> = None;
         while std::time::Instant::now() < deadline {
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), phone.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
                 .await
                 .expect("initial frames arrive");
             match frame {
@@ -1106,7 +1106,7 @@ mod tests {
         // After the message, the socket closes: the server's Close frame
         // arrives, then the stream ends. A hung socket (the old behavior)
         // times out here.
-        let close = tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
+        let close = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
             .await
             .expect("socket must close promptly after the shutdown message");
         match close {
@@ -1115,10 +1115,9 @@ mod tests {
                 // After the handshake the stream is over: a clean EOF, or a
                 // broken-pipe error when the peer side is already dropped —
                 // both terminal, unlike the old hung socket.
-                let eof =
-                    tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
-                        .await
-                        .expect("stream must end after the close handshake");
+                let eof = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
+                    .await
+                    .expect("stream must end after the close handshake");
                 assert!(
                     matches!(eof, None | Some(Err(_))),
                     "expected end of stream after Close, got {eof:?}"
@@ -1129,7 +1128,7 @@ mod tests {
         }
 
         // The served session task ran its cleanup: counts released.
-        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        tokio::time::timeout(std::time::Duration::from_secs(90), task)
             .await
             .expect("session task must finish after the shutdown")
             .expect("session task result");

@@ -1,7 +1,7 @@
 .PHONY: help build build-release build-streaming dev-streaming app test test-rust test-rust-streaming test-python test-pty coverage coverage-html coverage-python clean install install-force python-install python-uninstall par-mux-install par-mux-uninstall streamer-uninstall uninstall dev fmt lint check \
         examples examples-basic examples-pty examples-streaming examples-all setup-venv watch test-integrations \
         typecheck clippy fmt-python lint-python lint-check checkall checkall-ci test-mux-ci test-python-streaming-ci cross-target-check check-features check-feature-combos bench pre-commit-install pre-commit-uninstall \
-        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check set-version version-train-check audit-deps \
+        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check test-timing-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check set-version version-train-check audit-deps \
         mux-manual-seed mux-package-check rustdoc-check \
         pre-commit-run pre-commit-update deploy \
         proto-generate proto-rust proto-typescript proto-clean \
@@ -87,6 +87,7 @@ help:
 	@echo "  version-train-check - Self-test the set-version writer against a temp copy of the train (ARC-009)"
 	@echo "  doc-hidden-check - Fail when par-term-emu-core's #[doc(hidden)] pub set differs from the DESIGN.md baseline or grows past its ceilings (ARC-005, ARC-002)"
 	@echo "  api-surface-check - Fail when Terminal/PtyTerminal method counts in _native.pyi leave the frozen baseline (ARC-001)"
+	@echo "  test-timing-check - Fail when tests gain short positive deadlines or upper limits on elapsed time"
 	@echo "  python-features-check - Fail when the python and python-test feature lists differ beyond the pyo3 activation entry (audit 2026-11-06 ARC-001)"
 	@echo "  mux-streaming-tests-check - Fail when MUX_STREAMING_TESTS and ci.yml's mux-backed streaming step name different modules"
 	@echo "  terminal-fields-check - Fail when the core Terminal struct's field count leaves its frozen baseline (ARC-001)"
@@ -760,6 +761,11 @@ doc-hidden-check:
 	python3 scripts/check_doc_hidden.py
 	python3 scripts/check_doc_hidden.py --self-test
 
+# Ratchet on fragile test timing (CONTRIBUTING.md, "Timing in tests").
+test-timing-check:
+	python3 scripts/check_test_timing.py
+	python3 scripts/check_test_timing.py --self-test
+
 # ARC-001: Terminal/PtyTerminal flat-method ratchet over the committed
 # _native.pyi (no build needed). New API areas ship as separate pyclasses.
 api-surface-check:
@@ -922,7 +928,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check publish-gates-selftest workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check publish-gates-selftest workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check test-timing-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"

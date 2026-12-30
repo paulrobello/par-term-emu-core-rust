@@ -87,8 +87,14 @@ fn a_restored_pane_endpoint_answers_before_any_control_client() {
     }
     sigterm_clean(&mut first);
 
+    // The same restore without endpoints: what this host takes to start now.
     let started = Instant::now();
-    let _second = spawn(foreground(&fixture, &["--pane-endpoints"]));
+    let mut second = spawn(foreground(&fixture, &[]));
+    wait_registered(&fixture.state_dir(), fixture.socket());
+    let plain = started.elapsed();
+    sigterm_clean(&mut second);
+    let started = Instant::now();
+    let _third = spawn(foreground(&fixture, &["--pane-endpoints"]));
     wait_registered(&fixture.state_dir(), fixture.socket());
     let elapsed = started.elapsed();
 
@@ -110,12 +116,13 @@ fn a_restored_pane_endpoint_answers_before_any_control_client() {
         let _ = tx.send(reply);
     });
     let reply = rx
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(common::CEILING)
         .expect("the endpoint answers with no control client");
     assert!(reply.contains("result"), "{reply}");
     // The probing sweep cost 150 ms per restored pane (3.6 s here).
+    // timing: relative to the same restore without endpoints.
     assert!(
-        elapsed < Duration::from_millis(100 * PANES as u64),
+        elapsed < plain + Duration::from_millis(100 * PANES as u64),
         "startup took {elapsed:?}"
     );
 }
@@ -282,7 +289,7 @@ fn stop_kills_panes_that_ignore_sighup() {
     assert!(stop.status.success(), "{stop:?}");
     // The daemon is gone once its socket is; only init's reaping remains.
     let alive = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + common::CEILING;
     while pids.iter().any(|&pid| alive(pid)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -320,7 +327,7 @@ fn kill_pane_kills_a_program_below_the_pane_shell() {
     let pid = pid.expect("waited for it");
     ok(&mut client, "kill-pane -t %1");
     let alive = || unsafe { libc::kill(pid, 0) == 0 };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + common::CEILING;
     while alive() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }

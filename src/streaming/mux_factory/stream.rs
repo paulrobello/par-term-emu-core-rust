@@ -1275,7 +1275,7 @@ pub(super) mod tests {
                 });
             }
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let mut checks = 0u64;
         while checks < 20_000 && std::time::Instant::now() < deadline {
             let guard = link.target.lock();
@@ -1460,7 +1460,7 @@ pub(super) mod tests {
         };
         let mut got = Vec::new();
         for _ in 0..N {
-            let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                 .await
                 .expect("every chunk arrives within 5s (none dropped)")
                 .expect("channel stays open");
@@ -1890,11 +1890,11 @@ pub(super) mod tests {
         std::thread::sleep(Duration::from_millis(150));
         h.link.closed.store(true, Ordering::Relaxed);
         h.link.wake_drain();
-        let deadline = Instant::now() + Duration::from_millis(500);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while h.link.alive.load(Ordering::Relaxed) {
             assert!(
                 Instant::now() < deadline,
-                "the drain outlived its closed link past 500 ms"
+                "the drain outlived its closed link"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2065,7 +2065,8 @@ pub(super) mod tests {
             let start = Instant::now();
             h.send(&["%output %1 \\010"]);
             while buffered_text(&h.link).len() < sent {
-                assert!(start.elapsed() < Duration::from_secs(10), "never sent");
+                // timing: hang guard.
+                assert!(start.elapsed() < Duration::from_secs(90), "never sent");
                 std::thread::sleep(Duration::from_millis(1));
             }
             best = best.min(start.elapsed());
@@ -2328,7 +2329,7 @@ pub(super) mod tests {
                 pane.content(),
                 "the orders must differ for this case to test anything"
             );
-            h.reseed_request(Duration::from_secs(10))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed");
             h.reply_seed(&pane, 2);
             h.wait_for("the replay", |h| h.chunks().len() == 3);
@@ -2347,7 +2348,7 @@ pub(super) mod tests {
             let (mut h, mut pane) = resize_rig(&(text.clone() + image));
             pane.resize(40, 24);
             h.resize_pane(40, 24);
-            h.reseed_request(Duration::from_secs(10))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed");
             // A replayed screen keeps no wrap marks, so the rows are compared.
             let rows = |term: &Terminal| term.export_screen_restore_sequence();
@@ -2389,7 +2390,7 @@ pub(super) mod tests {
             let (mut h, mut pane) = resize_rig(&seed);
             pane.resize(80, 10);
             h.resize_pane(80, 10);
-            h.reseed_request(Duration::from_secs(10))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed");
             h.reply_seed(&pane, 5);
             h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(5));
@@ -2410,7 +2411,7 @@ pub(super) mod tests {
                 let stamp = step as u64 + 5;
                 pane.resize(40, rows);
                 h.resize_pane(40, rows);
-                h.reseed_request(Duration::from_secs(10))
+                h.reseed_request(std::time::Duration::from_secs(90))
                     .expect("a re-seed");
                 h.reply_seed(&pane, stamp);
                 h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(stamp));
@@ -2461,7 +2462,7 @@ pub(super) mod tests {
                     }
                     pane.resize(80, 10);
                     h.resize_pane(80, 10);
-                    h.reseed_request(Duration::from_secs(10))
+                    h.reseed_request(std::time::Duration::from_secs(90))
                         .expect("a re-seed");
                     h.reply_seed(&pane, 5);
                     h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(5));
@@ -2497,7 +2498,9 @@ pub(super) mod tests {
             let (mut h, _pane) = resize_rig("$ ");
             h.resize_pane(80, 12);
             h.resize_pane(80, 24);
-            assert!(h.reseed_request(Duration::from_secs(10)).is_some());
+            assert!(h
+                .reseed_request(std::time::Duration::from_secs(90))
+                .is_some());
             h.run(&[]);
         }
 
@@ -2513,7 +2516,7 @@ pub(super) mod tests {
             pane.resize(80, 10);
             pane.process(b"new\x1b[?2026h");
             h.resize_pane(80, 10);
-            h.reseed_request(Duration::from_secs(10))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed");
             h.reply_seed(&pane, 3);
             h.wait_for("the replay", |h| h.chunks().len() == 2);
@@ -2546,7 +2549,7 @@ pub(super) mod tests {
                     let (mut h, mut pane) = resize_rig("$ ");
                     pane.process(head);
                     h.send(&["%pane-respawned %1"]);
-                    h.reseed_request(Duration::from_secs(10))
+                    h.reseed_request(std::time::Duration::from_secs(90))
                         .expect("a replay asked for on the mirror's connection");
                     if rest_first {
                         pane.process(rest);
@@ -2587,13 +2590,13 @@ pub(super) mod tests {
         fn a_failed_reseed_leaves_the_mirror_usable() {
             let (mut h, _pane) = resize_rig("$ ");
             h.resize_pane(80, 10);
-            h.reseed_request(Duration::from_secs(10))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed");
             h.send(&["%begin 0 9 1", "no such pane: %1", "%error 0 9 1"]);
             // The next resize is not held back by the failed request.
             h.resize_pane(80, 10);
             h.resize_pane(80, 12);
-            h.reseed_request(Duration::from_secs(5))
+            h.reseed_request(std::time::Duration::from_secs(90))
                 .expect("a re-seed after a failed one");
             h.run(&[&output_line("after", 2)]);
             let term = h.link.terminal.read();

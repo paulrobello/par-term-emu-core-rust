@@ -28,13 +28,7 @@ fn wait_shell_ready(
     // A pane created lines earlier may still be spawning: keys written
     // before the shell reads are lost, so first wait for the shell's own
     // first output (a prompt) before sending anything into it.
-    common::wait_daemon(
-        fixture.socket(),
-        &format!("capture-pane -t {pane}"),
-        |screen: &str| !screen.trim().is_empty(),
-        Duration::from_secs(10),
-        "the fresh pane's shell prints its first prompt",
-    );
+    common::wait_prompt(fixture.socket(), &pane);
     let marker = format!("{tag}-READY");
     echo_marker(client, &pane, &marker);
     common::wait_daemon(
@@ -96,7 +90,12 @@ fn render_mode_zoom_rename_border_chords() {
         DEFAULT_CLIENT_CONFIG,
         &[("PAR_MUX_INPUT_TRACE", "1")],
     );
-    let boot = wait_for_output(&host, b"PANE-B-CHORD", Duration::from_secs(10));
+    let boot = expect_output(
+        &host,
+        b"PANE-B-CHORD",
+        Duration::from_secs(10),
+        "awaiting PANE-B-CHORD",
+    );
     let early = child_exit(&mut host, Duration::from_millis(200));
     assert!(
         early.is_none(),
@@ -110,7 +109,7 @@ fn render_mode_zoom_rename_border_chords() {
     host.to_child.write_all(&[0x02, b'z']).expect("prefix z");
     host.to_child.flush().ok();
     let mut all = boot.clone();
-    let got = wait_for_output(&host, b" Z |", Duration::from_secs(10));
+    let got = expect_output(&host, b" Z |", Duration::from_secs(10), "awaiting Z");
     assert!(
         plain_text(&got).contains(" Z |"),
         "prefix z must paint the zoom cue. stderr: {}\nbytes: {:?}",
@@ -124,7 +123,12 @@ fn render_mode_zoom_rename_border_chords() {
         .write_all(&[0x02, b'z'])
         .expect("prefix z again");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"unzoomed", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"unzoomed",
+        Duration::from_secs(10),
+        "awaiting unzoomed",
+    );
     assert!(
         plain_text(&got).contains("unzoomed"),
         "the second prefix z must flash unzoomed. stderr: {}",
@@ -135,7 +139,12 @@ fn render_mode_zoom_rename_border_chords() {
     // prefix , opens the window-rename prompt.
     host.to_child.write_all(&[0x02, b',']).expect("prefix ,");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"rename window", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"rename window",
+        Duration::from_secs(10),
+        "awaiting rename window",
+    );
     assert!(
         plain_text(&got).contains("rename window"),
         "prefix , must open the rename prompt. stderr: {}\nbytes: {:?}",
@@ -165,7 +174,7 @@ fn render_mode_zoom_rename_border_chords() {
     host.to_child.write_all(&[0x02, b'$']).expect("prefix $");
     host.to_child.flush().ok();
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "rename pane")
     });
     assert!(
@@ -201,7 +210,7 @@ fn render_mode_zoom_rename_border_chords() {
     // A later flash paints only the cells that differ from the one before
     // it, so the style name is read off the screen.
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "border style: double") && output_contains(new, "║".as_bytes())
     });
     assert!(
@@ -224,7 +233,7 @@ fn render_mode_zoom_rename_border_chords() {
     }
     host.to_child.flush().ok();
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "border style: boxes") && output_contains(new, "╭".as_bytes())
     });
     assert!(
@@ -248,7 +257,7 @@ fn render_mode_zoom_rename_border_chords() {
     // The exact phrase, not the shared `labels` stem, and read off the
     // screen: the diff skips cells the row already holds.
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "labels off")
     });
     assert!(
@@ -264,7 +273,7 @@ fn render_mode_zoom_rename_border_chords() {
         .expect("prefix l again");
     host.to_child.flush().ok();
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "labels on")
     });
     assert!(
@@ -281,7 +290,12 @@ fn render_mode_zoom_rename_border_chords() {
     host.to_child.flush().ok();
     // Ends on the border glyph after the title: a needle ending in a space
     // also matches the reconstructed screen before that space has arrived.
-    let got = wait_for_output(&host, " workspaces ─".as_bytes(), Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        " workspaces ─".as_bytes(),
+        Duration::from_secs(10),
+        "awaiting workspaces",
+    );
     assert!(
         plain_text(&got).contains(" workspaces "),
         "prefix g must open the workspace picker. stderr: {}",
@@ -302,7 +316,7 @@ fn render_mode_zoom_rename_border_chords() {
     // The strip's cells precede the status row in the same frame diff, so
     // the flash and the section text arrive together.
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "sidebar on") && output_contains(new, b"workspaces")
     });
     assert!(
@@ -322,7 +336,7 @@ fn render_mode_zoom_rename_border_chords() {
         .expect("prefix s again");
     host.to_child.flush().ok();
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&all, new], "sidebar off")
     });
     assert!(
@@ -349,7 +363,7 @@ fn render_mode_zoom_rename_border_chords() {
     };
     let wait_marker =
         |host: &AttachHost, all: &mut Vec<u8>, columns: std::ops::Range<usize>, what: &str| {
-            read_until(host, all, Duration::from_secs(10), |bytes| {
+            read_until(host, all, common::CEILING, |bytes| {
                 marker_in(bytes, columns.clone())
             });
             assert!(
@@ -369,7 +383,7 @@ fn render_mode_zoom_rename_border_chords() {
             fixture.socket(),
             "list-panes",
             |reply| common::pane_ids(reply) == order,
-            Duration::from_secs(10),
+            common::CEILING,
             what,
         );
     };
@@ -452,7 +466,7 @@ fn render_mode_layout_and_pane_replay_match_daemon_ground_truth() {
             fixture.socket(),
             &format!("capture-pane -t {pane}"),
             echoed(marker),
-            Duration::from_secs(10),
+            common::CEILING,
             &format!("{marker} executed on the pane screen"),
         );
     }
@@ -595,7 +609,7 @@ fn render_mode_side_panel_reconnect_shows_the_roster_without_a_new_report() {
         .expect("adopt the agent pane");
 
     let row = format!("{pane} claude blocked scrape ws=+");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let roster = client.send("list-agents").expect("list-agents").join("");
         if roster.contains(&row) || Instant::now() >= deadline {
@@ -619,7 +633,7 @@ fn render_mode_side_panel_reconnect_shows_the_roster_without_a_new_report() {
     let (mut first, stderr) = spawn_attach_with_config(&fixture, &["-t", &pane], "render", config);
     let mut all = Vec::new();
     assert!(
-        panel_ever_contains(&first, &mut all, 19, "claude", Duration::from_secs(10)),
+        panel_ever_contains(&first, &mut all, 19, "claude", common::CEILING),
         "the first attach never painted the roster row; stderr: {}",
         stderr.lock().unwrap()
     );
@@ -636,7 +650,7 @@ fn render_mode_side_panel_reconnect_shows_the_roster_without_a_new_report() {
     let (mut second, stderr) = spawn_attach_with_config(&fixture, &["-t", &pane], "render", config);
     let mut all = Vec::new();
     assert!(
-        panel_ever_contains(&second, &mut all, 19, "claude", Duration::from_secs(10)),
+        panel_ever_contains(&second, &mut all, 19, "claude", common::CEILING),
         "the reconnecting attach never painted the roster row; stderr: {}",
         stderr.lock().unwrap()
     );
@@ -682,7 +696,7 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
         fixture.socket(),
         &format!("capture-pane -t {pane1}"),
         echoed("RIGHT-MARKER"),
-        Duration::from_secs(10),
+        common::CEILING,
         "RIGHT-MARKER executed on the pane screen",
     );
 
@@ -691,7 +705,7 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
     expect_output(
         &host,
         b"\x1b[?1002h",
-        Duration::from_secs(10),
+        common::CEILING,
         "render client enabled host mouse reporting",
     );
     // Both markers ride the first frame, so one PTY read can carry the
@@ -700,14 +714,14 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
     let mut seeded = expect_output(
         &host,
         b"LEFT-MARKER",
-        Duration::from_secs(10),
+        common::CEILING,
         "LEFT-MARKER on the host screen",
     );
     if !output_contains(&seeded, b"RIGHT-MARKER") {
         seeded.extend(expect_output(
             &host,
             b"RIGHT-MARKER",
-            Duration::from_secs(10),
+            common::CEILING,
             "RIGHT-MARKER on the host screen",
         ));
     }
@@ -726,7 +740,7 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
 
     // The status row repaints at the host's NEW bottom row (row 30) — a
     // CUP to row 30 cannot come from the 24-row geometry.
-    let got = wait_for_output(&host, b"\x1b[30;", Duration::from_secs(10));
+    let got = expect_output(&host, b"\x1b[30;", common::CEILING, "awaiting x1b[30");
     assert!(
         !got.is_empty(),
         "the resize must re-fit and repaint (status row CUP to the new bottom \
@@ -739,7 +753,7 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
     // 30-row host: rows minus the tab strip minus the status row): each
     // pane re-fit to half of 100 columns. Give the broadcast/refit a
     // beat, then read pane-info ground truth.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     let mut fitted = false;
     while Instant::now() < deadline {
         let info = client
@@ -861,7 +875,7 @@ fn render_mode_resize_to_taller_than_handshake_covers_the_full_frame() {
         fixture.socket(),
         &format!("capture-pane -t {pane}"),
         echoed("SURVIVOR-MARKER"),
-        Duration::from_secs(10),
+        common::CEILING,
         "SURVIVOR-MARKER executed on the pane screen",
     );
 
@@ -871,13 +885,13 @@ fn render_mode_resize_to_taller_than_handshake_covers_the_full_frame() {
     expect_output(
         &host,
         b"\x1b[?1002h",
-        Duration::from_secs(10),
+        common::CEILING,
         "render client enabled host mouse reporting",
     );
     expect_output(
         &host,
         b"SURVIVOR-MARKER",
-        Duration::from_secs(10),
+        common::CEILING,
         "SURVIVOR-MARKER on the host screen",
     );
     // Drain the settle paint so everything read next is resize-attributable.
@@ -895,7 +909,7 @@ fn render_mode_resize_to_taller_than_handshake_covers_the_full_frame() {
 
     // The status row repaints at the host's NEW bottom row (row 40) — a
     // CUP to row 40 cannot come from the 24-row geometry.
-    let got = wait_for_output(&host, b"\x1b[40;", Duration::from_secs(10));
+    let got = expect_output(&host, b"\x1b[40;", common::CEILING, "awaiting x1b[40");
     assert!(
         !got.is_empty(),
         "the taller resize must re-fit and repaint (status CUP to row 40). \
@@ -915,7 +929,7 @@ fn render_mode_resize_to_taller_than_handshake_covers_the_full_frame() {
 
     // The wire size report re-fit the daemon's window to the content
     // grid: 40 rows - tab strip - status row = 38 rows, width kept.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + common::CEILING;
     let mut fitted = false;
     while Instant::now() < deadline {
         let info = client
@@ -1031,35 +1045,30 @@ fn render_mode_daemon_zoom_shows_single_pane_and_unzoom_restores_split() {
         fixture.socket(),
         &format!("capture-pane -t {pane1}"),
         echoed("RIGHT-MARKER"),
-        Duration::from_secs(10),
+        common::CEILING,
         "RIGHT-MARKER executed on the pane screen",
     );
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane0]);
     // Settle: the split view with both panes painted.
-    let settle = {
-        let a = wait_for_output(&host, b"\x1b[?1002h", Duration::from_secs(10));
-        let b = wait_for_output(&host, b"LEFT-MARKER", Duration::from_secs(10));
-        let c = wait_for_output(&host, b"RIGHT-MARKER", Duration::from_secs(10));
-        let _ = (a, b);
-        c
-    };
-    let _ = settle;
-    while host.output_rx.try_recv().is_ok() {}
+    let mut all = expect_output(&host, b"\x1b[?1002h", common::CEILING, "render client up");
+    let split = |s: &str| s.contains("LEFT-MARKER") && s.contains("RIGHT-MARKER");
+    let shown = screen_until(&host, &mut all, common::CEILING, split);
+    assert!(split(&shown), "both panes painted: {shown}");
 
     // Zoom pane1. The %layout-change (flags carry Z) parks the visible
     // layout — pane1 alone at 80x23 — and the pump re-seeds it, so the
-    // zoom repaint carries RIGHT-MARKER past the drain.
+    // zoom repaint leaves pane1's marker and drops pane0's.
     client
         .send(&format!("resize-pane -t {pane1} -Z"))
         .expect("zoom");
-    let zoomed = wait_for_output(&host, b"RIGHT-MARKER", Duration::from_secs(10));
+    let alone = |s: &str| !s.contains("LEFT-MARKER") && s.contains("RIGHT-MARKER");
+    let zoomed = screen_until(&host, &mut all, common::CEILING, alone);
     assert!(
-        !zoomed.is_empty(),
+        alone(&zoomed),
         "the zoom must re-render the visible layout with the zoomed pane's \
-         content. stderr: {}\nbytes: {:?}",
-        stderr.lock().unwrap(),
-        String::from_utf8_lossy(&zoomed)
+         content. stderr: {}\nscreen: {zoomed}",
+        stderr.lock().unwrap()
     );
     // The daemon kept the true layout: both panes still exist under the
     // window (zoom is view state, not structure). @0 is the session's
@@ -1082,13 +1091,12 @@ fn render_mode_daemon_zoom_shows_single_pane_and_unzoom_restores_split() {
     client
         .send(&format!("resize-pane -t {pane1} -Z"))
         .expect("unzoom");
-    let restored = wait_for_output(&host, b"LEFT-MARKER", Duration::from_secs(10));
+    let restored = screen_until(&host, &mut all, common::CEILING, split);
     assert!(
-        !restored.is_empty(),
+        split(&restored),
         "unzooming must restore the split view (the hidden pane repaints). \
-         stderr: {}\nbytes: {:?}",
-        stderr.lock().unwrap(),
-        String::from_utf8_lossy(&restored)
+         stderr: {}\nscreen: {restored}",
+        stderr.lock().unwrap()
     );
     // Ground truth both ways: the panes kept their screens through the
     // zoom round-trip.
@@ -1129,7 +1137,7 @@ fn render_mode_split_chord_reseeds_the_window_with_the_new_pane() {
                 .lines()
                 .any(|l| !l.trim().is_empty() && !l.starts_with('%'))
         },
-        Duration::from_secs(10),
+        common::CEILING,
         "the pane's shell drew its prompt",
     );
 
@@ -1137,7 +1145,7 @@ fn render_mode_split_chord_reseeds_the_window_with_the_new_pane() {
     expect_output(
         &host,
         b"\x1b[?1002h",
-        Duration::from_secs(10),
+        common::CEILING,
         "render client enabled host mouse reporting",
     );
     // output settle: the replay's frame lands before the drain
@@ -1148,7 +1156,12 @@ fn render_mode_split_chord_reseeds_the_window_with_the_new_pane() {
     // divider column appears — Unicode `│` or the ACS `|` fallback).
     host.to_child.write_all(&[0x02, b'%']).expect("prefix %");
     host.to_child.flush().ok();
-    let divider = wait_for_output(&host, "│".as_bytes(), Duration::from_secs(15));
+    let divider = expect_output(
+        &host,
+        "│".as_bytes(),
+        Duration::from_secs(15),
+        "awaiting the awaited paint",
+    );
     assert!(
         !divider.is_empty(),
         "the split chord must re-seed the window with the new pane's \
@@ -1161,7 +1174,7 @@ fn render_mode_split_chord_reseeds_the_window_with_the_new_pane() {
         fixture.socket(),
         "list-panes",
         |reply| common::pane_ids(reply).len() >= 2,
-        Duration::from_secs(10),
+        common::CEILING,
         "the split created a second pane",
     );
     let roster = common::pane_ids(&roster);
@@ -1179,7 +1192,7 @@ fn render_mode_split_chord_reseeds_the_window_with_the_new_pane() {
         .find(|id| *id != pane)
         .expect("the fresh pane id");
     let mut capture = String::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + common::CEILING;
     while std::time::Instant::now() < deadline {
         capture = client
             .send(&format!("capture-pane -t {fresh}"))
@@ -1245,7 +1258,12 @@ fn render_mode_sidebar_toggle_minimal() {
     host.to_child.flush().ok();
     // The strip and the flash paint in the SAME frame (the strip's cells
     // precede the status row in the diff), so one wait covers both.
-    let got = wait_for_output(&host, b"sidebar on", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"sidebar on",
+        Duration::from_secs(10),
+        "awaiting sidebar on",
+    );
     assert!(
         plain_text(&got).contains("sidebar on") && plain_text(&got).contains("workspaces"),
         "the toggle must flash and paint the workspaces section. tail: {:?}",
@@ -1261,7 +1279,7 @@ fn render_mode_sidebar_toggle_minimal() {
     host.to_child.flush().ok();
     let on = got;
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&on, new], "sidebar off")
     });
     assert!(
@@ -1310,7 +1328,12 @@ fn render_mode_sidebar_toggle_refits_pane_geometry() {
     );
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane_a]);
-    let pre = wait_for_output(&host, b"GEO-MARK-42", Duration::from_secs(10));
+    let pre = expect_output(
+        &host,
+        b"GEO-MARK-42",
+        Duration::from_secs(10),
+        "awaiting GEO-MARK-42",
+    );
     let col_pre = cup_col_of_text(&pre, "GEO-MARK-42");
     assert_eq!(
         col_pre,
@@ -1322,7 +1345,12 @@ fn render_mode_sidebar_toggle_refits_pane_geometry() {
 
     host.to_child.write_all(&[0x02, b's']).expect("prefix s");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"sidebar on", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b"sidebar on",
+        Duration::from_secs(10),
+        "awaiting sidebar on",
+    );
     // The refit's repaint rides the same flush as the flash (one pump
     // iteration); drain a beat for the tail before parsing the geometry.
     flash.extend(wait_for_output(
@@ -1353,7 +1381,7 @@ fn render_mode_sidebar_toggle_refits_pane_geometry() {
     host.to_child.flush().ok();
     let on = flash;
     let mut flash = Vec::new();
-    read_until(&host, &mut flash, Duration::from_secs(10), |new| {
+    read_until(&host, &mut flash, common::CEILING, |new| {
         ever_shows(&[&on, new], "sidebar off")
     });
     flash.extend(wait_for_output(
@@ -1389,7 +1417,12 @@ fn render_mode_sidebar_on_launch_default_shows_panel_on_first_frame() {
 
     let (mut host, stderr) =
         spawn_attach_with_config(&fixture, &["-t", &pane_a], "render", "[client]\n");
-    let mut got = wait_for_output(&host, b"LAUNCH-MARK-7", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"LAUNCH-MARK-7",
+        Duration::from_secs(10),
+        "awaiting LAUNCH-MARK-7",
+    );
     got.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1439,7 +1472,12 @@ fn render_mode_persisted_collapsed_panel_launches_as_the_rail() {
 
     let (mut host, stderr) =
         spawn_attach_with_config(&fixture, &["-t", &pane_a], "render", "[client]\n");
-    let mut got = wait_for_output(&host, b"RAIL-MARK-7", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"RAIL-MARK-7",
+        Duration::from_secs(10),
+        "awaiting RAIL-MARK-7",
+    );
     got.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1485,7 +1523,12 @@ fn render_mode_sidebar_on_launch_false_keeps_panel_hidden() {
     );
     // Settle on the marker first so the absence check reads a painted
     // frame, not an empty capture.
-    let mut got = wait_for_output(&host, b"NOLAUNCH-MARK-7", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"NOLAUNCH-MARK-7",
+        Duration::from_secs(10),
+        "awaiting NOLAUNCH-MARK-7",
+    );
     got.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1533,7 +1576,12 @@ fn render_mode_sidebar_toggle_repaints_the_strip_rows() {
 
     host.to_child.write_all(&[0x02, b's']).expect("prefix s");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"sidebar on", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b"sidebar on",
+        Duration::from_secs(10),
+        "awaiting sidebar on",
+    );
     // The refit frame rides the same flush as the flash (one pump
     // iteration); drain a beat for the tail before matching.
     flash.extend(wait_for_output(
@@ -1592,7 +1640,12 @@ fn render_mode_status_bar_toggle_hides_and_restores_the_row() {
         .expect("a pane")
         .to_string();
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane_a]);
-    let mut shown = wait_for_output(&host, b"$", Duration::from_secs(10));
+    let mut shown = expect_output(
+        &host,
+        b"$",
+        Duration::from_secs(10),
+        "awaiting the awaited paint",
+    );
     // Settle a beat so the seed frame's tail (the strip and the status
     // row follow the pane cells in one flush) is in the capture.
     shown.extend(wait_for_output(
@@ -1619,7 +1672,12 @@ fn render_mode_status_bar_toggle_hides_and_restores_the_row() {
     // meaningless — this reads the plain text).
     host.to_child.write_all(&[0x02, b'S']).expect("prefix S");
     host.to_child.flush().ok();
-    let mut hidden = wait_for_output(&host, b"\x1b[24;", Duration::from_secs(10));
+    let mut hidden = expect_output(
+        &host,
+        b"\x1b[24;",
+        Duration::from_secs(10),
+        "awaiting x1b[24",
+    );
     hidden.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1643,7 +1701,12 @@ fn render_mode_status_bar_toggle_hides_and_restores_the_row() {
     // to the shrunk content's last row (host row 23).
     host.to_child.write_all(&[0x02, b'S']).expect("prefix S");
     host.to_child.flush().ok();
-    let mut reshowed = wait_for_output(&host, b"\x1b[23;", Duration::from_secs(10));
+    let mut reshowed = expect_output(
+        &host,
+        b"\x1b[23;",
+        Duration::from_secs(10),
+        "awaiting x1b[23",
+    );
     reshowed.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1697,7 +1760,12 @@ fn render_mode_panel_menu_chip_detaches() {
         .write_all(b"\x1b[<0;17;12M")
         .expect("menu chip press");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"reload config", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b"reload config",
+        Duration::from_secs(10),
+        "awaiting reload config",
+    );
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1719,7 +1787,7 @@ fn render_mode_panel_menu_chip_detaches() {
         .write_all(format!("\x1b[<0;{};{}M", x0 + 5, y0 + 7).as_bytes())
         .expect("detach click");
     host.to_child.flush().ok();
-    let code = child_exit(&mut host, Duration::from_secs(10));
+    let code = child_exit(&mut host, common::CEILING);
     assert_eq!(
         code,
         Some(0),
@@ -1775,7 +1843,7 @@ fn render_mode_tab_menu_actions_click_with_the_panel_up() {
     let press: &[u8] = b"\x1b[<2;24;1M";
     host.to_child.write_all(press).expect("right press");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b"rename", Duration::from_secs(10));
+    let mut flash = expect_output(&host, b"rename", Duration::from_secs(10), "awaiting rename");
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1802,7 +1870,7 @@ fn render_mode_tab_menu_actions_click_with_the_panel_up() {
     host.to_child.flush().ok();
     let before = flash;
     let mut flash = Vec::new();
-    read_until(&host, &mut flash, Duration::from_secs(10), |new| {
+    read_until(&host, &mut flash, common::CEILING, |new| {
         ever_shows(&[&before, new], "rename window")
     });
     assert!(
@@ -1871,7 +1939,12 @@ fn render_mode_plus_click_works_with_the_panel_up() {
         .write_all(press.as_bytes())
         .expect("plus press");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b" new tab ", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b" new tab ",
+        Duration::from_secs(10),
+        "awaiting new tab",
+    );
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1937,7 +2010,12 @@ fn render_mode_plus_click_works_on_a_wide_host() {
         .write_all(press.as_bytes())
         .expect("plus press");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b" new tab ", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b" new tab ",
+        Duration::from_secs(10),
+        "awaiting new tab",
+    );
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -1978,7 +2056,7 @@ fn render_mode_plus_click_prompts_and_creates_a_window() {
         Duration::from_secs(10),
         "render client up (mouse reporting enabled)",
     );
-    let shown = screen_until(&host, &mut all, Duration::from_secs(10), |s| {
+    let shown = screen_until(&host, &mut all, common::CEILING, |s| {
         s.lines().next().is_some_and(|row| row.contains('+'))
     });
     let row0 = shown.lines().next().expect("a strip row");
@@ -1989,7 +2067,12 @@ fn render_mode_plus_click_prompts_and_creates_a_window() {
         .write_all(press.as_bytes())
         .expect("plus press");
     host.to_child.flush().ok();
-    let mut flash = wait_for_output(&host, b" new tab ", Duration::from_secs(10));
+    let mut flash = expect_output(
+        &host,
+        b" new tab ",
+        Duration::from_secs(10),
+        "awaiting new tab",
+    );
     flash.extend(wait_for_output(
         &host,
         b"\x00-never",
@@ -2090,7 +2173,7 @@ fn render_mode_border_style_survives_split() {
     }
     host.to_child.flush().ok();
     let mut got = Vec::new();
-    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+    read_until(&host, &mut got, common::CEILING, |new| {
         ever_shows(&[&pre, new], "border style: boxes")
     });
     assert!(
@@ -2103,7 +2186,12 @@ fn render_mode_border_style_survives_split() {
     // flag only) and the boxes reverted to shared dividers.
     host.to_child.write_all(&[0x02, b'%']).expect("prefix %");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"\xe2\x95\xad", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"\xe2\x95\xad",
+        Duration::from_secs(10),
+        "awaiting xe2 x95 xad",
+    );
     assert!(
         got.windows(3).any(|w| w == b"\xe2\x95\xad"),
         "the chord split must keep the per-pane-box style. stderr: {}",
@@ -2211,7 +2299,7 @@ fn render_mode_border_ring_keeps_the_tui_last_row_visible() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("stty Enter");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let size_body = loop {
         let body = client
             .send(&format!("capture-pane -t {pane}"))
@@ -2233,9 +2321,7 @@ fn render_mode_border_ring_keeps_the_tui_last_row_visible() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("draw Enter");
-    let shown = screen_until(&host, &mut all, Duration::from_secs(15), |s| {
-        s.contains("LAST-ROW")
-    });
+    let shown = screen_until(&host, &mut all, common::CEILING, |s| s.contains("LAST-ROW"));
     let rows: Vec<&str> = shown.lines().collect();
     let at = rows.iter().position(|r| r.contains("LAST-ROW"));
     // Host row 21 (0-based): tab strip row 0, ring row 1, interior rows
@@ -2304,7 +2390,12 @@ fn render_mode_held_pane_shows_the_exit_cue_and_the_chord_respawns_it() {
     host.to_child.flush().ok();
     host.to_child.write_all(&[0x04]).expect("Ctrl+D");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"respawns)", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"respawns)",
+        Duration::from_secs(10),
+        "awaiting respawns",
+    );
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("(exited 0 \u{2014} C-b r respawns)"),
@@ -2316,7 +2407,7 @@ fn render_mode_held_pane_shows_the_exit_cue_and_the_chord_respawns_it() {
     // only a live pane could paint.
     host.to_child.write_all(&[0x02, b'r']).expect("prefix r");
     host.to_child.flush().ok();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -2338,7 +2429,12 @@ fn render_mode_held_pane_shows_the_exit_cue_and_the_chord_respawns_it() {
         .write_all(b"echo CUE-LIVE | tr A-Z a-z\r")
         .expect("type");
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"cue-live", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"cue-live",
+        Duration::from_secs(10),
+        "awaiting cue-live",
+    );
     screen_stable(
         &host,
         &mut got,
@@ -2375,7 +2471,7 @@ fn render_mode_pane_held_before_attach_shows_the_exit_cue() {
     client
         .send(&format!("respawn-pane -t {pane} -k exit 4"))
         .expect("respawn -k");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -2388,7 +2484,12 @@ fn render_mode_pane_held_before_attach_shows_the_exit_cue() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
-    let got = wait_for_output(&host, b"respawns)", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"respawns)",
+        Duration::from_secs(10),
+        "awaiting respawns",
+    );
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("(exited 4 \u{2014} C-b r respawns)"),
@@ -2815,7 +2916,8 @@ fn read_until(
     deadline: Duration,
     ready: impl Fn(&[u8]) -> bool,
 ) {
-    let end = Instant::now() + deadline;
+    // A positive wait: `deadline` only catches a hang.
+    let end = Instant::now() + deadline.max(common::CEILING);
     while !ready(got) && Instant::now() < end {
         match host.output_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(bytes) => got.extend_from_slice(&bytes),

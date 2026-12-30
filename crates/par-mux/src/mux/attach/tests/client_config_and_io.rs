@@ -202,14 +202,14 @@ fn nonblocking_stdin_wouldblock_does_not_end_the_reader() {
         unsafe { libc::write(write_fd, written.as_ptr().cast(), written.len()) },
         3
     );
-    match rx.recv_timeout(std::time::Duration::from_millis(2_000)) {
+    match rx.recv_timeout(crate::mux::test_wait::CEILING) {
         Ok(Ok(bytes)) => assert_eq!(bytes, b"key"),
         other => panic!("expected the written bytes, got {other:?}"),
     }
 
     // Closing the write end still delivers EOF.
     unsafe { libc::close(write_fd) };
-    match rx.recv_timeout(std::time::Duration::from_millis(2_000)) {
+    match rx.recv_timeout(crate::mux::test_wait::CEILING) {
         Ok(Ok(bytes)) => assert!(bytes.is_empty(), "expected EOF, got {bytes:?}"),
         other => panic!("expected EOF, got {other:?}"),
     }

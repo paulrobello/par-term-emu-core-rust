@@ -49,7 +49,7 @@ impl Rig {
         loop {
             let (name, line) = self
                 .rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(crate::mux::test_wait::CEILING)
                 .expect("the marker");
             match name.as_str() {
                 "list-sessions" => return out,

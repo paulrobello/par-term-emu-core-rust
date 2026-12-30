@@ -1844,7 +1844,7 @@ mod handshake_validation_tests {
             let mut chunk = [0u8; 1024];
             loop {
                 let n = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
+                    std::time::Duration::from_secs(90),
                     stream.read(&mut chunk),
                 )
                 .await

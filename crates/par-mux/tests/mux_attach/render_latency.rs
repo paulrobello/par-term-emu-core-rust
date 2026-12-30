@@ -22,7 +22,7 @@ fn latency_roster_row_of(
     all: &mut Vec<u8>,
     needle: &str,
 ) -> Option<(usize, usize)> {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         for bytes in host.output_rx.try_iter() {
             all.extend_from_slice(&bytes);
@@ -366,11 +366,11 @@ fn click_latency_harness_records_click_to_action_ms_at_load_shapes() {
     );
     let mut all: Vec<u8> = host.output_rx.try_iter().flatten().collect();
     assert!(
-        panel_ever_contains(&host, &mut all, 19, "crossagent", Duration::from_secs(10)),
+        panel_ever_contains(&host, &mut all, 19, "crossagent", common::CEILING),
         "the roster never showed the cross-workspace agent"
     );
     assert!(
-        panel_ever_contains(&host, &mut all, 19, "maingent", Duration::from_secs(10),),
+        panel_ever_contains(&host, &mut all, 19, "maingent", common::CEILING,),
         "the roster never showed the main agent"
     );
     screen_stable(
@@ -529,7 +529,7 @@ fn stdin_wake_routes_host_clicks_off_the_poll_tick() {
         // The click's own stamp: the first `mouse cb=` line at/after t0.
         // Each click's stamp is awaited before the next click, so "first
         // at/after t0" is unambiguous.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + common::CEILING;
         let delta = loop {
             let log = std::fs::read_to_string(&trace_log).unwrap_or_default();
             let (mouse, _, _, _) = parse_trace_stamps(&log, t0);

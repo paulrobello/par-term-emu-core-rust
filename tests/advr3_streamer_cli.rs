@@ -20,7 +20,7 @@ fn run(args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, String) {
         .stderr(out)
         .spawn()
         .expect("spawn");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
             break status.code();
@@ -115,7 +115,7 @@ fn play_macro(size: &str, flags: &[&str]) -> (String, String) {
         .stderr(out)
         .spawn()
         .expect("spawn");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     while !seen.exists() && Instant::now() < deadline && child.try_wait().expect("wait").is_none() {
         std::thread::sleep(Duration::from_millis(20));
     }

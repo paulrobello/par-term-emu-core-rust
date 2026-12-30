@@ -1611,7 +1611,7 @@ mod tests {
 
         listener.set_nonblocking(true).expect("nonblocking accept");
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(10);
+        let deadline = started + crate::mux::test_wait::CEILING;
         let (stream, _) = loop {
             match listener.accept() {
                 Ok(accepted) => break accepted,
@@ -1631,7 +1631,7 @@ mod tests {
         // that connected but has not written yet would read WouldBlock.
         stream.set_nonblocking(false).expect("blocking read");
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(crate::mux::test_wait::CEILING))
             .expect("read timeout");
         let mut reader = std::io::BufReader::new(stream);
         let mut reports = Vec::new();

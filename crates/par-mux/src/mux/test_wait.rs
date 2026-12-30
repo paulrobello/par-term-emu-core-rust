@@ -90,6 +90,7 @@ mod tests {
         assert!(message.contains("a reply that never comes"), "{message}");
         assert!(message.contains("still waiting"), "{message}");
         assert!(
+            // timing: relative to the ceiling.
             elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(10),
             "failed at its ceiling: {elapsed:?}"
         );

@@ -121,7 +121,7 @@ fn run(reflow: bool, steps: &[&str]) {
     }
 
     std::fs::write(&done, b"done").expect("end the program");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         bytes.extend_from_slice(&wait_for_output(
             &host,

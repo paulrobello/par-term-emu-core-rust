@@ -123,7 +123,7 @@ fn serve_one(
 fn recorded(rx: &Receiver<(String, String)>, n: usize) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for _ in 0..n {
-        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        match rx.recv_timeout(crate::mux::test_wait::CEILING) {
             Ok(line) => out.push(line),
             Err(_) => break,
         }
@@ -135,7 +135,7 @@ fn recorded(rx: &Receiver<(String, String)>, n: usize) -> Vec<(String, String)> 
 /// interleaved status re-queries first — the robust needle when the
 /// chord's resync burst has a variable tail.
 fn wait_for_line(rx: &Receiver<(String, String)>, name: &str) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         if std::time::Instant::now() > deadline {
             panic!("no {name} line arrived within the bound");

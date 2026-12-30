@@ -7,6 +7,7 @@ This guide covers the development workflow, sync rules, and review expectations 
 - [Development Setup](#development-setup)
 - [Build Rules](#build-rules)
 - [Verification](#verification)
+- [Timing in tests](#timing-in-tests)
 - [Benchmarks](#benchmarks)
 - [Fuzzing](#fuzzing)
 - [Version Sync](#version-sync)
@@ -65,6 +66,30 @@ Do not push until `make checkall` passes cleanly. When fixing a failing test, co
 Any edit to `[features]` or the dependency lists in `Cargo.toml` gets an additional gate (ENH-019): `make check-features` builds every feature on its own (`cargo hack --each-feature`), checks the combinations that matter (`rust-only,mux`, `rust-only,streaming`, `streaming-bin`, `python-test`), and asserts that heavy dependencies stay out of the slim profiles — no `pyo3`/`tokio`/`clap` in `rust-only`, no `portable-pty`/`pyo3`/`tokio` in `sim`, no `tokio-tungstenite` in `mux`, no `clap`/`tracing-subscriber` in library `streaming`. It needs `cargo install cargo-hack --locked` locally and takes minutes, so it is not part of `make checkall`; the CI `features` job runs it on every dispatch.
 
 `Cargo.lock` is committed (ARC-107), and CI and release builds run with `--locked`, so they fail instead of re-resolving when the lockfile is stale. Commit the `Cargo.lock` change together with any `Cargo.toml` dependency or feature edit, and bump versions with `cargo update -p <crate>`. `fuzz/` is a separate workspace whose lockfile stays untracked.
+
+## Timing in tests
+
+A test must give the same result on a busy machine as on an idle one. A failure under load is a defect of the test or of the code.
+
+- Wait for the condition, not for a length of time.
+- The deadline of a positive wait only catches a hang. Use the shared ceiling (90 s): `crate::mux::test_wait::CEILING` in par-mux unit tests, `common::CEILING` in par-mux integration tests.
+- Send the next input after the last one was handled. Two writes back to back, where the second needs the first to have been applied, are a race.
+- Do not put an upper limit on elapsed time. Show "does not block" by order or state, for example the call returns while the peer is still held on a channel. When time itself is the contract, compare with that contract's timeout and leave a wide margin.
+- Prove "nothing happens" with a later marker where possible. A window that must stay quiet keeps its own length.
+- Do not hide a race with a retry, an ignore mark or a weaker assertion.
+- A new test that uses processes, threads or time passes 20 runs under load.
+
+To run a test under load, start twice as many busy loops as the host has cores, run it, and stop the loops by their PIDs:
+
+```bash
+pids=()
+for _ in $(seq 1 48); do sh -c 'while :; do :; done' & pids+=($!); done
+cargo nextest run -p par-mux --features attach --run-ignored all \
+  --stress-count 20 --retries 0 -E 'test(=the_test_name)'
+kill "${pids[@]}"
+```
+
+`make test-timing-check` (part of `checkall`) counts short positive deadlines and upper limits on elapsed time in test code, and fails when a file has more than `scripts/test_timing_baseline.json` records. A deliberate case carries a `timing: <reason>` comment on its line or the line above. After removing some, run `python3 scripts/check_test_timing.py --update`.
 
 ## Benchmarks
 

@@ -32,6 +32,10 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 /// SIGTSTP arrived and the client has not stopped yet.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// The stop being handled was asked for by SIGTSTP. A SIGTTIN or SIGTTOU
+/// alone can be the first sign of a continue into the background.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
 /// The client was continued while the terminal was its own, with no stop
 /// caught before: SIGSTOP cannot be, and the shell restores its modes over
 /// ours.
@@ -70,7 +74,10 @@ pub(crate) fn stopping() -> bool {
 /// still raw, and a background read or mode change can raise them ahead of
 /// the SIGTSTP.
 #[cfg(unix)]
-extern "C" fn record_stop(_: std::ffi::c_int) {
+extern "C" fn record_stop(signal: std::ffi::c_int) {
+    if signal == libc::SIGTSTP {
+        ASKED.store(true, Ordering::SeqCst);
+    }
     HOLDING.store(true, Ordering::SeqCst);
     set_background_stops();
     STOP.store(true, Ordering::Relaxed);
@@ -114,6 +121,7 @@ pub(crate) fn disown_terminal() {
 }
 
 fn release_background_stops() {
+    ASKED.store(false, Ordering::SeqCst);
     if HOLDING.swap(false, Ordering::SeqCst) {
         set_background_stops();
     }
@@ -438,7 +446,11 @@ fn install_signal_handlers() {
     }
 
     extern "C" fn record_continue(_: std::ffi::c_int) {
-        if OWNED.load(Ordering::SeqCst) && !HOLDING.load(Ordering::SeqCst) {
+        // A background read can raise SIGTTIN on another thread before this
+        // runs: that hold alone does not answer the continue.
+        let answered = HOLDING.load(Ordering::SeqCst)
+            && (ASKED.load(Ordering::SeqCst) || SUSPENDED.load(Ordering::SeqCst));
+        if OWNED.load(Ordering::SeqCst) && !answered {
             CONTINUED.store(true, Ordering::SeqCst);
         }
     }

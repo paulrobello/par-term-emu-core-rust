@@ -1761,7 +1761,7 @@ mod retarget_tests {
         /// Apply messages until the retargeted screen has arrived.
         async fn catch_up(&mut self) {
             loop {
-                let msg = tokio::time::timeout(Duration::from_secs(10), self.rx.recv())
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(90), self.rx.recv())
                     .await
                     .expect("the restore arrives")
                     .expect("broadcast open");
@@ -1928,7 +1928,7 @@ mod retarget_tests {
             assert_eq!(sizes, [("early", (60, 20)), ("between", (60, 20))]);
             // Its snapshot holds everything queued but the sentinel.
             let next = loop {
-                let msg = tokio::time::timeout(Duration::from_secs(10), late.rx.recv())
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(90), late.rx.recv())
                     .await
                     .expect("the sentinel arrives")
                     .expect("broadcast open");

@@ -115,7 +115,7 @@ mod fifo_tests {
             let _ = done.send(load(&path));
         });
         let prefs = result
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the read blocked on the FIFO");
         assert_eq!(prefs, ClientPrefs::default());
     }

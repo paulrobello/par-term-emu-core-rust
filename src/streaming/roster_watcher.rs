@@ -426,7 +426,8 @@ mod tests {
     }
 
     fn next(rx: &Receiver<ServerMessage>) -> ServerMessage {
-        rx.recv_timeout(Duration::from_secs(10)).expect("message")
+        rx.recv_timeout(std::time::Duration::from_secs(90))
+            .expect("message")
     }
 
     fn entries(msg: ServerMessage) -> Vec<(u32, String)> {
@@ -823,10 +824,11 @@ mod tests {
         // The daemon-side stamp changes with no push; the next periodic
         // refresh carries it on the still-open connection.
         *body.lock() = "3 zed idle hook last_activity_at=2000\n".to_string();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + std::time::Duration::from_secs(90);
         loop {
-            if let ServerMessage::AgentRoster { agents } =
-                rx.recv_timeout(Duration::from_secs(5)).expect("message")
+            if let ServerMessage::AgentRoster { agents } = rx
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .expect("message")
             {
                 if agents[0].last_activity_at == 2000 {
                     break;

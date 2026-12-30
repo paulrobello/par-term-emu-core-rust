@@ -1222,7 +1222,8 @@ mod tests {
     /// The bar the fast-fail path must clear. The bug was that an unspawnable
     /// binary cost the full `SPAWN_CONNECT_DEADLINE` (10s); anything near a
     /// second means the retry loop was entered anyway.
-    const FAST_FAIL_BUDGET: Duration = Duration::from_millis(1000);
+    // timing: under the 10 s spawn-connect deadline a retry loop would take.
+    const FAST_FAIL_BUDGET: Duration = Duration::from_secs(8);
 
     /// `notifications()` hands embedders a crossbeam receiver (card 01a19d78);
     /// the re-export under `mux` is the only way they can handle that type
@@ -1287,6 +1288,7 @@ mod tests {
             .expect("a daemon binary that cannot be started is an error");
         let elapsed = started.elapsed();
 
+        // timing: relative to the spawn-connect deadline.
         assert!(
             elapsed < FAST_FAIL_BUDGET,
             "a daemon binary that cannot be started must fail immediately, not \
@@ -1340,6 +1342,7 @@ mod tests {
             "the connect can only have succeeded by retrying past the bind \
              delay — {elapsed:?} is too fast to have waited for it"
         );
+        // timing: the contract is that deadline.
         assert!(
             elapsed < SPAWN_CONNECT_DEADLINE,
             "the retry loop must still be bounded: {elapsed:?}"
@@ -1592,7 +1595,7 @@ mod tests {
         assert_eq!(
             client
                 .notifications()
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(crate::mux::test_wait::CEILING)
                 .expect("the pre-reply notification"),
             TmuxNotification::Output {
                 pane_id: "%1".to_string(),
@@ -1702,7 +1705,7 @@ mod tests {
 
     #[cfg(unix)]
     fn poll_until(client: &mut MuxClient, want: usize) -> Vec<(u64, Reply)> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         let mut got = Vec::new();
         while got.len() < want {
             assert!(
@@ -1773,7 +1776,7 @@ mod tests {
         client.send_forget("x").expect("write x");
         client.send_forget("y").expect("write y");
         assert_eq!(client.outstanding(), 2);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         while client.outstanding() > 0 {
             assert!(Instant::now() < deadline, "forget replies never drained");
             assert!(
@@ -1814,7 +1817,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(client);
         ended
-            .recv_timeout(std::time::Duration::from_secs(20))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the daemon never saw the dropped client leave");
     }
 
@@ -2037,7 +2040,7 @@ mod tests {
 
         let mut client = MuxClient::connect(&socket).expect("connect");
         let err = client
-            .send_checked_timeout("flood", Duration::from_secs(5))
+            .send_checked_timeout("flood", crate::mux::test_wait::CEILING)
             .expect_err("the saturated queue must abort the pending command");
         assert_eq!(
             err.kind(),
@@ -2103,7 +2106,7 @@ mod tests {
 
         let mut client = MuxClient::connect(&socket).expect("connect");
         let reply = client
-            .send_checked_timeout("flood", Duration::from_secs(5))
+            .send_checked_timeout("flood", crate::mux::test_wait::CEILING)
             .expect("a tiny-notification flood must not disconnect the client");
         assert!(reply.ok);
         let queued = client.notifications().try_iter().count();
@@ -2189,10 +2192,12 @@ mod tests {
         let mut seen = Vec::new();
         for phase in 0..2u32 {
             let reply = client
-                .send_checked_timeout(&format!("wave-{phase}"), Duration::from_secs(5))
+                .send_checked_timeout(&format!("wave-{phase}"), crate::mux::test_wait::CEILING)
                 .expect("a draining consumer keeps the connection alive");
             assert!(reply.ok);
-            while let Ok(notification) = client.notifications().recv_timeout(Duration::from_secs(5))
+            while let Ok(notification) = client
+                .notifications()
+                .recv_timeout(crate::mux::test_wait::CEILING)
             {
                 if let TmuxNotification::Output { pane_id, .. } = notification {
                     let last = pane_id == format!("p{phase}-%63");

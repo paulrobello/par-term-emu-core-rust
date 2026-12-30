@@ -826,7 +826,7 @@ Timing-dependent Rust tests (the PTY and attach integration suites, and render t
 - `make checkall-ci` includes them (its nextest legs run ignored tests too), so it is the gate to pass before pushing a change that touches a labeled test.
 - To run one suite by hand, pass `--include-ignored`, for example `cargo test -p par-mux --features mux-bin,attach --test mux_attach -- --include-ignored --test-threads=1`.
 
-These tests measure wall-clock behavior, so run them on a quiet machine. Under heavy host load a failure is usually a timing flake rather than a regression, so re-run on an idle host before debugging.
+These tests must pass on a busy machine too. A failure under load is a defect of the test or of the code: investigate it, and do not clear it by re-running on an idle host. The rules are in [CONTRIBUTING.md, Timing in tests](CONTRIBUTING.md#timing-in-tests).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, and [CLAUDE.md](CLAUDE.md) for detailed development instructions.
 

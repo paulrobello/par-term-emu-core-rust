@@ -606,7 +606,7 @@ fn returns_despite_a_fifo(what: &str, read: impl FnOnce() + Send + 'static) {
         let _ = done.send(());
     });
     finished
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .unwrap_or_else(|_| panic!("{what} blocked on a FIFO"));
 }
 

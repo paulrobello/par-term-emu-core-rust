@@ -891,7 +891,7 @@ fn moving_the_screen_to_history_keeps_every_line_and_blanks_the_screen() {
 #[test]
 fn a_restored_screen_survives_the_new_shells_first_paint() {
     let settle = |tree: &MuxTree, pane: PaneId| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !tree
             .pane(pane)
             .unwrap()
@@ -4848,7 +4848,7 @@ fn a_failed_resume_leaves_a_live_pane_with_its_restored_history() {
     // (QA-133 measured 20/20 solo passes at the old fixed 3s, and a
     // ~1-in-20 failure only under the parallel `mux::` filter). A
     // marker that never arrives still fails below.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut text = String::new();
     loop {
         assert!(
@@ -4929,7 +4929,7 @@ fn a_clean_agent_exit_also_leaves_a_live_pane() {
     let mut restored = MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default()))
         .expect("restore completes");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut text = String::new();
     loop {
         assert!(
@@ -5472,7 +5472,7 @@ fi
     let session = tree.new_session("agents", 80, 24).unwrap();
     let window = tree.session(session).unwrap().windows[0];
     let pane_id = tree.window(window).unwrap().panes()[0];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while !ready.exists() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -5531,7 +5531,7 @@ fi
     // $AGENT_MARKER` opens the empty file before the write lands, so an
     // existence poll can read "" in that window under gate load
     // (2026-11-13 checkall-ci run).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while !fs::read_to_string(&marker).is_ok_and(|s| s == "restored") {
         assert!(
             std::time::Instant::now() < deadline,
@@ -5815,7 +5815,7 @@ fn a_fifo_at_the_state_path_is_quarantined_not_opened() {
     let path = target.clone();
     std::thread::spawn(move || tx.send(load_or_quarantine(&path)));
     let loaded = rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(crate::mux::test_wait::CEILING)
         .expect("the load must not block on a FIFO");
     assert!(matches!(loaded, Loaded::Quarantined { .. }), "{loaded:?}");
 }

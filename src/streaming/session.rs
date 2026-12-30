@@ -2555,7 +2555,7 @@ mod tests {
         count: usize,
     ) -> Vec<ServerMessage> {
         let mut frames = Vec::new();
-        let mut deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         while let Ok(Ok(msg)) = tokio::time::timeout_at(deadline, rx.recv()).await {
             if matches!(msg, ServerMessage::Output { .. }) {
                 frames.push(msg);
@@ -2652,7 +2652,7 @@ mod tests {
 
             let mut text = String::new();
             loop {
-                let next = tokio::time::timeout(Duration::from_secs(5), rx.recv());
+                let next = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv());
                 match next.await.expect("a frame").expect("open") {
                     ServerMessage::Output { data, .. } => text.push_str(&data),
                     ServerMessage::Shutdown { reason } => {
@@ -2703,7 +2703,7 @@ mod tests {
 
         let mut text = String::new();
         while !text.contains("\x1b[?2026l") {
-            let next = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+            let next = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv()).await;
             let Ok(Ok(message)) = next else {
                 panic!("the viewer was never told to close the update: {text:?}");
             };
@@ -2759,7 +2759,7 @@ mod tests {
 
         let mut text = String::new();
         while !text.contains("\x1b[?2026l") {
-            let next = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+            let next = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv()).await;
             let Ok(Ok(message)) = next else {
                 panic!("the viewer was never told to close the update: {text:?}");
             };
@@ -2882,7 +2882,7 @@ mod tests {
         let mut seen: Vec<String> = Vec::new();
         let mut text = false;
         while !seen.last().is_some_and(|s| s.ends_with(until)) {
-            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                 .await
                 .unwrap_or_else(|_| panic!("no {until:?}: {seen:?}"))
                 .expect("broadcast open");
@@ -2972,7 +2972,7 @@ mod tests {
             .expect("pump");
         let mut streamed = String::new();
         while !streamed.ends_with("END") {
-            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                 .await
                 .expect("the tail arrives")
                 .expect("broadcast open");
@@ -3059,7 +3059,7 @@ mod tests {
             };
             let mut seen = Vec::new();
             while seen.last().map(String::as_str) != Some("NEW") {
-                let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                     .await
                     .expect("the new output arrives")
                     .expect("broadcast open");
@@ -3382,7 +3382,7 @@ mod tests {
         };
         let mut streamed = String::new();
         while !streamed.ends_with("NEW") {
-            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
                 .await
                 .expect("the new output arrives")
                 .expect("broadcast open");
@@ -3409,7 +3409,7 @@ mod tests {
         }
         session.shutdown("closed".into());
         session.output_broadcaster_loop().await;
-        tokio::time::timeout(Duration::from_secs(10), pump)
+        tokio::time::timeout(std::time::Duration::from_secs(90), pump)
             .await
             .expect("pump returns")
             .expect("pump");
@@ -3459,6 +3459,48 @@ mod tests {
             tokio::spawn(async move { session.output_broadcaster_loop().await })
         };
 
+        // Line progress places the joins, not a clock: at its line a joiner is
+        // told to join, the producer keeps the flood going for JOIN_WINDOW
+        // lines so output is in flight around the join, and only then waits
+        // for it. A busy host cannot push a join past the end of the flood.
+        const JOIN_AT: [u64; 8] = [500, 7_000, 14_000, 21_000, 28_000, 35_000, 42_000, 49_000];
+        const JOIN_WINDOW: u64 = 3_000;
+        let hang = Duration::from_secs(90);
+        let mut go = Vec::new();
+        let mut joined = Vec::new();
+        let mut joiners = Vec::new();
+        for _ in JOIN_AT {
+            let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+            let (joined_tx, joined_rx) = std::sync::mpsc::channel::<()>();
+            go.push(Some(go_tx));
+            joined.push(joined_rx);
+            let session = Arc::clone(&session);
+            joiners.push(tokio::spawn(async move {
+                go_rx
+                    .await
+                    .expect("the producer reaches this joiner's line");
+                let (connect, mut rx, mut cut) = session.join_output("viewer", false, false);
+                joined_tx.send(()).expect("the producer waits");
+                let ServerMessage::Connected { initial_screen, .. } = connect else {
+                    panic!("connect message");
+                };
+                let snapshot = initial_screen.expect("initial screen");
+                let mut streamed = String::new();
+                let end = format!("L{LINES}\r\n");
+                let deadline = tokio::time::Instant::now() + hang;
+                while !streamed.ends_with(&end) {
+                    let msg = tokio::time::timeout_at(deadline, rx.recv())
+                        .await
+                        .expect("the stream reaches the last line")
+                        .expect("the viewer keeps up with the broadcast");
+                    if let Some(ServerMessage::Output { data, .. }) = cut.apply(msg) {
+                        streamed.push_str(&data);
+                    }
+                }
+                (counter_span(&snapshot), counter_span(&streamed))
+            }));
+        }
+
         // The producer is the mirror drain's shape: apply, count and cut the
         // chunk under the terminal lock, send it after releasing the lock.
         let producer = {
@@ -3467,6 +3509,15 @@ mod tests {
             let applied = Arc::clone(&applied);
             tokio::task::spawn_blocking(move || {
                 for n in 1..=LINES {
+                    for (i, at) in JOIN_AT.into_iter().enumerate() {
+                        if n == at {
+                            let go = go[i].take().expect("one join per line");
+                            go.send(()).expect("the joiner waits");
+                        }
+                        if n == at + JOIN_WINDOW {
+                            joined[i].recv_timeout(hang).expect("the joiner joins");
+                        }
+                    }
                     let text = format!("L{n}\r\n");
                     let chunk = {
                         let mut term = terminal.write();
@@ -3482,27 +3533,6 @@ mod tests {
             })
         };
 
-        let mut joiners = Vec::new();
-        for delay_ms in [1u64, 3, 6, 10, 15, 22, 30, 40] {
-            let session = Arc::clone(&session);
-            joiners.push(tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                let (connect, mut rx, mut cut) = session.join_output("viewer", false, false);
-                let ServerMessage::Connected { initial_screen, .. } = connect else {
-                    panic!("connect message");
-                };
-                let snapshot = initial_screen.expect("initial screen");
-                let mut streamed = String::new();
-                while let Ok(Ok(msg)) =
-                    tokio::time::timeout(Duration::from_millis(400), rx.recv()).await
-                {
-                    if let Some(ServerMessage::Output { data, .. }) = cut.apply(msg) {
-                        streamed.push_str(&data);
-                    }
-                }
-                (counter_span(&snapshot), counter_span(&streamed))
-            }));
-        }
         producer.await.expect("producer");
 
         let mut judged = 0;
@@ -3511,8 +3541,7 @@ mod tests {
             let (Some((_, snapshot_last, _)), Some((streamed_first, streamed_last, consecutive))) =
                 (snapshot, streamed)
             else {
-                // Joined after the flood ended: nothing left to stream.
-                continue;
+                panic!("a joiner saw no lines: {snapshot:?} / {streamed:?}");
             };
             judged += 1;
             assert_eq!(
@@ -3589,7 +3618,7 @@ mod tests {
             tokio::spawn(async move { broadcaster_session.output_broadcaster_loop().await });
         // The spawned task has not been polled yet: shut down first.
         session.shutdown("closed before the loop first polled".to_string());
-        tokio::time::timeout(Duration::from_secs(2), broadcaster)
+        tokio::time::timeout(std::time::Duration::from_secs(90), broadcaster)
             .await
             .expect("the broadcaster loop must end after a shutdown that preceded its first poll")
             .expect("broadcaster task");
@@ -3620,7 +3649,7 @@ mod tests {
         tx.send(OutputChunk::with_damage(String::new(), 9, vec![(2, 4)]))
             .await
             .unwrap();
-        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(90), rx.recv())
             .await
             .expect("damage-only frame within the batch window")
             .unwrap();
@@ -3966,7 +3995,7 @@ mod tests {
         tx.send(OutputChunk::plain(String::new())).await.unwrap();
         tx.send(OutputChunk::plain("!".to_string())).await.unwrap();
         let mut frames = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         while frames.len() < 2 {
             let Ok(frame) = tokio::time::timeout_at(deadline, rx.recv()).await else {
                 break;
@@ -4242,7 +4271,7 @@ mod tests {
 
     /// Block until the sink holds exactly `want`, or panic after 5 s.
     fn wait_for_bytes(sink: &SharedSink, want: &[u8]) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         while sink.0.lock().as_slice() != want {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -4296,7 +4325,8 @@ mod tests {
         session.send_input(b"b".to_vec());
         wait_for_bytes(&sink, b"ab");
         assert!(
-            sent.elapsed() < Duration::from_secs(1),
+            // timing: a drain that stopped while idle never writes.
+            sent.elapsed() < Duration::from_secs(30),
             "an idle drain took {:?} to write",
             sent.elapsed()
         );

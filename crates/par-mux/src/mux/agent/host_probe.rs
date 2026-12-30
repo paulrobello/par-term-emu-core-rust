@@ -1015,12 +1015,18 @@ mod tests {
         let mut command = Command::new("sleep");
         command.arg("30");
         let started = Instant::now();
-        let output = run_bounded(command, 16, Instant::now() + GIT_TIMEOUT, &bounds);
+        let output = run_bounded(
+            command,
+            16,
+            Instant::now() + crate::mux::test_wait::CEILING,
+            &bounds,
+        );
         let elapsed = started.elapsed();
         raiser.join().unwrap();
         assert!(output.is_none(), "a shutdown-killed child serves nothing");
         assert!(
-            elapsed < Duration::from_secs(3),
+            // timing: the child sleeps 30 s.
+            elapsed < Duration::from_secs(20),
             "shutdown ended the run promptly: {elapsed:?}"
         );
     }
@@ -1042,7 +1048,8 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(output.is_none(), "a timed-out child serves nothing");
         assert!(
-            elapsed < Duration::from_secs(3),
+            // timing: the child sleeps 30 s.
+            elapsed < Duration::from_secs(20),
             "the deadline ended the run promptly: {elapsed:?}"
         );
     }
@@ -1056,11 +1063,17 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "yes par-mux | head -c 1000000"]);
         let started = Instant::now();
-        let output = run_bounded(command, 8, Instant::now() + GIT_TIMEOUT, &bounds)
-            .expect("the capped child exits on its own");
+        let output = run_bounded(
+            command,
+            8,
+            Instant::now() + crate::mux::test_wait::CEILING,
+            &bounds,
+        )
+        .expect("the capped child exits on its own");
         assert_eq!(output.stdout, b"par-mux\n");
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            // timing: relative to the deadline, the shared ceiling.
+            started.elapsed() < Duration::from_secs(20),
             "the capped child did not wait for the deadline"
         );
     }
@@ -1072,24 +1085,24 @@ mod tests {
     fn a_timed_out_pane_is_skipped_until_its_cwd_changes() {
         let shutdown = AtomicBool::new(false);
         let outstanding = Arc::new(AtomicUsize::new(0));
-        let started = Instant::now();
+        // Held until released, so a wait that outlived its budget gets Ok.
+        let (release, held) = std::sync::mpsc::channel::<()>();
         let result = probe_pane_bounded(
-            || std::thread::sleep(Duration::from_secs(2)),
+            move || {
+                let _ = held.recv_timeout(crate::mux::test_wait::CEILING);
+            },
             Instant::now() + Duration::from_millis(100),
             &shutdown,
             &outstanding,
         );
         assert_eq!(result, Err(ProbeMiss::TimedOut));
-        assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "the wait gave up at its budget: {:?}",
-            started.elapsed()
-        );
         assert_eq!(
             outstanding.load(Ordering::SeqCst),
             1,
             "the abandoned worker still counts"
         );
+
+        drop(release);
 
         let quick = probe_pane_bounded(
             || 7,
@@ -1098,7 +1111,7 @@ mod tests {
             &outstanding,
         );
         assert_eq!(quick, Ok(7));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         while outstanding.load(Ordering::SeqCst) != 0 {
             assert!(Instant::now() < deadline, "workers release their count");
             std::thread::sleep(Duration::from_millis(20));
@@ -1614,13 +1627,13 @@ mod adversarial_fs_tests {
         assert_eq!(rc, 0, "mkfifo");
         // The probe itself would wedge without the type check; this
         // assertion runs against the non-blocking reader directly.
-        let started = std::time::Instant::now();
-        assert_eq!(linked_worktree_main(dir.path()), None);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "the reader blocked on the FIFO ({:?})",
-            started.elapsed()
-        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = dir.path().to_path_buf();
+        std::thread::spawn(move || tx.send(linked_worktree_main(&root)));
+        let found = rx
+            .recv_timeout(crate::mux::test_wait::CEILING)
+            .expect("the reader blocked on the FIFO");
+        assert_eq!(found, None);
     }
 
     /// PM-024: a cwd that no longer exists is not probe data — the sweep

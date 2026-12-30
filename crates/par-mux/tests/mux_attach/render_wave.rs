@@ -114,7 +114,7 @@ fn a_wave_landing_during_a_window_switch_paints_the_live_region_where_the_daemon
         "the wave's footer reached the host screen",
     );
     // The program ends 3 s after the wave; wait for its final frame.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         bytes.extend_from_slice(&wait_for_output(
             &host,

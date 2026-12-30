@@ -200,8 +200,18 @@ fn turn_modes_on(
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
-    read_until(host, seen, "the pane's modes", |bytes| {
-        plain_text(bytes).contains("MODESON")
+    // The prompt after the marker too: pane output still on its way reaches
+    // the host after a later stop.
+    read_until(host, seen, "the pane's modes and prompt", |bytes| {
+        // Without the status row, whose session name has a `$` of its own.
+        let screen = host_terminal(bytes).content();
+        screen
+            .lines()
+            .take(23)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .rsplit_once("MODESON")
+            .is_some_and(|(_, after)| after.contains('$'))
     });
 }
 

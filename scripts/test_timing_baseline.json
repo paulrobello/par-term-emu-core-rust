@@ -1,0 +1,23 @@
+{
+  "crates/par-mux/tests/mux_streams.rs": 3,
+  "crates/par-term-emu-core/src/cell.rs": 1,
+  "crates/par-term-emu-core/src/coprocess.rs": 1,
+  "crates/par-term-emu-core/src/graphics/kitty/tests.rs": 2,
+  "crates/par-term-emu-core/src/pty_session/reader.rs": 8,
+  "crates/par-term-emu-core/src/pty_session/sync_timer_tests.rs": 8,
+  "crates/par-term-emu-core/src/pty_session/tests.rs": 31,
+  "crates/par-term-emu-core/src/screenshot/mod.rs": 1,
+  "crates/par-term-emu-core/src/terminal/tests/kitty_apc.rs": 1,
+  "src/bin/streaming_server/bootstrap.rs": 7,
+  "src/python_bindings/pty.rs": 7,
+  "src/python_bindings/streaming.rs": 7,
+  "src/streaming/server/tests.rs": 2,
+  "tests/test_advr3_bridge.py": 1,
+  "tests/test_advr3_shell.py": 2,
+  "tests/test_macros_extended.py": 3,
+  "tests/test_pty.py": 11,
+  "tests/test_pty_resize_sigwinch.py": 1,
+  "tests/test_shell_integration_bash.py": 1,
+  "tests/test_shell_integration_zsh.py": 1,
+  "tests/test_streaming.py": 19
+}

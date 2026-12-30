@@ -59,7 +59,7 @@ async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: Stri
     stream.write_all(request.as_bytes()).await.expect("send");
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !head.ends_with(b"\r\n\r\n") {
             if stream.read(&mut byte).await.expect("read") == 0 {
                 break;

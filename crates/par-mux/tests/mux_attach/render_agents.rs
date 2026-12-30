@@ -111,7 +111,7 @@ fn render_mode_side_panel_carries_the_agent_roster() {
     // claim and repaints the panel for it.
     let mut all = Vec::new();
     assert!(
-        panel_ever_contains(&host, &mut all, 19, "main", Duration::from_secs(10)),
+        panel_ever_contains(&host, &mut all, 19, "main", common::CEILING),
         "the side panel never painted its workspace row; stderr: {}",
         stderr.lock().unwrap()
     );
@@ -348,7 +348,12 @@ fn render_mode_background_agent_state_notifies_the_host() {
     assert!(report(&shown, "fgagent", "blocked", 1).contains(r#""result":"ok""#));
     // The background pane's agent goes blocked: OSC 9 with its name.
     assert!(report(&background, "bgagent", "blocked", 1).contains(r#""result":"ok""#));
-    let got = wait_for_output(&host, b"bgagent: blocked\x07", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"bgagent: blocked\x07",
+        Duration::from_secs(10),
+        "awaiting bgagent: blocked x07",
+    );
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("\x1b]9;par-mux: ") && text.contains("bgagent: blocked\x07"),
@@ -448,7 +453,12 @@ fn render_mode_terminal_delivery_after_reload_is_osc9_under_a_leaked_kitty_env()
         ),
     );
     assert!(report.contains(r#""result":"ok""#), "{report}");
-    let got = wait_for_output(&host, b"leakagent: blocked\x07", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"leakagent: blocked\x07",
+        Duration::from_secs(10),
+        "awaiting leakagent: blocked x07",
+    );
     let mut got_more = got.clone();
     got_more.extend(wait_for_output(
         &host,
@@ -545,7 +555,12 @@ fn render_mode_settings_change_reaches_every_other_attached_client() {
         ),
     );
     assert!(report.contains(r#""result":"ok""#), "{report}");
-    let mut got = wait_for_output(&b, b"propagent: blocked\x07", Duration::from_secs(10));
+    let mut got = expect_output(
+        &b,
+        b"propagent: blocked\x07",
+        Duration::from_secs(10),
+        "awaiting propagent: blocked x07",
+    );
     got.extend(wait_for_output(
         &b,
         b"\x00-never",
@@ -690,7 +705,7 @@ fn render_mode_agent_in_a_left_workspace_notifies_the_host() {
     // The client's re-seed onto `main` lands asynchronously; until its
     // size report moves the daemon-side view off the lab window, a finish
     // is (correctly) seen. Retry the finish until the daemon calls it done.
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + common::CEILING;
     let mut seq = 2;
     loop {
         assert!(report("idle", seq).contains(r#""result":"ok""#));
@@ -706,7 +721,12 @@ fn render_mode_agent_in_a_left_workspace_notifies_the_host() {
         assert!(report("working", seq + 1).contains(r#""result":"ok""#));
         seq += 2;
     }
-    let got = wait_for_output(&host, b"labagent: done", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"labagent: done",
+        Duration::from_secs(10),
+        "awaiting labagent: done",
+    );
     let text = String::from_utf8_lossy(&got);
     assert!(
         text.contains("\x1b]9;par-mux: ") && text.contains("labagent: done"),
@@ -1072,7 +1092,12 @@ fn render_mode_settings_keys_tab_lists_the_respawn_chord() {
     );
     host.to_child.write_all(&[b'j'; 40]).expect("downs");
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"respawn dead pane", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"respawn dead pane",
+        Duration::from_secs(10),
+        "awaiting respawn dead pane",
+    );
     screen_stable(
         &host,
         &mut got,
@@ -1203,12 +1228,12 @@ fn render_mode_cross_workspace_roster_click_lands_the_clicked_agents_pane() {
     );
     let mut all: Vec<u8> = host.output_rx.try_iter().flatten().collect();
     assert!(
-        panel_ever_contains(&host, &mut all, 19, "crossagent", Duration::from_secs(10)),
+        panel_ever_contains(&host, &mut all, 19, "crossagent", common::CEILING),
         "the roster never showed the cross-workspace agent; stderr: {}",
         stderr.lock().unwrap()
     );
     assert!(
-        panel_ever_contains(&host, &mut all, 19, "maingent", Duration::from_secs(10)),
+        panel_ever_contains(&host, &mut all, 19, "maingent", common::CEILING),
         "the roster never showed the main agent; stderr: {}",
         stderr.lock().unwrap()
     );
@@ -1231,7 +1256,7 @@ fn render_mode_cross_workspace_roster_click_lands_the_clicked_agents_pane() {
             // Polls the FINAL screen (not the snapshot history): a test
             // claim the liveness sweep released leaves the row only in
             // `ever`, and a click aimed there lands on nothing.
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + common::CEILING;
             loop {
                 for bytes in host.output_rx.try_iter() {
                     all.extend_from_slice(&bytes);

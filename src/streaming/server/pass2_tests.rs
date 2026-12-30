@@ -95,7 +95,7 @@ async fn open(running: &Running, request: String) -> (String, TcpStream) {
     stream.write_all(request.as_bytes()).await.expect("send");
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !head.ends_with(b"\r\n\r\n") {
             if stream.read(&mut byte).await.expect("read") == 0 {
                 break;
@@ -127,6 +127,8 @@ fn upgrade(path: &str, port: u16, extra: &str) -> String {
 
 /// Wait until the global client count is `expected`.
 async fn settles_at(server: &StreamingServer, expected: usize, within: Duration) {
+    // A positive wait: `within` only catches a hang.
+    let within = within.max(std::time::Duration::from_secs(90));
     let reached = tokio::time::timeout(within, async {
         while server.client_count() != expected {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -153,6 +155,7 @@ async fn a_huge_keepalive_does_not_end_the_connection() {
         let (mut socket, _) = tokio_tungstenite::connect_async(url)
             .await
             .expect("connect");
+        // timing: observation window: the socket must stay open.
         let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
         while let Ok(frame) = tokio::time::timeout_at(deadline, socket.next()).await {
             let frame = frame.expect("open").expect("no error");
@@ -173,7 +176,7 @@ async fn stats_network_names_are_strings() {
     let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .expect("connect");
-    let text = tokio::time::timeout(Duration::from_secs(10), async {
+    let text = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         loop {
             let frame = socket.next().await.expect("open").expect("frame");
             if frame.is_text() {
@@ -629,7 +632,7 @@ async fn the_refusal_names_the_preset() {
             .await
             .expect("connect");
         let mut told = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, socket.next()).await {
             if !frame.is_binary() {
                 continue;
@@ -765,7 +768,7 @@ async fn close_code_for(running: &Running, frame: Message, survives: bool) -> Op
             crate::streaming::proto::encode_client_message(&ClientMessage::Ping).expect("ping");
         ws.send(Message::Binary(ping.into())).await.expect("ping");
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while let Some(Ok(message)) = ws.next().await {
             match message {
                 Message::Close(frame) => return frame.map(|f| u16::from(f.code)),
@@ -1010,7 +1013,7 @@ async fn an_oversized_message_closes_with_1009() {
         let close = [0x88, 2 + "message too big".len() as u8, 0x03, 0xf1];
         let mut seen = Vec::new();
         let mut chunk = [0u8; 4096];
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(90), async {
             while !seen.windows(close.len()).any(|w| w == close) {
                 let n = stream.read(&mut chunk).await.expect("read");
                 assert!(n > 0, "http={enable_http}: closed without 1009");
@@ -1070,7 +1073,7 @@ async fn shutdown_closes_with_going_away() {
         // The first frame shows the session loop is up.
         socket.next().await.expect("open").expect("frame");
         running.server.shutdown("done".to_string());
-        let code = tokio::time::timeout(Duration::from_secs(5), async {
+        let code = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             loop {
                 match socket.next().await {
                     Some(Ok(Message::Close(frame))) => break frame.map(|f| u16::from(f.code)),
@@ -1131,10 +1134,13 @@ async fn tls_dial(
         .expect("connect");
     let name =
         tokio_rustls::rustls::pki_types::ServerName::try_from("127.0.0.1").expect("server name");
-    tokio::time::timeout(Duration::from_secs(5), connector.connect(name, tcp))
-        .await
-        .expect("handshake in time")
-        .expect("handshake")
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        connector.connect(name, tcp),
+    )
+    .await
+    .expect("handshake in time")
+    .expect("handshake")
 }
 
 /// R3-019: a full WSS listener says so inside TLS.
@@ -1154,10 +1160,13 @@ async fn a_full_wss_listener_answers_503_inside_tls() {
         .await
         .expect("send");
     let mut reply = String::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut reply))
-        .await
-        .expect("closed in time")
-        .expect("a clean TLS close");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        stream.read_to_string(&mut reply),
+    )
+    .await
+    .expect("closed in time")
+    .expect("a clean TLS close");
     assert!(reply.starts_with("HTTP/1.1 503 "), "{reply:?}");
     running.server.remove_client();
 }
@@ -1204,7 +1213,7 @@ async fn an_unfinished_request_head_is_closed() {
     }
     // The viewer answers pings while the others wait.
     let viewing = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(13);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         while let Ok(frame) = tokio::time::timeout_at(deadline, viewer.next()).await {
             let frame = frame.expect("open").expect("no error");
             assert!(!frame.is_close(), "viewer closed: {frame:?}");
@@ -1493,7 +1502,7 @@ async fn an_idle_http2_connection_is_closed() {
     let mut idle = h2_get(running.port, "/a.js").await;
     let started = std::time::Instant::now();
     let mut buf = [0u8; 4096];
-    let closed = tokio::time::timeout(Duration::from_secs(25), async {
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while idle.read(&mut buf).await.is_ok_and(|n| n > 0) {}
     })
     .await;
@@ -1553,7 +1562,7 @@ async fn a_stalled_http2_response_is_closed_despite_pings() {
     pings.abort();
     assert!(closed.is_ok(), "still open after {:?}", started.elapsed());
     assert!(started.elapsed() >= Duration::from_secs(15), "closed early");
-    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while part.read(&mut buf).await.is_ok_and(|n| n > 0) {}
     })
     .await;
@@ -1598,7 +1607,7 @@ async fn an_idle_http2_connection_over_tls_is_closed() {
         .expect("send");
     let started = std::time::Instant::now();
     let mut buf = [0u8; 4096];
-    let closed = tokio::time::timeout(Duration::from_secs(25), async {
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while client.read(&mut buf).await.is_ok_and(|n| n > 0) {}
     })
     .await;
@@ -1620,7 +1629,11 @@ async fn a_slow_http2_client_gets_the_tail_of_a_response() {
     more.extend_from_slice(&h2_frame(8, 0, 1, &update));
     client.write_all(&more).await.expect("window");
     let mut got = 0;
-    let done = tokio::time::timeout(Duration::from_secs(5), h2_body(&mut client, &mut got)).await;
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        h2_body(&mut client, &mut got),
+    )
+    .await;
     assert_eq!(done.ok().flatten(), Some(SIZE), "received {got}");
 }
 
@@ -1670,7 +1683,11 @@ async fn an_http2_reader_that_never_returns_is_closed() {
     let mut client = h2_wide_window(running.port, "/big.js").await;
     tokio::time::sleep(Duration::from_secs(36)).await;
     let mut got = 0;
-    let done = tokio::time::timeout(Duration::from_secs(10), h2_body(&mut client, &mut got)).await;
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        h2_body(&mut client, &mut got),
+    )
+    .await;
     assert!(matches!(done, Ok(None)), "{done:?} after {got}");
 }
 
@@ -1695,7 +1712,7 @@ async fn read_in_steps(stream: &mut TcpStream, step: usize, pause: Duration) -> 
     let mut buf = vec![0u8; 64 * 1024];
     let (mut got, mut next) = (0, step);
     while let Ok(Ok(n @ 1..)) =
-        tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await
+        tokio::time::timeout(std::time::Duration::from_secs(90), stream.read(&mut buf)).await
     {
         got += n;
         if got >= next {
@@ -1815,10 +1832,13 @@ async fn a_slow_viewer_behind_a_large_backlog_is_kept() {
 /// loses the Close frame.
 async fn close_code_then_end(stream: &mut TcpStream) -> u16 {
     let mut all = Vec::new();
-    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut all))
-        .await
-        .expect("the end of the stream")
-        .expect("a clean end of stream");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        stream.read_to_end(&mut all),
+    )
+    .await
+    .expect("the end of the stream")
+    .expect("a clean end of stream");
     let mut at = 0;
     loop {
         let (header, len) = match all[at + 1] {
@@ -1933,7 +1953,7 @@ async fn a_client_that_keeps_sending_after_the_close_loses_the_connection() {
         let code = close_code_then_end(&mut stream).await;
         assert_eq!(code, 1002, "http={enable_http}");
         // Never close this side. A send fails once the server drops it.
-        let lost = tokio::time::timeout(Duration::from_secs(5), async {
+        let lost = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             while stream
                 .write_all(&followed_by_input(&[])[..600])
                 .await

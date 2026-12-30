@@ -1031,7 +1031,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         pane.on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             let text = String::from_utf8_lossy(&seen.lock().clone()).to_string();
             if text.contains(&format!("AGENV=1/%6/{socket}")) {
@@ -1078,7 +1078,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         pane.on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             let text = String::from_utf8_lossy(&seen.lock().clone()).to_string();
             if text.contains(&leaf) {
@@ -1122,7 +1122,7 @@ mod tests {
         let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         pane.on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !String::from_utf8_lossy(&seen.lock()).contains(&leaf) {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -1146,7 +1146,7 @@ mod tests {
         let pane = ShellPaneFactory::default()
             .create_pane(PaneId(13), 80, 24, Some("sleep 20"), &context)
             .expect("the pane spawns");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let want = dir.path().canonicalize().unwrap();
         while pane.respawn_cwd().and_then(|d| d.canonicalize().ok()) != Some(want.clone()) {
             assert!(
@@ -1186,7 +1186,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         pane.on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             let text = String::from_utf8_lossy(&seen.lock().clone()).to_string();
             if text.contains("IDENT=$4/work/@7//opt/par-mux-bin") {
@@ -1211,7 +1211,7 @@ mod tests {
             .expect("pane should spawn");
         // The reader's EOF can flip `poll_running` before the child is a
         // reapable zombie, so re-run the reaper's step until the code lands.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             if !pane.poll_running() {
                 pane.mark_dead();

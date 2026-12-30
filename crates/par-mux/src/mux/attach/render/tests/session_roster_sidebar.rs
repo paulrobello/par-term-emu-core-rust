@@ -78,7 +78,8 @@ fn status_refresh_times_out_and_keeps_replies_aligned() {
     assert_eq!(session.refresh_status(&mut conn), EventOutcome::Continue);
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(3),
+        // timing: relative to the reply's 4 s delay.
+        took < std::time::Duration::from_secs(4),
         "bounded by the status timeout: {took:?}"
     );
     assert!(
@@ -105,7 +106,7 @@ fn slow_switch_returns_at_once_and_keeps_replies_aligned() {
     let mut script = FakeScript::default();
     script.delays.insert(
         "list-sessions".to_string(),
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(2),
     );
     script
         .replies
@@ -116,7 +117,8 @@ fn slow_switch_returns_at_once_and_keeps_replies_aligned() {
     session.route_plain(&[crate::mux::attach::C_B, b')'], &mut conn);
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(200),
+        // timing: under the 1 s interactive bound a blocking send waits out.
+        took < crate::mux::attach::conn::INTERACTIVE_TIMEOUT.mul_f32(0.9),
         "the pump does not wait for the daemon: {took:?}"
     );
     assert_eq!(session.window, "@0", "the view stays put");
@@ -138,7 +140,7 @@ fn focus_pane_returns_before_a_slow_select_answers() {
     let mut script = FakeScript::default();
     script.delays.insert(
         "select-pane -t %7".to_string(),
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(2),
     );
     let (rx, mut conn, mut session) = two_pane_session("int-focus", script);
 
@@ -146,7 +148,8 @@ fn focus_pane_returns_before_a_slow_select_answers() {
     session.focus_pane(&mut conn, 7);
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(200),
+        // timing: under the 1 s interactive bound a blocking send waits out.
+        took < crate::mux::attach::conn::INTERACTIVE_TIMEOUT.mul_f32(0.9),
         "the pump does not wait for the daemon: {took:?}"
     );
     settle(&mut session, &mut conn);

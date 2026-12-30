@@ -24,7 +24,8 @@ fn a_stopped_daemon_raises_the_busy_flash() {
     client.send("new-window -t $0 -n w2").expect("window");
     let (mut host, _) = spawn_attach_render(&fixture, &[]);
     expect_output(&host, b"w2", Duration::from_secs(10), "attached");
-    wait_for_output(&host, b"\x00-never", Duration::from_millis(500));
+    // Echoed input proves the startup is over and the pump runs.
+    expect_pumping(&mut host);
 
     let pid = daemon.id() as libc::pid_t;
     // SAFETY: signals the daemon this test spawned.

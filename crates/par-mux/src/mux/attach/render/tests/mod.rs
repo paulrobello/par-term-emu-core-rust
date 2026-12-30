@@ -1817,7 +1817,7 @@ fn recording_conn(
 
 /// The next recorded line named `name`, bounding the wait.
 fn wait_recorded(rx: &std::sync::mpsc::Receiver<(String, String)>, name: &str) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         if std::time::Instant::now() > deadline {
             panic!("no {name} line arrived within the bound");
@@ -2057,7 +2057,7 @@ fn reseed_replies(
 /// answered, so the fake daemon's recorded lines are all queued. Asserts
 /// that follow a routing call read the wire only after this.
 fn settle(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     session.dispatch_replies(conn);
     while conn.outstanding() > 0 || !session.pending_cmds.is_empty() {
         assert!(
