@@ -2971,6 +2971,7 @@ fn declared_gaps_and_gutter_compound_with_the_ring() {
         border: true,
         gap: 2,
         gutter: true,
+        divider: false,
     };
     tree.set_client_view(1, window, 80, 24, chrome);
     // 80 - 2*2 gap - 2 ring - 1 gutter = 73; 24 - 2*2 gap - 2 ring = 18.
@@ -3680,4 +3681,65 @@ fn client_colors_keep_a_programs_own_background() {
     assert_eq!(background(), Color::Rgb(0x30, 0, 0));
     pane.with_terminal_mut(|term| term.process(b"\x1b]111\x07"));
     assert_eq!(background(), Color::Rgb(0x1e, 0x1e, 0x2e));
+}
+
+/// r5-attach-08: a tree that takes over the views of another one fits their
+/// windows to the smallest viewer, and gives the stored extent back when the
+/// last viewer leaves.
+#[test]
+fn inherited_views_refit_their_windows() {
+    let mut old = tree();
+    let session = old.new_session("main", 120, 40).unwrap();
+    let window = old.session(session).unwrap().windows[0];
+    old.set_client_view(1, window, 74, 20, PaneChrome::default());
+    old.set_client_view(2, window, 100, 30, PaneChrome::default());
+
+    let mut loaded = tree();
+    let session = loaded.new_session("main", 160, 50).unwrap();
+    let stored = loaded.session(session).unwrap().windows[0];
+    assert_eq!(stored, window, "both trees number their first window alike");
+    loaded.inherit_daemon_state(&mut old);
+    let extent = |tree: &MuxTree| {
+        let win = tree.window(window).unwrap();
+        let pane = win.panes()[0];
+        let size = tree.pane(pane).unwrap().terminal().read().size();
+        assert_eq!(size, (usize::from(win.cols), usize::from(win.rows)));
+        (win.cols, win.rows)
+    };
+    assert_eq!(extent(&loaded), (160, 50));
+    assert_eq!(loaded.refit_viewed_windows(), vec![window]);
+    assert_eq!(extent(&loaded), (74, 20));
+    loaded.clear_client_view(1);
+    loaded.clear_client_view(2);
+    assert_eq!(extent(&loaded), (160, 50));
+}
+
+/// r5-attach-01: with shared dividers declared, a pane with a neighbour to its
+/// right gives up a column and one with a neighbour below a row. A zoomed
+/// pane gives up nothing, and another viewer's ring already covers the line.
+#[test]
+fn declared_dividers_take_the_painted_line_from_the_left_and_top_pane() {
+    let divider = PaneChrome {
+        divider: true,
+        ..PaneChrome::default()
+    };
+    for (direction, panes, ringed) in [
+        (SplitDirection::Vertical, [(39, 24), (40, 24)], (38, 22)),
+        (SplitDirection::Horizontal, [(80, 11), (80, 12)], (78, 10)),
+    ] {
+        let mut tree = tree();
+        let session = tree.new_session("lines", 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let first = tree.window(window).unwrap().panes()[0];
+        let second = tree.split_pane(first, direction, 0.5, None).unwrap();
+        let size = |tree: &MuxTree, pane| tree.pane(pane).unwrap().terminal().read().size();
+        tree.set_client_view(1, window, 80, 24, divider);
+        assert_eq!([size(&tree, first), size(&tree, second)], panes);
+        tree.zoom_pane(first).unwrap();
+        assert_eq!(size(&tree, first), (80, 24));
+        tree.zoom_pane(first).unwrap();
+        assert_eq!(size(&tree, first), panes[0]);
+        tree.set_client_view(2, window, 80, 24, ring());
+        assert_eq!(size(&tree, first), ringed);
+    }
 }

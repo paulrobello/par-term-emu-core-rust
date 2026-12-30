@@ -923,3 +923,41 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
     drop(session);
     daemon.join().expect("daemon");
 }
+
+/// r5-new-code-02: the seed of a pane on its alternate screen names the main
+/// screen's keyboard state, which leaving that screen brings back.
+#[cfg(unix)]
+#[test]
+fn the_popup_mirror_takes_the_main_screens_keyboard_state_the_seed_names() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().expect("clone"))
+            .read_line(&mut line)
+            .expect("command");
+        stream
+            .write_all(b"%begin 1 1 1\npane %9 80x24 gen=1 kbdmain=0,5 colors= kbd=0 mok=0\n\x1b[?1049h\n%end 1 1 1\n")
+            .expect("reply");
+    });
+    let link = super::super::popup::open_stream(Some(&socket), "%9").expect("stream");
+    let event = link
+        .events
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("seed")
+        .event;
+    daemon.join().expect("daemon");
+    let StreamEvent::Seed { seed, .. } = event else {
+        panic!("not a seed: {event:?}");
+    };
+    let mut mirror = par_term_emu_core::terminal::Terminal::new(80, 24);
+    mirror.process(&seed);
+    assert!(mirror.is_alt_screen_active());
+    assert_eq!(mirror.keyboard_flags(), 0);
+    mirror.process(b"\x1b[?1049l");
+    assert_eq!(mirror.keyboard_flags(), 5);
+    assert_eq!(mirror.keyboard_stack(), [0]);
+}

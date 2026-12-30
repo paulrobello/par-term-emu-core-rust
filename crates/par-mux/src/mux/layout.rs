@@ -76,12 +76,13 @@ pub struct PaneGeometry {
 /// The per-pane chrome a render client paints inside every pane rect, as
 /// declared on its size report (`refresh-client -C WxH -I …`): the gap
 /// band per side (`pane-gaps`), the one-cell border ring (`pane-borders`),
-/// and the reserved scrollbar-gutter column (`scrollbar-gutter`).
+/// the reserved scrollbar-gutter column (`scrollbar-gutter`), and the shared
+/// divider line.
 ///
 /// The daemon's division reserves it (tmux's reserve-border-lines model):
 /// pane RECTS keep their full geometry — layout strings stay
 /// tmux-compatible — while each pane's PTY is sized to
-/// [`Self::interior`]. The attach client's paint/mouse/cursor inset runs
+/// [`Self::interior_beside`]. The attach client's paint/mouse/cursor inset runs
 /// through the same function, so the painted interior and the PTY grid
 /// are one computation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,6 +93,9 @@ pub struct PaneChrome {
     pub gap: u16,
     /// One right-edge column reserved for the scrollbar gutter.
     pub gutter: bool,
+    /// The shared divider line: a pane with a neighbour to its right gives
+    /// up its last column, one with a neighbour below its last row.
+    pub divider: bool,
 }
 
 impl PaneChrome {
@@ -107,6 +111,7 @@ impl PaneChrome {
             border: self.border || other.border,
             gap: self.gap.max(other.gap),
             gutter: self.gutter || other.gutter,
+            divider: self.divider || other.divider,
         }
     }
 
@@ -132,17 +137,44 @@ impl PaneChrome {
         (gap + ring, gap + ring, w, h)
     }
 
+    /// [`Self::interior`] of a pane that has a neighbour to its `right` or
+    /// `below`: with [`Self::divider`], the line painted over that edge is
+    /// not part of the content. The one rule for which pane loses a column
+    /// or a row, for the daemon's PTY sizes and the client's paint alike.
+    /// A line that lies in chrome another viewer declared costs nothing more.
+    pub fn interior_beside(
+        &self,
+        width: u16,
+        height: u16,
+        right: bool,
+        below: bool,
+    ) -> (u16, u16, u16, u16) {
+        let (x, y, mut w, mut h) = self.interior(width, height);
+        if self.divider {
+            w = w.min(width.saturating_sub(u16::from(right)));
+            h = h.min(height.saturating_sub(u16::from(below)));
+        }
+        (x, y, w, h)
+    }
+
     /// The PTY grid for a `width`×`height` pane rect: [`Self::interior`]'s
     /// extent, floored at 1×1 (a PTY cannot be zero-sized).
     pub fn pty_size(&self, width: u16, height: u16) -> (u16, u16) {
-        let (_, _, w, h) = self.interior(width, height);
+        self.pty_size_beside(width, height, false, false)
+    }
+
+    /// [`Self::pty_size`] by [`Self::interior_beside`].
+    pub fn pty_size_beside(&self, width: u16, height: u16, right: bool, below: bool) -> (u16, u16) {
+        let (_, _, w, h) = self.interior_beside(width, height, right, below);
         (w.max(1), h.max(1))
     }
 
-    /// The wire spelling of the declaration: `border=B,gap=N,gutter=G`.
+    /// The wire spelling of the declaration: `border=B,gap=N,gutter=G`,
+    /// then `,divider=1` when set.
     pub fn to_wire(&self) -> String {
+        let divider = if self.divider { ",divider=1" } else { "" };
         format!(
-            "border={},gap={},gutter={}",
+            "border={},gap={},gutter={}{divider}",
             u8::from(self.border),
             self.gap,
             u8::from(self.gutter)
@@ -166,6 +198,7 @@ impl PaneChrome {
             match key {
                 "border" => chrome.border = flag(value)?,
                 "gutter" => chrome.gutter = flag(value)?,
+                "divider" => chrome.divider = flag(value)?,
                 "gap" => {
                     chrome.gap = value
                         .parse::<u16>()
@@ -1115,6 +1148,7 @@ mod tests {
             border: true,
             gap: 2,
             gutter: true,
+            divider: false,
         };
         assert_eq!(gaps.interior(80, 24), (3, 3, 73, 18));
         // An oversized gap clamps so one cell of edge survives.
@@ -1139,6 +1173,7 @@ mod tests {
             border: true,
             gap: 3,
             gutter: false,
+            divider: false,
         };
         assert_eq!(chrome.to_wire(), "border=1,gap=3,gutter=0");
         assert_eq!(PaneChrome::parse_wire(&chrome.to_wire()), Ok(chrome));
@@ -1162,18 +1197,21 @@ mod tests {
             border: true,
             gap: 1,
             gutter: false,
+            divider: false,
         };
         let b = PaneChrome {
             border: false,
             gap: 3,
             gutter: true,
+            divider: false,
         };
         assert_eq!(
             a.merge(b),
             PaneChrome {
                 border: true,
                 gap: 3,
-                gutter: true
+                gutter: true,
+                divider: false,
             }
         );
         assert!(PaneChrome::default().is_none());
@@ -2100,5 +2138,21 @@ mod tests {
             assert_eq!(LayoutPreset::parse(preset.name()), Some(preset));
         }
         assert_eq!(LayoutPreset::parse("bogus"), None);
+    }
+
+    #[test]
+    fn the_divider_key_is_written_only_when_set_and_floors_at_one() {
+        let divider = PaneChrome {
+            divider: true,
+            ..PaneChrome::default()
+        };
+        let wire = "border=0,gap=0,gutter=0,divider=1";
+        assert_eq!(divider.to_wire(), wire);
+        assert_eq!(PaneChrome::parse_wire(wire), Ok(divider));
+        assert_eq!(PaneChrome::default().to_wire(), "border=0,gap=0,gutter=0");
+        assert_eq!(divider.merge(PaneChrome::default()), divider);
+        assert_eq!(divider.pty_size_beside(10, 5, true, true), (9, 4));
+        assert_eq!(divider.pty_size_beside(1, 1, true, true), (1, 1));
+        assert_eq!(divider.pty_size(10, 5), (10, 5));
     }
 }

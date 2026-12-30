@@ -34,6 +34,10 @@ pub(crate) struct FrameGeometry {
     /// Columns the side panel takes at the left (the EFFECTIVE width:
     /// 0 while the panel is hidden).
     pub sidebar_w: u16,
+    /// The daemon reserves shared dividers (`refresh-client` feature
+    /// `divider`). Not part of the host grid: the renderer keeps its own
+    /// across [`super::PaneRenderer::set_geometry`].
+    pub reserved_dividers: bool,
 }
 
 impl FrameGeometry {
@@ -56,6 +60,7 @@ impl FrameGeometry {
             session_strip_rows,
             status_rows: u16::from(status_bar_on),
             sidebar_w,
+            reserved_dividers: false,
         }
     }
 

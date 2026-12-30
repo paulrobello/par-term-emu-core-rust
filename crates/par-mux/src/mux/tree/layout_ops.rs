@@ -1065,6 +1065,20 @@ impl MuxTree {
         }
     }
 
+    /// Re-fit every window a client view names, for a tree that took over
+    /// the views of another one (`load-layout`): the extent each window has
+    /// now is what its last viewer leaving restores. Returns the windows
+    /// whose extent changed.
+    pub(crate) fn refit_viewed_windows(&mut self) -> Vec<WindowId> {
+        let mut viewed: Vec<WindowId> = self.client_views.values().map(|v| v.window).collect();
+        viewed.sort_unstable_by_key(|w| w.0);
+        viewed.dedup();
+        for window in &viewed {
+            self.note_pre_viewer_extent(*window);
+        }
+        self.refit_reported_windows(&viewed)
+    }
+
     /// Re-fit every window in `candidates` to the componentwise minimum of
     /// its viewers' reported sizes and the merge of their declared chrome
     /// (tmux `window-size smallest`, per window): every viewer sees the
@@ -1306,7 +1320,7 @@ impl MuxTree {
     /// is what capture and rendering read, always resizes.
     ///
     /// Each PTY is the pane's rect less the window's declared chrome
-    /// ([`PaneChrome::pty_size`]) — the reserve-border-lines model: the
+    /// ([`PaneChrome::pty_size_beside`]) — the reserve-border-lines model: the
     /// render client paints the content inset by the same chrome, so the
     /// pane's last row and column are never cropped under its border ring.
     pub(crate) fn sync_pane_sizes(&mut self, window_id: WindowId) {
@@ -1326,14 +1340,23 @@ impl MuxTree {
                 // instead of reverting to the construction default. A
                 // zoomed pane takes the full window grid (less the chrome) instead of its
                 // layout cell.
-                let (rect_width, rect_height) = if zoomed == Some(pane_geometry.pane) {
-                    (window_cols, window_rows)
+                // A zoomed pane has no neighbour: no divider is painted on it.
+                let (rect_width, rect_height, right, below) = if zoomed == Some(pane_geometry.pane)
+                {
+                    (window_cols, window_rows, false, false)
                 } else {
-                    (pane_geometry.width, pane_geometry.height)
+                    (
+                        pane_geometry.width,
+                        pane_geometry.height,
+                        pane_geometry.x + pane_geometry.width < window_cols,
+                        pane_geometry.y + pane_geometry.height < window_rows,
+                    )
                 };
-                let (width, height) = chrome.pty_size(
+                let (width, height) = chrome.pty_size_beside(
                     u16::try_from(rect_width).unwrap_or(u16::MAX),
                     u16::try_from(rect_height).unwrap_or(u16::MAX),
+                    right,
+                    below,
                 );
                 let (resized, batch) = match self.client_cell_pixels {
                     Some((cell_w, cell_h)) => {

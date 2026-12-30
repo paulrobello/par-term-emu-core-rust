@@ -601,6 +601,8 @@ impl WindowSession {
     ) -> String {
         self.renderer
             .set_reserved_chrome(conn.has_command_feature("refresh-client", "chrome"));
+        self.renderer
+            .set_reserved_dividers(conn.has_command_feature("refresh-client", "divider"));
         // A host no wider than the side panel leaves no columns; the daemon
         // refuses a zero size.
         let (cols, rows) = self.renderer.window_size();
@@ -1259,6 +1261,8 @@ impl WindowSession {
                         // it on the daemon's base (card 01a22d75).
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
                         self.renderer.set_pane_replay_keyboard(id, reply.keyboard);
+                        self.renderer
+                            .set_pane_replay_hidden_keyboard(id, reply.hidden_keyboard);
                         self.renderer.set_pane_replay_colors(id, reply.colors);
                         let bytes = reply.body.join("\n").into_bytes();
                         self.renderer.feed_replay(id, &bytes);

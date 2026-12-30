@@ -37,7 +37,10 @@ impl PaneRenderer {
             self.sidebar_sections = None;
             self.frames.dirty = true;
         }
-        self.geometry = geometry;
+        self.geometry = super::geometry::FrameGeometry {
+            reserved_dividers: self.geometry.reserved_dividers,
+            ..geometry
+        };
     }
 
     /// Replace the panel's sections (the workspace roster query's result)

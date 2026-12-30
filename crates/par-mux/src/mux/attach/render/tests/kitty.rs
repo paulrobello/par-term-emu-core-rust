@@ -93,6 +93,10 @@ fn placement_crops_to_the_pane_content_view() {
         "10 cols wide, 4 fit before the edge"
     );
     assert_eq!(g.src_w, 40, "4/10 of the 100 px source");
+    // A reserved divider takes the column the line is painted on.
+    renderer.set_reserved_chrome(true);
+    renderer.set_reserved_dividers(true);
+    assert_eq!(renderer.kitty_placements()[0].geom.cols, 3);
 }
 
 /// The host bytes: one upload (`a=t`, RGBA, quiet) and one placement
