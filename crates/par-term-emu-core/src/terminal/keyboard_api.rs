@@ -1,5 +1,6 @@
 //! Kitty keyboard protocol flags and modifyOtherKeys mode (ARC-003).
 
+use super::state::MAX_KEYBOARD_STACK;
 use super::Terminal;
 
 impl Terminal {
@@ -13,6 +14,27 @@ impl Terminal {
     /// current flags are not an entry.
     pub fn keyboard_stack(&self) -> &[u16] {
         &self.keyboard_state.keyboard_stack
+    }
+
+    /// The main screen's flag stack (oldest entry first) and flags while the
+    /// alternate screen is shown, which leaving it brings back. `None` on the
+    /// main screen, and when the pair is an empty stack and 0.
+    pub fn hidden_keyboard_state(&self) -> Option<(&[u16], u16)> {
+        let keyboard = &self.keyboard_state;
+        let pair = (keyboard.hidden_stack.as_slice(), keyboard.hidden_flags);
+        (self.is_alt_screen_active() && (!pair.0.is_empty() || pair.1 != 0)).then_some(pair)
+    }
+
+    /// Set the pair [`hidden_keyboard_state`](Self::hidden_keyboard_state)
+    /// reads. Does nothing on the main screen. A stack over the limit keeps
+    /// its newest entries.
+    pub fn set_hidden_keyboard_state(&mut self, stack: &[u16], flags: u16) {
+        if !self.is_alt_screen_active() {
+            return;
+        }
+        let newest = &stack[stack.len().saturating_sub(MAX_KEYBOARD_STACK)..];
+        self.keyboard_state.hidden_stack = newest.to_vec();
+        self.keyboard_state.hidden_flags = flags;
     }
 
     /// Push keyboard flags to stack. A full stack drops its oldest entry.
@@ -67,8 +89,32 @@ pub fn keyboard_push_sequences(stack: &[u16], flags: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::keyboard_push_sequences;
+    use super::{keyboard_push_sequences, MAX_KEYBOARD_STACK};
     use crate::terminal::Terminal;
+
+    #[test]
+    fn the_hidden_pair_shows_and_is_set_on_the_alternate_screen_only() {
+        let mut term = Terminal::new(20, 4);
+        term.set_hidden_keyboard_state(&[1], 2);
+        term.process(b"\x1b[>5u");
+        assert_eq!(term.hidden_keyboard_state(), None, "main screen");
+        term.process(b"\x1b[?1049h");
+        assert_eq!(term.hidden_keyboard_state(), Some((&[0][..], 5)));
+        term.set_hidden_keyboard_state(&[3, 1], 8);
+        assert_eq!(term.hidden_keyboard_state(), Some((&[3, 1][..], 8)));
+        term.process(b"\x1b[?1049l");
+        assert_eq!(
+            (term.keyboard_stack(), term.keyboard_flags()),
+            (&[3, 1][..], 8)
+        );
+        term.process(b"\x1b[?1049h");
+        term.set_hidden_keyboard_state(&[], 0);
+        assert_eq!(term.hidden_keyboard_state(), None, "nothing to name");
+        let long: Vec<u16> = (0..MAX_KEYBOARD_STACK as u16 + 2).collect();
+        term.set_hidden_keyboard_state(&long, 1);
+        let (stack, _) = term.hidden_keyboard_state().expect("a pair");
+        assert_eq!((stack.len(), stack[0]), (MAX_KEYBOARD_STACK, 2));
+    }
 
     #[test]
     fn push_sequences_rebuild_stack_and_flags() {
