@@ -1065,78 +1065,78 @@ impl GraphicsStore {
         self.ledger_rebuilds
     }
 
-    /// The placement of `screen` to evict for room: the oldest that neither
-    /// another placement nor `incoming` names as its parent, else the oldest.
-    /// Never `spare`.
+    /// The placement of `screen` to evict for room, and whether a child hangs
+    /// from it: the oldest that neither another placement nor `incoming`
+    /// names as its parent, else the oldest. Never `spare`.
     fn eviction_victim(
         &self,
         screen: PlacementBuffer,
         incoming: Option<&TerminalGraphic>,
         spare: Option<u64>,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         let candidate = |g: &TerminalGraphic| g.placement.buffer == screen && Some(g.id) != spare;
         let oldest = self.placements.iter().position(candidate)?;
-        let relative = |g: &TerminalGraphic| g.parent_image_id.is_some();
-        if !incoming.is_some_and(relative) && !self.placements.iter().any(relative) {
-            return Some(oldest);
-        }
-        // The names children give, 0 for any placement of the image.
-        let mut wanted: std::collections::HashSet<(PlacementBuffer, u32, u32)> = self
+        // The names children give, each with whether its parent was met.
+        let mut wanted: Vec<((u32, u32), bool)> = self
             .placements
             .iter()
             .chain(incoming)
-            .filter_map(|child| {
-                let image = child.parent_image_id?;
-                let placement = child.parent_placement_id.unwrap_or(0);
-                Some((child.placement.buffer, image, placement))
-            })
+            .filter(|g| g.placement.buffer == screen)
+            .filter_map(|child| Some((relative::parent_key(child)?, false)))
             .collect();
+        if wanted.is_empty() {
+            return Some((oldest, false));
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
         // The first placement answering to a name is the parent.
+        let mut first = |name: (u32, u32)| match wanted.binary_search_by_key(&name, |w| w.0) {
+            Ok(at) => !std::mem::replace(&mut wanted[at].1, true),
+            Err(_) => false,
+        };
         for (at, g) in self.placements.iter().enumerate() {
-            let Some(image) = g.kitty_image_id else {
-                if candidate(g) {
-                    return Some(at);
-                }
+            if g.placement.buffer != screen {
                 continue;
-            };
-            let buffer = g.placement.buffer;
-            let mut parent = wanted.remove(&(buffer, image, 0));
-            if let Some(placement) = g.kitty_placement_id.filter(|&p| p != 0) {
-                parent |= wanted.remove(&(buffer, image, placement));
+            }
+            let mut parent = false;
+            if let Some(image) = g.kitty_image_id {
+                parent = first((image, 0));
+                if let Some(placement) = g.kitty_placement_id.filter(|&p| p != 0) {
+                    parent |= first((image, placement));
+                }
             }
             if !parent && candidate(g) {
-                return Some(at);
+                return Some((at, false));
             }
         }
-        Some(oldest)
+        Some((oldest, true))
     }
 
-    /// Remove [`Self::eviction_victim`], if there is one.
+    /// Remove [`Self::eviction_victim`], if there is one: whether a child
+    /// hung from it.
     fn evict_placement(
         &mut self,
         screen: PlacementBuffer,
         incoming: Option<&TerminalGraphic>,
         spare: Option<u64>,
-    ) -> bool {
-        let Some(at) = self.eviction_victim(screen, incoming, spare) else {
-            return false;
-        };
+    ) -> Option<bool> {
+        let (at, parent) = self.eviction_victim(screen, incoming, spare)?;
         self.settle_ledger();
         let removed = self.placements.recorded().remove(at);
         self.ledger.unplace(&removed.pixels);
-        true
+        Some(parent)
     }
 
     /// Evict for the byte budget, which is store-wide: from the screen in
     /// use first, then from the hidden one, never the newest placement.
-    fn evict_for_bytes(&mut self) -> bool {
+    fn evict_for_bytes(&mut self) -> Option<bool> {
         let newest = self.newest_placement();
         let hidden = match self.active_buffer {
             PlacementBuffer::Primary => PlacementBuffer::Alternate,
             PlacementBuffer::Alternate => PlacementBuffer::Primary,
         };
         self.evict_placement(self.active_buffer, None, newest)
-            || self.evict_placement(hidden, None, newest)
+            .or_else(|| self.evict_placement(hidden, None, newest))
     }
 
     fn screen_count(&self, screen: PlacementBuffer) -> usize {
@@ -1152,7 +1152,7 @@ impl GraphicsStore {
                 .screen_count(screen)
                 .saturating_sub(self.limits.max_graphics_count);
             for _ in 0..excess {
-                evicted += usize::from(self.evict_placement(screen, None, None));
+                evicted += usize::from(self.evict_placement(screen, None, None).is_some());
             }
         }
         evicted
@@ -1169,10 +1169,12 @@ impl GraphicsStore {
         self.placements.iter().map(|g| g.id).max()
     }
 
-    fn remove_oldest_scrollback(&mut self) {
+    /// Whether a child hung from it.
+    fn remove_oldest_scrollback(&mut self) -> bool {
         self.settle_ledger();
         let removed = self.scrollback.recorded().remove(0);
         self.ledger.unplace(&removed.pixels);
+        self.has_child(&removed)
     }
 
     /// Drop the placements `keep` refuses, entering each removal in the
@@ -1279,12 +1281,12 @@ impl GraphicsStore {
             }
         }
 
-        let dropped = self.dropped_count;
+        let mut parted = false;
         // Herdr replay dedup is handled by the retransmit-delete in
         // store_kitty_image (spec-mandated); no position-based heuristic here.
         let screen = graphic.placement.buffer;
         if self.screen_count(screen) >= self.limits.max_graphics_count {
-            self.evict_placement(screen, Some(&graphic), None);
+            parted = self.evict_placement(screen, Some(&graphic), None) == Some(true);
             self.dropped_count += 1;
         }
         self.settle_ledger();
@@ -1295,10 +1297,10 @@ impl GraphicsStore {
             self.active_start()
         };
         self.placements.recorded().insert(at, graphic);
-        self.enforce_placement_budget();
+        parted |= self.enforce_placement_budget();
         self.sync_shared_budget();
         // Not otherwise: an import adds a child before its parent.
-        if self.dropped_count > dropped {
+        if parted {
             self.settle_relatives();
         }
     }
@@ -1318,14 +1320,18 @@ impl GraphicsStore {
     /// oldest scrollback graphic first, then a visible placement as
     /// [`Self::evict_for_bytes`] picks it, never the newest placement. Kept separate from the kitty image budget,
     /// so the store's worst case is twice `max_total_memory`.
-    fn enforce_placement_budget(&mut self) {
+    fn enforce_placement_budget(&mut self) -> bool {
+        let mut parted = false;
         let budget = self.limits.max_total_memory;
         self.settle_ledger();
         while self.ledger.placed() > budget {
             if !self.scrollback.is_empty() {
-                self.remove_oldest_scrollback();
-            } else if !self.evict_for_bytes() {
-                break;
+                parted |= self.remove_oldest_scrollback();
+            } else {
+                match self.evict_for_bytes() {
+                    Some(parent) => parted |= parent,
+                    None => break,
+                }
             }
             self.dropped_count += 1;
         }
@@ -1334,15 +1340,19 @@ impl GraphicsStore {
         if let Some(aggregate) = self.shared_budget.clone() {
             while !aggregate.admits(0) && self.placements.len() + self.scrollback.len() > 0 {
                 if !self.scrollback.is_empty() {
-                    self.remove_oldest_scrollback();
-                } else if !self.evict_for_bytes() {
-                    // Only the newest is left, and it does not fit either.
-                    self.remove_newest_placement();
+                    parted |= self.remove_oldest_scrollback();
+                } else {
+                    match self.evict_for_bytes() {
+                        Some(parent) => parted |= parent,
+                        // Only the newest is left, and it does not fit either.
+                        None => self.remove_newest_placement(),
+                    }
                 }
                 self.dropped_count += 1;
                 self.sync_shared_budget();
             }
         }
+        parted
     }
 
     /// Remove a graphic by ID
@@ -1661,7 +1671,10 @@ impl GraphicsStore {
             self.drop_animation(image_id);
             self.drop_shared_image(image_id);
             self.resync_kitty_entry(image_id);
-            self.settle_relatives();
+            let names_it = |g: &TerminalGraphic| g.parent_image_id == Some(image_id);
+            if self.placements.iter().any(names_it) {
+                self.settle_relatives();
+            }
         }
         let already_retained = self.animations.get(&image_id).is_some_and(|anim| {
             anim.frames
