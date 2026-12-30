@@ -2519,7 +2519,42 @@ fn claim_for_detached_start(
     }
 }
 
-/// Wait for a new detached daemon's socket before using the attach-or-exit
+/// Whether the daemon on `path` answers `version` by `deadline`. A connect is
+/// not enough: the socket is bound before the workers whose failure still ends
+/// the daemon, and commands are served only after them. No `MuxClient`, whose
+/// threads fail at the same process limit the workers do.
+#[cfg(unix)]
+fn is_ready(path: &std::path::Path, deadline: std::time::Instant) -> bool {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let Ok(mut stream) = par_mux::mux::ipc::connect_local_stream_bounded(path, deadline) else {
+        return false;
+    };
+    // A zero timeout is refused by the socket.
+    let left = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .max(std::time::Duration::from_millis(50));
+    // macOS refuses a timeout once the peer has closed; that read cannot block.
+    let _ = stream.set_recv_timeout(Some(left));
+    if stream.write_all(b"version\n").is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) if line.starts_with("%end") => return true,
+            Ok(_) if line.starts_with("%error") => return false,
+            // Notifications ahead of the reply do not stretch the deadline.
+            Ok(_) if std::time::Instant::now() >= deadline => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Wait for a new detached daemon to answer before using the attach-or-exit
 /// path. Startup failures after the fork are recorded in the daemon log.
 #[cfg(unix)]
 fn run_detached_parent(
@@ -2531,7 +2566,7 @@ fn run_detached_parent(
     let deadline = std::time::Instant::now() + READY_DEADLINE;
     let mut ready = false;
     while std::time::Instant::now() < deadline {
-        if still_served(path, deadline) {
+        if is_ready(path, deadline) {
             ready = true;
             break;
         }
@@ -3063,6 +3098,48 @@ pub(super) mod full_backlog {
                 }
             }
             assert!(held.len() < 8, "the backlog never filled");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ready_tests {
+    use super::is_ready;
+    use interprocess::local_socket::traits::Listener as _;
+    use std::io::{BufRead as _, Write as _};
+    use std::time::{Duration, Instant};
+
+    /// r5-daemon-08: the listener is bound before the daemon's workers start,
+    /// so only an answered command shows a daemon that serves.
+    #[test]
+    fn only_an_answered_version_is_ready() {
+        let base = tempfile::tempdir().unwrap();
+        for (name, answer, ready) in [
+            ("silent", None, false),
+            ("closes", Some(""), false),
+            ("refuses", Some("%begin 1 1 1\nno\n%error 1 1 1\n"), false),
+            ("answers", Some("%begin 1 1 1\n0.1.0\n%end 1 1 1\n"), true),
+        ] {
+            let path = base.path().join(format!("{name}.sock"));
+            let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let server = std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(listener.accept().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                match answer {
+                    Some(answer) => reader.get_mut().write_all(answer.as_bytes()).unwrap(),
+                    None => {
+                        let _ = finished.recv_timeout(Duration::from_secs(120));
+                    }
+                }
+            });
+            // Only the silent server is meant to use up its window.
+            let window = if answer.is_some() { 60 } else { 2 };
+            let got = is_ready(&path, Instant::now() + Duration::from_secs(window));
+            assert_eq!(got, ready, "{name}");
+            drop(done);
+            server.join().unwrap();
         }
     }
 }
