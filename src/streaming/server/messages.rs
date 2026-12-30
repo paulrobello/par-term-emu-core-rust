@@ -77,7 +77,8 @@ impl StreamingServer {
         // A reset keeps our terminal's custom tab stops. The prefix goes on
         // after the trim, which needs the restore sequence at the start.
         let (cols, rows) = terminal.size();
-        let tabs = default_tab_stops(cols);
+        let hidden = crate::streaming::session::hidden_keyboard_sequences(terminal);
+        let tabs = default_tab_stops(cols) + &hidden;
         // The reset keeps the viewer's default colors.
         let colors = terminal.program_color_sequences();
         let keys = crate::streaming::session::keyboard_state_sequences(terminal);

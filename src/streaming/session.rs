@@ -641,12 +641,28 @@ fn opens_with_reset(data: &str) -> bool {
     data.starts_with(SCREEN_RESET) || data.starts_with("\x1bc")
 }
 
-/// The keyboard protocol state a screen restore leaves to its caller: the
-/// flag stack, so the viewer follows a program's pop, and the current flags.
+/// The main screen's keyboard state while the alternate screen is shown, to go
+/// ahead of a screen restore: it is applied before the restore enters the
+/// alternate screen, and leaving it brings it back. Empty otherwise.
+pub(crate) fn hidden_keyboard_sequences(terminal: &Terminal) -> String {
+    terminal
+        .hidden_keyboard_state()
+        .map_or_else(String::new, |(stack, flags)| {
+            keyboard_push_sequences(newest_keyboard_entries(stack), flags)
+        })
+}
+
+/// Bounds what one program's pushes can add to a frame.
+fn newest_keyboard_entries(stack: &[u16]) -> &[u16] {
+    &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..]
+}
+
+/// The protocol state a screen restore leaves to its caller: the keyboard flag
+/// stack, so the viewer follows a program's pop, and the current flags. The web
+/// page relies on `CSI > 4 ;` being in every refresh, so it is written even
+/// when it is 0.
 pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
-    let stack = terminal.keyboard_stack();
-    // Bounds what one program's pushes can add to a frame.
-    let newest = &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..];
+    let newest = newest_keyboard_entries(terminal.keyboard_stack());
     let mut out = keyboard_push_sequences(newest, terminal.keyboard_flags());
     out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
     out
@@ -1376,9 +1392,10 @@ impl StreamSessionState {
         }
         let room = FRAME_BUDGET.saturating_sub(borders.as_ref().map_or(0, border_bytes));
         // A client may reuse a reset terminal, which keeps its tab stops.
-        let screen = self
-            .send_initial_screen
-            .then(|| default_tab_stops(cols) + "\0" + &terminal.export_screen_restore_sequence());
+        let screen = self.send_initial_screen.then(|| {
+            let prefix = default_tab_stops(cols) + &hidden_keyboard_sequences(&terminal);
+            prefix + "\0" + &terminal.export_screen_restore_sequence()
+        });
         let colors = screen.as_ref().map_or_else(String::new, |_| {
             terminal.program_color_sequences() + &keyboard_state_sequences(&terminal)
         });
@@ -1594,7 +1611,7 @@ impl StreamSessionState {
     fn screen_resync_locked(terminal: &Terminal) -> ServerMessage {
         // The restore describes a fresh terminal, so reset the stale one
         // first: modes turned off in the lost frames would otherwise stay.
-        let tabs = default_tab_stops(terminal.size().0);
+        let tabs = default_tab_stops(terminal.size().0) + &hidden_keyboard_sequences(terminal);
         // A reset keeps a viewer's default colors.
         let colors = terminal.program_color_sequences();
         let keys = keyboard_state_sequences(terminal);
@@ -3270,6 +3287,60 @@ mod tests {
 
         session.clear_mux_cwd();
         assert_eq!(directory(), None);
+    }
+
+    /// A viewer that joins now, one that refreshes and one that lagged, each
+    /// holding what `session` sent it.
+    fn late_viewers(
+        session: &StreamSessionState,
+        terminal: &RwLock<Terminal>,
+    ) -> [(&'static str, Terminal); 3] {
+        let (ServerMessage::Connected { initial_screen, .. }, ..) =
+            session.join_output("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let mut joined = Terminal::new(80, 24);
+        joined.process(initial_screen.expect("a screen").as_bytes());
+
+        let replies = crate::streaming::server::StreamingServer::build_refresh_replies(
+            &terminal.read(),
+            false,
+        );
+        let Some(ServerMessage::Refresh { screen_content, .. }) = replies.first() else {
+            panic!("refresh");
+        };
+        let mut refreshed = Terminal::new(80, 24);
+        refreshed.process(screen_content.as_bytes());
+
+        let mut lagged = Terminal::new(80, 24);
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                lagged.process(data.as_bytes());
+            }
+        }
+        [
+            ("join", joined),
+            ("refresh", refreshed),
+            ("lag resync", lagged),
+        ]
+    }
+
+    /// A viewer that arrives while a full-screen program runs has the shell's
+    /// keyboard flags again when the program ends.
+    #[test]
+    fn late_viewers_get_the_main_screens_keyboard_state() {
+        let (session, terminal) = producing_session();
+        terminal
+            .write()
+            .process(b"\x1b[>3u\x1b[>5uMAIN\x1b[?1049h\x1b[2JALT\x1b[>8u");
+        for (name, mut viewer) in late_viewers(&session, &terminal) {
+            assert_eq!(viewer.keyboard_flags(), 8, "{name}");
+            viewer.process(b"\x1b[?1049l");
+            assert_eq!(viewer.keyboard_flags(), 5, "{name}");
+            viewer.process(b"\x1b[<u");
+            assert_eq!(viewer.keyboard_flags(), 3, "{name}");
+        }
     }
 
     /// A viewer gets the whole keyboard stack, so it follows a nested
