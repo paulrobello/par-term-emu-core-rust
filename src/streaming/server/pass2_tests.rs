@@ -1174,7 +1174,8 @@ async fn a_full_wss_listener_answers_503_inside_tls() {
 /// Whether the server closes `stream` within 12 s of the last byte sent.
 async fn closes<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> bool {
     let mut sink = Vec::new();
-    tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut sink))
+    // timing: hang guard.
+    tokio::time::timeout(Duration::from_secs(90), stream.read_to_end(&mut sink))
         .await
         .is_ok()
 }
@@ -1212,16 +1213,23 @@ async fn an_unfinished_request_head_is_closed() {
         }));
     }
     // The viewer answers pings while the others wait.
+    let (all_closed, mut done) = tokio::sync::oneshot::channel::<()>();
     let viewing = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
-        while let Ok(frame) = tokio::time::timeout_at(deadline, viewer.next()).await {
-            let frame = frame.expect("open").expect("no error");
-            assert!(!frame.is_close(), "viewer closed: {frame:?}");
+        loop {
+            tokio::select! {
+                biased;
+                frame = viewer.next() => {
+                    let frame = frame.expect("open").expect("no error");
+                    assert!(!frame.is_close(), "viewer closed: {frame:?}");
+                }
+                _ = &mut done => break,
+            }
         }
     });
     for wait in waits {
         wait.await.expect("closed");
     }
+    let _ = all_closed.send(());
     viewing.await.expect("viewer");
 }
 

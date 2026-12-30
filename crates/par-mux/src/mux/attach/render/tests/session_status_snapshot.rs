@@ -311,6 +311,10 @@ fn status_snapshot_issues_without_blocking_and_applies_on_dispatch() {
 
     session.status_inflight.dirty = true;
     assert_eq!(session.refresh_status(&mut conn), EventOutcome::Continue);
+    assert!(
+        !session.status_inflight.dirty,
+        "the issue consumed the dirty mark"
+    );
     // A refresh that waited for the reply would leave nothing in flight.
     assert!(
         session.status_inflight.flight.is_some(),

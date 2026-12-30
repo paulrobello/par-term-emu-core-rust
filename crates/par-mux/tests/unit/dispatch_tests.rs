@@ -3913,6 +3913,7 @@ fn wait_output_ends_when_its_client_disconnects() {
     let reply = run(Some(42), "wait-output -t %0 -m NEVER-PRINTED-9f3 -T 20000");
     // Not the timeout error: the lost client ended the wait before -T.
     assert_error(&reply, "wait-output: client disconnected");
+    let _ = tree.lock().pane_mut(PaneId(0)).unwrap().kill();
 }
 
 /// The bounded history walk a `-S/-E` capture reads composes to exactly

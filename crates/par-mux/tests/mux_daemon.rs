@@ -4086,7 +4086,8 @@ fn a_detached_keep_alive_start_survives_its_spawner_and_the_empty_grace() {
 
     // An exit-when-empty daemon self-exits ~5 s after going empty; the
     // keep-alive daemon must still accept across that whole window.
-    let deadline = Instant::now() + common::CEILING;
+    // timing: observation window.
+    let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
         assert!(
             connect_local_stream(&sock).is_ok(),
