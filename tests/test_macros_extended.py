@@ -687,7 +687,6 @@ def test_macro_chained_execution() -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 def test_macro_very_long_playback() -> None:
     """Test playing back a very long macro."""
     term = PtyTerminal(80, 24)

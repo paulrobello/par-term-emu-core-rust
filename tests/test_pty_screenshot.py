@@ -10,12 +10,10 @@ a screenshot render can no longer stall behind the reader thread's ``process()``
 import os
 import tempfile
 
-import pytest
 from conftest import wait_for
 from par_term_emu_core_rust import PtyTerminal
 
 
-@pytest.mark.timeout(90)  # the deployment run's --timeout=5 overrides the ini limit
 class TestPtyTerminalScreenshot:
     """Test screenshot functionality with PtyTerminal"""
 

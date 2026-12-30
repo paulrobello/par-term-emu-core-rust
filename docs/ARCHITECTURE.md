@@ -806,7 +806,7 @@ All public methods are wrapped with `#[pymethods]` and provide:
 - **API contract tests** validating Python bindings behavior
 - **Example-based tests** covering common use cases
 - **Edge case handling** for error conditions and boundary cases
-- **Timeout protection:** 5-second default per test (configured in pyproject.toml)
+- **Timeout protection:** 90-second hang guard per test (configured in pyproject.toml)
 - **PTY tests** excluded in CI (hang in automated environments), run locally by `make test` and `make test-pty`:
   - `test_pty.py`, `test_ioctl_size.py`, `test_pty_screenshot.py`
   - `test_pty_resize_sigwinch.py`, `test_nested_shell_resize.py`
@@ -1170,7 +1170,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 
 **Testing:**
 - `pytest` - Testing framework
-- `pytest-timeout` - Test timeout protection (5-second default)
+- `pytest-timeout` - Test timeout protection (90-second default)
 - `pytest-asyncio` - Async test support
 - `pytest-cov` - Coverage reporting
 - `websockets` - Client for the streaming tests
@@ -1261,7 +1261,7 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
   1. Build the extension (`maturin develop --release --locked`), check the `_native.pyi` stub ships and type-checks, then regenerate it and fail on drift (ARC-001)
   2. Root Rust tests with `ffi`, root streaming tests, and the `python-test` binding tests
   3. `par-term-emu-core` member tests (`cargo test -p par-term-emu-core ...`)
-  4. Python tests: `pytest tests/ -v --timeout=5 --timeout-method=thread`, with the PTY family excluded (`test_pty.py`, `test_ioctl_size.py`, `test_pty_resize_sigwinch.py`, `test_nested_shell_resize.py`, `test_pty_screenshot.py`) because hosted runners hang on PTY I/O
+  4. Python tests: `pytest tests/ -v`, with the PTY family excluded (`test_pty.py`, `test_ioctl_size.py`, `test_pty_resize_sigwinch.py`, `test_nested_shell_resize.py`, `test_pty_screenshot.py`) because hosted runners hang on PTY I/O
 
 #### Mux Test Job
 - **Purpose:** The multiplexer suites, run with `cargo nextest --profile ci` at a bounded concurrency (8 tests at once from `.config/nextest.toml`; the `par-mux` suite uses 4)

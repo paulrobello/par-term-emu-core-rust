@@ -38,7 +38,7 @@ Make targets call bare `python3` and need ≥3.11 (`tomllib`); a shell that reso
 make test                # Run all tests (Rust + Python)
 make test-rust           # Rust tests only
 make test-python         # Python tests only (rebuilds first)
-make test-pty            # PTY test family with a longer per-test timeout
+make test-pty            # PTY test family
 
 # Single Rust test in the terminal core (terminal/grid/pty_session/graphics/screenshot/…
 # live in the par-term-emu-core member; a root `cargo test` filter matches 0 of them)

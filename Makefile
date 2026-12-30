@@ -45,7 +45,7 @@ help:
 	@echo "  test-rust       - Run Rust tests only"
 	@echo "  test-rust-streaming - Run Rust streaming tests only"
 	@echo "  test-python     - Run Python tests only"
-	@echo "  test-pty        - Run the PTY test family with a longer per-test timeout"
+	@echo "  test-pty        - Run the PTY test family"
 	@echo "  test-web        - Run web frontend tests (vitest)"
 	@echo "  test-integrations - Agent-state extension wire tests (vitest; part of checkall)"
 	@echo "  coverage        - Rust coverage via cargo-llvm-cov (lib + integration tests, streaming feature)"
@@ -412,7 +412,7 @@ test-python: dev
 # point (the 5s default timeout races wait_for's own 5s budget).
 test-pty: dev
 	@echo "Running PTY tests..."
-	uv run pytest tests/test_pty.py tests/test_pty_resize_sigwinch.py tests/test_nested_shell_resize.py tests/test_ioctl_size.py tests/test_pty_screenshot.py -v --timeout=30
+	uv run pytest tests/test_pty.py tests/test_pty_resize_sigwinch.py tests/test_nested_shell_resize.py tests/test_ioctl_size.py tests/test_pty_screenshot.py -v
 
 coverage:
 	@echo "Running Rust coverage via cargo-llvm-cov (lib + integration tests, streaming feature)..."

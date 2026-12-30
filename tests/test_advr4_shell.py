@@ -619,7 +619,6 @@ def _until_prompt(sh: Shell, line: str) -> bytes:
 
 
 @pytest.mark.skipif(not os.path.exists(BLE_SH), reason="needs ble.sh")
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize("bash", BASH4)
 @pytest.mark.parametrize("order", ["ble-first", "ble-last", "noattach"])
 def test_bash_blesh_empty_line_is_not_a_command(
@@ -841,7 +840,6 @@ def test_zsh_prompt_set_by_a_widget_survives_enter(tmp_path: Path) -> None:
 
 # r4-embed-05
 @pytest.mark.skipif(FISH is None, reason="needs fish")
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize(
     "mode",
     ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],

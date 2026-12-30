@@ -702,7 +702,6 @@ def test_server_operations_after_stop(pty_terminal, streaming_port):
 # Performance and Stress Tests
 
 
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.asyncio
 @pytest.mark.slow
 async def test_high_throughput_output(pty_terminal, streaming_port):
@@ -995,7 +994,6 @@ def test_forked_child_can_exit_holding_a_server(leave):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 def test_server_start_in_a_forked_child_is_refused(pty_terminal, streaming_port):
     """The runtime threads stay in the parent, so a child must not bind."""
     server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")

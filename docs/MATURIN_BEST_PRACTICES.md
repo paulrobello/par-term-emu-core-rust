@@ -261,7 +261,7 @@ windows:
     - name: Run tests (skip PTY tests on Windows)
       run: |
         .venv\Scripts\activate
-        pytest tests/ -v --timeout=30 --timeout-method=thread -k "not pty"
+        pytest tests/ -v -k "not pty"
 ```
 
 **Solution Applied**:

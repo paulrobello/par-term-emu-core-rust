@@ -72,7 +72,7 @@ Any edit to `[features]` or the dependency lists in `Cargo.toml` gets an additio
 A test must give the same result on a busy machine as on an idle one. A failure under load is a defect of the test or of the code.
 
 - Wait for the condition, not for a length of time.
-- The deadline of a positive wait only catches a hang. Use the shared ceiling (90 s): `crate::mux::test_wait::CEILING` in par-mux unit tests, `common::CEILING` in par-mux integration tests.
+- The deadline of a positive wait only catches a hang. Use the shared ceiling (90 s): `crate::mux::test_wait::CEILING` in par-mux unit tests, `common::CEILING` in par-mux integration tests, `WAIT` (60 s, `tests/conftest.py`) in Python tests. Pytest's own limit is 90 s per test and only ends a hang.
 - Send the next input after the last one was handled. Two writes back to back, where the second needs the first to have been applied, are a race.
 - Do not put an upper limit on elapsed time. Show "does not block" by order or state, for example the call returns while the peer is still held on a channel. When time itself is the contract, compare with that contract's timeout and leave a wide margin.
 - Prove "nothing happens" with a later marker where possible. A window that must stay quiet keeps its own length.

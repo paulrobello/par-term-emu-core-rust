@@ -60,7 +60,6 @@ DEACTIVATE = (
 
 
 # r3-embed-07
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize(
     "mode",
     [
@@ -107,7 +106,6 @@ def test_marks_survive_a_replaced_prompt(
 
 
 # r3-embed-07: a wrapper that calls its copy of ours only some of the time.
-@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize(
     "mode",
     ["", "function fish_mode_prompt; echo -n M; end"],
