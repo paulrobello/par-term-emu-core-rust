@@ -262,7 +262,9 @@ impl From<&crate::tmux_control::TmuxNotification> for PyTmuxNotification {
             Pause { pane_id => pane_id: own };
             ExtendedOutput { pane_id => pane_id: own, delay_ms => delay_ms: copy, data => data: own };
             Continue { pane_id => pane_id: own };
-            SubscriptionChanged { name => subscription_name: own, value => value: own };
+            SubscriptionChanged { name => subscription_name: own, session_id => session_id: opt,
+                                  window_id => window_id: opt, pane_id => pane_id: opt,
+                                  value => value: own };
             LayoutChange { window_id => window_id: own, window_layout => window_layout: own,
                            window_visible_layout => window_visible_layout: own,
                            window_raw_flags => window_raw_flags: own };
@@ -525,7 +527,7 @@ mod tests {
         "pause | None | Some(\"p-pause\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "extended-output | None | Some(\"p-extended\") | None | None | None | None | None | Some([101, 120, 116, 101, 110, 100, 101, 100, 45, 100, 97, 116, 97]) | None | None | None | Some(777) | None | None | None | None | None | None | None | None | None | None\n",
         "continue | None | Some(\"p-continue\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
-        "subscription-changed | None | None | None | None | None | None | None | None | None | None | None | None | Some(\"sub-name\") | Some(\"sub-value\") | None | None | None | None | None | None | None | None\n",
+        "subscription-changed | None | Some(\"p-sub\") | Some(\"w-sub\") | Some(\"s-sub\") | None | None | None | None | None | None | None | None | Some(\"sub-name\") | Some(\"sub-value\") | None | None | None | None | None | None | None | None\n",
         "layout-change | None | None | Some(\"w-layout\") | None | None | None | None | None | None | None | None | None | None | None | Some(\"layout-main\") | Some(\"layout-visible\") | Some(\"flags-raw\") | None | None | None | None | None\n",
         "paste-buffer-changed | None | None | None | None | Some(\"buf-changed\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "paste-buffer-deleted | None | None | None | None | Some(\"buf-deleted\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
@@ -686,6 +688,9 @@ mod tests {
             },
             TmuxNotification::SubscriptionChanged {
                 name: "sub-name".to_string(),
+                session_id: Some("s-sub".to_string()),
+                window_id: Some("w-sub".to_string()),
+                pane_id: Some("p-sub".to_string()),
                 value: "sub-value".to_string(),
             },
             TmuxNotification::LayoutChange {

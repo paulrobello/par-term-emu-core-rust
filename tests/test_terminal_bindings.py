@@ -751,3 +751,18 @@ class TestCellBorderExports:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_subscription_changed_names_its_pane():
+    term = Terminal(80, 24)
+    term.set_tmux_control_mode(True)
+    term.process(
+        b"%subscription-changed cmd $0 @1 0 %2 : a\r\n"
+        b"%subscription-changed cmd $1 - - - : v\r\n"
+    )
+    seen = [
+        (n.session_id, n.window_id, n.pane_id, n.value)
+        for n in term.drain_tmux_notifications()
+        if n.notification_type == "subscription-changed"
+    ]
+    assert seen == [("$0", "@1", "%2", "a"), ("$1", None, None, "v")]

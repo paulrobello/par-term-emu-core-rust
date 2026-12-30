@@ -909,6 +909,9 @@ fn parse_only_notifications_decode_their_fields() {
             "%subscription-changed sub $1 @2 0 %3 - : the value",
             N::SubscriptionChanged {
                 name: "sub".into(),
+                session_id: Some("$1".into()),
+                window_id: Some("@2".into()),
+                pane_id: Some("%3".into()),
                 value: "the value".into(),
             },
         ),
@@ -916,6 +919,9 @@ fn parse_only_notifications_decode_their_fields() {
             "%subscription-changed lonely",
             N::SubscriptionChanged {
                 name: "lonely".into(),
+                session_id: None,
+                window_id: None,
+                pane_id: None,
                 value: String::new(),
             },
         ),
