@@ -766,3 +766,12 @@ def test_subscription_changed_names_its_pane():
         if n.notification_type == "subscription-changed"
     ]
     assert seen == [("$0", "@1", "%2", "a"), ("$1", None, None, "v")]
+
+
+def test_select_semantic_region_outside_the_delimiters_is_none():
+    term = Terminal(80, 24)
+    term.process_str("call f(a) end")
+    assert term.select_semantic_region(7, 0, "()") == "a"
+    assert term.select_semantic_region(0, 0, "()") is None
+    assert term.select_semantic_region(10, 0, "") is None
+    assert term.get_selection() is None

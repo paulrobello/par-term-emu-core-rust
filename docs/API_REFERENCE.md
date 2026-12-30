@@ -1028,7 +1028,7 @@ A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind
 - `get_url_at(col: int, row: int) -> str | None`: Detect and extract URL at cursor. A wrapped URL is returned whole from any of its rows. `get_word_at` and `select_word` still stop at the end of the row.
 - `get_line_unwrapped(row: int) -> str | None`: Get full logical line following wrapping
 - `find_matching_bracket(col: int, row: int) -> tuple[int, int] | None`: Find matching bracket/parenthesis (supports (), [], {}, <>)
-- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters
+- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters, or `None` when the position is not inside any. The selection is not changed
 - `select_word(col: int, row: int, word_chars: str | None = None) -> tuple[tuple[int, int], tuple[int, int]] | None`: Get word boundaries at a position for smart selection. Returns `((start_col, start_row), (end_col, end_row))`, or `None` if not on a word. Distinct from `select_word_at()`, which sets the active selection instead of just returning boundaries.
 
 #### Selection Management
