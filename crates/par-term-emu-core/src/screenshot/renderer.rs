@@ -16,7 +16,7 @@ use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
-use super::{cell_colors, DefaultColors};
+use super::{cell_colors, themed_fg, DefaultColors};
 
 /// A graphic, the image row of its top edge (negative when its top is above
 /// the image) and how many of its cell rows, from that edge, are not drawn.
@@ -601,40 +601,10 @@ impl Renderer {
     /// Resolve effective foreground and background colors
     fn resolve_colors(&self, cell: &Cell) -> ((u8, u8, u8), (u8, u8, u8)) {
         let background = self.config.background_color.unwrap_or((0, 0, 0));
-        let (mut fg, bg) = cell_colors(cell, self.defaults, background);
+        let (fg, bg) = cell_colors(cell, self.defaults, background);
         let mut bg = bg.to_rgb();
-
-        // Apply bold brightening: if bold and color is ANSI 0-7, use bright variant 8-15
-        if self.config.brightens_bold() && cell.flags.bold() {
-            if let crate::color::Color::Named(named) = fg {
-                if (named as u8) < 8 {
-                    // Convert normal ANSI color (0-7) to bright variant (8-15)
-                    fg = crate::color::Color::Named(crate::color::NamedColor::from_u8(
-                        named as u8 + 8,
-                    ));
-                }
-            }
-        }
-
-        // Convert fg to RGB after bold brightening
-        let mut fg_rgb = fg.to_rgb();
-
-        // Apply theme colors AFTER bold brightening but BEFORE reverse/dim transformations
-        // This ensures theme colors work correctly with reverse video and dim
-
-        // Use link color for hyperlinked text
-        if cell.flags.hyperlink_id.is_some() {
-            if let Some(link_color) = self.config.link_color {
-                fg_rgb = link_color;
-            }
-        }
-
-        // Use custom bold color when enabled and cell is bold
-        if cell.flags.bold() && self.config.uses_bold_color() {
-            if let Some(bold_color) = self.config.bold_color {
-                fg_rgb = bold_color;
-            }
-        }
+        // Theme colours come before reverse video and dim.
+        let mut fg_rgb = themed_fg(cell, fg, &self.config);
 
         // Apply Display P3 color space conversion + brightness boost (ARC-022)
         // iTerm2's P3 rendering makes colors both more vibrant AND lighter.

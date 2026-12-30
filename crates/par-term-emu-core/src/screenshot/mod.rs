@@ -122,6 +122,27 @@ fn cell_colors(
     (fg, bg)
 }
 
+/// The foreground a cell's text is drawn in: `fg` from [`cell_colors`] with
+/// bold brightening, the link colour and the bold colour applied, in that
+/// order. Reverse video swaps after this.
+fn themed_fg(cell: &Cell, mut fg: Color, config: &ScreenshotConfig) -> (u8, u8, u8) {
+    if config.brightens_bold() && cell.flags.bold() {
+        if let Color::Named(named) = fg {
+            if (named as u8) < 8 {
+                fg = Color::Named(NamedColor::from_u8(named as u8 + 8));
+            }
+        }
+    }
+    let mut rgb = fg.to_rgb();
+    if cell.flags.hyperlink_id.is_some() {
+        rgb = config.link_color.unwrap_or(rgb);
+    }
+    if cell.flags.bold() && config.uses_bold_color() {
+        rgb = config.bold_color.unwrap_or(rgb);
+    }
+    rgb
+}
+
 /// The border table of a render.
 struct Borders<'a> {
     store: &'a BorderStore,
@@ -226,14 +247,7 @@ fn render_view(
                 formats::svg::canvas_size(rows, cols, config.font_size, config.padding_px);
             renderer::check_canvas_size(width as u64, height as u64)?;
         }
-        let background = config.background_color.unwrap_or((0, 0, 0));
-        return formats::svg::encode(
-            &lay_out(),
-            config.font_size,
-            config.padding_px,
-            background,
-            defaults,
-        );
+        return formats::svg::encode(&lay_out(), &config, defaults);
     }
 
     // Raster formats (PNG, JPEG, BMP)

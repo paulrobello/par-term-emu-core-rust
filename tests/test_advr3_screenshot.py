@@ -109,3 +109,23 @@ def test_omitted_theme_arguments_follow_the_terminal(
         return shoot(term)
 
     assert rendered(low) != rendered(high)
+
+
+def test_svg_takes_the_link_and_bold_colors_and_the_faint_alpha() -> None:
+    link = b"\x1b]8;;http://example.com\x1b\\"
+    term = Terminal(20, 3)
+    term.process(b"\x1b[1;31mBOLD\x1b[0m " + link + b"LINK\x1b[7mREV\x1b[0m\x1b]8;;\x1b\\")
+    body = _svg_body(
+        term, link_color=(1, 2, 3), bold_color=(4, 5, 6), use_bold_color=True
+    )
+    assert 'fill="rgb(4,5,6)" class="bold">BOLD<' in body
+    assert 'fill="rgb(1,2,3)">LINK<' in body
+    # Reverse video swaps after the link colour: it becomes the background.
+    assert 'fill="rgb(1,2,3)" />' in body
+    bright = _svg_body(term, bold_brightening=True)
+    assert bright != _svg_body(term, bold_brightening=False)
+    faint = bytes(term.screenshot(format="svg", faint_text_alpha=0.25)).decode()
+    assert ".dim { opacity: 0.25; }" in faint
+    term.set_faint_text_alpha(0.75)
+    themed = bytes(term.screenshot(format="svg")).decode()
+    assert ".dim { opacity: 0.75; }" in themed
