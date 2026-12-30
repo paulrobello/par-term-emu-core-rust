@@ -5391,3 +5391,316 @@ fn shutdown_reason(updates: &mut tokio::sync::broadcast::Receiver<ServerMessage>
     });
     reason.expect("waited for it")
 }
+
+/// The `%N` of the active pane of the daemon's active session.
+fn active_pane(control: &mut MuxClient) -> u32 {
+    let session = control
+        .send("switch-client")
+        .expect("switch-client")
+        .join("");
+    control
+        .send(&format!("list-panes -t {}", session.trim()))
+        .expect("list-panes")
+        .iter()
+        .find(|row| row.trim_end().ends_with('*'))
+        .and_then(|row| {
+            row.split_whitespace()
+                .next()?
+                .strip_prefix('%')?
+                .parse()
+                .ok()
+        })
+        .expect("an active pane")
+}
+
+/// r5-mirror-01: a `workspace-active` mirror follows the active pane inside
+/// the workspace too, and a `pane-N` mirror stays.
+#[test]
+fn a_workspace_mirror_follows_every_change_of_the_active_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, first) = daemon();
+    let first: u32 = first
+        .split_whitespace()
+        .next()
+        .and_then(|p| p.strip_prefix('%')?.parse().ok())
+        .expect("a pane id");
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    let pinned_id = format!("pane-{first}");
+    let _pinned = mirror_session(&server, &pinned_id);
+    let pinned = factory.sessions.read()[pinned_id.as_str()].clone();
+
+    let step = |control: &mut MuxClient, command: &str| {
+        control.send(command).expect(command);
+        let want = active_pane(control);
+        wait(command, || {
+            (link.pane() != want).then(|| format!("shows %{}, active %{want}", link.pane()))
+        });
+        want
+    };
+    let home = control.send("switch-client").expect("session").join("");
+    let home = home.trim().to_string();
+    control.send("new-window -t stream").expect("new-window");
+    let windows = control.send("list-windows -t stream").expect("windows");
+    let id = |row: &String| row.split_whitespace().next().expect("id").to_string();
+    let (w0, w1) = (id(&windows[0]), id(&windows[1]));
+
+    let other = step(&mut control, &format!("select-window -t {w1}"));
+    assert_ne!(other, first, "select-window changed nothing");
+    step(&mut control, &format!("select-window -t {w0}"));
+    let split = step(&mut control, &format!("split-window -t %{first}"));
+    assert_ne!(split, first, "split-window changed nothing");
+    step(&mut control, &format!("select-pane -t %{first}"));
+    let second = step(&mut control, "new-session -s b");
+    step(&mut control, &format!("switch-client -t {home}"));
+    step(&mut control, "switch-client -t b");
+    step(&mut control, &format!("switch-client -t {home}"));
+    step(&mut control, &format!("break-pane -s %{split}"));
+    step(&mut control, &format!("join-pane -s %{split} -t %{first}"));
+    step(&mut control, &format!("select-pane -t %{split}"));
+    step(&mut control, &format!("break-pane -s %{first}"));
+
+    // A tab of a session that is not shown moves nothing: the next command's
+    // change arrives, and the mirror was on the shown pane until then.
+    control.send("new-window -t b").expect("background window");
+    let background = control.send("list-windows -t b").expect("windows");
+    let shown = link.pane();
+    control
+        .send(&format!("select-window -t {}", id(&background[1])))
+        .expect("select in the background");
+    assert_eq!(active_pane(&mut control), shown);
+    step(&mut control, &format!("select-window -t {w1}"));
+
+    assert_ne!(second, first);
+    assert_eq!(pinned.pane(), first, "a pane-{first} mirror moved");
+    assert!(link.alive.load(Ordering::Relaxed));
+}
+
+/// r5-mirror-03: a title the program saves while a user title is set is the
+/// program's own, so restoring it after the clear does not bring the user
+/// title back. A second user title in between changes nothing about that.
+#[cfg(unix)]
+#[test]
+fn a_cleared_user_title_stays_gone_when_the_program_restores_its_title() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &pane[1..]));
+    let title = || session.terminal.read().title().to_string();
+    let wait_title = |want: &str| {
+        wait(want, || {
+            let title = title();
+            (title != want).then_some(title)
+        })
+    };
+    let label = |control: &mut MuxClient, label: &str| {
+        control
+            .send(&format!("select-pane -t {pane} -T {label}"))
+            .expect("select-pane -T");
+    };
+    // One program, which waits for Enter between its steps: a shell prompt
+    // would title the pane itself.
+    let next = |control: &mut MuxClient, marker: &str| {
+        control
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("enter");
+        wait_mirror(&session, marker);
+    };
+
+    await_shell(&mut control, &pane);
+    control
+        .send(&format!(
+            "send-keys -t {pane} -l \"clear; printf '\\033]2;prog\\007'; echo O''NE; read a; \
+             printf '\\033[22t\\033]2;inner\\007'; echo T''WO; read b; \
+             printf '\\033[23t'; echo THR''EE; cat\""
+        ))
+        .expect("type");
+    next(&mut control, "ONE");
+    label(&mut control, "first");
+    wait_title("first");
+    next(&mut control, "TWO");
+    assert_eq!(title(), "first");
+    label(&mut control, "second");
+    wait_title("second");
+    label(&mut control, "''");
+    wait_title("inner");
+    next(&mut control, "THREE");
+    assert_eq!(title(), "prog");
+}
+
+/// Two windows for a `workspace-active` mirror: the first runs `script` and is
+/// shown, the second is a shell. Returns both pane ids, `%N`.
+#[cfg(unix)]
+fn two_windows(control: &mut MuxClient, first: &str, script: &str) -> (String, String) {
+    let first = first
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let window = control
+        .send("new-window -t stream")
+        .expect("new-window")
+        .join("");
+    let second = control
+        .send(&format!("list-panes -t {}", window.trim()))
+        .expect("list-panes")
+        .join("");
+    let second = second
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    assert_ne!(second, first);
+    await_shell(control, &second);
+    control
+        .send(&format!("respawn-pane -k -t {first} sh -c '{script}'"))
+        .expect("respawn");
+    (first, second)
+}
+
+#[cfg(unix)]
+fn select_and_wait(control: &mut MuxClient, link: &super::mirror::MirrorLink, pane: &str) {
+    let info = control
+        .send(&format!("pane-info -t {pane}"))
+        .expect("pane-info")
+        .join("");
+    let (window, _, _) = parse_pane_info(&info).expect("pane-info reply");
+    control
+        .send(&format!("select-window -t {window}"))
+        .expect("select-window");
+    wait("the mirror to move", || {
+        (format!("%{}", link.pane()) != pane).then(|| format!("shows %{}", link.pane()))
+    });
+}
+
+/// r5-streamer-04: a send blocked on a program that does not read is given up
+/// when the shown pane changes, and nothing typed at that program reaches the
+/// new pane.
+#[cfg(unix)]
+#[test]
+fn input_blocked_on_the_old_pane_does_not_hold_up_the_new_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let (deaf, shell) = two_windows(
+        &mut control,
+        &pane,
+        "stty raw -echo; echo READY; dd bs=1 count=4 >/dev/null 2>&1; echo GOT; exec sleep 120",
+    );
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    wait_pane(&mut control, &deaf, "READY");
+
+    session.send_input(vec![b'z'; 200 * 1024]);
+    session.send_input(b"LEFTOVER".to_vec());
+    wait_pane(&mut control, &deaf, "GOT");
+    select_and_wait(&mut control, &link, &shell);
+    session.send_input(b"echo NEW''PANE\r".to_vec());
+    wait_pane(&mut control, &shell, "NEWPANE");
+
+    let screen = control
+        .send(&format!("capture-pane -t {shell}"))
+        .expect("capture")
+        .join("\n");
+    assert!(
+        !screen.contains("zzzz") && !screen.contains("LEFTOVER"),
+        "{screen}"
+    );
+    control.send(&format!("kill-pane -t {deaf}")).ok();
+}
+
+/// r5-streamer-04: what was sent to a pane that reads arrives there, although
+/// the input connection is replaced for the next pane right behind it.
+#[cfg(unix)]
+#[test]
+fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    let file = dir.path().join("got");
+    let go = dir.path().join("go");
+    let (reader, shell) = two_windows(
+        &mut control,
+        &pane,
+        &format!(
+            "stty raw -echo; echo READY; while [ ! -e \"{}\" ]; do sleep 0.05; done; cat > \"{}\"",
+            go.display(),
+            file.display()
+        ),
+    );
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    wait_pane(&mut control, &reader, "READY");
+    let writer = session
+        .pty_writer
+        .read()
+        .as_ref()
+        .cloned()
+        .expect("a mux-backed session accepts input");
+
+    // One command fills the tty: it is one chunk of the daemon's input queue,
+    // so it is answered at once, and the pane's drain thread then stays
+    // blocked on it until `go` exists.
+    let fill = 200 * 1024;
+    control
+        .send(&format!("send-keys -t {reader} -l {}", "k".repeat(fill)))
+        .expect("fill the tty");
+    // No write here blocks: all 80 lines together are under 4 kB, against a
+    // socket that holds 8 kB at the least (macOS). Most are unread at the
+    // switch: behind the full tty the daemon queues 16 chunks and blocks on
+    // the next.
+    let chunk = [b'm'; 8];
+    let mut tail = 0;
+    for _ in 0..80 {
+        writer.lock().write_all(&chunk).expect("input write");
+        tail += chunk.len();
+    }
+    select_and_wait(&mut control, &link, &shell);
+    writer.lock().write_all(b"echo NEW''PANE\r").expect("write");
+    wait_pane(&mut control, &shell, "NEWPANE");
+    std::fs::write(&go, "").expect("let the first pane read");
+
+    let sent = fill + tail;
+    wait("every key in the first pane", || {
+        let got = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
+        (got != sent).then(|| format!("{got} of {sent}"))
+    });
+    let got = std::fs::read(&file).expect("the pane's input");
+    assert!(got[fill..].iter().all(|&byte| byte == b'm'));
+}
+
+/// r5-new-code-01: a new mirror of a pane on the alternate screen has the
+/// main screen's keyboard flags.
+#[cfg(unix)]
+#[test]
+fn a_new_mirror_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'printf \"\\033[>5u\\033[?1049hALT\"; exec sleep 120'"
+        ))
+        .expect("respawn");
+    wait_pane(&mut control, &pane, "ALT");
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &pane[1..]));
+
+    let term = session.terminal.read();
+    assert_eq!(term.hidden_keyboard_state(), Some((&[0][..], 5)));
+}

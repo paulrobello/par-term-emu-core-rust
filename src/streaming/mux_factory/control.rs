@@ -5,7 +5,7 @@ use crate::mux::LocalStream;
 use interprocess::TryClone as _;
 use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,8 +53,19 @@ impl DaemonId {
 /// that blocks while the program does not read its input (STREAMSTATE-02).
 pub(super) struct InputConn {
     writer: LocalStream,
-    stopped: Arc<AtomicBool>,
+    replies: Arc<ExpectedReplies>,
     pub(super) daemon: DaemonId,
+}
+
+/// What an [`InputConn`]'s reader still waits for. Closing the connection
+/// loses the commands the daemon has not read, so the reader stays until each
+/// whole command has its reply.
+#[derive(Default)]
+struct ExpectedReplies {
+    /// Commands written in full.
+    sent: AtomicUsize,
+    /// The connection is dropped: stop once `sent` replies are in.
+    dropped: AtomicBool,
 }
 
 impl InputConn {
@@ -69,21 +80,26 @@ impl InputConn {
         let daemon = DaemonId::of(&writer, socket);
         // Named pipes take no timeout; there a blocked write just blocks.
         let _ = writer.set_send_timeout(Some(INPUT_SEND_TIMEOUT));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&stopped);
+        // The prelude is one.
+        let replies = Arc::new(ExpectedReplies {
+            sent: AtomicUsize::new(1),
+            dropped: AtomicBool::new(false),
+        });
+        let expected = Arc::clone(&replies);
         std::thread::Builder::new()
             .name("mux-input-reader".to_string())
-            .spawn(move || discard_replies(reader, &stop))?;
+            .spawn(move || discard_replies(reader, &expected))?;
         // An older daemon refuses the flag and pushes output to be discarded.
         writeln!(writer, "{}", crate::mux::client::COMMAND_ONLY_PRELUDE)?;
         Ok(Self {
             writer,
-            stopped,
+            replies,
             daemon,
         })
     }
 
-    /// Write all of `bytes`, waiting as long as `abandoned` says no.
+    /// Write one command line, all of `bytes`, waiting as long as `abandoned`
+    /// says no.
     pub(super) fn send(
         &mut self,
         mut bytes: &[u8],
@@ -102,40 +118,49 @@ impl InputConn {
                 Err(err) => return Err(err),
             }
         }
+        self.replies.sent.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }
 
 impl Drop for InputConn {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Relaxed);
-        // The reply wakes the reader so it can stop.
-        let _ = writeln!(self.writer, "list-panes");
+        // One more reply, which also wakes the reader. A command cut short
+        // and this one make one line, and so one reply.
+        self.replies.sent.fetch_add(1, Ordering::Release);
+        self.replies.dropped.store(true, Ordering::Release);
+        if writeln!(self.writer, "list-panes").is_err() {
+            self.replies.sent.fetch_sub(1, Ordering::Release);
+        }
     }
 }
 
 /// Read the input connection so the daemon never evicts it, logging the
 /// commands it refused: a rejected `send-keys` has no other trace.
-fn discard_replies(stream: LocalStream, stopped: &AtomicBool) {
+fn discard_replies(stream: LocalStream, expected: &ExpectedReplies) {
     let mut reply = Vec::new();
-    // The first reply is the prelude's.
-    let mut blocks = 0usize;
+    let mut answered = 0usize;
     for line in BufReader::new(stream).split(b'\n') {
         let Ok(line) = line else { break };
-        if stopped.load(Ordering::Relaxed) {
-            break;
-        }
         if line.starts_with(b"%begin") {
-            blocks += 1;
             reply.clear();
-        } else if line.starts_with(b"%error") && blocks > 1 {
-            crate::debug_error!(
-                "STREAMING",
-                "mux daemon rejected pane input: {}",
-                reply.join(" | ")
-            );
+        } else if line.starts_with(b"%end") || line.starts_with(b"%error") {
+            answered += 1;
+            // The first reply is the prelude's.
+            if line.starts_with(b"%error") && answered > 1 {
+                crate::debug_error!(
+                    "STREAMING",
+                    "mux daemon rejected pane input: {}",
+                    reply.join(" | ")
+                );
+            }
         } else if !line.starts_with(b"%") && reply.len() < 4 {
             reply.push(String::from_utf8_lossy(&line).into_owned());
+        }
+        if expected.dropped.load(Ordering::Acquire)
+            && answered >= expected.sent.load(Ordering::Acquire)
+        {
+            break;
         }
     }
 }

@@ -8,7 +8,7 @@ use super::control::{
 };
 use super::mirror::{
     history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
-    MirrorLink, MirrorTarget, Sink,
+    MirrorLink, MirrorTarget, Sink, UserTitle,
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
@@ -380,6 +380,9 @@ impl SessionFactory for MuxSessionFactory {
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
         terminal.process(seed.pushed_state().as_bytes());
+        if let Some((stack, flags)) = &seed.hidden {
+            terminal.set_hidden_keyboard_state(stack, *flags);
+        }
         let label = (info.first().is_some_and(|l| parse_label_token(l)) && !title.is_empty())
             .then(|| title.clone());
         terminal.set_title(title);
@@ -449,7 +452,10 @@ impl SessionFactory for MuxSessionFactory {
             session: RwLock::new(None),
             output_fence: Mutex::new(seed.generation),
             output_applied: Arc::new(AtomicU64::new(0)),
-            label: Mutex::new(label),
+            label: Mutex::new(label.map(|label| UserTitle {
+                label,
+                program: String::new(),
+            })),
             reflowed_images: AtomicBool::new(false),
             seeded_on_alt: AtomicBool::new(seeded_on_alt),
         });

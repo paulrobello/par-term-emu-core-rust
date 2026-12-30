@@ -95,28 +95,38 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
 /// command grammar's quoting entirely. The pane is read at write time so a
 /// `workspace-active` mirror's input follows its retarget; one write() call
 /// stays on one pane even across a mid-paste switch.
+///
+/// Each pane has a connection of its own: a send to a program that does not
+/// read blocks the daemon's side of it, which must not delay the next pane. A
+/// send still blocked at the switch is given up.
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
     pub(super) socket: PathBuf,
-    pub(super) conn: Option<InputConn>,
+    /// The connection and the pane it has been sending to.
+    pub(super) conn: Option<(u32, InputConn)>,
 }
 
 impl Write for SendKeysWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let link = &self.link;
-        let gone = || link.closed.load(Ordering::Relaxed) || !link.alive.load(Ordering::Relaxed);
+        let pane = link.pane();
+        let gone = || {
+            link.closed.load(Ordering::Relaxed)
+                || !link.alive.load(Ordering::Relaxed)
+                || link.pane() != pane
+        };
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let pane = link.pane();
+        self.conn.take_if(|(sends_to, _)| *sends_to != pane);
         let conn = match &mut self.conn {
-            Some(conn) => conn,
+            Some((_, conn)) => conn,
             none => {
                 let conn = InputConn::open(&self.socket)?;
                 if conn.daemon != link.daemon {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                none.insert(conn)
+                &mut none.insert((pane, conn)).1
             }
         };
         for chunk in buf.chunks(INPUT_CHUNK) {
@@ -172,6 +182,7 @@ pub(super) fn spawn_drain(
         reseed: Reseed::default(),
         hold: Hold::default(),
         pane_closed: false,
+        follow_due: false,
         backoff: BACKOFF_INITIAL,
         connected_at: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
@@ -360,6 +371,10 @@ struct Drain {
     /// The daemon reported the pane gone, or said goodbye: the end of the
     /// stream is not a lost connection.
     pane_closed: bool,
+    /// A notification says the active pane may have moved: a
+    /// `workspace-active` mirror resolves again once the batch is handled, so
+    /// a burst costs one connection.
+    follow_due: bool,
     /// The wait before the next reconnect, and when the connection in use
     /// was opened.
     backoff: Duration,
@@ -412,6 +427,10 @@ impl Drain {
             }
             while let Some(line) = queue.pop_front() {
                 self.handle_line(&pane_prefix, line, &mut queue);
+            }
+            // Not `follow_or_end`: a failed resolution leaves the shown pane.
+            if self.follow_due && self.link.alive.load(Ordering::Relaxed) {
+                self.follow();
             }
             if !self.link.alive.load(Ordering::Relaxed) {
                 break;
@@ -726,7 +745,11 @@ impl Drain {
                 window_id,
                 window_layout,
                 ..
-            } if window_id == self.link.window() => self.on_layout_change(&window_layout),
+            } if window_id == self.link.window() => {
+                // All that `join-pane` sends.
+                self.follow_due = self.link.follows_active;
+                self.on_layout_change(&window_layout);
+            }
             TmuxNotification::ClientAttached { .. } | TmuxNotification::ClientLeft { .. } => {
                 self.next_status = Instant::now();
             }
@@ -740,6 +763,17 @@ impl Drain {
             }
             TmuxNotification::WindowClose { window_id } if window_id == self.link.window() => {
                 self.follow_or_end();
+            }
+            // The active pane also moves inside a workspace.
+            TmuxNotification::SessionWindowChanged { .. }
+            | TmuxNotification::WindowPaneChanged { .. }
+            | TmuxNotification::ClientSessionChanged { .. }
+            | TmuxNotification::SessionsChanged
+            | TmuxNotification::WindowAdd { .. }
+            | TmuxNotification::WindowClose { .. }
+                if self.link.follows_active =>
+            {
+                self.follow_due = true;
             }
             // Held-pane process lifecycle: the daemon names the
             // pane (and the status when it read one) as the
@@ -779,6 +813,7 @@ impl Drain {
 
     /// Move a `workspace-active` mirror to the active pane.
     fn follow(&mut self) -> Follow {
+        self.follow_due = false;
         let moved = follow_active_workspace(
             &self.link,
             &self.session_id,
@@ -855,6 +890,10 @@ impl Drain {
         let (dispatch_batch, events, chunk, images, left_alt) = {
             let mut term = self.link.terminal.write();
             let was_alt = term.is_alt_screen_active();
+            // The program's output acts on its own title, not the user's.
+            if let Some(user) = self.link.label.lock().as_ref() {
+                term.set_title(user.program.clone());
+            }
             let batch = term.process_deferred(data);
             term.drain_responses();
             // The chunk is cut and counted under the same lock that
@@ -875,8 +914,9 @@ impl Drain {
             let mut events = term.poll_events();
             // A user title stays: the program's own is put back under the
             // same lock, and not announced.
-            if let Some(label) = self.link.label.lock().clone() {
-                term.set_title(label);
+            if let Some(user) = self.link.label.lock().as_mut() {
+                user.program = term.title().to_string();
+                term.set_title(user.label.clone());
                 events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
             }
             (batch, events, chunk, images, left_alt)
@@ -2255,6 +2295,7 @@ pub(super) mod tests {
             reseed: Reseed::default(),
             hold: Hold::default(),
             pane_closed: false,
+            follow_due: false,
             backoff: BACKOFF_INITIAL,
             connected_at: Instant::now(),
             pane_guard_buf: String::new(),

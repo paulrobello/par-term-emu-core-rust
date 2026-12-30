@@ -10,14 +10,16 @@ use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
 use crate::mux::ipc::connect_local_stream_bounded;
 use crate::mux::LocalStream;
-use crate::streaming::protocol::{InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES};
+use crate::streaming::protocol::{
+    terminal_event_to_server_message, InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES,
+};
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
     default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
     RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
-use crate::terminal::{keyboard_push_sequences, Terminal};
+use crate::terminal::{keyboard_push_sequences, ProgressBarAction, Terminal, TerminalEvent};
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -133,7 +135,8 @@ pub(super) struct MirrorLink {
     /// ([`history_flag`]).
     pub(super) history: String,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
-    /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
+    /// follow every change of the active pane, window, session or workspace;
+    /// `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,
     /// The daemon's build stamp from the connect-time version exchange, or
     /// `unknown` for a legacy daemon: carried on this session's log lines
@@ -193,9 +196,18 @@ pub(super) struct MirrorLink {
     /// snapshot read under that lock names exactly how much of the stream it
     /// already holds (ST-022).
     pub(super) output_applied: Arc<AtomicU64>,
-    /// The pane's user title (`select-pane -T`), which stays over the
-    /// titles its program sets. Taken under the terminal's lock.
-    pub(super) label: Mutex<Option<String>>,
+    /// The pane's user title, which stays over the titles its program sets.
+    /// Taken under the terminal's lock.
+    pub(super) label: Mutex<Option<UserTitle>>,
+}
+
+/// A `select-pane -T` title, and what the program's own title is under it.
+/// The terminal holds `label` whenever its lock is free, and `program` while
+/// the program's output is applied, so that the titles the program saves and
+/// restores are its own.
+pub(super) struct UserTitle {
+    pub(super) label: String,
+    pub(super) program: String,
 }
 
 impl MirrorLink {
@@ -415,32 +427,39 @@ pub(super) fn apply_user_title(
     socket: &std::path::Path,
     timeout: Duration,
 ) {
-    let title = if label.is_empty() {
-        // The daemon holds the program's title; ask on a connection of its
-        // own, as a retarget does.
+    // The daemon holds the program's title; ask on a connection of its own,
+    // as a retarget does.
+    let asked = label.is_empty().then(|| {
         let asked = (|| -> io::Result<String> {
             let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
             let mut writer = stream.try_clone()?;
             let reader = MuxLines::spawn(stream)?;
             pane_title(&mut writer, &reader, link.pane(), timeout)
         })();
-        match asked {
-            Ok(title) => title,
-            Err(err) => {
-                crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
-                *link.label.lock() = None;
-                return;
-            }
-        }
-    } else {
-        label.clone()
-    };
-    let changed = {
+        asked.map_err(|err| {
+            crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
+        })
+    });
+    let (changed, title) = {
         let mut term = link.terminal.write();
-        *link.label.lock() = (!label.is_empty()).then_some(label);
+        let mut held = link.label.lock();
+        let program = match held.take() {
+            Some(held) => held.program,
+            None => term.title().to_string(),
+        };
+        let title = match asked {
+            Some(asked) => asked.unwrap_or(program),
+            None => {
+                *held = Some(UserTitle {
+                    label: label.clone(),
+                    program,
+                });
+                label
+            }
+        };
         let changed = term.title() != title;
         term.set_title(title.clone());
-        changed
+        (changed, title)
     };
     if changed {
         send_chunk(link, OutputChunk::event(ServerMessage::title(title)));
@@ -591,6 +610,9 @@ pub(super) struct Seed {
     keyboard: Option<u16>,
     /// The flag stack under them (`kbdstack=`), empty when not named.
     stack: Vec<u16>,
+    /// The main screen's flag stack and flags (`kbdmain=`), named while the
+    /// pane shows the alternate screen.
+    pub(super) hidden: Option<(Vec<u16>, u16)>,
     pub(super) graphics: Vec<SeedGraphicFrame>,
     /// The replay fence (card 01a20beb); `None` from a daemon without one.
     pub(super) generation: Option<u64>,
@@ -603,6 +625,7 @@ impl Seed {
             state: seed_state(lines, closing),
             keyboard: closing_flag(closing, "kbd").and_then(|flags| flags.try_into().ok()),
             stack: seed_keyboard_stack(closing),
+            hidden: seed_hidden_keyboard(closing),
             screen,
             graphics,
             generation: closing_flag(closing, "gen"),
@@ -640,6 +663,33 @@ fn seed_keyboard_stack(closing: &str) -> Vec<u16> {
         })
         .filter(|stack| stack.len() <= 16)
         .unwrap_or_default()
+}
+
+/// The stack and, last, the flags `kbdmain=` names; `None` when it is
+/// missing or malformed.
+fn seed_hidden_keyboard(closing: &str) -> Option<(Vec<u16>, u16)> {
+    let list = closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("kbdmain="))?;
+    let mut numbers = list
+        .split(',')
+        .take(18)
+        .map(|n| n.parse().ok())
+        .collect::<Option<Vec<u16>>>()?;
+    if numbers.len() > 17 {
+        return None;
+    }
+    let flags = numbers.pop()?;
+    Some((numbers, flags))
+}
+
+/// What goes ahead of a screen replay so that a viewer's main screen has the
+/// keyboard state `term` holds under its alternate screen; empty when none.
+fn hidden_keyboard_sequences(term: &Terminal) -> String {
+    term.hidden_keyboard_state()
+        .map_or_else(String::new, |(stack, flags)| {
+            keyboard_push_sequences(stack, flags)
+        })
 }
 
 /// The longest badge and pointer shape a seed may name, as base64.
@@ -759,6 +809,7 @@ struct WorkspaceTarget {
     /// re-seed arms (card 01a20beb). `None` feeds unfenced (pre-fence
     /// daemon) until the next seeded re-seed.
     generation: Option<u64>,
+    hidden: Option<(Vec<u16>, u16)>,
 }
 
 /// One graphics placement the seed carried: the daemon's store entry in
@@ -1117,7 +1168,8 @@ const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
 /// Resolve the daemon's active workspace pane over its own short-lived
 /// connection, with everything the re-seed needs, or `None` when the
 /// followed pane is already the active one. Errors leave the current pane
-/// mirrored: the next `%workspaces-changed` retries.
+/// mirrored: the next notification that the active pane may have moved
+/// retries.
 fn resolve_workspace_target(
     socket: &std::path::Path,
     link: &MirrorLink,
@@ -1146,6 +1198,7 @@ fn resolve_workspace_target(
     let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
     Ok(Some(WorkspaceTarget {
         state: seed.pushed_state(),
+        hidden: seed.hidden,
         title,
         session,
         pane,
@@ -1180,6 +1233,8 @@ fn apply_workspace_target(
     let mut batches = Vec::new();
     let mut resized = false;
     let had_badge;
+    let had_bars;
+    let closed;
     let old_pointer;
     let retitled;
     let ingested: Vec<u64>;
@@ -1187,6 +1242,9 @@ fn apply_workspace_target(
         let mut term = link.terminal.write();
         let old_title = term.title().to_string();
         old_pointer = term.pointer_shape().map(str::to_string);
+        // The reset drops these, and the news of it is discarded below.
+        had_bars = !term.named_progress_bars().is_empty();
+        closed = cut_off_zone(&term);
         term.reset();
         // Before the seed, whose images take the new pane's rows.
         let (cell_w, cell_h) = parse_cell_token(&target.status_line);
@@ -1207,9 +1265,17 @@ fn apply_workspace_target(
             default_tab_stops(target.cols) + RESET_PROGRAM_COLORS + &target.screen + &target.state;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
+        if let Some((stack, flags)) = &target.hidden {
+            term.set_hidden_keyboard_state(stack, *flags);
+        }
         term.set_title(target.title.clone());
+        // The daemon names only the user title here, so the program's is
+        // unknown until it sets one.
         *link.label.lock() = (parse_label_token(&target.status_line) && !target.title.is_empty())
-            .then(|| target.title.clone());
+            .then(|| UserTitle {
+                label: target.title.clone(),
+                program: String::new(),
+            });
         retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         link.seeded_on_alt
@@ -1343,16 +1409,31 @@ fn apply_workspace_target(
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (restore, images, new_badge, new_pointer) = {
+    let (hidden, restore, images, new_badge, new_pointer) = {
         let term = link.terminal.read();
         let images = session.map_or_else(Vec::new, |session| {
             session.graphics_replay(&term, usize::MAX)
         });
+        let hidden = hidden_keyboard_sequences(&term);
         let restore = term.export_screen_restore_sequence();
-        let restore = trim_history(restore, screen_frame_budget());
+        let restore = trim_history(restore, screen_frame_budget().saturating_sub(hidden.len()));
         let pointer = term.pointer_shape().map(str::to_string);
-        (restore, images, term.evaluate_badge(), pointer)
+        (hidden, restore, images, term.evaluate_badge(), pointer)
     };
+    // Ahead of the screen reset.
+    if let Some(closed) = closed {
+        send_chunk(link, closed);
+    }
+    if had_bars {
+        let removed = ServerMessage::progress_bar_changed(
+            ProgressBarAction::RemoveAll,
+            String::new(),
+            None,
+            None,
+            None,
+        );
+        send_chunk(link, OutputChunk::event(removed));
+    }
     if resized {
         // Queued behind any output and resize still on its way out.
         send_chunk(
@@ -1391,7 +1472,8 @@ fn apply_workspace_target(
     let state = &target.state;
     forward(
         link,
-        format!("{SCREEN_RESET}{tabs}{RESET_PROGRAM_COLORS}{badge}{restore}{state}").as_bytes(),
+        format!("{SCREEN_RESET}{tabs}{RESET_PROGRAM_COLORS}{badge}{hidden}{restore}{state}")
+            .as_bytes(),
         None,
     );
     for image in images.into_iter().rev() {
@@ -1441,13 +1523,16 @@ pub(super) fn redrawn(term: &Terminal, replay: &str) -> String {
 /// What a reset drops and a replay does not name, as the sequences that set it
 /// again on a terminal just reset. The caller sets the keyboard flags.
 fn unreplayed_state(term: &Terminal) -> impl Fn() -> String {
+    let saved = term.saved_state_sequences();
     let title = term.title().to_string();
     let pointer = term.pointer_shape().map(str::to_string);
     let other_keys = term.modify_other_keys_mode();
     let colors = term.program_color_sequences();
     move || {
-        let mut out = String::new();
-        if !title.is_empty() {
+        // The saved titles and palettes first: the current ones go over what
+        // building them leaves, an empty title too.
+        let mut out = saved.clone();
+        if !title.is_empty() || !saved.is_empty() {
             out += &format!("\x1b]2;{title}\x07");
         }
         if let Some(shape) = &pointer {
@@ -1546,6 +1631,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         mut state,
         keyboard,
         stack,
+        hidden,
         graphics,
         generation,
     } = Seed::parse(reply, closing);
@@ -1563,13 +1649,18 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (images, chunk, told) = {
+    let (images, chunk, told, closed) = {
         let mut term = link.terminal.write();
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
         *link.output_fence.lock() = generation;
         let before = named_state(&term);
-        if !link.reflowed_images.swap(false, Ordering::Relaxed)
+        let own_hidden = term
+            .hidden_keyboard_state()
+            .map(|(stack, flags)| (stack.to_vec(), flags));
+        // A viewer can only be given another main-screen state by a replay.
+        if (hidden.is_none() || hidden == own_hidden)
+            && !link.reflowed_images.swap(false, Ordering::Relaxed)
             && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
             && !term.synchronized_updates()
@@ -1613,6 +1704,11 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             }
         }
         let kept = unreplayed_state(&term);
+        let closed = cut_off_zone(&term);
+        // Part of `kept`, and pushed after the history it must leave room for.
+        let saved_len = term.saved_state_sequences().len();
+        // The same program's: its own remove has to find them.
+        let bars: Vec<_> = term.named_progress_bars().values().cloned().collect();
         // Pushed once, so one pop of the program's clears them.
         let flags = match keyboard.unwrap_or_else(|| term.keyboard_flags()) {
             0 if keyboard.is_some() && stack.is_empty() => "\x1b[=0u".to_string(),
@@ -1624,15 +1720,24 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
+        // An older daemon names none. Does nothing on the main screen.
+        if let Some((stack, flags)) = hidden.or(own_hidden) {
+            term.set_hidden_keyboard_state(&stack, flags);
+        }
         let ingested = ingest_graphics_seed(&mut term, &graphics);
+        for bar in bars {
+            term.set_named_progress_bar(bar);
+        }
         term.poll_events();
         link.seeded_on_alt
             .store(term.is_alt_screen_active(), Ordering::Relaxed);
         // Cut and counted under the lock, for a joiner's snapshot.
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
-        let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
-        let push = format!("{SCREEN_RESET}{tabs}{restore}{kept}");
+        let hidden = hidden_keyboard_sequences(&term);
+        let budget = screen_frame_budget().saturating_sub(saved_len + hidden.len());
+        let restore = trim_history(term.export_screen_restore_sequence(), budget);
+        let push = format!("{SCREEN_RESET}{tabs}{hidden}{restore}{kept}");
         {
             // Before the replay, which reads each frame's pane from it.
             let mut map = link.graphics_panes.lock();
@@ -1646,17 +1751,30 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             session.graphics_replay(&term, usize::MAX)
         });
         let told = named_changes(&before, &term);
-        (images, chunk_for(link, push.as_bytes(), None), told)
+        (images, chunk_for(link, push.as_bytes(), None), told, closed)
     };
     for batch in batches {
         batch.deliver();
     }
-    for chunk in std::iter::once(chunk).chain(told) {
+    for chunk in closed.into_iter().chain([chunk]).chain(told) {
         send_chunk(link, chunk);
     }
     for image in images.into_iter().rev() {
         send_chunk(link, OutputChunk::event(ServerMessage::from(image)));
     }
+}
+
+/// The `zone_closed` of a zone a reset cuts off, which no marker will send.
+fn cut_off_zone(term: &Terminal) -> Option<OutputChunk> {
+    let zone = term.open_zone()?;
+    let closed = TerminalEvent::ZoneClosed {
+        zone_id: zone.id,
+        zone_type: zone.zone_type,
+        abs_row_start: zone.abs_row_start,
+        abs_row_end: zone.abs_row_end,
+        exit_code: None,
+    };
+    terminal_event_to_server_message(closed).map(OutputChunk::event)
 }
 
 /// The messages for a badge or pointer shape that changed since `before`.
@@ -1727,6 +1845,7 @@ fn read_pane_target(
     let seed = seed_reply(writer, reader, pane, &link.history, timeout)?;
     Ok(WorkspaceTarget {
         state: seed.pushed_state(),
+        hidden: seed.hidden,
         title,
         session: String::new(),
         pane,
@@ -2026,6 +2145,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2095,6 +2215,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2137,6 +2258,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: "next".to_string(),
             },
@@ -2170,6 +2292,7 @@ mod retarget_tests {
                     screen: String::new(),
                     graphics: Vec::new(),
                     state: state.to_string(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2220,6 +2343,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2267,6 +2391,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             };
@@ -2376,6 +2501,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2422,6 +2548,230 @@ mod retarget_tests {
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
+    }
+
+    /// r5-mirror-04: the reset of a resize seed keeps the saved titles and
+    /// palettes, so the program's pops find them on the mirror and a viewer.
+    #[test]
+    fn a_resize_seed_keeps_the_saved_titles_and_palettes() {
+        let state: &[u8] = b"\x1b]2;outer\x07\x1b[22t\x1b]11;#010101\x07\x1b[#P\
+            \x1b]2;inner\x07\x1b[22t\x1b]11;#020202\x07\x1b[#P\
+            \x1b]2;now\x07\x1b]11;#030303\x07";
+        let link = buffering_link();
+        link.terminal.write().process(state);
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(state);
+
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+
+        let push = match &*link.sink.lock() {
+            Sink::Buffering(chunks) => chunks.last().expect("push").data.clone(),
+            _ => panic!("buffering sink"),
+        };
+        viewer.process(push.as_bytes());
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            assert_eq!(term.title(), "now", "{who}");
+            assert_eq!(term.default_bg(), Color::Rgb(3, 3, 3), "{who}");
+            for (title, shade) in [("inner", 2), ("outer", 1)] {
+                term.process(b"\x1b[23t\x1b[#Q");
+                assert_eq!(term.title(), title, "{who}");
+                assert_eq!(term.default_bg(), Color::Rgb(shade, shade, shade), "{who}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_seed_without_saved_state_pushes_no_title_or_stack() {
+        let link = buffering_link();
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let push = &chunks.last().expect("push").data;
+        for absent in ["\x1b]2;", "\x1b[22t", "\x1b[#P"] {
+            assert!(!push.contains(absent), "{push:?}");
+        }
+    }
+
+    const ALT: &str = "\x1b[H\x1b[?1049h\x1b[2J\x1b[Halt";
+
+    /// The main screen's keyboard state after `term` leaves the alternate one.
+    fn left_alt(term: &mut Terminal) -> (Vec<u16>, u16) {
+        term.process(b"\x1b[?1049l");
+        (term.keyboard_stack().to_vec(), term.keyboard_flags())
+    }
+
+    fn pushed_screen(link: &MirrorLink) -> String {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .rfind(|chunk| chunk.data.starts_with(SCREEN_RESET))
+            .expect("a push")
+            .data
+            .clone()
+    }
+
+    /// r5-new-code-01: a mirror seeded on the alternate screen, and its
+    /// viewers, have the main screen's keyboard state the seed names.
+    #[test]
+    fn a_seed_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
+        for retarget in [false, true] {
+            let link = buffering_link();
+            if retarget {
+                let mut target = blank_target("");
+                target.screen = ALT.to_string();
+                target.hidden = Seed::parse(&[], "%end 0 1 1 kbdmain=3,1,8").hidden;
+                apply_workspace_target(&link, "s", &None, target);
+            } else {
+                apply_resize_seed(&link, &[ALT.to_string()], "%end 0 1 1 gen=2 kbdmain=3,1,8");
+            }
+            let mut viewer = Terminal::new(80, 24);
+            viewer.process(pushed_screen(&link).as_bytes());
+            assert!(viewer.is_alt_screen_active());
+            for term in [&mut *link.terminal.write(), &mut viewer] {
+                assert_eq!(left_alt(term), (vec![3, 1], 8), "retarget={retarget}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_seed_without_the_token_keeps_the_mirrors_main_screen_state() {
+        let link = buffering_link();
+        link.terminal.write().process(b"\x1b[>5u\x1b[?1049h");
+
+        apply_resize_seed(&link, &[ALT.to_string()], "%end 0 1 1 gen=2");
+
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(pushed_screen(&link).as_bytes());
+        for term in [&mut *link.terminal.write(), &mut viewer] {
+            assert_eq!(left_alt(term), (vec![0], 5));
+        }
+    }
+
+    #[test]
+    fn a_malformed_main_screen_keyboard_token_counts_as_missing() {
+        let read = |token: &str| Seed::parse(&[], &format!("%end 0 1 1 {token}")).hidden;
+        assert_eq!(read("kbdmain=5"), Some((vec![], 5)));
+        assert_eq!(read("kbdmain=0,5"), Some((vec![0], 5)));
+        let over = format!("kbdmain={}9", "1,".repeat(17));
+        for bad in ["kbdmain=", "kbdmain=1,", "kbdmain=65536", over.as_str()] {
+            assert_eq!(read(bad), None, "{bad:?}");
+        }
+    }
+
+    /// The messages queued on `link`, each as its `Debug` text, and `reset`
+    /// for the chunk that resets the viewers' screens.
+    fn queued(link: &MirrorLink) -> Vec<String> {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .filter_map(|chunk| match &chunk.event {
+                Some(event) => Some(format!("{event:?}")),
+                None => chunk.data.starts_with(SCREEN_RESET).then(|| "reset".into()),
+            })
+            .collect()
+    }
+
+    fn at(queued: &[String], what: &str) -> usize {
+        queued
+            .iter()
+            .position(|m| m.starts_with(what))
+            .unwrap_or_else(|| panic!("no {what}: {queued:?}"))
+    }
+
+    const BAR_AND_ZONE: &[u8] =
+        b"\x1b]934;set;build;percent=40\x1b\\\x1b]133;A\x07$ \x1b]133;C\x07\r\nworking\r\n";
+
+    /// r5-mirror-02: a resize seed keeps the program's bars, so that its own
+    /// remove is told, and closes the zone its reset cuts off.
+    #[test]
+    fn a_resize_seed_keeps_the_bars_and_closes_the_open_zone() {
+        let link = buffering_link();
+        link.terminal.write().process(BAR_AND_ZONE);
+        link.terminal.write().poll_events();
+
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+
+        let queued = queued(&link);
+        assert!(
+            at(&queued, "ZoneClosed") < at(&queued, "reset"),
+            "{queued:?}"
+        );
+        assert!(
+            !queued.iter().any(|m| m.starts_with("ProgressBarChanged")),
+            "{queued:?}"
+        );
+        let mut term = link.terminal.write();
+        term.process(b"\x1b]934;remove;build\x1b\\");
+        let events = format!("{:?}", term.poll_events());
+        assert!(events.contains("Remove"), "{events}");
+    }
+
+    /// r5-mirror-02: a switch, respawn or reconnect shows another program, or
+    /// one whose news was missed: the bars go and the open zone closes.
+    #[test]
+    fn a_retarget_removes_the_bars_and_closes_the_open_zone() {
+        for session in ["", "$0"] {
+            let link = buffering_link();
+            link.terminal.write().process(BAR_AND_ZONE);
+            link.terminal.write().poll_events();
+
+            apply_workspace_target(&link, "s", &None, blank_target(session));
+
+            let queued = queued(&link);
+            let reset = at(&queued, "reset");
+            assert!(at(&queued, "ZoneClosed") < reset, "{queued:?}");
+            assert!(at(&queued, "ProgressBarChanged") < reset, "{queued:?}");
+            assert!(queued[at(&queued, "ProgressBarChanged")].contains("remove_all"));
+            assert!(link.terminal.read().named_progress_bars().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_reseed_of_a_pane_without_bars_or_zones_tells_of_none() {
+        for retarget in [false, true] {
+            let link = buffering_link();
+            // A zone already closed is not closed again.
+            link.terminal
+                .write()
+                .process(b"\x1b]133;A\x07$ \x1b]133;C\x07\r\n\x1b]133;D;0\x07");
+            link.terminal.write().poll_events();
+            if retarget {
+                apply_workspace_target(&link, "s", &None, blank_target(""));
+            } else {
+                apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+            }
+            let queued = queued(&link);
+            assert!(queued.iter().any(|m| m == "reset"), "{queued:?}");
+            assert!(
+                !queued
+                    .iter()
+                    .any(|m| m.starts_with("ProgressBarChanged") || m.starts_with("ZoneClosed")),
+                "{queued:?}"
+            );
+        }
+    }
+
+    fn blank_target(session: &str) -> WorkspaceTarget {
+        WorkspaceTarget {
+            session: session.to_string(),
+            pane: 2,
+            window: "@0".to_string(),
+            cols: 80,
+            rows: 24,
+            status_line: String::new(),
+            screen: String::new(),
+            graphics: Vec::new(),
+            state: String::new(),
+            hidden: None,
+            generation: None,
+            title: String::new(),
+        }
     }
 
     /// A reset drops these and the replay names none of them, so the re-seed
@@ -2480,6 +2830,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: String::new(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2515,6 +2866,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], "%end 0 1 1 gen=2 kbd=5").pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2584,6 +2936,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], CLOSING).pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2685,6 +3038,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], NAMED).pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -3127,6 +3481,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
