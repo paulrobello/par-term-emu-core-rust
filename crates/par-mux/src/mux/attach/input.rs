@@ -790,38 +790,52 @@ pub(crate) fn lookup<K: PartialEq, V: Copy>(table: &[(K, V)], key: K) -> Option<
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
 }
 
-/// CSI-u functional-key codepoints (`ESC [ <code> u`) → keys. The codes
-/// match `TermKey`'s discriminants (Tab 9, Enter 13, Escape 27,
-/// Backspace 127, F1..F12 57376..57387, Insert..End 57426..57435); any
-/// other codepoint decodes as a text key via `char::from_u32`.
+/// CSI-u codepoints (`ESC [ <code> u`) that name a key: the control
+/// characters, and the keypad's Enter and navigation keys in the kitty
+/// keyboard protocol's functional-key table. [`TermKey`]'s own values are
+/// not wire codes.
 const CSI_U_FUNCTIONAL: &[(u32, TermKey)] = &[
     (9, TermKey::Tab),
     (13, TermKey::Enter),
     (27, TermKey::Escape),
     (127, TermKey::Backspace),
-    (57376, TermKey::F1),
-    (57377, TermKey::F2),
-    (57378, TermKey::F3),
-    (57379, TermKey::F4),
-    (57380, TermKey::F5),
-    (57381, TermKey::F6),
-    (57382, TermKey::F7),
-    (57383, TermKey::F8),
-    (57384, TermKey::F9),
-    (57385, TermKey::F10),
-    (57386, TermKey::F11),
-    (57387, TermKey::F12),
-    (57426, TermKey::Insert),
-    (57427, TermKey::Delete),
-    (57428, TermKey::Left),
-    (57429, TermKey::Right),
-    (57430, TermKey::Up),
-    (57431, TermKey::Down),
-    (57432, TermKey::PageUp),
-    (57433, TermKey::PageDown),
-    (57434, TermKey::Home),
-    (57435, TermKey::End),
+    (57414, TermKey::Enter),
+    (57417, TermKey::Left),
+    (57418, TermKey::Right),
+    (57419, TermKey::Up),
+    (57420, TermKey::Down),
+    (57421, TermKey::PageUp),
+    (57422, TermKey::PageDown),
+    (57423, TermKey::Home),
+    (57424, TermKey::End),
+    (57425, TermKey::Insert),
+    (57426, TermKey::Delete),
 ];
+
+/// The keypad's text keys in the same table.
+const CSI_U_KEYPAD_TEXT: &[(u32, char)] = &[
+    (57399, '0'),
+    (57400, '1'),
+    (57401, '2'),
+    (57402, '3'),
+    (57403, '4'),
+    (57404, '5'),
+    (57405, '6'),
+    (57406, '7'),
+    (57407, '8'),
+    (57408, '9'),
+    (57409, '.'),
+    (57410, '/'),
+    (57411, '*'),
+    (57412, '-'),
+    (57413, '+'),
+    (57415, '='),
+    (57416, ','),
+];
+
+/// The codepoints the kitty protocol reserves for functional keys: one
+/// without a name above is a key panes cannot be given, never text.
+const CSI_U_RESERVED: std::ops::RangeInclusive<u32> = 57344..=63743;
 
 /// Legacy `CSI n ~` first parameter → key. 1 and 7 are both Home, 4 and
 /// 8 are both End; 16 and 22 are absent (xterm spells no key with them),
@@ -879,19 +893,20 @@ const LINUX_CONSOLE: &[(u8, TermKey)] = &[
 fn csi_key(final_byte: u8, first: u32, modifier: u32) -> Option<TermKeyEvent> {
     let mods = xterm_mods(modifier);
     // CSI-u (kitty keyboard protocol level 1): `ESC [ codepoint [; mods] u`.
-    // The codepoint is a Unicode scalar for text keys or, for functional
-    // keys, a code that matches `TermKey`'s discriminants (Tab 9, Enter 13,
-    // Escape 27, Backspace 127, F1..F12 57376..57387, Insert..End
-    // 57426..57435). Kitty omits the modifier field when none is held
-    // (`ESC [ 13 u` is plain Enter); decode_key already defaults an
-    // absent modifier to 1, which xterm_mods maps to none. The event
-    // re-encodes against the pane's tracked input state, so a legacy pane
-    // gets the form it speaks instead of a sequence it never asked for.
+    // The codepoint is a Unicode scalar for text keys or a code from the
+    // protocol's functional-key table. Kitty omits the modifier field when
+    // none is held (`ESC [ 13 u` is plain Enter); decode_key already
+    // defaults an absent modifier to 1, which xterm_mods maps to none. The
+    // event re-encodes against the pane's tracked input state, so a legacy
+    // pane gets the form it speaks instead of a sequence it never asked for.
     if final_byte == b'u' {
-        return match lookup(CSI_U_FUNCTIONAL, first) {
-            Some(key) => Some(TermKeyEvent::functional(key, mods)),
-            None => char::from_u32(first).map(|c| TermKeyEvent::char_(c, mods)),
-        };
+        if let Some(key) = lookup(CSI_U_FUNCTIONAL, first) {
+            return Some(TermKeyEvent::functional(key, mods));
+        }
+        let text = lookup(CSI_U_KEYPAD_TEXT, first).or_else(|| {
+            char::from_u32(first).filter(|_| !CSI_U_RESERVED.contains(&first))
+        });
+        return text.map(|c| TermKeyEvent::char_(c, mods));
     }
     // Back-tab is Shift+Tab, on top of any modifier parameter (CSI 1;5 Z).
     if final_byte == b'Z' {
@@ -1126,14 +1141,14 @@ mod tests {
         }
     }
 
-    /// Kitty functional codes share `TermKey`'s discriminants: 57380 = F5,
-    /// 57430 = Up.
+    /// Keypad codes of the kitty functional-key table: 57421 = PageUp,
+    /// 57419 = Up.
     #[test]
     fn csi_u_functional_codes_decode() {
         let mut p = InputParser::default();
         for (params, key, mods) in [
-            ("57380;3", TermKey::F5, modifiers::ALT),
-            ("57430;5", TermKey::Up, modifiers::CTRL),
+            ("57421;3", TermKey::PageUp, modifiers::ALT),
+            ("57419;5", TermKey::Up, modifiers::CTRL),
         ] {
             let tokens = feed_str(&mut p, &format!("\x1b[{params}u"));
             match &tokens[0] {
@@ -1144,6 +1159,45 @@ mod tests {
                 other => panic!("code {params}: expected a Key token, got {other:?}"),
             }
         }
+    }
+
+    /// Every code of the kitty functional-key range gives the key it
+    /// names, its keypad character, or nothing: never a private-use
+    /// character.
+    #[test]
+    fn csi_u_functional_range_never_types_private_use_text() {
+        let mut p = InputParser::default();
+        let (mut keys, mut text) = (Vec::new(), String::new());
+        for code in 57344..=63743u32 {
+            for token in feed_str(&mut p, &format!("\x1b[{code}u")) {
+                match token {
+                    Token::Key(ev) if ev.key() == TermKey::Char => {
+                        text.push(char::from_u32(ev.codepoint).expect("a scalar"));
+                    }
+                    Token::Key(ev) => keys.push((code, ev.key())),
+                    // A dropped sequence arrives as an empty run.
+                    Token::Bytes(bytes) if bytes.is_empty() => {}
+                    other => panic!("code {code}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(text, "0123456789./*-+=,");
+        assert_eq!(
+            keys,
+            [
+                (57414, TermKey::Enter),
+                (57417, TermKey::Left),
+                (57418, TermKey::Right),
+                (57419, TermKey::Up),
+                (57420, TermKey::Down),
+                (57421, TermKey::PageUp),
+                (57422, TermKey::PageDown),
+                (57423, TermKey::Home),
+                (57424, TermKey::End),
+                (57425, TermKey::Insert),
+                (57426, TermKey::Delete),
+            ]
+        );
     }
 
     /// A text codepoint with Ctrl decodes as a Char key so the re-encoder

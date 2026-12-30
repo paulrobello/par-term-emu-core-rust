@@ -340,7 +340,7 @@ fn render_mode_forward_delete_reaches_the_pane() {
     // xterm tilde form and the kitty-protocol CSI-u form.
     host.to_child.write_all(b"\x1b[3~").expect("tilde delete");
     host.to_child
-        .write_all(b"\x1b[57427u")
+        .write_all(b"\x1b[57426u")
         .expect("csi-u delete");
     host.to_child.flush().ok();
 
@@ -363,8 +363,8 @@ fn render_mode_forward_delete_reaches_the_pane() {
 
     // The claude scenario: the pane app pushes the kitty keyboard
     // flags (disambiguate). The spec's functional-key table keeps the
-    // tilde spelling in kitty mode too (57426..57435 are KP/media codes,
-    // and a real Claude Code pane ignores `CSI 57427u` outright), so the
+    // tilde spelling in kitty mode too (57414..57427 are keypad
+    // codes, and a real Claude Code pane ignores them), so the
     // pane must still receive `ESC [ 3 ~`. The printf first clears the
     // screen so stage 1's output cannot satisfy the later capture, making
     // the assertion non-vacuous. `cat -v` owns the pane's stdin, so
@@ -431,9 +431,9 @@ fn render_mode_forward_delete_reaches_the_pane() {
         stderr.lock().unwrap()
     );
     assert!(
-        !body.contains("57427"),
-        "the PUA spelling CSI 57427u must never reach the pane (it is KP_BEGIN, \
-         not Delete, and real Claude Code ignores it): {body:?}\nstderr: {}",
+        !body.contains("57426"),
+        "the PUA spelling CSI 57426u (KP_DELETE) must never reach the pane: \
+         real Claude Code ignores it: {body:?}\nstderr: {}",
         stderr.lock().unwrap()
     );
     host.killer.kill().ok();
