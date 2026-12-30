@@ -125,7 +125,7 @@ impl GraphicsStore {
                 self.resync_kitty_entry(image_id);
                 self.sync_shared_budget();
             } else {
-                self.ensure_kitty_animation(image_id, 40);
+                self.ensure_kitty_animation(image_id);
                 let mut frame = AnimationFrame::new_shared(number, pixels.clone(), width, height);
                 // An edit of the whole frame keeps its gap.
                 if let Some(old) = self
@@ -299,7 +299,7 @@ impl GraphicsStore {
     /// replies there are for missing image ids and `a=c` compose frames,
     /// not the `a=a` gap target).
     pub(crate) fn set_kitty_frame_gap(&mut self, image_id: u32, number: u32, gap: i32) {
-        self.ensure_kitty_animation(image_id, gap.max(40) as u32);
+        self.ensure_kitty_animation(image_id);
         if let Some(frame) = self
             .animations
             .recorded()
@@ -314,14 +314,15 @@ impl GraphicsStore {
     /// Give a stored image its animation, holding the root frame, if it has
     /// none: gaps, the loop count and the playback state belong to the image
     /// and may arrive before the second frame does.
-    pub(crate) fn ensure_kitty_animation(&mut self, image_id: u32, default_delay_ms: u32) {
+    pub(crate) fn ensure_kitty_animation(&mut self, image_id: u32) {
         if self.animations.contains_key(&image_id) {
             return;
         }
         let Some((width, height, root)) = self.shared_images.get(&image_id).cloned() else {
             return;
         };
-        let mut animation = Animation::new(image_id, default_delay_ms);
+        // The gap of a frame that names none, as in kitty.
+        let mut animation = Animation::new(image_id, 40);
         self.settle_ledger();
         self.ledger.keep(&root);
         animation.add_frame(AnimationFrame::new_shared(1, root, width, height));

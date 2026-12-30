@@ -490,7 +490,7 @@ impl KittyParser {
             }
         }
         if self.num_plays.is_some_and(|plays| plays > 0) || self.animation_control.is_some() {
-            store.ensure_kitty_animation(image_id, 40);
+            store.ensure_kitty_animation(image_id);
         }
         // Handle num_plays (v= parameter) for setting loop count
         // Per Kitty spec: v=0 ignored, v=1 infinite, v=N means play N times total
