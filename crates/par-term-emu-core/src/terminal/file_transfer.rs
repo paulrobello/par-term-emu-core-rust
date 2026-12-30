@@ -515,6 +515,16 @@ impl Terminal {
             })
     }
 
+    /// A finished transfer by ID (completed, failed or cancelled), borrowed,
+    /// so that reading its size copies no payload.
+    pub fn completed_transfer(&self, id: TransferId) -> Option<&FileTransfer> {
+        self.graphics
+            .file_transfer_manager
+            .completed_transfers()
+            .iter()
+            .find(|t| t.id == id)
+    }
+
     /// Take a completed transfer by ID, removing it from the manager
     pub fn take_completed_transfer(&mut self, id: TransferId) -> Option<FileTransfer> {
         self.graphics

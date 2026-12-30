@@ -33,7 +33,9 @@ use crate::color::Color;
 use crate::graphics::kitty::FileMediaMode;
 use crate::mouse::MouseMode;
 use crate::observer::{HostNotice, TerminalObserver};
-use crate::terminal::{grid_size_supported, Terminal, TerminalEvent, TerminalEventKind, Urgency};
+use crate::terminal::{
+    grid_size_supported, Terminal, TerminalEvent, TerminalEventKind, TransferStatus, Urgency,
+};
 
 // ---------------------------------------------------------------------------
 // SharedCell — one cell in the grid, repr(C)-safe
@@ -908,7 +910,8 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_set_allow_file_media`,
 /// `ptec_terminal_set_palette_color`, and the hyperlink and underline reads
 /// `ptec_terminal_read_cell_hyperlink`, `ptec_terminal_read_cell_underline`,
-/// their scrollback counterparts and the `TERM_UNDERLINE_*` constants.
+/// their scrollback counterparts and the `TERM_UNDERLINE_*` constants, and
+/// `ptec_terminal_take_transfer`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1244,6 +1247,53 @@ pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, f
         let term_ref = unsafe { &mut *term };
         term_ref.set_host_default_colors(Some(rgb(fg)), Some(rgb(bg)));
     });
+}
+
+/// Take the bytes of a completed file transfer, `id` as in the
+/// `file_transfer_completed` event, and return their count. When `out` is not
+/// NULL and `cap` holds them all, they are copied and the transfer is
+/// removed. Otherwise nothing is copied and the transfer is kept, so a sizing
+/// call loses no data. Returns 0 for an unknown, unfinished, failed or
+/// cancelled id. The bytes come from the program. Call it after
+/// `ptec_terminal_feed` returns, not inside the callback.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_take_transfer(
+    term: *mut Terminal,
+    id: u64,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        let Some(transfer) = term_ref
+            .completed_transfer(id)
+            .filter(|t| t.status == TransferStatus::Completed)
+        else {
+            return 0;
+        };
+        let len = transfer.data.len();
+        let total = u32::try_from(len).unwrap_or(u32::MAX);
+        if out.is_null() || len > cap as usize {
+            return total;
+        }
+        if len > 0 {
+            // SAFETY: `len <= cap`, `out` is non-null and the caller
+            // guarantees it is valid for `cap` byte writes; the payload is a
+            // separate allocation.
+            unsafe { std::ptr::copy_nonoverlapping(transfer.data.as_ptr(), out, len) };
+        }
+        drop(term_ref.take_completed_transfer(id));
+        total
+    })
 }
 
 /// Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
@@ -4164,6 +4214,51 @@ mod host_control_tests {
         assert_eq!(red(term), (1, 2, 3));
         feed(b"\x1bc");
         assert_eq!(red(term), (1, 2, 3));
+    }
+
+    #[test]
+    fn a_small_transfer_buffer_loses_no_download() {
+        let mut term = Terminal::new(20, 4);
+        let id_of = |term: &Terminal| term.get_completed_transfers().last().unwrap().id;
+        // File name "a.txt", content "abc".
+        term.process(b"\x1b]1337;File=name=YS50eHQ=;size=3:YWJj\x07");
+        let id = id_of(&term);
+        let term: *mut Terminal = &mut term;
+        let mut out = [0u8; 8];
+        // SAFETY: `term` is live; `out` is NULL or valid for the cap given.
+        unsafe {
+            let take =
+                |id: u64, out: *mut u8, cap: u32| ptec_terminal_take_transfer(term, id, out, cap);
+            assert_eq!(
+                ptec_terminal_take_transfer(std::ptr::null_mut(), id, out.as_mut_ptr(), 8),
+                0
+            );
+            assert_eq!(take(id + 1, out.as_mut_ptr(), 8), 0);
+            assert_eq!(take(id, std::ptr::null_mut(), 0), 3);
+            assert_eq!(take(id, std::ptr::null_mut(), 8), 3);
+            assert_eq!(take(id, out.as_mut_ptr(), 2), 3);
+            assert_eq!(out, [0u8; 8], "a small buffer takes nothing");
+            assert_eq!(take(id, out.as_mut_ptr(), 8), 3);
+            assert_eq!(&out[..3], b"abc");
+            assert_eq!(take(id, out.as_mut_ptr(), 8), 0, "taken once");
+        }
+    }
+
+    #[test]
+    fn a_failed_transfer_has_no_bytes() {
+        let mut term = Terminal::new(20, 4);
+        term.process(
+            b"\x1b]1337;MultipartFile=name=YS50eHQ=;size=9\x07\x1b]1337;FilePart=YWJj\x07",
+        );
+        let id = term.get_active_transfers()[0].id;
+        let term: *mut Terminal = &mut term;
+        // SAFETY: `term` is live; NULL `out` with cap 0 is the sizing call.
+        unsafe {
+            let size = || ptec_terminal_take_transfer(term, id, std::ptr::null_mut(), 0);
+            assert_eq!(size(), 0, "still active");
+            assert!((*term).cancel_file_transfer(id));
+            assert_eq!(size(), 0, "cancelled");
+        }
     }
 
     #[test]

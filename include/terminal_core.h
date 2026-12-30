@@ -648,6 +648,21 @@ void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t he
 void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 
 /**
+ * Take the bytes of a completed file transfer, `id` as in the
+ * `file_transfer_completed` event, and return their count. When `out` is not
+ * NULL and `cap` holds them all, they are copied and the transfer is
+ * removed. Otherwise nothing is copied and the transfer is kept, so a sizing
+ * call loses no data. Returns 0 for an unknown, unfinished, failed or
+ * cancelled id. The bytes come from the program. Call it after
+ * `ptec_terminal_feed` returns, not inside the callback.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_take_transfer(Terminal *term, uint64_t id, uint8_t *out, uint32_t cap);
+
+/**
  * Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
  * color `OSC 104`, `OSC 4` resets and `ESC c` return to, and it replaces
  * the live entry too, a program's `OSC 4` color included. Call it before the
