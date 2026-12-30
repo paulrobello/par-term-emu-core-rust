@@ -364,18 +364,29 @@ SERVER_CASES = [
             "is_local": True,
         },
     ),
-    # QUIRK: without a timestamp the plain constructor drops old_cwd /
-    # hostname / username even when they were passed.
+    # Without a timestamp the fields still flow; is_local stays as passed.
     (
         "cwd_changed",
         {"new_cwd": "/n2", "old_cwd": "/o2", "hostname": "h2", "username": "u2"},
         {
-            "old_cwd": None,
+            "old_cwd": "/o2",
             "new_cwd": "/n2",
+            "hostname": "h2",
+            "username": "u2",
+            "timestamp": None,
+            "is_local": None,
+        },
+    ),
+    (
+        "cwd_changed",
+        {"new_cwd": "/n3", "is_local": False},
+        {
+            "old_cwd": None,
+            "new_cwd": "/n3",
             "hostname": None,
             "username": None,
             "timestamp": None,
-            "is_local": None,
+            "is_local": False,
         },
     ),
     (

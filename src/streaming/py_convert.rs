@@ -161,9 +161,8 @@ pub fn system_stats_from(_kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Server
 
 /// Whole-variant encode for `ServerMessage::CwdChanged` (`#[pydict(from)]`).
 ///
-/// Preserves the historical quirk: without a `timestamp` kwarg the plain
-/// `cwd_changed(new_cwd)` constructor runs and `old_cwd`/`hostname`/
-/// `username` are dropped even when passed.
+/// Every kwarg is kept. With a `timestamp`, `is_local` defaults to true;
+/// without one it stays as passed (None when not passed).
 pub fn cwd_changed_from(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ServerMessage> {
     let get_str = |key: &str| -> Option<String> {
         kwargs
@@ -193,7 +192,14 @@ pub fn cwd_changed_from(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ServerMe
             ts,
             is_local.unwrap_or(true),
         ),
-        None => ServerMessage::cwd_changed(new_cwd),
+        None => ServerMessage::CwdChanged {
+            old_cwd,
+            new_cwd,
+            hostname,
+            username,
+            timestamp: None,
+            is_local,
+        },
     })
 }
 
