@@ -31,11 +31,12 @@ pub struct AgentEntry {
     /// par-mux workspace id (`+N`) from the roster row's `ws=` token,
     /// empty when the daemon pre-dates it or the pane is unassigned
     pub workspace: String,
-    /// Project from the roster row's `project=` token, empty when unknown;
-    /// consumers render absent as unknown
+    /// Host-probe-attributed project from the roster row's `host_telemetry=`
+    /// token, empty when unattributed; consumers render absent as unknown
     pub project: String,
-    /// Pane title/label from the roster row's `label=` token, empty when
-    /// unknown; consumers render absent as unknown
+    /// The pane's effective title, from the watcher's `list-panes` query and
+    /// `%pane-title-changed` pushes, empty when none is set; consumers render
+    /// absent as unknown
     pub pane_label: String,
     /// Unix ms of the pane's last processed output read or accepted hook
     /// report, from the row's `last_activity_at=` token (0 = absent)

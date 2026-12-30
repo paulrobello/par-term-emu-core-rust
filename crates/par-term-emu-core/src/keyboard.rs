@@ -11,11 +11,11 @@
 //!   `ESC [ A` arrows, `ESC O A` under application cursor keys, control
 //!   bytes for Ctrl+letters, `ESC` prefix for Alt.
 //! - Kitty disambiguate mode (flag 1, or flag 8, which implies it):
-//!   `CSI unicode-codepoint;mods u` for keys with Ctrl/Alt and for Esc, per the kitty keyboard protocol
-//!   level 1. Text keys without Ctrl/Alt stay plain text so typing is
-//!   unaffected, and unmodified Enter/Tab/Backspace keep their legacy bytes
-//!   (unless flag 8 is set) so a shell stays usable after a program leaves
-//!   the flag set.
+//!   `CSI unicode-codepoint;mods u` for keys with Ctrl/Alt and for Esc, per
+//!   the kitty keyboard protocol level 1. Text keys without Ctrl/Alt stay
+//!   plain text so typing is unaffected, and unmodified Enter/Tab/Backspace
+//!   keep their legacy bytes (unless flag 8 is set) so a shell stays usable
+//!   after a program leaves the flag set.
 //!
 //! Modifier bits follow the kitty protocol order: Shift=1, Alt=2, Ctrl=4,
 //! Super=8, Hyper=16, Meta=32, plus one side-info bit above them.
