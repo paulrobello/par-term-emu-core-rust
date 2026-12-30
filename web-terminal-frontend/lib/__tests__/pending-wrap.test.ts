@@ -131,3 +131,50 @@ describe('a pending wrap ends on a screen switch', () => {
     expect(rows(await run('\x1b[?47habc\x1b[?47h'))[0]).toBe('abc');
   });
 });
+
+describe('origin mode is saved with the cursor', () => {
+  // Region rows 2..3: with origin mode on, CSI H goes to row index 1.
+  const on = '\x1b[2;3r\x1b[?6h';
+  const pairs = [
+    ['DECSC/DECRC', '\x1b7', '\x1b8'],
+    ['SCOSC/SCORC', '\x1b[s', '\x1b[u'],
+    ['1048', '\x1b[?1048h', '\x1b[?1048l'],
+  ];
+
+  it.each(pairs)('%s brings it back', async (_name, save, restore) => {
+    const term = await run(`${on}${save}\x1b[?6l${restore}`);
+    expect(term.modes.originMode).toBe(true);
+    expect(await zAfter(`${on}${save}\x1b[?6l${restore}\x1b[H`)).toEqual([1, 0]);
+  });
+
+  it.each(pairs)('%s turns it off again, without clamping the row', async (_name, save, restore) => {
+    const data = `\x1b[4;5H${save}${on}${restore}`;
+    expect((await run(data)).modes.originMode).toBe(false);
+    expect(await zAfter(data)).toEqual([3, 4]);
+  });
+
+  it.each(pairs)('%s restore without a save turns it off', async (_name, _save, restore) => {
+    expect((await run(`${on}${restore}`)).modes.originMode).toBe(false);
+  });
+
+  it('1049 brings it back on leaving the alternate screen', async () => {
+    const term = await run(`${on}\x1b[?1049h\x1b[?6l\x1b[?1049l`);
+    expect(term.modes.originMode).toBe(true);
+  });
+
+  it('keeps one save per screen', async () => {
+    const term = await run(`${on}\x1b7\x1b[?47h\x1b[?6l\x1b7\x1b[?47l\x1b8`);
+    expect(term.modes.originMode).toBe(true);
+    const alternate = await run(`\x1b[?6l\x1b7\x1b[?47h\x1b[?6h\x1b7\x1b[?6l\x1b8`);
+    expect(alternate.modes.originMode).toBe(true);
+  });
+
+  it('forgets it at DECSTR', async () => {
+    expect((await run(`${on}\x1b7\x1b[!p\x1b8`)).modes.originMode).toBe(false);
+  });
+
+  it('limits a restored row to the bottom of the region', async () => {
+    const data = '\x1b[?6h\x1b[4;1H\x1b7\x1b[1;2r\x1b8';
+    expect(await zAfter(data)).toEqual([1, 0]);
+  });
+});

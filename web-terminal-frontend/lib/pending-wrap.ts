@@ -16,10 +16,12 @@ interface Core {
       x: number;
       y: number;
       ybase: number;
+      scrollBottom: number;
       savedX: number;
       lines: { get(row: number): { isWrapped: boolean } | undefined };
     };
   };
+  coreService?: { decPrivateModes: { origin: boolean } };
   _inputHandler?: {
     tab(): boolean;
     deleteChars(params: unknown): boolean;
@@ -97,7 +99,24 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   };
   term.parser.registerCsiHandler({ final: 'I' }, ends);
   term.parser.registerCsiHandler({ final: 'Z' }, ends);
-  term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, ends);
+  // The server saves origin mode with the cursor, per screen; xterm.js does not.
+  // Set as a field: CSI ? 6 h would home the cursor.
+  const modes = core?.coreService?.decPrivateModes;
+  const origins = new WeakMap<object, boolean>();
+  const saveOrigin = (): boolean => {
+    if (modes) origins.set(service.buffer, modes.origin);
+    return false;
+  };
+  // Off for the built-in restore, which else limits the row to the region.
+  const originOff = (): void => {
+    if (modes) modes.origin = false;
+  };
+  term.parser.registerEscHandler({ final: '7' }, saveOrigin);
+  term.parser.registerCsiHandler({ final: 's' }, saveOrigin);
+  term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, () => {
+    origins.delete(service.buffer);
+    return ends();
+  });
   parser.setExecuteHandler('\t', () => {
     end();
     return input.tab();
@@ -123,9 +142,14 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
 
   // A restored cursor waits if it did when saved, unless autowrap is now off.
   const restored = (): void => {
+    if (modes) {
+      modes.origin = origins.get(service.buffer) ?? false;
+      if (modes.origin) service.buffer.y = Math.min(service.buffer.y, service.buffer.scrollBottom);
+    }
     if (service.buffer.savedX === service.cols && term.modes.wraparoundMode) waitAgain();
   };
   const restore = (): boolean => {
+    originOff();
     input.restoreCursor();
     restored();
     return true;
@@ -136,6 +160,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     if (has(params, 7)) end();
     if ((has(params, 47) || has(params, 1047)) && term.buffer.active.type === 'alternate') end();
     if (!has(params, 1048) && !has(params, 1049)) return false;
+    originOff();
     input.resetModePrivate(raw(params));
     restored();
     return true;
@@ -143,6 +168,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
 
   // A screen switch ends the wait. The built-in saves the cursor with it first.
   term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+    if (has(params, 1048) || has(params, 1049)) saveOrigin();
     const alternate = term.buffer.active.type === 'alternate';
     if (!has(params, 1049) && (alternate || (!has(params, 47) && !has(params, 1047)))) return false;
     input.setModePrivate(raw(params));
