@@ -1486,8 +1486,15 @@ impl WindowSession {
         // the panel width it depends on.
         self.refit_renderer(cols, rows);
         let report = self.size_report(conn, &pane);
-        conn.send_checked(&report)
-            .map_err(|err| format!("resize report failed: {err}"))?;
+        if let Err(err) = conn.send_checked(&report) {
+            use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+            // The daemon closed the connection (an eviction): the pump's
+            // drain sees that next and reconnects, which reports the size.
+            if matches!(err.kind(), BrokenPipe | ConnectionAborted | ConnectionReset) {
+                return Ok(());
+            }
+            return Err(format!("resize report failed: {err}"));
+        }
         // Drain the layout broadcast the report queued here directly so
         // the repaint is synchronous.
         let (layout_event, race) = self.drain_around_layout(conn);
