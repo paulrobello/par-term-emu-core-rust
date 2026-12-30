@@ -834,6 +834,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow, and [CLAUD
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
+The exception is [shell_integration/](shell_integration/README.md#license): its scripts and installer derive from iTerm2's shell integration and are GPL-2.0-or-later.
+
 ## Author
 
 Paul Robello - probello@gmail.com

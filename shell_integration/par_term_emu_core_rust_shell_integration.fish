@@ -1,6 +1,10 @@
 #!/usr/bin/env fish
 # par-term-emu-core-rust Shell Integration for Fish
 #
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from iTerm2's shell integration. The GPL-2.0 text is in
+# shell_integration/LICENSE. The rest of par-term-emu-core-rust is MIT.
+#
 # This script provides shell integration markers for par-term-emu-core-rust terminal.
 # Based on OSC 133 standard (also used by iTerm2, VSCode, etc.)
 #
@@ -226,9 +230,20 @@ if begin; status --is-interactive; and \
         case 1
           eval $copy '$argv'
         case '*'
+          set -l code $status
           set -g __par_term_emu_in_prompt 1
+          # Nothing ahead of the user's prompt: it would replace $pipestatus
           set -l out (eval $copy '$argv')
           set -e __par_term_emu_in_prompt
+          # fish 3.1 and older run no fish_postexec after a Ctrl-C that ends the
+          # job: a prompt that fish draws ends the command then. To the
+          # terminal, not into the prompt text, which fish can draw again.
+          # (fish before 2.5 needs the dashes)
+          if set -q __par_term_emu_ran; and status --is-command-substitution
+            set -e __par_term_emu_ran
+            set -e __par_term_emu_mode_marked
+            par_term_emu_status $code >/dev/tty
+          end
           # The mode prompt is drawn first and may have done this already
           if set -q __par_term_emu_mode_marked
             set -e __par_term_emu_mode_marked

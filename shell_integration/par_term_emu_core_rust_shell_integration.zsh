@@ -1,6 +1,10 @@
 #!/bin/zsh
 # par-term-emu-core-rust Shell Integration for Zsh
 #
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from iTerm2's shell integration. The GPL-2.0 text is in
+# shell_integration/LICENSE. The rest of par-term-emu-core-rust is MIT.
+#
 # This script provides shell integration markers for par-term-emu-core-rust terminal.
 # Based on OSC 133 standard (also used by iTerm2, VSCode, etc.)
 #
@@ -23,6 +27,10 @@ if [[ -o interactive ]]; then
         "${TERM-}" != dumb ]]; then
 
     PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
+    # Under all_export a nested shell would inherit these: it has not installed
+    # the integration, and has run no command
+    typeset +x PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED
+    unset PAR_TERM_EMU_PROMPTED
     PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
 
     # A path or a command line can hold any byte, and a raw control character
@@ -47,12 +55,12 @@ if [[ -o interactive ]]; then
     par_term_emu_strip_controls() {
       emulate -L zsh
       setopt no_multibyte
-      # Elsewhere [[:cntrl:]] also takes bytes out of UTF-8 characters
-      local LC_ALL=C
       local c1=$'\302['$'\200'-$'\237'']'
       # Line breaks and tabs of a multi-line command stay word separators
       REPLY=${1//[$'\n\t']/ }
-      REPLY=${REPLY//[[:cntrl:]]/}
+      # A byte range needs no locale, unlike [[:cntrl:]], which outside C also
+      # takes bytes out of UTF-8 characters
+      REPLY=${REPLY//[$'\0'-$'\037'$'\177']/}
       while [[ $REPLY == *${~c1}* ]]; do
         REPLY=${REPLY//${~c1}/}
       done

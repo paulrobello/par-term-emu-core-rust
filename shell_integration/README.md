@@ -26,7 +26,10 @@ cd shell_integration
 
 #### Bash
 
-Add to `~/.bashrc` or `~/.bash_profile`:
+Add to `~/.bashrc`. A login shell reads `~/.bash_profile`, `~/.bash_login` or
+`~/.profile` instead: add it there too if that file does not read `~/.bashrc`.
+(`~/.profile` is also read by `sh`, which has no `source`: the installer uses
+`.` behind a `${BASH_VERSION-}` test there.)
 
 ```bash
 if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.bash" ]; then
@@ -271,7 +274,14 @@ export ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX=1
 ### Integration not working
 
 1. **Check if sourced**: Run `type par_term_emu_prompt_mark` - should output a function definition
-2. **Check PS1**: Run `echo "$PS1"` - should contain escape sequences like `\033]133;`
+2. **Check the marked prompt**: The output should contain `]133;A` and `]133;B`
+   (in fish, the function text should name `par_term_emu_fish_prompt`):
+   - bash: `printf '%q\n' "$PAR_TERM_EMU_PREV_PS1"`
+   - zsh: `print -r -- ${(V)PAR_TERM_EMU_DECORATED_PS1}`
+   - fish: `functions fish_prompt`
+
+   `$PS1` itself shows only your own prompt while a command runs, so
+   `echo "$PS1"` shows no marks on a working setup.
 3. **Check terminal**: Verify your terminal emulator supports OSC 133
 
 ### Prompt looks wrong
@@ -315,7 +325,7 @@ Run the installer with the `--uninstall` flag:
 This removes the integration scripts but leaves source lines in your RC files. Remove those manually:
 
 Remove the block that starts with `# par-term-emu-core-rust shell integration`
-from `~/.bashrc` (or `~/.bash_profile`), `~/.zshrc` or
+from `~/.bashrc` (and `~/.bash_profile`, `~/.bash_login` or `~/.profile`), `~/.zshrc` or
 `${XDG_CONFIG_HOME:-~/.config}/fish/config.fish`.
 
 ## Examples
@@ -331,4 +341,9 @@ See `../examples/shell_integration.py` for a demonstration of how the terminal e
 
 ## License
 
-Shell integration scripts are licensed under GPL-2.0-or-later, same as the par-term-emu project.
+The shell integration scripts and the installer are licensed under
+GPL-2.0-or-later (the text is in [LICENSE](LICENSE)), because they derive from
+iTerm2's shell integration. The bash script also contains code from
+[bash-preexec](https://github.com/rcaloras/bash-preexec) (MIT, Copyright (c) 2017
+Ryan Caloras and contributors). The rest of the par-term-emu-core-rust project is
+licensed under MIT.

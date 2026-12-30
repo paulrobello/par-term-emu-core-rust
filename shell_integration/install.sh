@@ -1,6 +1,10 @@
 #!/bin/bash
 # par-term-emu-core-rust Shell Integration Installer
 #
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Derived from iTerm2's shell integration. The GPL-2.0 text is in
+# shell_integration/LICENSE. The rest of par-term-emu-core-rust is MIT.
+#
 # This script installs shell integration for par-term-emu-core-rust terminal emulator.
 # It auto-detects your shell and installs the appropriate integration script.
 #
@@ -65,24 +69,43 @@ EOF
 fi
 
 # Matches the block written below, the README's manual lines (the fish ones split
-# the path across a variable) and a source of the repository's script
+# the path across a variable) and a source of the repository's script. Comment
+# lines load nothing, so they do not count.
 function is_installed() {
-  grep -q -e "# par-term-emu-core-rust shell integration" \
-    -e "par-term-emu-core-rust/shell_integration" \
-    -e "__par_term_emu_config_dir/shell_integration" \
-    -e "par_term_emu_core_rust_shell_integration" "$1" 2>/dev/null
+  grep -v '^[[:space:]]*#' "$1" 2>/dev/null |
+    grep -q -e "par-term-emu-core-rust/shell_integration" \
+      -e "__par_term_emu_config_dir/shell_integration" \
+      -e "par_term_emu_core_rust_shell_integration"
+}
+
+# The first file a login bash reads loads the integration too, unless it loads
+# .bashrc. It can be .profile, which sh reads as well, so the block is valid sh.
+function add_to_login_file() {
+  local file
+  for file in "${HOME}/.bash_profile" "${HOME}/.bash_login" "${HOME}/.profile"; do
+    [ -f "$file" ] || continue
+    if is_installed "$file" || grep -v '^[[:space:]]*#' "$file" | grep -q bashrc; then
+      return 0
+    fi
+    info "Adding source command to $file..."
+    cat >> "$file" <<'EOF'
+
+# par-term-emu-core-rust shell integration
+if [ -n "${BASH_VERSION-}" ] && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.bash" ]; then
+  . "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.bash"
+fi
+EOF
+    return 0
+  done
 }
 
 function install_bash() {
   info "Installing shell integration for Bash..."
 
+  # An interactive shell that is no login shell reads only .bashrc
   DOTFILE="${HOME}/.bashrc"
-  # Use .bash_profile if .bashrc doesn't exist
-  if [ ! -f "$DOTFILE" ] && [ -f "${HOME}/.bash_profile" ]; then
-    DOTFILE="${HOME}/.bash_profile"
-  elif [ ! -f "$DOTFILE" ] && [ -f "${HOME}/.profile" ]; then
-    DOTFILE="${HOME}/.profile"
-  fi
+  local new_bashrc=""
+  [ -f "$DOTFILE" ] || new_bashrc="yes"
 
   INSTALL_FILE="${APP_CONFIG_DIR}/shell_integration.bash"
   SOURCE_FILE="${SCRIPT_DIR}/par_term_emu_core_rust_shell_integration.bash"
@@ -104,6 +127,9 @@ if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integrat
 fi
 EOF
   fi
+
+  # A login shell did not need a .bashrc until now
+  [ -z "$new_bashrc" ] || add_to_login_file
 
   info "Bash shell integration installed successfully!"
   info "To activate now, run: source $INSTALL_FILE"
@@ -215,7 +241,7 @@ function uninstall_shell() {
   info "Shell integration files removed."
   warn "Note: Source lines in your shell RC files were not removed."
   warn "Please manually remove the block under '# par-term-emu-core-rust shell integration' from:"
-  warn "  - ~/.bashrc or ~/.bash_profile"
+  warn "  - ~/.bashrc, and ~/.bash_profile, ~/.bash_login or ~/.profile"
   warn "  - ~/.zshrc"
   warn "  - ${XDG_CONFIG_HOME_DEFAULT}/fish/config.fish"
 }
