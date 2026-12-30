@@ -114,7 +114,7 @@ pub(super) fn cmd_new_window(
     match spawn_and_wire(ctx, &*factory, plan, command, note.as_deref()) {
         Ok(window_id) => {
             if transient {
-                ctx.tree.lock().mark_transient(window_id);
+                crate::mux::tree::with_tree_mut(ctx.tree, |tree| tree.mark_transient(window_id));
             }
             Outcome::ok(ctx, &window_id.to_string())
                 .notifying(window_add_notification(ctx.tree, window_id))

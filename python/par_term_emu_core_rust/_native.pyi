@@ -9388,7 +9388,7 @@ class TmuxNotification:
         """Client name (for client-related notifications)"""
     @property
     def command_number(self) -> Any:
-        """Command number (for begin/end/error notifications)"""
+        """Command number (for `begin`, `reply-body`, `end` and `error`)"""
     @property
     def damage_generation(self) -> Any:
         """Damage generation (for `pane-damage`): the pane terminal's damage
@@ -9401,7 +9401,10 @@ class TmuxNotification:
         """
     @property
     def data(self) -> Any:
-        """Output data (for output notifications, as bytes)"""
+        """Data as bytes, for `output`, `extended-output`, `reply-body` (one raw
+        line of a command's output, without its line end) and
+        `terminal-output`
+        """
     @property
     def delay_ms(self) -> Any:
         """Delay in milliseconds (for extended-output notifications)"""
@@ -9439,8 +9442,9 @@ class TmuxNotification:
     @property
     def source(self) -> Any:
         """Provenance of an agent-state-changed state: "hook" (the agent claimed
-        it) or "scrape" (a pattern matched pane content). None for every
-        other notification type and for lines with no `source=` token.
+        it), "scrape" (a pattern matched pane content) or "self" (the pane's
+        own report through report-state). None for every other notification
+        type and for lines with no `source=` token.
         """
     @property
     def subscription_name(self) -> Any:

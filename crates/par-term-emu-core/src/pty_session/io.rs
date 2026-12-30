@@ -759,6 +759,10 @@ impl PtySession {
     /// left untouched and the batch comes back empty — the old
     /// reflow-first ordering delivered real events for a resize the child
     /// never agreed to (card 01a1dd15).
+    ///
+    /// A size the terminal and the kernel winsize both already hold leaves
+    /// the PTY alone, so the child gets no SIGWINCH. The terminal half
+    /// still hands over the observer events it has queued.
     #[cfg(feature = "mux")]
     #[doc(hidden)]
     pub fn resize_deferred(
@@ -766,6 +770,13 @@ impl PtySession {
         cols: u16,
         rows: u16,
     ) -> (Result<(), PtyError>, ObserverDispatchBatch) {
+        if self.holds_size(cols, rows, None) {
+            let batch = self
+                .terminal
+                .write()
+                .resize_deferred(cols as usize, rows as usize);
+            return (Ok(()), batch);
+        }
         let result = self.resize_pty(cols, rows);
         if let Ok(()) = result {
             let batch = self.resize_terminal(cols, rows);
@@ -780,8 +791,7 @@ impl PtySession {
     /// are compared separately: a restored snapshot sizes the terminal
     /// without the PTY, and a failed resize leaves the terminal behind.
     #[cfg(feature = "mux")]
-    #[doc(hidden)]
-    pub fn holds_size(&self, cols: u16, rows: u16, pixels: Option<(u16, u16)>) -> bool {
+    fn holds_size(&self, cols: u16, rows: u16, pixels: Option<(u16, u16)>) -> bool {
         let Some(master) = self.pty_master.as_ref() else {
             return false;
         };
@@ -845,11 +855,9 @@ impl PtySession {
 
     /// [`Self::resize_with_pixels`] without delivering observer events —
     /// the pixel-aware counterpart of [`Self::resize_deferred`], with the
-    /// same batch-on-failure contract.
-    /// [`Self::resize_with_pixels`] without delivering observer events —
-    /// the pixel-aware counterpart of [`Self::resize_deferred`], with the
     /// same PTY-first ordering and the same empty-batch-on-failure
-    /// contract.
+    /// contract. As there, a size and text area both sides already hold
+    /// leaves the PTY alone.
     #[cfg(feature = "mux")]
     #[doc(hidden)]
     pub fn resize_with_pixels_deferred(
@@ -859,6 +867,13 @@ impl PtySession {
         pixel_width: u16,
         pixel_height: u16,
     ) -> (Result<(), PtyError>, ObserverDispatchBatch) {
+        if self.holds_size(cols, rows, Some((pixel_width, pixel_height))) {
+            let batch = self
+                .terminal
+                .write()
+                .resize_deferred(cols as usize, rows as usize);
+            return (Ok(()), batch);
+        }
         let result = self.resize_pty_with_pixels(cols, rows, pixel_width, pixel_height);
         if let Ok(()) = result {
             let batch = self.resize_terminal_with_pixels(cols, rows, pixel_width, pixel_height);
@@ -1068,5 +1083,20 @@ mod tests {
                     && message.contains("65 63 68 6f 20 51 41 2d 30 30 35")),
             "the enqueue path emits a PTY_WRITE record for the payload"
         );
+    }
+
+    /// A terminal sized without its PTY, as a restored snapshot leaves it,
+    /// is not at the target: the re-fit must still reach the kernel.
+    #[cfg(feature = "mux")]
+    #[test]
+    fn a_terminal_sized_without_its_pty_does_not_hold_the_size() {
+        let mut session = PtySession::new(80, 24, 100);
+        session.spawn_shell().expect("the shell spawns");
+        assert!(session.holds_size(80, 24, None));
+        session.terminal.write().resize(60, 10);
+        assert!(!session.holds_size(60, 10, None));
+        session.resize(60, 10).expect("resize");
+        assert!(session.holds_size(60, 10, None));
+        assert!(!session.holds_size(60, 10, Some((12, 24))));
     }
 }
