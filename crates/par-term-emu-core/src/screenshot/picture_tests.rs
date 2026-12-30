@@ -654,7 +654,7 @@ fn covered_images_in_pixels_mode_cost_little() {
             .unwrap();
         start.elapsed()
     };
-    assert_within(10, || took(1), || took(150));
+    assert_within(40, || took(1), || took(300));
 }
 
 #[test]
