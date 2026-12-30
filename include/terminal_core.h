@@ -507,6 +507,14 @@ void ptec_terminal_free(Terminal *term);
 /**
  * Feed raw PTY/application output bytes into the terminal (VT parsing).
  *
+ * Output after `CSI ? 2026 h` (synchronized update) is held until
+ * `CSI ? 2026 l`, 2 MiB, or a feed made more than 1 s after the hold began.
+ * A terminal has no timer, so an idle host calls this with `len` 0 about
+ * once a second and redraws if rows are dirty. `bytes` must not be NULL for
+ * that: a NULL feed returns at once and releases nothing. When the child
+ * exits, feed the 8 bytes `ESC [ ? 2026 l`, which releases the update
+ * without the wait.
+ *
  * # Safety
  * `bytes` must be valid for reads of `len` bytes. `term` must be a valid
  * pointer to a `Terminal`.

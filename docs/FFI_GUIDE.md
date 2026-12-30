@@ -136,6 +136,11 @@ The per-frame cycle is `ptec_terminal_feed` → `ptec_terminal_drain_responses` 
 5. **Read only the dirty rows** with `ptec_terminal_read_row` into a caller-owned buffer — no allocation, no full-grid copy.
 6. **`ptec_terminal_mark_clean`** clears the damage set once the frame is drawn.
 
+**Synchronized updates.** Output after `CSI ? 2026 h` is held until `CSI ? 2026 l`, 2 MiB, or a feed made more than 1 s after the hold began. The terminal has no timer, so a program that stops inside an update leaves its last screen invisible until the host feeds again:
+
+- While idle, call `ptec_terminal_feed(term, (const uint8_t *)"", 0)` about once a second and redraw if rows are dirty. The pointer must not be `NULL`: a `NULL` feed returns at once and releases nothing.
+- When the child exits, feed the 8 bytes `ESC [ ? 2026 l`, which releases the update without the wait.
+
 ```c
 #include "terminal_core.h"
 #include <stdio.h>

@@ -963,6 +963,14 @@ fn discard_dispatched_events(term: &mut Terminal) {
 
 /// Feed raw PTY/application output bytes into the terminal (VT parsing).
 ///
+/// Output after `CSI ? 2026 h` (synchronized update) is held until
+/// `CSI ? 2026 l`, 2 MiB, or a feed made more than 1 s after the hold began.
+/// A terminal has no timer, so an idle host calls this with `len` 0 about
+/// once a second and redraws if rows are dirty. `bytes` must not be NULL for
+/// that: a NULL feed returns at once and releases nothing. When the child
+/// exits, feed the 8 bytes `ESC [ ? 2026 l`, which releases the update
+/// without the wait.
+///
 /// # Safety
 /// `bytes` must be valid for reads of `len` bytes. `term` must be a valid
 /// pointer to a `Terminal`.
@@ -3777,5 +3785,45 @@ mod host_report_tests {
         ask(term, b"\x1bc");
         assert_eq!(ask(term, SIZES), "\x1b[4;960;1600t\x1b[6;32;16t");
         assert_eq!(ask(term, COLORS), HOST_COLORS);
+    }
+
+    #[test]
+    fn an_unclosed_synchronized_update_is_released_by_the_host() {
+        let row = |term: *const Terminal| {
+            let mut cells: Vec<SharedCell> = Vec::with_capacity(20);
+            // SAFETY: `cells` has room for the 20 cells asked for, and the call
+            // initialises the `n` it returns.
+            unsafe {
+                let n = ptec_terminal_read_row(term, 0, 0, cells.as_mut_ptr(), 20);
+                cells.set_len(n as usize);
+            }
+            let text: String = cells
+                .iter()
+                .map(|c| String::from_utf8_lossy(&c.text[..c.text_len as usize]).into_owned())
+                .collect();
+            text.trim_end().to_string()
+        };
+        let feed = |term: *mut Terminal, bytes: &[u8]| {
+            // SAFETY: `term` is live; `bytes` is valid for its length.
+            unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+        };
+
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        feed(term, b"one");
+        feed(term, b"\x1b[?2026h two");
+        assert_eq!(row(term), "one");
+        // The wait is the contract: the hold ends by age, on the next feed.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // SAFETY: a NULL pointer returns at once.
+        unsafe { ptec_terminal_feed(term, std::ptr::null(), 0) };
+        assert_eq!(row(term), "one", "a NULL feed releases nothing");
+        feed(term, b"");
+        assert_eq!(row(term), "one two");
+
+        // The end marker releases without the wait.
+        feed(term, b"\x1b[?2026h three");
+        feed(term, b"\x1b[?2026l");
+        assert_eq!(row(term), "one two three");
     }
 }
