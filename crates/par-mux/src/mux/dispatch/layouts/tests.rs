@@ -247,6 +247,8 @@ fn a_load_ends_the_old_programs_before_the_new_ones_run() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (pid, log) = (dir.path().join("pid"), dir.path().join("log"));
     let script = dir.path().join("serve.sh");
+    // The pause covers a program that runs a moment before it is stopped. It
+    // is shorter than the kill's grace, so an overlap still shows.
     std::fs::write(
         &script,
         format!(

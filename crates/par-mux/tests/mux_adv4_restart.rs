@@ -1406,10 +1406,9 @@ fn a_session_report_is_saved_without_a_later_command() {
         &mut client,
         &format!("new-session -d -s s -- exec {} 600", agent.display()),
     );
-    wait_until_true(
-        "the new session is saved",
-        || state_holds(&fixture, "claude 600"),
-    );
+    wait_until_true("the new session is saved", || {
+        state_holds(&fixture, "claude 600")
+    });
     let mut stream =
         std::os::unix::net::UnixStream::connect(fixture.socket()).expect("connect to report");
     writeln!(

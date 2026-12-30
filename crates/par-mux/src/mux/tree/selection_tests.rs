@@ -68,7 +68,10 @@ fn a_dead_entry_dropped_at_restore_keeps_the_active_window() {
         }
     }
     let restored = restore(&state);
-    assert!(restored.window(windows[0]).is_none(), "the entry is dropped");
+    assert!(
+        restored.window(windows[0]).is_none(),
+        "the entry is dropped"
+    );
     assert_eq!(active_window(&restored, sessions[1]), windows[1]);
 }
 
