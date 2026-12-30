@@ -1690,6 +1690,24 @@ impl StreamSessionState {
             frames.push(ServerMessage::pointer_shape_changed(
                 terminal.pointer_shape().map(str::to_string),
             ));
+            // All of them again: which removals were lost is unknown.
+            use crate::terminal::ProgressBarAction;
+            frames.push(ServerMessage::progress_bar_changed(
+                ProgressBarAction::RemoveAll,
+                String::new(),
+                None,
+                None,
+                None,
+            ));
+            for bar in terminal.named_progress_bars().values() {
+                frames.push(ServerMessage::progress_bar_changed(
+                    ProgressBarAction::Set,
+                    bar.id.clone(),
+                    Some(bar.state),
+                    Some(bar.percent),
+                    bar.label.clone(),
+                ));
+            }
             let (cwd, hostname, is_local) = self.directory_locked(terminal);
             if let Some(new_cwd) = cwd {
                 frames.push(ServerMessage::CwdChanged {
@@ -3343,6 +3361,46 @@ mod tests {
             f,
             ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
         )));
+    }
+
+    /// A lag resync replaces the viewer's progress bars with the ones held,
+    /// so a removal among the lost frames is made good.
+    #[test]
+    fn a_lag_resync_replaces_the_progress_bars() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(
+            b"\x1b]934;set;kept;percent=10;label=K\x07\x1b]934;set;gone;percent=20\x07\x1b]934;remove;gone\x07",
+        );
+        let bars = |session: &StreamSessionState| -> Vec<(String, String, Option<u8>)> {
+            session
+                .lag_resync_frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::ProgressBarChanged {
+                        action,
+                        id,
+                        percent,
+                        ..
+                    } => Some((action, id, percent)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(bars(&session).is_empty(), "no producer");
+
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
+        let remove_all = ("remove_all".to_string(), String::new(), None);
+        assert_eq!(
+            bars(&session),
+            [
+                remove_all.clone(),
+                ("set".to_string(), "kept".to_string(), Some(10))
+            ]
+        );
+        terminal.write().process(b"\x1b]934;remove;kept\x07");
+        assert_eq!(bars(&session), [remove_all]);
     }
 
     /// A lag resync repeats a mirror's working directory as the handshake

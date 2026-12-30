@@ -1038,6 +1038,23 @@ mod close_and_refusal_tests {
 mod tests {
     use super::*;
 
+    /// A resync's progress bars go only to a viewer that takes them.
+    #[test]
+    fn a_resync_progress_bar_keeps_to_the_viewers_subscription() {
+        use crate::streaming::protocol::EventType;
+        let bar = ServerMessage::progress_bar_changed(
+            crate::terminal::ProgressBarAction::RemoveAll,
+            String::new(),
+            None,
+            None,
+            None,
+        );
+        let only = |event| Some(std::collections::HashSet::from([event]));
+        assert!(!resync_frame_wanted(&bar, &only(EventType::Output)));
+        assert!(resync_frame_wanted(&bar, &only(EventType::ProgressBar)));
+        assert!(resync_frame_wanted(&bar, &None));
+    }
+
     /// The state frames of a lag resync follow the viewer's subscription.
     #[test]
     fn a_lag_resync_keeps_to_the_viewers_subscription() {
@@ -1524,6 +1541,7 @@ fn resync_frame_wanted(
             | ServerMessage::Title { .. }
             | ServerMessage::BadgeChanged { .. }
             | ServerMessage::PointerShapeChanged { .. }
+            | ServerMessage::ProgressBarChanged { .. }
             | ServerMessage::CwdChanged { .. }
     ) || should_send(msg, subscriptions)
 }
