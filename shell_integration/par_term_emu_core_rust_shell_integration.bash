@@ -12,7 +12,8 @@
 # - Smart selection (select command vs output)
 #
 # Usage:
-#   Add to your ~/.bashrc or ~/.bash_profile:
+#   Add to your ~/.bashrc (and to the file a login shell reads, if it does not
+#   read ~/.bashrc):
 #     source "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.bash"
 
 # Only install if:

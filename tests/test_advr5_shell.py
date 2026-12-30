@@ -5,6 +5,8 @@ A shell that is not installed is skipped.
 
 import os
 import select
+import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -16,6 +18,7 @@ from test_advr3_shell import (
     FISH_NATIVE_MARKS,
     PROMPT_END,
     SCRIPTS,
+    SI,
     ZSH,
     Shell,
     _bash_rc,
@@ -213,3 +216,115 @@ def test_fish_prompt_run_by_hand_does_not_end_the_command(tmp_path: Path) -> Non
         sh.close()
 
     assert _marks(ran, b"D") == [b"1"], ran
+
+
+def _install(home: Path, shell: str) -> None:
+    subprocess.run(
+        ["/bin/bash", str(SI / "install.sh"), shell],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+
+
+RC_FILES = {"bash": ".bashrc", "zsh": ".zshrc", "fish": ".config/fish/config.fish"}
+MARKER = "# par-term-emu-core-rust shell integration"
+
+
+def _live_lines(rc: Path) -> list[str]:
+    return [
+        x for x in rc.read_text().splitlines() if x.strip() and not x.startswith("#")
+    ]
+
+
+# r5-embed-09
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_installer_ignores_a_commented_out_block(shell: str, tmp_path: Path) -> None:
+    rc = tmp_path / RC_FILES[shell]
+    rc.parent.mkdir(parents=True, exist_ok=True)
+    _install(tmp_path, shell)
+    block = rc.read_text()
+    commented = "".join(f"  #{x}\n" for x in block.splitlines())
+    rc.write_text(commented)
+
+    _install(tmp_path, shell)
+    first = rc.read_text()
+    _install(tmp_path, shell)
+
+    assert first == commented + block, first
+    assert rc.read_text() == first
+    assert _live_lines(rc)
+
+
+def _login_env(home: Path) -> dict[str, str]:
+    return {"HOME": str(home), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
+
+
+def _bash_has_it(bash: str, home: Path, flags: list[str]) -> bool:
+    out = subprocess.run(
+        [bash, *flags, "-i", "-c", "type -t par_term_emu_prompt_mark || echo no"],
+        env=_login_env(home),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    ).stdout
+    # The escapes the script prints at load come first, on the same line.
+    return out.endswith(b"function\n")
+
+
+# r5-embed-10
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs /bin/bash")
+@pytest.mark.parametrize(
+    "existing",
+    [
+        [],
+        [".bash_profile"],
+        [".bash_login"],
+        [".profile"],
+        [".bash_profile", ".profile"],
+    ],
+    ids=["none", "bash_profile", "bash_login", "profile", "both"],
+)
+def test_installer_without_a_bashrc(existing: list[str], tmp_path: Path) -> None:
+    for name in existing:
+        (tmp_path / name).write_text("# mine\n")
+
+    _install(tmp_path, "bash")
+    after = {p.name: p.read_text() for p in tmp_path.iterdir() if p.is_file()}
+    _install(tmp_path, "bash")
+
+    assert after == {p.name: p.read_text() for p in tmp_path.iterdir() if p.is_file()}
+    assert after[".bashrc"].count(MARKER) == 1
+    # No login file is created, and only the one that bash reads is changed.
+    assert set(after) == {".bashrc", *existing}
+    assert [n for n in existing if MARKER in after[n]] == existing[:1]
+    assert _bash_has_it("/bin/bash", tmp_path, [])
+    if existing:
+        assert _bash_has_it("/bin/bash", tmp_path, ["-l"])
+    if existing == [".profile"] and shutil.which("dash"):
+        sh = subprocess.run(
+            ["dash", "-c", '. "$HOME/.profile"'],
+            env=_login_env(tmp_path),
+            capture_output=True,
+            timeout=60,
+            check=True,
+        )
+        assert sh.stderr == b"", sh.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [". ~/.bashrc\n", 'source "${XDG_CONFIG_HOME}/par-term-emu-core-rust/shell_integration.bash"\n'],
+    ids=["reads-bashrc", "installed"],
+)
+def test_installer_leaves_a_login_file_that_needs_no_block(
+    text: str, tmp_path: Path
+) -> None:
+    (tmp_path / ".profile").write_text(text)
+
+    _install(tmp_path, "bash")
+
+    assert (tmp_path / ".profile").read_text() == text
+    assert MARKER in (tmp_path / ".bashrc").read_text()

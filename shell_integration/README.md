@@ -26,7 +26,10 @@ cd shell_integration
 
 #### Bash
 
-Add to `~/.bashrc` or `~/.bash_profile`:
+Add to `~/.bashrc`. A login shell reads `~/.bash_profile`, `~/.bash_login` or
+`~/.profile` instead: add it there too if that file does not read `~/.bashrc`.
+(`~/.profile` is also read by `sh`, which has no `source`: the installer uses
+`.` behind a `${BASH_VERSION-}` test there.)
 
 ```bash
 if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.bash" ]; then
@@ -315,7 +318,7 @@ Run the installer with the `--uninstall` flag:
 This removes the integration scripts but leaves source lines in your RC files. Remove those manually:
 
 Remove the block that starts with `# par-term-emu-core-rust shell integration`
-from `~/.bashrc` (or `~/.bash_profile`), `~/.zshrc` or
+from `~/.bashrc` (and `~/.bash_profile`, `~/.bash_login` or `~/.profile`), `~/.zshrc` or
 `${XDG_CONFIG_HOME:-~/.config}/fish/config.fish`.
 
 ## Examples
