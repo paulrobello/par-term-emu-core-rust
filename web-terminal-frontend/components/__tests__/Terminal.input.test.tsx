@@ -499,6 +499,33 @@ describe('refresh content that restores modes', () => {
     expect(xterm.writes.join('')).toBe('\x1b[?1000l');
   });
 
+  // A server whose content starts with OSC 104 restores the input modes itself.
+  const RESTORED = '\x1b]104\x07SCREEN';
+
+  it('leaves a tracked mode off when content with the OSC 104 prefix does not set it', () => {
+    act(() => {
+      callbacks[0].onModeChanged?.('mouse_any_event', true);
+      callbacks[0].onModeChanged?.('bracketed_paste', true);
+    });
+    expect(refresh(RESTORED)).toBe(`\x1b[?47l\x1bc${RESTORED}`);
+  });
+
+  it('writes nothing for a mode_changed that arrives after such a refresh', () => {
+    act(() => { callbacks[0].onModeChanged?.('mouse_any_event', true); });
+    refresh(RESTORED);
+    xterm.writes.length = 0;
+    act(() => {
+      callbacks[0].onModeChanged?.('mouse_any_event', true);
+      vi.advanceTimersByTime(20);
+    });
+    expect(xterm.writes.join('')).toBe('');
+  });
+
+  it('keeps the modes such content sets, written once', () => {
+    act(() => { callbacks[0].onModeChanged?.('mouse_any_event', true); });
+    expect(refresh(`${RESTORED}\x1b[?1003h`)).toBe(`\x1b[?47l\x1bc${RESTORED}\x1b[?1003h`);
+  });
+
   it('accepts content of exactly 40 MiB and no more', () => {
     const limit = 40 * 1024 * 1024;
     expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1b[?47l\x1bc'.length);
