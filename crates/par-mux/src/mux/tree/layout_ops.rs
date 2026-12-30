@@ -1065,6 +1065,20 @@ impl MuxTree {
         }
     }
 
+    /// Re-fit every window a client view names, for a tree that took over
+    /// the views of another one (`load-layout`): the extent each window has
+    /// now is what its last viewer leaving restores. Returns the windows
+    /// whose extent changed.
+    pub(crate) fn refit_viewed_windows(&mut self) -> Vec<WindowId> {
+        let mut viewed: Vec<WindowId> = self.client_views.values().map(|v| v.window).collect();
+        viewed.sort_unstable_by_key(|w| w.0);
+        viewed.dedup();
+        for window in &viewed {
+            self.note_pre_viewer_extent(*window);
+        }
+        self.refit_reported_windows(&viewed)
+    }
+
     /// Re-fit every window in `candidates` to the componentwise minimum of
     /// its viewers' reported sizes and the merge of their declared chrome
     /// (tmux `window-size smallest`, per window): every viewer sees the

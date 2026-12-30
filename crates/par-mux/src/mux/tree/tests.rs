@@ -3681,3 +3681,34 @@ fn client_colors_keep_a_programs_own_background() {
     pane.with_terminal_mut(|term| term.process(b"\x1b]111\x07"));
     assert_eq!(background(), Color::Rgb(0x1e, 0x1e, 0x2e));
 }
+
+/// r5-attach-08: a tree that takes over the views of another one fits their
+/// windows to the smallest viewer, and gives the stored extent back when the
+/// last viewer leaves.
+#[test]
+fn inherited_views_refit_their_windows() {
+    let mut old = tree();
+    let session = old.new_session("main", 120, 40).unwrap();
+    let window = old.session(session).unwrap().windows[0];
+    old.set_client_view(1, window, 74, 20, PaneChrome::default());
+    old.set_client_view(2, window, 100, 30, PaneChrome::default());
+
+    let mut loaded = tree();
+    let session = loaded.new_session("main", 160, 50).unwrap();
+    let stored = loaded.session(session).unwrap().windows[0];
+    assert_eq!(stored, window, "both trees number their first window alike");
+    loaded.inherit_daemon_state(&mut old);
+    let extent = |tree: &MuxTree| {
+        let win = tree.window(window).unwrap();
+        let pane = win.panes()[0];
+        let size = tree.pane(pane).unwrap().terminal().read().size();
+        assert_eq!(size, (usize::from(win.cols), usize::from(win.rows)));
+        (win.cols, win.rows)
+    };
+    assert_eq!(extent(&loaded), (160, 50));
+    assert_eq!(loaded.refit_viewed_windows(), vec![window]);
+    assert_eq!(extent(&loaded), (74, 20));
+    loaded.clear_client_view(1);
+    loaded.clear_client_view(2);
+    assert_eq!(extent(&loaded), (160, 50));
+}
