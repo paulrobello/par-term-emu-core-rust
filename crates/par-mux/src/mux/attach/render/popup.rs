@@ -93,6 +93,12 @@ pub(super) fn open_stream(
             // and the seed bytes carry neither the keyboard reporting the
             // pane asked for nor the colours its program set.
             if let StreamEvent::Seed { seed, .. } = &mut event {
+                // Ahead of the body: its switch to the alternate screen
+                // takes them along as the main screen's.
+                if let Some((stack, flags)) = reader.hidden_keyboard() {
+                    let push = par_term_emu_core::terminal::keyboard_push_sequences(stack, flags);
+                    seed.splice(0..0, push.into_bytes());
+                }
                 if let Some((flags, level)) = reader.keyboard() {
                     seed.extend(crate::mux::attach::reporting::pushed_flags(flags));
                     if level != 0 {
@@ -504,6 +510,7 @@ impl WindowSession {
                     if let (Some(emulator), Some(flags)) = (emulator, replay) {
                         emulator.set_xterm_resize(flags.reflow);
                         emulator.set_replay_keyboard(flags.keyboard);
+                        emulator.set_replay_hidden_keyboard(flags.hidden_keyboard);
                         emulator.set_replay_colors(flags.colors);
                         // The lines join back exactly, as for a tiled pane.
                         emulator.replay(body.join("\n").as_bytes());

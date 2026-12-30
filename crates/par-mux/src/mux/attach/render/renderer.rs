@@ -750,6 +750,17 @@ impl PaneRenderer {
         }
     }
 
+    /// The main screen's keyboard state `pane`'s replay reply named.
+    pub(crate) fn set_pane_replay_hidden_keyboard(
+        &mut self,
+        pane: u32,
+        hidden: Option<(Vec<u16>, u16)>,
+    ) {
+        if let Some(emulator) = self.emulators.get_mut(&pane) {
+            emulator.set_replay_hidden_keyboard(hidden);
+        }
+    }
+
     /// The program colours `pane`'s replay reply named.
     pub(crate) fn set_pane_replay_colors(&mut self, pane: u32, colors: Option<String>) {
         if let Some(emulator) = self.emulators.get_mut(&pane) {

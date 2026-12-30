@@ -47,6 +47,9 @@ pub struct PaneEmulator {
     /// The keyboard state the next replay's reply names, over the one this
     /// mirror tracked.
     replay_keyboard: Option<(u16, u8)>,
+    /// The main screen's keyboard stack and flags the next replay's reply
+    /// names, for a pane on its alternate screen.
+    replay_hidden_keyboard: Option<(Vec<u16>, u16)>,
     /// The program colours the next replay's reply names, as OSC sequences.
     replay_colors: Option<String>,
     /// Read a `t=t` image file and leave it: another terminal draws it.
@@ -70,6 +73,7 @@ impl PaneEmulator {
             history_dropped: false,
             replay_keyboard: None,
             replay_colors: None,
+            replay_hidden_keyboard: None,
             retain_temp_files: false,
         }
     }
@@ -345,6 +349,10 @@ impl PaneEmulator {
             self.term.keyboard_flags(),
             self.term.modify_other_keys_mode(),
         );
+        let hidden_keys = self
+            .term
+            .hidden_keyboard_state()
+            .map(|(stack, flags)| (stack.to_vec(), flags));
         // A daemon that names no colours leaves the ones tracked here.
         let colors = self
             .replay_colors
@@ -371,6 +379,12 @@ impl PaneEmulator {
                 .process(&crate::mux::attach::reporting::pushed_flags(flags));
             self.term.set_modify_other_keys_mode(modify_other_keys);
         }
+        // The main screen's pair, which leaving the alternate screen brings
+        // back. Without a name, the one tracked here still holds. The core
+        // ignores it on the main screen.
+        if let Some((stack, flags)) = self.replay_hidden_keyboard.take().or(hidden_keys) {
+            self.term.set_hidden_keyboard_state(&stack, flags);
+        }
         self.hold_scroll = hold;
         // A replay carries no images, and a resize must not cost the pane
         // the ones it shows. Moved after the feed, which would scroll them.
@@ -389,6 +403,11 @@ impl PaneEmulator {
     /// The keyboard state the replay about to be fed came with.
     pub(crate) fn set_replay_keyboard(&mut self, keyboard: Option<(u16, u8)>) {
         self.replay_keyboard = keyboard;
+    }
+
+    /// The main screen's keyboard state the replay about to be fed came with.
+    pub(crate) fn set_replay_hidden_keyboard(&mut self, hidden: Option<(Vec<u16>, u16)>) {
+        self.replay_hidden_keyboard = hidden;
     }
 
     /// The program colours the replay about to be fed came with.
@@ -461,5 +480,52 @@ impl PaneEmulator {
     /// says which (`reflow=1`, card 01a22d75).
     pub fn set_xterm_resize(&mut self, on: bool) {
         self.term.set_xterm_resize(on);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaneEmulator;
+
+    /// A replay of a pane whose program runs on the alternate screen.
+    const ALT_REPLAY: &[u8] = b"\x1b[H\x1b[?1049h\x1b[Hfull screen";
+
+    /// The flags the pane has after the program leaves the alternate screen.
+    fn flags_after_leaving(emulator: &mut PaneEmulator) -> u16 {
+        emulator.feed(b"\x1b[?1049l");
+        emulator.terminal().keyboard_flags()
+    }
+
+    fn replayed(hidden: Option<(Vec<u16>, u16)>) -> PaneEmulator {
+        let mut emulator = PaneEmulator::new(20, 4);
+        emulator.set_replay_keyboard(Some((0, 0)));
+        emulator.set_replay_hidden_keyboard(hidden);
+        emulator.replay(ALT_REPLAY);
+        emulator
+    }
+
+    /// r5-new-code-02: the reply's `kbdmain=` gives the main screen's pair
+    /// back, and a second replay keeps it, named or not. A malformed token
+    /// reads as none.
+    #[test]
+    fn a_replay_on_the_alternate_screen_keeps_the_main_screens_keyboard_state() {
+        let named = |token| crate::mux::client::hidden_keyboard_token([token].into_iter());
+        let mut emulator = replayed(named("kbdmain=0,5"));
+        assert_eq!(flags_after_leaving(&mut emulator), 5);
+        emulator.feed(b"\x1b[<u");
+        assert_eq!(emulator.terminal().keyboard_flags(), 0, "the program's pop");
+
+        for again in [named("kbdmain=0,5"), None, named("kbdmain=x")] {
+            let mut emulator = replayed(named("kbdmain=0,5"));
+            emulator.set_replay_keyboard(Some((0, 0)));
+            emulator.set_replay_hidden_keyboard(again);
+            emulator.replay(ALT_REPLAY);
+            assert_eq!(flags_after_leaving(&mut emulator), 5);
+            assert_eq!(emulator.terminal().keyboard_stack(), [0]);
+        }
+
+        for absent in [None, named("kbdmain=x")] {
+            assert_eq!(flags_after_leaving(&mut replayed(absent)), 0);
+        }
     }
 }
