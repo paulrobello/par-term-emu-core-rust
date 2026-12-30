@@ -1459,13 +1459,21 @@ impl Terminal {
         }
     }
 
-    /// The ESC of a Kitty command, which vte never sees, ends a held
-    /// character as any other ESC does.
+    /// An ESC the Kitty pre-filter keeps from vte ends a held character, as
+    /// any other ESC does. A snapshot reports the held character after that
+    /// ESC, so vte takes it now: between sequences as the replacement
+    /// character, inside one as the bytes it is.
     fn end_held_character(&mut self) {
         let held = self.parse_buffers.utf8_tail_len as usize;
-        if held > 0 && self.parse_buffers.unfinished.is_ground() {
-            self.parse_buffers.utf8_tail_len = 0;
+        if held == 0 {
+            return;
+        }
+        self.parse_buffers.utf8_tail_len = 0;
+        if self.parse_buffers.unfinished.is_ground() {
             self.feed_parser("\u{FFFD}".as_bytes());
+        } else {
+            let tail = self.parse_buffers.utf8_tail;
+            self.feed_parser(&tail[..held]);
         }
     }
 

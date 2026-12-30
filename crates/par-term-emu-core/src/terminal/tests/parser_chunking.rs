@@ -110,14 +110,10 @@ fn an_over_cap_osc_drops_only_itself_at_every_split() {
 
 /// A snapshot taken inside a character that follows broken ones replays
 /// what the live terminal shows, wherever the cut falls.
-#[test]
-fn a_replay_keeps_broken_characters_at_every_cut() {
+fn assert_replay_matches_at_every_cut(stream: &[u8]) {
     use crate::terminal::replay::ReplaySession;
     use crate::terminal::snapshot_manager::SnapshotManager;
 
-    let stream: &[u8] = b"a\xe6\x97\xe6\x97\xa5\xe9\xe9\xe9b\xf0\x9f\x98\x1b[31mc\
-        \xe9\x1b]0;t\xe6\xe9\x07d\xc3\xc3\xa9\xe6\x1b_Ga=q,i=1,s=1,v=1;AAAAAA==\x1b\\e\
-        \xe6\x97\xa5\xf0\x9f\x98\x80\xe9\r\nf\xe2\x82\xe2\x82\xac.";
     let show = |term: &Terminal| {
         (
             term.export_screen_restore_sequence(),
@@ -138,14 +134,24 @@ fn a_replay_keeps_broken_characters_at_every_cut() {
         let replay = ReplaySession::new(&manager).unwrap();
         assert_eq!(show(&live), show(&whole), "live, cut at {at}");
         assert_eq!(
-            show(replay.current_frame()).0,
-            show(&live).0,
+            show(replay.current_frame()),
+            show(&live),
             "replay, cut at {at}"
         );
-        assert_eq!(
-            replay.current_frame().cursor().col,
-            live.cursor().col,
-            "cut at {at}"
-        );
     }
+}
+
+#[test]
+fn a_replay_keeps_broken_characters_at_every_cut() {
+    let stream: &[u8] = b"a\xe6\x97\xe6\x97\xa5\xe9\xe9\xe9b\xf0\x9f\x98\x1b[31mc\
+        \xe9\x1b]0;t\xe6\xe9\x07d\xc3\xc3\xa9\xe6\x1b_Ga=q,i=1,s=1,v=1;AAAAAA==\x1b\\e\
+        \xe6\x97\xa5\xf0\x9f\x98\x80\xe9\r\nf\xe2\x82\xe2\x82\xac.";
+    assert_replay_matches_at_every_cut(stream);
+}
+
+/// The ST that closes a string starts with an ESC the Kitty pre-filter holds
+/// back, so a character cut off before it is still held.
+#[test]
+fn a_replay_keeps_a_cut_character_before_a_string_terminator() {
+    assert_replay_matches_at_every_cut(b"a\x1b]0;t\xe6\x1b\\b");
 }
