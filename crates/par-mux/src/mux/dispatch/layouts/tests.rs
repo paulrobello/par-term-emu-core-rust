@@ -288,3 +288,38 @@ fn a_load_ends_the_old_programs_before_the_new_ones_run() {
         String::new,
     );
 }
+
+/// The clients keep their grids across a load and report nothing again, so
+/// the loaded windows are fitted to the views the tree takes over.
+#[test]
+fn a_load_fits_the_viewed_windows_to_their_clients() {
+    let fixture = Fixture::new();
+    let (window, stored) = {
+        let mut tree = fixture.tree.lock();
+        let window = tree.windows.keys().copied().min_by_key(|w| w.0).unwrap();
+        let extent = |tree: &MuxTree| {
+            let win = tree.window(window).unwrap();
+            (win.cols, win.rows)
+        };
+        let stored = extent(&tree);
+        let chrome = crate::mux::layout::PaneChrome::default();
+        tree.set_client_view(1, window, 100, 30, chrome);
+        tree.set_client_view(2, window, 74, 20, chrome);
+        (window, stored)
+    };
+    fixture.ok("save-layout viewed");
+    // The stored window keeps the size the load must not keep.
+    fixture.ok("load-layout -f l");
+    let extent = || {
+        let tree = fixture.tree.lock();
+        let win = tree.window(window).unwrap();
+        let pane = tree.pane(win.active).unwrap();
+        ((win.cols, win.rows), pane.terminal().read().size())
+    };
+    assert_eq!(extent(), ((74, 20), (74usize, 20usize)));
+    let mut tree = fixture.tree.lock();
+    tree.clear_client_view(1);
+    tree.clear_client_view(2);
+    drop(tree);
+    assert_eq!(extent().0, stored);
+}

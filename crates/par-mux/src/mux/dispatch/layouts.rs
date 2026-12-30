@@ -181,6 +181,8 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     let old = {
         let mut guard = ctx.tree.lock();
         fresh.inherit_daemon_state(&mut guard);
+        // The clients' grids are unchanged, so none of them reports again.
+        fresh.refit_viewed_windows();
         // Silence the outgoing panes so their last bytes cannot reach
         // clients under ids the new tree reuses.
         for pane_id in guard.panes.keys().copied().collect::<Vec<_>>() {
