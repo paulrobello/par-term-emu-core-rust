@@ -6,7 +6,6 @@ use crate::streaming::client::encode_frame;
 use crate::streaming::session::{
     default_tab_stops, trim_history, OutputCut, OutputPosition, UploadClaimed, RESET_PROGRAM_COLORS,
 };
-use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
 /// pipe, or the refusal reply (read-only connection, or no mux backing).
@@ -103,7 +102,7 @@ impl StreamingServer {
     pub(crate) fn refresh_replies(
         session: &StreamSessionState,
         with_borders: bool,
-        output: &broadcast::Receiver<ServerMessage>,
+        output: &tokio::sync::broadcast::Receiver<ServerMessage>,
     ) -> (Vec<ServerMessage>, OutputCut) {
         Self::refresh_replies_at(session, with_borders, session.output_position(output))
     }
