@@ -147,23 +147,20 @@ impl PaletteState {
 }
 
 impl WindowSession {
-    /// Whether a palette is up and previewing pane `pane`'s own color:
-    /// until it closes, its preview is that pane's color, whatever the
-    /// daemon reports in the meantime.
-    pub(super) fn palette_previews_pane(&self, pane: u32) -> bool {
-        matches!(
-            &self.modals.current,
+    /// The daemon's word on pane `pane`'s own color, while a palette is
+    /// previewing that pane: the preview stays on screen, and `color`
+    /// becomes what closing without a choice puts back. False when no
+    /// palette previews the pane, so the caller paints it.
+    pub(super) fn palette_holds_pane_color(&mut self, pane: u32, color: Option<RtColor>) -> bool {
+        match &mut self.modals.current {
             Modal::Palette(state)
-                if matches!(state.target, PaletteTarget::Pane(p) if p == pane)
-        )
-    }
-
-    /// Whether a palette is up for any pane's own color.
-    pub(super) fn palette_previews_a_pane(&self) -> bool {
-        matches!(
-            &self.modals.current,
-            Modal::Palette(state) if matches!(state.target, PaletteTarget::Pane(_))
-        )
+                if matches!(state.target, PaletteTarget::Pane(p) if p == pane) =>
+            {
+                state.before = color;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Open the palette on `target`, the entry selected being the color
