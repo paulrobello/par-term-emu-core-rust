@@ -903,8 +903,9 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_encode_paste`, `ptec_terminal_mouse_encoding`,
 /// `ptec_terminal_focus_tracking`, `ptec_terminal_set_pixel_size`,
 /// `ptec_terminal_set_default_colors`,
-/// `ptec_terminal_set_disable_insecure_sequences` and
-/// `ptec_terminal_set_allow_file_media`.
+/// `ptec_terminal_set_disable_insecure_sequences`,
+/// `ptec_terminal_set_allow_file_media` and
+/// `ptec_terminal_set_palette_color`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1239,6 +1240,33 @@ pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, f
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
         term_ref.set_host_default_colors(Some(rgb(fg)), Some(rgb(bg)));
+    });
+}
+
+/// Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
+/// color `OSC 104`, `OSC 4` resets and `ESC c` return to, and it replaces
+/// the live entry too, a program's `OSC 4` color included. Call it before the
+/// first feed; after a later change no row is marked dirty, so redraw the
+/// whole window. An `index` above 15 is a no-op.
+///
+/// # Safety
+/// `term` must be NULL or a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_palette_color(
+    term: *mut Terminal,
+    index: u32,
+    rgb: u32,
+) {
+    if term.is_null() {
+        return;
+    }
+    let color = Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        // The one error is an index above 15, the documented no-op.
+        let _ = term_ref.set_ansi_palette_color(index as usize, color);
     });
 }
 
@@ -3908,5 +3936,41 @@ mod host_control_tests {
             assert!(!(*term).disable_insecure_sequences());
             assert_eq!((*term).allow_file_media(), FileMediaMode::TempOnly);
         }
+    }
+
+    #[test]
+    fn a_host_palette_colour_survives_a_programs_reset() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        let red = |term: *mut Terminal| {
+            let feed = b"\r\x1b[31mx\x1b[m";
+            let mut cell = SharedCell::blank();
+            // SAFETY: `term` is live; `feed` and `cell` are valid for their lengths.
+            unsafe {
+                ptec_terminal_feed(term, feed.as_ptr(), feed.len() as u32);
+                ptec_terminal_read_row(term, 0, 0, &mut cell, 1);
+            }
+            (cell.fg_r, cell.fg_g, cell.fg_b)
+        };
+        let feed = |bytes: &[u8]| {
+            // SAFETY: `term` is live; `bytes` is valid for its length.
+            unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+        };
+        let before = red(term);
+        // SAFETY: `term` is live; NULL and an index above 15 are no-ops.
+        unsafe {
+            ptec_terminal_set_palette_color(std::ptr::null_mut(), 1, 0);
+            ptec_terminal_set_palette_color(term, 16, 0x010203);
+        }
+        assert_eq!(red(term), before);
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_set_palette_color(term, 1, 0x010203) };
+        assert_eq!(red(term), (1, 2, 3));
+        feed(b"\x1b]4;1;#0a0b0c\x07");
+        assert_eq!(red(term), (10, 11, 12));
+        feed(b"\x1b]104\x07");
+        assert_eq!(red(term), (1, 2, 3));
+        feed(b"\x1bc");
+        assert_eq!(red(term), (1, 2, 3));
     }
 }

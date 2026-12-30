@@ -648,6 +648,18 @@ void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t he
 void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 
 /**
+ * Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
+ * color `OSC 104`, `OSC 4` resets and `ESC c` return to, and it replaces
+ * the live entry too, a program's `OSC 4` color included. Call it before the
+ * first feed; after a later change no row is marked dirty, so redraw the
+ * whole window. An `index` above 15 is a no-op.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_palette_color(Terminal *term, uint32_t index, uint32_t rgb);
+
+/**
  * Coalesce the dirty-row generations into inclusive row ranges.
  *
  * Writes up to `cap` ranges into `out` (caller-owned) and returns the
