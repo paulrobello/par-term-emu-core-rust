@@ -3564,7 +3564,12 @@ fn virtual_cells(keys: &str) -> [(usize, usize); 2] {
 
 #[test]
 fn a_virtual_placement_takes_missing_cells_from_the_image() {
-    for (keys, cols, rows) in [("", 3, 3), (",c=0,r=0", 3, 3), (",r=2", 3, 2), (",c=7,r=1", 7, 1)] {
+    for (keys, cols, rows) in [
+        ("", 3, 3),
+        (",c=0,r=0", 3, 3),
+        (",r=2", 3, 2),
+        (",c=7,r=1", 7, 1),
+    ] {
         assert_eq!(virtual_cells(keys), [(cols, rows); 2], "{keys:?}");
     }
 }
@@ -3572,20 +3577,14 @@ fn a_virtual_placement_takes_missing_cells_from_the_image() {
 #[test]
 fn a_virtual_placement_is_held_to_the_largest_image() {
     let max = crate::graphics::MAX_IMAGE_DIMENSION;
-    assert_eq!(
-        virtual_cells(",c=4294967295,r=4294967295"),
-        [(max, max); 2]
-    );
+    assert_eq!(virtual_cells(",c=4294967295,r=4294967295"), [(max, max); 2]);
 }
 
 #[test]
 fn a_frame_takes_base_0_as_no_base() {
     let mut term = crate::terminal::Terminal::new(20, 8);
     term.process(b"\x1b_Ga=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
-    for (base, reply) in [
-        (0, "OK"),
-        (9, "Base frame 9 does not exist"),
-    ] {
+    for (base, reply) in [(0, "OK"), (9, "Base frame 9 does not exist")] {
         term.process(format!("\x1b_Ga=f,i=1,c={base},f=32,s=1,v=1;/wAA/w==\x1b\\").as_bytes());
         let got = String::from_utf8(term.drain_responses()).unwrap();
         assert!(got.contains(reply), "c={base}: {got:?}");

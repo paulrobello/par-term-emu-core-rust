@@ -1304,8 +1304,6 @@ fn a_cell_offset_adds_cells_to_an_unsized_image_but_not_to_half_blocks() {
     graphic.placement.y_offset = 10;
     graphic.scroll_offset_rows = 1;
     assert_eq!(graphic.visible_rgba(size).unwrap().1, 10);
-    let halves = |term: &Terminal| {
-        Shot::take(term, mode_config(SixelRenderMode::HalfBlocks)).image
-    };
+    let halves = |term: &Terminal| Shot::take(term, mode_config(SixelRenderMode::HalfBlocks)).image;
     assert!(halves(&plain) == halves(&moved));
 }

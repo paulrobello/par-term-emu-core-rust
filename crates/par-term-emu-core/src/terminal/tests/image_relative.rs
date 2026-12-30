@@ -402,8 +402,10 @@ fn a_relative_parent_above_the_history_keeps_its_child() {
     term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
     for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
         term.process(
-            format!("\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\")
-                .as_bytes(),
+            format!(
+                "\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\"
+            )
+            .as_bytes(),
         );
     }
     term.process(b"\x1b[8;1H");

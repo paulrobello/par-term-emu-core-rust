@@ -2177,7 +2177,6 @@ mod tests {
             .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
     }
 
-
     #[test]
     fn a_tga_with_its_footer_is_shown() {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
