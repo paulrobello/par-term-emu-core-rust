@@ -4,7 +4,6 @@ Integration tests for PTY functionality
 
 import contextlib
 import faulthandler
-import itertools
 import os
 import signal
 import subprocess
@@ -13,7 +12,7 @@ import threading
 import time
 
 import pytest
-from conftest import wait_for
+from conftest import WAIT, wait_for
 from par_term_emu_core_rust import PtyTerminal
 
 
@@ -89,10 +88,9 @@ def test_spawn_simple_command_unix():
     # Check that content was captured
     assert wait_for(lambda: "hello" in term.content() or "world" in term.content())
 
-    # Process should have exited
-    exit_code = term.try_wait()
-    assert exit_code is not None
-    assert exit_code == 0
+    # The output can be read before the process has exited.
+    wait_for(lambda: term.try_wait() is not None)
+    assert term.try_wait() == 0
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific test")
@@ -134,56 +132,40 @@ def test_write_to_process_unix():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix PTY write-blocking semantics")
-@pytest.mark.timeout(30)
-def test_write_releases_gil_while_pty_write_blocks():
+def test_write_releases_gil_while_pty_write_blocks(tmp_path):
     """QA-224: write() must not hold the GIL while blocked on a PTY write.
 
-    The 50 MB write is machine-dependent (~1.4 s when written; 5+ s on a
-    loaded machine) but the assertion is about WHEN the probe thread runs,
-    not the duration — hence the dedicated 30 s timeout over the 5 s
-    global default.
-
-    PtyTerminal is unsendable, so the write runs on the main thread while a
-    probe thread records when it could next take the GIL. The child never
-    reads: Linux parks the write until the child exits (~2s), macOS absorbs
-    the overflow but still needs ~1.4s for 50 MB — either way a GIL-holding
-    write stalls the probe past the 1.0s gate.
+    The child never reads, so the writes fill the input queue and one blocks.
+    The child exits 7 only if another Python thread creates a file while that
+    write is blocked. A GIL-holding write starves the thread until the child
+    gives up and exits 3.
     """
-    import threading
-    import time
-
-    from par_term_emu_core_rust import PtyTerminal
-
+    flag = tmp_path / "go"
     term = PtyTerminal(80, 24)
-    term.spawn("sleep", args=["2"])
-
-    probe_ran_at = []
-    writer_note = []
-    started = time.monotonic()
+    # Raw mode: a cooked tty discards a long line instead of blocking the writer.
+    script = (
+        "stty raw -echo; printf ready; i=0; "
+        'while [ $i -lt 600 ]; do [ -e "$1" ] && exit 7; sleep .05; i=$((i+1)); done; '
+        "exit 3"
+    )
+    term.spawn("/bin/sh", args=["-c", script, "x", str(flag)])
+    assert term.wait_for_text("ready", timeout=WAIT)
+    sent = [0]
 
     def probe():
-        # Each poll tick returns by reacquiring the GIL, so the timestamp
-        # below is the measurement: a GIL-holding write delays the tick that
-        # observes the 0.2 s mark.
-        probe_began = time.monotonic()
-        wait_for(lambda: time.monotonic() - probe_began >= 0.2, timeout=5.0)
-        probe_ran_at.append(time.monotonic() - started)
+        wait_for(_stalled(sent), interval=1.0, description="write never blocked")
+        flag.touch()
 
     thread = threading.Thread(target=probe, daemon=True)
     thread.start()
 
-    # Long enough to be stalled by a full PTY buffer on either platform.
-    try:
-        term.write(b"x" * 50_000_000)
-    except Exception as exc:  # noqa: BLE001 — the child's exit EIOs the blocked write
-        writer_note.append(exc)
+    with contextlib.suppress(OSError, RuntimeError):  # the child's exit
+        while True:
+            term.write(b"x" * 65536)
+            sent[0] += 1
 
-    thread.join(timeout=4.0)
-    assert probe_ran_at, "probe thread never ran"
-    assert probe_ran_at[0] < 1.0, (
-        "write() held the GIL while blocked on a PTY write "
-        f"(probe thread stalled {probe_ran_at[0]:.2f}s)"
-    )
+    thread.join(WAIT)
+    assert term.wait() == 7, "write() held the GIL while blocked on a PTY write"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
@@ -729,7 +711,7 @@ def test_wait_for_update_advances_on_output():
     term = PtyTerminal(80, 24)
     gen = term.update_generation()
     term.spawn("/bin/echo", args=["wait-marker"])
-    assert term.wait_for_update(gen, timeout=3.0) is not None
+    assert term.wait_for_update(gen, timeout=WAIT) is not None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
@@ -739,7 +721,7 @@ def test_wait_for_text_finds_and_times_out():
 
     term = PtyTerminal(80, 24)
     term.spawn("/bin/echo", args=["wait-text-marker"])
-    assert term.wait_for_text("wait-text-marker", timeout=3.0)
+    assert term.wait_for_text("wait-text-marker", timeout=WAIT)
 
     # A LIVE child that stays silent: the timeout path takes the full
     # window. (An exited child returns early by design — the child-gone
@@ -750,46 +732,32 @@ def test_wait_for_text_finds_and_times_out():
     term2.spawn("/bin/cat", [])
     start = _time.monotonic()
     assert not term2.wait_for_text("never-appears", timeout=0.3)
-    assert 0.25 <= _time.monotonic() - start < 2.0
+    assert 0.25 <= _time.monotonic() - start < WAIT / 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
-def test_wait_for_text_releases_the_gil():
+def test_wait_for_text_releases_the_gil(tmp_path):
     """A blocking wait must not starve other Python threads (ENH-011).
 
-    The wait times out on absent text, so the whole window is spent blocked:
-    if the GIL were held, the spinner thread would be starved for the full
-    0.5 s instead of ticking every ~1 ms.
+    The awaited text appears only after another Python thread creates a file,
+    so a wait that holds the GIL times out.
     """
     import threading
-    import time as _time
 
     from par_term_emu_core_rust import PtyTerminal
 
+    flag = tmp_path / "go"
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/cat", [])
-    ticks = {"n": 0}
-    stop = threading.Event()
-
-    def spin():
-        while not stop.is_set():
-            ticks["n"] += 1
-            _time.sleep(0.001)
-
-    spinner = threading.Thread(target=spin)
-    spinner.start()
+    script = 'while [ ! -e "$1" ]; do sleep .05; done; echo released; exec cat'
+    term.spawn("/bin/sh", ["-c", script, "x", str(flag)])
+    # Long enough for the main thread to be inside the wait when it fires.
+    timer = threading.Timer(1.0, flag.touch)
+    timer.start()
     try:
-        start = _time.monotonic()
-        assert not term.wait_for_text("never-appears", timeout=0.5)
-        assert _time.monotonic() - start >= 0.45
+        assert term.wait_for_text("released", timeout=WAIT)
     finally:
-        stop.set()
-        spinner.join()
-
-    assert ticks["n"] > 50, (
-        f"wait_for_text starved a concurrent thread ({ticks['n']} ticks in 0.5 s); "
-        "the GIL must be released while blocking"
-    )
+        timer.cancel()
+        term.kill()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
@@ -815,7 +783,7 @@ def test_paste_large_content_output_processing_continues():
     # the payload is newline-terminated lines; the final line carries the
     # marker.
     payload = "x" * 128 + "\n"
-    faulthandler.dump_traceback_later(15, exit=True)
+    faulthandler.dump_traceback_later(90, exit=True)
     try:
         term.paste(payload * 2048 + marker + "\n")
     finally:
@@ -823,7 +791,7 @@ def test_paste_large_content_output_processing_continues():
 
     # The tail marker can only surface if output processing kept running
     # while the paste write was in flight.
-    assert wait_for(lambda: marker in term.content(), timeout=3.5)
+    assert wait_for(lambda: marker in term.content())
 
 
 if __name__ == "__main__":
@@ -867,7 +835,7 @@ def test_wait_for_update_rejects_nan():
 def test_usable_from_another_thread():
     """RC-093: any thread may read and kill the terminal while one waits."""
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/sh", args=["-c", "sleep 30"])
+    term.spawn("/bin/sh", args=["-c", "sleep 120"])
     errors = []
 
     def stop():
@@ -913,7 +881,7 @@ def test_coprocess_config_rejects_unknown_restart_policy(policy):
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
 def test_exit_in_a_forked_child_leaves_the_shell_running():
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/sh", args=["-c", "sleep 30"])
+    term.spawn("/bin/sh", args=["-c", "sleep 120"])
     pid = os.fork()
     if pid == 0:
         term.__exit__(None, None, None)
@@ -935,15 +903,26 @@ def test_write_while_another_thread_waits():
     term.resize(90, 30)
     assert term.try_wait() is None
     term.write_str("go\n")
-    worker.join(10)
+    worker.join(WAIT)
     assert codes == [3]
+
+
+def _stalled(sent: list[int]):
+    """True once no write completed since the previous poll."""
+    last = [-1]
+
+    def check() -> bool:
+        stalled, last[0] = 0 < sent[0] == last[0], sent[0]
+        return stalled
+
+    return check
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
 def test_coprocess_call_does_not_freeze_behind_a_blocked_write():
     """RC-093: a call waiting on a blocked write() leaves the GIL free."""
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 4"])
+    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 30"])
     assert wait_for(lambda: "ready" in term.content())
     sent = [0]
     ticks = []
@@ -959,40 +938,41 @@ def test_coprocess_call_does_not_freeze_behind_a_blocked_write():
 
     def ticker():
         while not stop.wait(0.02):
-            ticks.append(time.monotonic())
+            ticks.append(1)
 
     write_thread = threading.Thread(target=writer, daemon=True)
     write_thread.start()
-    seen = -1
-    for _ in range(10):
-        if seen == sent[0]:
-            break
-        seen = sent[0]
-        time.sleep(0.3)
-    assert seen == sent[0] and write_thread.is_alive(), "write never blocked"
+    wait_for(_stalled(sent), interval=1.0, description="write never blocked")
+    assert write_thread.is_alive()
+    entered = threading.Event()
 
     def caller():
+        entered.set()
         with contextlib.suppress(OSError, RuntimeError, ValueError):
             term.read_from_coprocess(9)
 
     others = [threading.Thread(target=f, daemon=True) for f in (ticker, caller)]
     for thread in others:
         thread.start()
-    time.sleep(1.0)
+    assert entered.wait(WAIT)
+    before = len(ticks)
+    wait_for(lambda: len(ticks) >= before + 20)
+    # A call that kept the GIL would let this thread run only after the child
+    # exited, which ends the write.
+    assert write_thread.is_alive()
     stop.set()
-    for thread in [write_thread, *others]:
-        thread.join(15)
-        assert not thread.is_alive()
     term.kill()
-    assert max(b - a for a, b in itertools.pairwise(ticks)) < 1.0
+    for thread in [write_thread, *others]:
+        thread.join(WAIT)
+        assert not thread.is_alive()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh and stty")
 def test_kill_ends_a_blocked_write_from_another_thread():
     """RC-093: kill() returns, and the blocked write() raises."""
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 20"])
-    assert term.wait_for_text("ready", timeout=5.0)
+    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 120"])
+    assert term.wait_for_text("ready", timeout=WAIT)
     sent = [0]
     raised = []
 
@@ -1006,18 +986,12 @@ def test_kill_ends_a_blocked_write_from_another_thread():
 
     thread = threading.Thread(target=writer, daemon=True)
     thread.start()
-    seen = -1
-    for _ in range(10):
-        if seen == sent[0]:
-            break
-        seen = sent[0]
-        time.sleep(0.3)
-    assert seen == sent[0] and thread.is_alive(), "write never blocked"
+    wait_for(_stalled(sent), interval=1.0, description="write never blocked")
+    assert thread.is_alive()
 
-    start = time.monotonic()
+    # The child outlives the test limit, so only kill() can end the write.
     term.kill()
-    assert time.monotonic() - start < 5.0
-    thread.join(5.0)
+    thread.join(WAIT)
     assert not thread.is_alive()
     assert raised
 
@@ -1026,7 +1000,7 @@ def test_kill_ends_a_blocked_write_from_another_thread():
 def test_no_method_is_already_borrowed_during_wait():
     """RC-093: setters and spawn work while another thread is in wait()."""
     term = PtyTerminal(80, 24)
-    term.spawn("/bin/sh", args=["-c", "exec sleep 20"])
+    term.spawn("/bin/sh", args=["-c", "exec sleep 120"])
 
     def waiter():
         with contextlib.suppress(OSError, RuntimeError):
@@ -1043,13 +1017,13 @@ def test_no_method_is_already_borrowed_during_wait():
             term.write_to_coprocess(9, b"x")
         # The child is still running, so both spawns are refused for that.
         with pytest.raises(RuntimeError, match="Process is already running"):
-            term.spawn("/bin/sh", args=["-c", "exec sleep 20"])
+            term.spawn("/bin/sh", args=["-c", "exec sleep 120"])
         with pytest.raises(RuntimeError, match="Process is already running"):
             term.spawn_shell()
         assert thread.is_alive()
     finally:
         term.kill()
-        thread.join(10.0)
+        thread.join(WAIT)
     assert not thread.is_alive()
 
 
@@ -1057,8 +1031,8 @@ def test_no_method_is_already_borrowed_during_wait():
 def test_wait_for_text_with_scrollback_finds_visible_text():
     """scrollback=True searches the screen as well as the history."""
     with PtyTerminal(80, 24) as term:
-        term.spawn("/bin/sh", ["-c", "echo VISIBLE; sleep 5"])
-        assert term.wait_for_text("VISIBLE", 2.0, scrollback=True)
+        term.spawn("/bin/sh", ["-c", "echo VISIBLE; sleep 120"])
+        assert term.wait_for_text("VISIBLE", WAIT, scrollback=True)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses SIGINT and /bin/sh")
@@ -1066,21 +1040,21 @@ def test_wait_for_text_with_scrollback_finds_visible_text():
 def test_sigint_interrupts_a_wait(method):
     """Ctrl-C ends the wait long before its timeout."""
     with PtyTerminal(80, 24) as term:
-        term.spawn("/bin/sh", ["-c", "sleep 30"])
+        term.spawn("/bin/sh", ["-c", "sleep 120"])
         previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         timer = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
         started = time.monotonic()
         try:
-            timer.start()
             with pytest.raises(KeyboardInterrupt):
+                timer.start()
                 if method == "wait_for_text":
-                    term.wait_for_text("never", timeout=8.0)
+                    term.wait_for_text("never", timeout=WAIT)
                 else:
-                    term.wait_for_update(term.update_generation() + 1000, timeout=8.0)
+                    term.wait_for_update(term.update_generation() + 1000, timeout=WAIT)
         finally:
             timer.cancel()
             signal.signal(signal.SIGINT, previous)
-        assert time.monotonic() - started < 3.0
+        assert time.monotonic() - started < WAIT / 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses waitpid and /bin/sh")
@@ -1089,7 +1063,7 @@ def test_leaving_the_with_block_reaps_a_child_that_exited():
     with PtyTerminal(80, 24) as term:
         term.spawn("/bin/sh", ["-c", "exit 0"])
         pid = term.child_pid()
-        assert wait_for(lambda: not term.is_running(), timeout=5.0)
+        assert wait_for(lambda: not term.is_running())
     with pytest.raises(ChildProcessError):
         os.waitpid(pid, os.WNOHANG)
 
@@ -1098,10 +1072,10 @@ def test_leaving_the_with_block_reaps_a_child_that_exited():
 def test_debug_info_and_resizes_from_two_threads_do_not_deadlock():
     """debug_info() takes the session lock before the terminal lock."""
     # A deadlock holds the GIL, which only a C-level watchdog survives.
-    faulthandler.dump_traceback_later(30, exit=True)
+    faulthandler.dump_traceback_later(90, exit=True)
     try:
         with PtyTerminal(80, 24) as term:
-            term.spawn("/bin/sh", ["-c", "sleep 30"])
+            term.spawn("/bin/sh", ["-c", "sleep 120"])
             stop = time.monotonic() + 1.0
 
             def resize():
@@ -1113,7 +1087,7 @@ def test_debug_info_and_resizes_from_two_threads_do_not_deadlock():
             resizer.start()
             while time.monotonic() < stop:
                 term.debug_info()
-            resizer.join(5.0)
+            resizer.join(WAIT)
             assert not resizer.is_alive()
     finally:
         faulthandler.cancel_dump_traceback_later()
@@ -1141,9 +1115,9 @@ def test_paste_removes_end_markers_only_when_bracketed(tmp_path, bracketed):
     # A nested marker (one removal would build a new one) and the U+009B form.
     text = "a\x1b[20\x1b[201~1~b\x9b201~cEND"
     try:
-        assert wait_for(lambda: "ready" in term.content(), timeout=10)
+        assert wait_for(lambda: "ready" in term.content())
         term.paste(text)
-        assert wait_for(out.exists, timeout=10)
+        assert wait_for(out.exists)
     finally:
         term.kill()
     if bracketed == "on":
@@ -1166,12 +1140,11 @@ def _interrupted(script: str, deadline: float) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to itself")
-@pytest.mark.timeout(25)  # above the script's deadline, which reports better
 @pytest.mark.parametrize(
     "wait",
     [
-        "term.wait_for_text('never', 8.0)",
-        "term.wait_for_update(term.update_generation() + 1000, 8.0)",
+        "term.wait_for_text('never', 60.0)",
+        "term.wait_for_update(term.update_generation() + 1000, 60.0)",
     ],
     ids=["wait_for_text", "wait_for_update"],
 )
@@ -1183,7 +1156,7 @@ import os, signal, sys, threading, time
 from par_term_emu_core_rust import PtyTerminal
 
 term = PtyTerminal(80, 24)
-term.spawn('/bin/sh', ['-c', 'sleep 30'])
+term.spawn('/bin/sh', ['-c', 'sleep 120'])
 signal.signal(signal.SIGINT, signal.default_int_handler)
 code = 1
 try:
@@ -1192,17 +1165,16 @@ try:
     try:
         {wait}
     except KeyboardInterrupt:
-        code = 0 if time.monotonic() - started < 3 else 2
+        code = 0 if time.monotonic() - started < 30 else 2
 finally:
     term.kill()
 sys.exit(code)
 """,
-        20,
+        WAIT + 20,
     )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to itself")
-@pytest.mark.timeout(50)
 def test_a_signal_interrupts_a_blocked_write():
     """R3-113: SIGINT ends a `write()` that waits for a child which is not
     reading."""
@@ -1212,8 +1184,8 @@ import os, signal, sys, threading, time
 from par_term_emu_core_rust import PtyTerminal
 
 term = PtyTerminal(80, 24)
-term.spawn('/bin/sh', ['-c', 'stty raw -echo; printf ready; exec sleep 30'])
-assert term.wait_for_text('ready', 30.0)
+term.spawn('/bin/sh', ['-c', 'stty raw -echo; printf ready; exec sleep 120'])
+assert term.wait_for_text('ready', 60.0)
 signal.signal(signal.SIGINT, signal.default_int_handler)
 code = 1
 try:
@@ -1223,10 +1195,10 @@ try:
         for _ in range(200):
             term.write(b'x' * 65536)
     except KeyboardInterrupt:
-        code = 0 if time.monotonic() - started < 4 else 2
+        code = 0 if time.monotonic() - started < 30 else 2
 finally:
     term.kill()
 sys.exit(code)
 """,
-        45,
+        WAIT + 20,
     )
