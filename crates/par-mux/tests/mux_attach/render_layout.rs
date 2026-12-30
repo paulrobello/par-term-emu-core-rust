@@ -28,13 +28,7 @@ fn wait_shell_ready(
     // A pane created lines earlier may still be spawning: keys written
     // before the shell reads are lost, so first wait for the shell's own
     // first output (a prompt) before sending anything into it.
-    common::wait_daemon(
-        fixture.socket(),
-        &format!("capture-pane -t {pane}"),
-        |screen: &str| !screen.trim().is_empty(),
-        Duration::from_secs(10),
-        "the fresh pane's shell prints its first prompt",
-    );
+    common::wait_prompt(fixture.socket(), &pane);
     let marker = format!("{tag}-READY");
     echo_marker(client, &pane, &marker);
     common::wait_daemon(

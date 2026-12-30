@@ -622,6 +622,23 @@ pub fn wait_daemon(
     }
 }
 
+/// Wait for `pane`'s shell to print its first prompt: keys written before
+/// the shell reads can be lost. Every line of a control reply that starts
+/// with `%` is framing or a notification, not screen text.
+pub fn wait_prompt(socket: &Path, pane: &str) {
+    wait_daemon(
+        socket,
+        &format!("capture-pane -t {pane}"),
+        |reply| {
+            reply
+                .lines()
+                .any(|line| !line.starts_with('%') && !line.trim().is_empty())
+        },
+        CEILING,
+        "the fresh pane's shell prints its first prompt",
+    );
+}
+
 /// [`wait_until`] on a plain marker.
 pub fn wait_for(
     stream: &mut impl Write,

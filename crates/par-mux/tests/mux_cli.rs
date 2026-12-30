@@ -263,13 +263,7 @@ fn a_fixture_pane_runs_the_pinned_shell() {
         .expect("the session has a pane")
         .clone();
     // Keys written before the fresh pane's shell reads can be lost.
-    common::wait_daemon(
-        socket,
-        &format!("capture-pane -t {pane}"),
-        |screen: &str| !screen.trim().is_empty(),
-        Duration::from_secs(10),
-        "the fresh pane's shell prints its first prompt",
-    );
+    common::wait_prompt(socket, &pane);
     cmd_ok(
         socket,
         &format!("send-keys -t {pane} 'echo PINNED-SHELL-IS $0' Enter"),
