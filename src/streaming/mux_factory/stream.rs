@@ -119,11 +119,7 @@ impl Write for SendKeysWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let link = &self.link;
         let pane = link.pane();
-        let gone = || {
-            link.closed.load(Ordering::Relaxed)
-                || !link.alive.load(Ordering::Relaxed)
-                || link.pane() != pane
-        };
+        let gone = || link.refuses_input() || link.pane() != pane;
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -1398,6 +1394,7 @@ pub(super) mod tests {
             pending_utf8: Mutex::new(Vec::new()),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
@@ -1623,6 +1620,7 @@ pub(super) mod tests {
             viewer_size: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Closed),
             pending_utf8: Mutex::new(Vec::new()),
             sent_images: Mutex::new(HashSet::new()),

@@ -5916,3 +5916,69 @@ fn a_paste_cut_by_a_switch_is_closed_ahead_of_later_input() {
         .collect();
     assert_eq!(connections.len(), 1, "one connection for one pane");
 }
+
+/// r6-streamer-04: input queued before the last viewer left is still written
+/// after the teardown, for a bounded time.
+#[test]
+fn a_torn_down_mirror_still_writes_queued_input_for_a_while() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        answer_for(line)
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let writer = session.pty_writer.read().clone().expect("a writer");
+
+    factory.teardown_session("pane-1");
+    wait("the drain to end", || {
+        link.alive
+            .load(Ordering::Relaxed)
+            .then(|| "alive".to_string())
+    });
+    writer
+        .lock()
+        .write_all(b"c")
+        .expect("queued before the end");
+    wait("the line", || {
+        (count(&log, "send-keys -t %1 -H 63") == 0).then(String::new)
+    });
+}
+
+/// r6-streamer-04: a torn-down mirror gives up input that its program does
+/// not take.
+#[test]
+fn a_torn_down_mirror_gives_up_input_that_is_never_taken() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&asked);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            // Never answered.
+            seen.store(true, Ordering::SeqCst);
+            String::new()
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let writer = session.pty_writer.read().clone().expect("a writer");
+    writer.lock().write_all(b"a").expect("the first line");
+    wait("the first line", || {
+        (!asked.load(Ordering::SeqCst)).then(String::new)
+    });
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(writer.lock().write_all(b"b")));
+    factory.teardown_session("pane-1");
+    let result = result.recv_timeout(CEILING).expect("the write never ended");
+    assert_eq!(
+        result.expect_err("nothing took it").kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+}

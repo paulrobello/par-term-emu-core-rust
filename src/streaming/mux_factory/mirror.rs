@@ -25,7 +25,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The pane descriptor cells that change together on a retarget: the
@@ -153,6 +153,9 @@ pub(super) struct MirrorLink {
     pub(super) alive: AtomicBool,
     /// Set by teardown so the drain thread stops forwarding.
     pub(super) closed: AtomicBool,
+    /// When teardown closed a link whose pane was still there: input queued
+    /// before it is written for [`CLOSED_INPUT_WINDOW`] more.
+    pub(super) closed_at: OnceLock<Instant>,
     /// Output chunks buffered until `setup_session` connects the
     /// broadcaster (`Buffering`), then the broadcaster's sender (`Live`).
     pub(super) sink: Mutex<Sink>,
@@ -210,7 +213,23 @@ pub(super) struct UserTitle {
     pub(super) program: String,
 }
 
+/// How long a torn-down mirror still writes the input it had accepted.
+const CLOSED_INPUT_WINDOW: Duration = Duration::from_secs(2);
+
 impl MirrorLink {
+    /// Whether input can no longer go to the pane: it is gone, or the mirror
+    /// was torn down [`CLOSED_INPUT_WINDOW`] ago.
+    pub(super) fn refuses_input(&self) -> bool {
+        // Read first: after a teardown the drain ends, which clears it.
+        let alive = self.alive.load(Ordering::Acquire);
+        if !self.closed.load(Ordering::SeqCst) {
+            return !alive;
+        }
+        self.closed_at
+            .get()
+            .is_none_or(|at| at.elapsed() >= CLOSED_INPUT_WINDOW)
+    }
+
     /// Whether the seed replay already painted a chunk stamped
     /// `generation` — the mirror's form of the attach pump's
     /// `replay_covers`: the daemon's fan-out dispatch can lag its grid

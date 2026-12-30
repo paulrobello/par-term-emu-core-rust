@@ -485,6 +485,7 @@ impl SessionFactory for MuxSessionFactory {
             viewer_size: Mutex::new(None),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
             pending_utf8: Mutex::new(Vec::new()),
             sent_images: Mutex::new(HashSet::new()),
@@ -624,6 +625,9 @@ impl SessionFactory for MuxSessionFactory {
         // The daemon owns the pane: teardown only detaches this mirror.
         self.pipes.write().remove(session_id);
         if let Some(link) = self.sessions.write().remove(session_id) {
+            if link.alive.load(Ordering::Relaxed) {
+                let _ = link.closed_at.set(Instant::now());
+            }
             link.closed.store(true, Ordering::SeqCst);
             *link.sink.lock() = Sink::Closed;
             // The drain drops the connection (and the mirror's whole
