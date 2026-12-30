@@ -269,10 +269,17 @@ pub enum TmuxNotification {
     },
 
     /// Subscription value changed
-    /// Arguments: subscription_name, value
+    /// Arguments: subscription_name, session_id, window_id, window_index,
+    /// pane_id, `:`, value
     SubscriptionChanged {
         /// Subscription name.
         name: String,
+        /// Session id (e.g. `$0`); None when the line names none.
+        session_id: Option<String>,
+        /// Window id (e.g. `@1`); None when the line names none.
+        window_id: Option<String>,
+        /// Pane id (e.g. `%3`); None when the line names none.
+        pane_id: Option<String>,
         /// New subscription value.
         value: String,
     },

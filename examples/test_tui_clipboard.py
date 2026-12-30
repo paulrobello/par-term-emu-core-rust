@@ -29,7 +29,7 @@ import par_term_emu_core_rust
 
 def main():
     # Create a terminal with bracketed paste enabled
-    term = par_term_emu.Terminal(80, 24)
+    term = par_term_emu_core_rust.Terminal(80, 24)
 
     # Enable bracketed paste mode
     term.process(b"\x1b[?2004h")
@@ -102,8 +102,6 @@ Tips:
     print("\n" + "="*70)
     print("✅ All tests passed!")
     print("="*70)
-    print("\nTo test the TUI interactively, run:")
-    print("  make tui")
     print("\nKeyboard shortcuts in the TUI:")
     print("  Ctrl+Shift+C  - Copy selection")
     print("  Ctrl+Shift+V  - Paste from clipboard")

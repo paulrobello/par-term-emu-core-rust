@@ -393,12 +393,40 @@ mod tests {
 
     #[test]
     fn subscription_and_paste_buffer_lines() {
-        assert_eq!(
-            line("%subscription-changed sub $1 @1 0 %1 : the value"),
+        let ids = |input: &str| match line(input) {
             Some(TmuxNotification::SubscriptionChanged {
-                name: "sub".into(),
-                value: "the value".into()
-            })
+                name,
+                session_id,
+                window_id,
+                pane_id,
+                value,
+            }) => {
+                assert_eq!(name, "sub");
+                (session_id, window_id, pane_id, value)
+            }
+            other => panic!("{input:?} parsed as {other:?}"),
+        };
+        let some = |id: &str| Some(id.to_string());
+        assert_eq!(
+            ids("%subscription-changed sub $1 @2 0 %3 : the value"),
+            (some("$1"), some("@2"), some("%3"), "the value".into())
+        );
+        assert_eq!(
+            ids("%subscription-changed sub $1 - - - : v"),
+            (some("$1"), None, None, "v".into())
+        );
+        assert_eq!(
+            ids("%subscription-changed sub $1 @2 : v : %9"),
+            (some("$1"), some("@2"), None, "v : %9".into())
+        );
+        // No lone colon: the remainder is the value, not a list of ids.
+        assert_eq!(
+            ids("%subscription-changed sub $1 @2 0 %3"),
+            (None, None, None, "$1 @2 0 %3".into())
+        );
+        assert_eq!(
+            ids("%subscription-changed sub : v"),
+            (None, None, None, "v".into())
         );
         assert_eq!(
             line("%paste-buffer-changed buffer0"),

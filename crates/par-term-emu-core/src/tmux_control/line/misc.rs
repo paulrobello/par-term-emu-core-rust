@@ -12,12 +12,24 @@ pub(super) fn parse_subscription_changed(args: &str) -> Option<TmuxNotification>
     // future-use arguments before it are not part of it. A line with no
     // lone colon keeps the whole remainder as the value.
     let rest = parts.get(1).copied().unwrap_or_default();
-    let value = match rest.strip_prefix(": ") {
-        Some(value) => value,
-        None => rest.find(" : ").map_or(rest, |pos| &rest[pos + 3..]),
+    let (ids, value) = match rest.strip_prefix(": ") {
+        Some(value) => ("", value),
+        None => rest
+            .find(" : ")
+            .map_or(("", rest), |pos| (&rest[..pos], &rest[pos + 3..])),
+    };
+    // The ids are positional; tmux writes `-` for one that does not apply.
+    let ids: Vec<&str> = ids.split(' ').collect();
+    let id = |index: usize, sigil: char| {
+        ids.get(index)
+            .filter(|token| token.starts_with(sigil))
+            .map(|token| token.to_string())
     };
     Some(TmuxNotification::SubscriptionChanged {
         name: parts[0].to_string(),
+        session_id: id(0, '$'),
+        window_id: id(1, '@'),
+        pane_id: id(3, '%'),
         value: value.to_string(),
     })
 }

@@ -375,7 +375,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `bold_brightening() -> bool`: Check if bold text with colors 0-7 is brightened to 8-15
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (legacy behavior)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is ignored and keeps the current value)
 
 #### Shell Integration (OSC 133 & OSC 7)
 - `current_directory() -> str | None`: Get current working directory (OSC 7)
@@ -1028,7 +1028,7 @@ A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind
 - `get_url_at(col: int, row: int) -> str | None`: Detect and extract URL at cursor. A wrapped URL is returned whole from any of its rows. `get_word_at` and `select_word` still stop at the end of the row.
 - `get_line_unwrapped(row: int) -> str | None`: Get full logical line following wrapping
 - `find_matching_bracket(col: int, row: int) -> tuple[int, int] | None`: Find matching bracket/parenthesis (supports (), [], {}, <>)
-- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters
+- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters, or `None` when the position is not inside any. The selection is not changed
 - `select_word(col: int, row: int, word_chars: str | None = None) -> tuple[tuple[int, int], tuple[int, int]] | None`: Get word boundaries at a position for smart selection. Returns `((start_col, start_row), (end_col, end_row))`, or `None` if not on a word. Distinct from `select_word_at()`, which sets the active selection instead of just returning boundaries.
 
 #### Selection Management
@@ -1223,7 +1223,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 #### Appearance Settings (PTY-Specific)
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (ANSI colors 0-7 → 8-15)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is ignored and keeps the current value)
 
 **Note:** appearance settings such as `set_default_fg()`, `set_default_bg()`, and the other shared setters from the Terminal section are available on `PtyTerminal` too (shared definitions emit them for both classes). The [Method Availability](#method-availability) list covers the Terminal-only surface.
 
@@ -1420,8 +1420,8 @@ Unified image placement metadata across graphics protocols. Abstracts placement 
 - `columns: int | None`: Number of columns to display (Kitty `c=` parameter)
 - `rows: int | None`: Number of rows to display (Kitty `r=` parameter)
 - `z_index: int`: Z-index for layering (Kitty `z=` parameter, 0 = default)
-- `x_offset: int`: X offset within the cell in pixels (Kitty `x=` parameter)
-- `y_offset: int`: Y offset within the cell in pixels (Kitty `y=` parameter)
+- `x_offset: int`: X offset within the cell in pixels (Kitty `X=` parameter)
+- `y_offset: int`: Y offset within the cell in pixels (Kitty `Y=` parameter)
 
 ### ImageDimension
 
@@ -1928,7 +1928,7 @@ Tmux control mode notification.
 - `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `reply-body`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
 - `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's hook), `"self"` (the pane's own report through the `report-state` verb) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
 - `workspace_id: str | None`: For `agent-state-changed`, the pane's owning workspace id (`+N`, the side panel's grouping key — the same value `list-agents`' `ws=` token reports). `None` when the daemon sent no `ws=` token
-- `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane)
+- `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane). `subscription-changed` sets it only when the subscription is per pane
 - `window_id: str | None`: Window identifier
 - `session_id: str | None`: Session identifier
 - `name: str | None`: Session/window name; for `agent-state-changed`, `agent-released` and `agent-telemetry-changed`, the agent label; for `notification`, the title; for `pane-exited`, the exit code as a decimal string (deprecated — read `exit_code`; kept for one release)
@@ -1942,7 +1942,7 @@ Tmux control mode notification.
 - `command_number: int | None`: Command number; set for `begin`, `reply-body`, `end` and `error`
 - `flags: str | None`: Raw flags
 - `delay_ms: int | None`: Delay in milliseconds
-- `subscription_name: str | None`: Subscription name
+- `subscription_name: str | None`: Subscription name. `subscription-changed` also sets `session_id`, `window_id` and `pane_id` from the ids on the line, each `None` when the line names none (`-`)
 - `value: str | None`: Subscription value; for `agent-state-changed`, the agent's new state (`agent-released` and `agent-telemetry-changed` carry identity only — re-query `list-agents` for the payload); for `pane-border-color` (par-mux-fed), the pane's new own border color as `#rrggbb`, `None` when the color was cleared; for `cell-size` (par-mux-fed), the client cell size in pixels as `<W>x<H>`, for example `5x10`
 - `window_layout: str | None`: Window layout string; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
 - `window_visible_layout: str | None`: Visible window layout; set for `layout-change` and for `window-add` lines carrying the layout triple (`None` on a bare-id `window-add` line)
@@ -2371,6 +2371,26 @@ Encode a server message into binary protobuf format.
 | `"upload_requested"` | `format` | Host requested a file upload (e.g., `"tgz"`) |
 | `"screen_cleared"` | `include_scrollback` | Screen or scrollback cleared (`True` if scrollback was cleared: ED 3J, which keeps the screen, or `ESC c`). `CSI 3 J` on the alternate screen clears nothing and raises no event |
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
+| `"zone_opened"` | `zone_id`, `zone_type`, `abs_row_start` | Semantic zone opened |
+| `"zone_closed"` | `zone_id`, `zone_type`, `abs_row_start`, `abs_row_end`, `exit_code` | Semantic zone closed |
+| `"zone_scrolled_out"` | `zone_id`, `zone_type` | Semantic zone evicted from scrollback |
+| `"environment_changed"` | `key`, `value`, `old_value` | Environment variable changed |
+| `"remote_host_transition"` | `hostname`, `username`, `old_hostname`, `old_username` | Remote host changed |
+| `"sub_shell_detected"` | `depth`, `shell_type` | Sub-shell depth changed |
+| `"semantic_snapshot"` | `snapshot_json` | Semantic snapshot as a JSON string |
+| `"pane_size_status"` | `cols`, `rows`, `column_viewer`, `row_viewer` | Mirrored pane size and the viewers that limit it |
+| `"viewer_presence"` | `count`, `viewers` | Number and names of connected viewers |
+| `"pointer_shape_changed"` | `shape` | Mouse pointer shape changed (OSC 22) |
+| `"inline_image"` | `image_id`, `pane_id`, `format`, `width`, `height`, `data`, `col`, `row`, `pane`, `cols`, `rows` | Inline image |
+| `"upload_started"` | `upload_id` | Upload started |
+| `"upload_finished"` | `upload_id`, `path`, `error` | Upload finished |
+| `"mux_tree_snapshot"` | *(none — server-generated)* | par-mux workspace tree |
+| `"agent_roster"` | *(none — server-generated)* | par-mux agent roster |
+| `"agent_state_changed"` | *(none — server-generated)* | One agent's state changed or its pane was released |
+| `"pane_process_state"` | `pane_id`, `state`, `exit_code` | Pane process state changed |
+| `"pane_created"` | `correlation_id`, `session_id`, `window_id`, `pane_id` | Reply to a `pane_create_request` |
+| `"cell_borders"` | *(none — server-generated)* | Cell border sets and rows |
+| `"cell_border_rows"` | *(none — server-generated)* | Changed cell border rows |
 
 **Example:**
 ```python
@@ -2414,15 +2434,15 @@ Decode a binary protobuf server message into a Python dict with a `"type"` key a
 
 **`system_stats` message fields:**
 
-When `type` is `"system_stats"`, the dict contains:
+When `type` is `"system_stats"`, the dict contains the fields below. `cpu`, `memory`, `disks`, `networks` and `load_average` are absent from the dict when the host has no value, so read them with `msg.get()`. The other fields are always present and are `None` when unknown.
 
 | Field | Type | Description |
 |---|---|---|
-| `cpu` | `dict \| None` | `overall_usage_percent`, `physical_core_count`, `per_core_usage_percent`, `brand`, `frequency_mhz` |
-| `memory` | `dict \| None` | `total_bytes`, `used_bytes`, `available_bytes`, `swap_total_bytes`, `swap_used_bytes` |
+| `cpu` | `dict` | `overall_usage_percent`, `physical_core_count`, `per_core_usage_percent`, `brand`, `frequency_mhz` |
+| `memory` | `dict` | `total_bytes`, `used_bytes`, `available_bytes`, `swap_total_bytes`, `swap_used_bytes` |
 | `disks` | `list[dict]` | Each: `name`, `mount_point`, `total_bytes`, `available_bytes`, `kind`, `file_system`, `is_removable` |
 | `networks` | `list[dict]` | Each: `name`, `received_bytes`, `transmitted_bytes`, `total_received_bytes`, `total_transmitted_bytes`, `packets_received`, `packets_transmitted`, `errors_received`, `errors_transmitted` |
-| `load_average` | `dict \| None` | `one_minute`, `five_minutes`, `fifteen_minutes` |
+| `load_average` | `dict` | `one_minute`, `five_minutes`, `fifteen_minutes` |
 | `hostname` | `str \| None` | System hostname |
 | `os_name` | `str \| None` | Operating system name |
 | `os_version` | `str \| None` | OS version string |
@@ -2635,7 +2655,7 @@ print(f"Snapshot at {info['timestamp']}, size: {info['estimated_size_bytes']} by
 
 The library provides a C-compatible FFI layer for embedding the terminal emulator in C/C++ applications. All types use `#[repr(C)]` for ABI stability, pinned by `_Static_assert`s against the Rust side. The authoritative reference is the cbindgen-generated header `include/terminal_core.h` (regenerate with `make ffi-header`; the `TERM_*` constants and layout asserts live in the hand-written `terminal_core_layout.h`) — see the [FFI Guide](FFI_GUIDE.md) for the full surface (lifecycle, the damage-driven render loop, key encoding, snapshots, observers, and the `make xcframework` iOS build).
 
-The C surface is at ABI v4: every function carries the `ptec_` prefix. The FFI Guide's "ABI Version" section has the version table and v3 migration notes.
+Every function of the C surface carries the `ptec_` prefix. The [FFI Guide's "ABI Version" section](FFI_GUIDE.md#abi-version) has the version table and v3 migration notes.
 
 ### SharedCell
 
@@ -2647,7 +2667,7 @@ A frozen cell value with text, colors, and attributes.
 | `text_len` | `u8` | Number of valid bytes in `text` |
 | `fg_r`, `fg_g`, `fg_b` | `u8` | Foreground display color: live palette, OSC 10 default, bold brightening |
 | `bg_r`, `bg_g`, `bg_b` | `u8` | Background display color: live palette, OSC 11 default |
-| `attrs` | `u16` | `TERM_CELL_*` attributes (bits 0-11) plus `TERM_ATTR_DEFAULT_FG`, `TERM_ATTR_DEFAULT_BG`, `TERM_ATTR_HAS_COMBINING` (bits 12-14) |
+| `attrs` | `u16` | `TERM_CELL_*` attributes (bits 0-11) plus `TERM_ATTR_DEFAULT_FG`, `TERM_ATTR_DEFAULT_BG`, `TERM_ATTR_HAS_COMBINING`, `TERM_ATTR_HAS_BORDERS` (bits 12-15) |
 | `width` | `u8` | Display width of the character (typically 1 or 2) |
 
 The colors come from the Rust resolvers the Python readbacks share:

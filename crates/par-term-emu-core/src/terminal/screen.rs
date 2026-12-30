@@ -526,6 +526,10 @@ impl Terminal {
     }
 
     /// Select a semantic region based on delimiters
+    ///
+    /// With `delimiters`, returns the text between the pair around the
+    /// position, or None when the position is inside none; the selection is
+    /// not touched. With None, selects the word at the position.
     pub fn select_semantic_region(
         &mut self,
         col: usize,
@@ -533,27 +537,17 @@ impl Terminal {
         delimiters: Option<&str>,
     ) -> Option<String> {
         if let Some(delims) = delimiters {
-            // Use the proper delimiter-aware implementation from text_utils
             let grid = self.active_grid();
-            if let Some(content) = crate::text_utils::select_semantic_region(grid, col, row, delims)
-            {
-                return Some(content);
-            }
+            return crate::text_utils::select_semantic_region(grid, col, row, delims);
         }
-        // Fallback to word selection when no delimiters provided
-        if let Some(word) = self.get_word_at(col, row, delimiters) {
-            if let Some((start, end)) =
-                crate::text_utils::select_word(self.active_grid(), col, row, delimiters)
-            {
-                self.selection = Some(Selection {
-                    start,
-                    end,
-                    mode: SelectionMode::Character,
-                });
-                return Some(word);
-            }
-        }
-        None
+        let word = self.get_word_at(col, row, None)?;
+        let (start, end) = crate::text_utils::select_word(self.active_grid(), col, row, None)?;
+        self.selection = Some(Selection {
+            start,
+            end,
+            mode: SelectionMode::Character,
+        });
+        Some(word)
     }
 
     // === Text Extraction ===

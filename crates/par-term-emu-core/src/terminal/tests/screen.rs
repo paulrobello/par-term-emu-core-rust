@@ -388,6 +388,36 @@ fn test_select_semantic_region() {
 // ─── Damage Regions ────────────────────────────────────────────────────────
 
 #[test]
+fn semantic_region_miss_leaves_the_selection_alone() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"call f(a) end");
+    term.select_word_at(10, 0);
+    let before = term.get_selection();
+    assert!(before.is_some());
+    // "(" wants its pair around the column; "" and "x" name no pair at all.
+    for delimiters in ["()", "", "x"] {
+        for col in [0, 5, 10] {
+            assert_eq!(
+                term.select_semantic_region(col, 0, Some(delimiters)),
+                None,
+                "col {col}, delimiters {delimiters:?}"
+            );
+        }
+    }
+    assert_eq!(term.get_selection(), before);
+    assert_eq!(
+        term.select_semantic_region(7, 0, Some("()")),
+        Some("a".to_string())
+    );
+    assert_eq!(term.get_selection(), before);
+    assert_eq!(
+        term.select_semantic_region(0, 0, None),
+        Some("call".to_string())
+    );
+    assert_ne!(term.get_selection(), before);
+}
+
+#[test]
 fn test_add_and_poll_damage_region() {
     let mut term = Terminal::new(80, 24);
     term.add_damage_region(0, 0, 10, 5);
