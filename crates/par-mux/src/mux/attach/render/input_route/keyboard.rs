@@ -466,7 +466,7 @@ impl WindowSession {
 
     /// Hand a plain run to the modal that owns the keyboard, if one is
     /// up: the prompt, the menu, help, and the picker each eat bytes
-    /// until one closes them; resize mode exits on the first byte and
+    /// until one closes them; resize mode exits on the first character and
     /// consumes it (its arrows arrive as Key tokens, not bytes). The scroll viewport is
     /// not a run owner (see [`Modal`]'s precedence note). Returns how many
     /// bytes the owner read, or `None` when no modal owns the run.
@@ -480,9 +480,14 @@ impl WindowSession {
         let byte_handler: fn(&mut Self, &mut crate::mux::attach::conn::AttachConn, u8) -> bool =
             match &self.modals.current {
                 Modal::None | Modal::Copy(_) => return None,
+                // The key that leaves the mode is a whole character.
                 Modal::Resize => {
                     self.modals.close();
-                    return Some(1);
+                    let tail = bytes[1..]
+                        .iter()
+                        .take_while(|&&b| bytes[0] >= 0xc0 && b & 0xc0 == 0x80)
+                        .count();
+                    return Some(1 + tail);
                 }
                 Modal::Prompt(_) => |s, conn, byte| s.prompt_byte(conn, byte),
                 Modal::Menu(_) => |s, conn, byte| s.menu_byte(conn, byte),

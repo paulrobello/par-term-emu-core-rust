@@ -5144,3 +5144,20 @@ fn text_behind_a_closing_key_is_not_lost() {
     session.enter_palette();
     assert!(session.route_stdin_bytes(&mut conn, b"detach\rls"));
 }
+
+/// r6-attach-03: the key that leaves resize mode is its whole character.
+#[test]
+fn a_non_ascii_key_leaving_resize_mode_is_consumed_whole() {
+    for (run, sent) in [
+        ("\u{e9}yz", &["send-keys -t %1 -H 79 7a"][..]),
+        ("\u{e9}", &[]),
+        ("\u{65e5}yz", &["send-keys -t %1 -H 79 7a"]),
+    ] {
+        let (rx, mut conn, mut session) = two_pane_session("resize-utf8", FakeScript::default());
+        session.enter_resize();
+        session.route_plain(run.as_bytes(), &mut conn);
+        settle(&mut session, &mut conn);
+        assert!(!session.is_resize(), "{run:?}");
+        assert_eq!(drained(&rx), sent, "{run:?}");
+    }
+}
