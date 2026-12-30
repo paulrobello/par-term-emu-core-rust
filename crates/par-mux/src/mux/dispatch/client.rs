@@ -355,27 +355,32 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// cap: Bytes of user variable names and values a pane replay sends for the badge.
 const SEED_USER_VAR_MAX_BYTES: usize = 64 * 1024;
 
-/// One `%uservar <base64 name> <base64 value>` line for each user variable the
-/// badge format names: a mirror evaluates the format itself.
+/// One `%uservar <base64 name> <base64 value>` line for each user variable: a
+/// mirror evaluates the badge formats it is told later itself, so any of them
+/// may be named. Those the current format names come first, the rest by name;
+/// one that does not fit in [`SEED_USER_VAR_MAX_BYTES`] is left out.
 fn badge_user_vars(terminal: &par_term_emu_core::terminal::Terminal) -> Vec<String> {
     use base64::Engine as _;
     let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
-    let Some(format) = terminal.badge_format() else {
-        return Vec::new();
-    };
+    let named = terminal
+        .badge_format()
+        .map(par_term_emu_core::badge::badge_format_variables)
+        .unwrap_or_default();
+    let mut rest: Vec<&String> = terminal.get_user_vars().keys().collect();
+    rest.sort_unstable();
     let mut seen = std::collections::HashSet::new();
     let mut total = 0usize;
     let mut lines = Vec::new();
-    for name in par_term_emu_core::badge::badge_format_variables(format) {
-        let Some(value) = terminal.get_user_var(&name) else {
+    for name in named.iter().chain(rest) {
+        let Some(value) = terminal.get_user_var(name) else {
             continue;
         };
         let size = name.len() + value.len();
-        if total + size > SEED_USER_VAR_MAX_BYTES || !seen.insert(name.clone()) {
+        if total + size > SEED_USER_VAR_MAX_BYTES || !seen.insert(name) {
             continue;
         }
         total += size;
-        lines.push(format!("%uservar {} {}", encode(&name), encode(value)));
+        lines.push(format!("%uservar {} {}", encode(name), encode(value)));
     }
     lines
 }
@@ -1094,22 +1099,65 @@ mod graphics_seed_tests {
         assert_eq!(children(&section), Vec::<String>::new(), "{section}");
     }
 
+    /// The `(name, value)` of each `%uservar` line of `section`, in order.
+    fn user_vars(section: &str) -> Vec<(String, String)> {
+        use base64::Engine as _;
+        let decode = |text: &str| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text);
+            String::from_utf8(bytes.expect("base64")).expect("utf-8")
+        };
+        section
+            .lines()
+            .filter_map(|line| line.strip_prefix("%uservar "))
+            .map(|line| {
+                let (name, value) = line.split_once(' ').expect("name and value");
+                (decode(name), decode(value))
+            })
+            .collect()
+    }
+
+    fn names(section: &str) -> Vec<String> {
+        user_vars(section)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     /// r4-mirror-04: the user variables a badge format names are seeded ahead
-    /// of it, and no other.
+    /// of it and of the others, each once, within the byte cap.
     #[test]
     fn a_seed_names_the_user_variables_of_the_badge() {
         let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        for name in ["zed", "other", "branch", "abc"] {
+            terminal.set_user_var(name.into(), "main".into());
+        }
+        terminal.set_badge_format(Some(
+            "on \\(session.zed) \\(branch) \\(branch) \\(unset)".into(),
+        ));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        assert_eq!(names(&section), ["zed", "branch", "abc", "other"]);
+        assert!(section.lines().any(|line| line.starts_with("%badge ")));
+
+        // One that does not fit is left out, and the next ones still go.
+        terminal.set_user_var("zed".into(), "v".repeat(SEED_USER_VAR_MAX_BYTES));
+        terminal.set_user_var("abc".into(), "v".repeat(SEED_USER_VAR_MAX_BYTES - 20));
+        let section = graphics_seed_section(&terminal).expect("a badge");
+        assert_eq!(names(&section), ["branch", "abc"]);
+    }
+
+    /// r5-new-code-09: a mirror opened before the program sets its badge has
+    /// the variables the badge will name.
+    #[test]
+    fn a_mirror_given_the_badge_after_its_seed_fills_it_in() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
         terminal.set_user_var("branch".into(), "main".into());
-        terminal.set_user_var("other".into(), "x".into());
-        terminal.set_badge_format(Some("on \\(session.branch) \\(branch) \\(unset)".into()));
-        let section = graphics_seed_section(&terminal).expect("a badge");
-        let lines: Vec<&str> = section.lines().collect();
-        assert_eq!(lines[1], "%uservar YnJhbmNo bWFpbg==", "{section}");
-        assert!(lines[2].starts_with("%badge "), "{section}");
-        assert_eq!(lines.len(), 4, "{section}");
-        terminal.set_user_var("branch".into(), "v".repeat(70_000));
-        let section = graphics_seed_section(&terminal).expect("a badge");
-        assert!(!section.contains("%uservar"), "over the size cap");
+        let section = graphics_seed_section(&terminal).expect("a variable");
+        let mut mirror = par_term_emu_core::terminal::Terminal::new(20, 4);
+        for (name, value) in user_vars(&section) {
+            mirror.set_user_var(name, value);
+        }
+        mirror.set_badge_format(Some("on \\(branch)".into()));
+        assert_eq!(mirror.evaluate_badge().as_deref(), Some("on main"));
     }
 
     /// r4-mirror-06: the modes a mirror's later output depends on are named
