@@ -92,7 +92,7 @@ graph TB
 
 **Protocol Implementation Details:**
 - **Sixel**: DEC VT340 compatible bitmap graphics with color palette support
-- **iTerm2**: OSC 1337 inline images with base64 encoding; the payload is decoded by content sniffing, supporting every format the `image` crate has enabled (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TGA, TIFF, WebP, farbfeld)
+- **iTerm2**: OSC 1337 inline images with base64 encoding; the payload is decoded by content sniffing, supporting every format the `image` crate has enabled (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TIFF, WebP, farbfeld), and TGA files that end with the version 2.0 footer (`TRUEVISION-XFILE.`), since TGA has no signature at its start
 - **Kitty**: APC-based protocol with image ID reuse, virtual placements, and frame composition
 
 ## Quick Tests
