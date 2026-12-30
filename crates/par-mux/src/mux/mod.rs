@@ -27,6 +27,7 @@ pub mod discovery;
 #[path = "agent/doctor.rs"]
 pub mod doctor;
 pub mod emit;
+pub(crate) mod dir_check;
 pub mod events;
 pub(crate) mod fd_reserve;
 #[path = "agent/foreground.rs"]
