@@ -2235,7 +2235,11 @@ fn plain_router_forwards_literals_and_consumes_unbound_keys() {
     assert!(!session.route_plain(b"xyz", &mut conn));
     settle(&mut session, &mut conn);
     assert!(!session.is_resize(), "a typed run leaves resize mode");
-    assert!(drained(&rx).is_empty(), "and nothing leaks into the pane");
+    assert_eq!(
+        drained(&rx),
+        vec!["send-keys -t %1 -H 79 7a".to_string()],
+        "only the key that leaves it is consumed"
+    );
 }
 
 /// IME / CJK input after the prefix: a non-ASCII chord key is
@@ -5094,4 +5098,49 @@ fn a_chord_pressed_twice_counts_twice() {
         swaps(&rx, "swap-window"),
         ["swap-window -s @0 -t @1", "swap-window -s @0 -t @1"]
     );
+}
+
+/// r6-attach-03: what follows the key that closes a dialog in the same read
+/// is routed by the state then in force.
+#[test]
+fn text_behind_a_closing_key_is_not_lost() {
+    // A prompt, closed by Escape, by CR LF, and followed by a chord.
+    for close in [&b"\x1b"[..], b"\r\n", b"\r"] {
+        let (rx, mut conn, mut session) = two_pane_session("q-close", FakeScript::default());
+        chord(&mut session, &mut conn, b'$');
+        session.prompt_mut().text.clear();
+        drained(&rx);
+        let mut run = close.to_vec();
+        run.extend_from_slice(b"ls");
+        session.route_plain(&run, &mut conn);
+        settle(&mut session, &mut conn);
+        assert_eq!(drained(&rx), ["send-keys -t %1 -H 6c 73"], "{close:?}");
+    }
+
+    // The copy-mode search line: what follows Enter drives copy mode.
+    let (rx, mut conn, mut session) = two_pane_session("q-search", FakeScript::default());
+    for i in 0..60 {
+        session
+            .renderer
+            .feed_output(1, format!("line{i}\r\n").as_bytes());
+    }
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"?line\rqls", &mut conn);
+    settle(&mut session, &mut conn);
+    assert!(!session.is_copy(), "q after the commit leaves copy mode");
+    assert_eq!(typed_lines(&drained(&rx)), ["send-keys -t %1 -H 6c 73"]);
+
+    // A paste with a CR into a prompt: the tail never reaches the pane.
+    let (rx, mut conn, mut session) = two_pane_session("q-paste", FakeScript::default());
+    chord(&mut session, &mut conn, b'$');
+    session.route_stdin_bytes(&mut conn, b"\x1b[200~name\rrm -rf x\x1b[201~");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(!session.is_prompt());
+    assert!(typed_lines(&sent).is_empty(), "{sent:?}");
+
+    // Detach chosen with Enter in the command palette ends the client.
+    let (_rx, mut conn, mut session) = two_pane_session("q-detach", FakeScript::default());
+    session.enter_palette();
+    assert!(session.route_stdin_bytes(&mut conn, b"detach\rls"));
 }

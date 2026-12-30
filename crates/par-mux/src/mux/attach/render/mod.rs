@@ -1878,7 +1878,7 @@ impl WindowSession {
                 self.pending_cmds.input.push_back(token);
                 continue;
             }
-            if self.route_token(conn, token) {
+            if self.route_token(conn, token) || std::mem::take(&mut self.detach_requested) {
                 return true;
             }
         }
@@ -1941,9 +1941,6 @@ impl WindowSession {
             Token::Key(ev) => self.route_key(conn, &ev),
             Token::Mouse(mouse) => {
                 self.route_mouse(conn, mouse);
-                if std::mem::take(&mut self.detach_requested) {
-                    return true;
-                }
             }
             Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
             Token::Drop { col, row } => self.pane_drop_report(conn, col, row),

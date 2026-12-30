@@ -616,14 +616,14 @@ impl WindowSession {
     /// goes to the popup's pane. Returns true on detach.
     pub(super) fn popup_route_plain(&mut self, conn: &mut AttachConn, bytes: &[u8]) -> bool {
         let mut to_send = Vec::with_capacity(bytes.len());
-        for &byte in bytes {
+        for (at, &byte) in bytes.iter().enumerate() {
             if self.chords.input_route.prefix_pending {
                 self.arm_prefix(false);
                 let key = self.modals.popup.as_ref().map(|o| o.popup.key);
                 if Some(byte) == key {
                     self.popup_send(conn, &to_send);
                     self.close_popup(conn);
-                    return false;
+                    return self.route_rest(&bytes[at..], conn);
                 }
                 if byte == b'd' {
                     self.close_popup(conn);

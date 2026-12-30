@@ -172,7 +172,7 @@ impl WindowSession {
             let Some(token) = self.pending_cmds.input.pop_front() else {
                 break;
             };
-            detach = self.route_token(conn, token);
+            detach = self.route_token(conn, token) || std::mem::take(&mut self.detach_requested);
         }
         self.pending_cmds.expired = false;
         detach

@@ -137,17 +137,16 @@ impl WindowSession {
         // before every other router (the pane must see nothing of the
         // query).
         if self.modals.copy_search_line_up() {
-            for &byte in bytes {
+            for (at, &byte) in bytes.iter().enumerate() {
                 self.copy_search_byte(byte);
+                if !self.modals.copy_search_line_up() {
+                    return self.route_rest(&bytes[at..], conn);
+                }
             }
             return false;
         }
         if let Some(used) = self.feed_modal_run(bytes, conn) {
-            // The rest of a typed run waits for where a commit lands.
-            if self.input_held() {
-                self.hold_rest(&bytes[used..]);
-            }
-            return false;
+            return self.route_rest(&bytes[used - 1..], conn);
         }
         let mut to_send: Vec<u8> = Vec::with_capacity(bytes.len());
         for (at, &raw) in bytes.iter().enumerate() {
@@ -234,7 +233,6 @@ impl WindowSession {
                         if self.modals.popup_for_key(byte).is_some() {
                             self.open_popup(conn, byte);
                             // The popup owns the rest of the run.
-                            self.forward_run(conn, &to_send);
                             let rest = &bytes[at + 1..];
                             return !rest.is_empty() && self.popup_route_plain(conn, rest);
                         }
@@ -263,6 +261,37 @@ impl WindowSession {
         }
         self.forward_run(conn, &to_send);
         false
+    }
+
+    /// Route what a run holds after the byte that closed a modal or a
+    /// popup (`from[0]`) by the state now in force, or hold it behind the
+    /// navigation that byte started. The LF of a CR LF belongs to its CR.
+    /// Returns true on detach.
+    pub(in crate::mux::attach::render) fn route_rest(
+        &mut self,
+        from: &[u8],
+        conn: &mut crate::mux::attach::conn::AttachConn,
+    ) -> bool {
+        let rest = match from {
+            [b'\r', b'\n', rest @ ..] => rest,
+            [_, rest @ ..] => rest,
+            [] => return false,
+        };
+        // A detach chosen in a menu or the palette ends it here.
+        if self.detach_requested {
+            return false;
+        }
+        if self.input_held() {
+            self.hold_rest(rest);
+            return false;
+        }
+        if rest.is_empty() {
+            false
+        } else if self.modals.popup_active() {
+            self.popup_route_plain(conn, rest)
+        } else {
+            self.route_plain(rest, conn)
+        }
     }
 
     /// Forward a routed run to the focused pane. Typing snaps the pane's
@@ -437,9 +466,8 @@ impl WindowSession {
 
     /// Hand a plain run to the modal that owns the keyboard, if one is
     /// up: the prompt, the menu, help, and the picker each eat bytes
-    /// until one closes them (the closing byte and the rest of the run
-    /// are dropped); resize mode exits and consumes the run whole (its
-    /// arrows arrive as Key tokens, not bytes). The scroll viewport is
+    /// until one closes them; resize mode exits on the first byte and
+    /// consumes it (its arrows arrive as Key tokens, not bytes). The scroll viewport is
     /// not a run owner (see [`Modal`]'s precedence note). Returns how many
     /// bytes the owner read, or `None` when no modal owns the run.
     fn feed_modal_run(
@@ -454,7 +482,7 @@ impl WindowSession {
                 Modal::None | Modal::Copy(_) => return None,
                 Modal::Resize => {
                     self.modals.close();
-                    return Some(bytes.len());
+                    return Some(1);
                 }
                 Modal::Prompt(_) => |s, conn, byte| s.prompt_byte(conn, byte),
                 Modal::Menu(_) => |s, conn, byte| s.menu_byte(conn, byte),
