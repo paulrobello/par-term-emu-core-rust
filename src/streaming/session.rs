@@ -804,6 +804,10 @@ pub struct StreamSessionState {
     /// The `Shutdown` still to be sent: its reason, and the `output_applied`
     /// count that goes ahead of it.
     pending_shutdown: Mutex<Option<(String, Option<u64>)>>,
+    /// The reason of the `Shutdown` once broadcast. Held across that
+    /// broadcast and across a viewer's subscribe, so a viewer either
+    /// subscribes ahead of it or reads it here.
+    sent_shutdown: Mutex<Option<String>>,
     /// The broadcaster's pending frame. It takes each chunk off the queue
     /// under this lock, so an empty queue and batch mean nothing is on its way.
     output_batch: Mutex<OutputBatch>,
@@ -949,6 +953,7 @@ impl StreamSessionState {
             output_applied: RwLock::new(None),
             output_sent: Mutex::new(0),
             pending_shutdown: Mutex::new(None),
+            sent_shutdown: Mutex::new(None),
             output_batch: Mutex::default(),
             upload_owner: parking_lot::Mutex::new(None),
             metrics: SessionMetrics::new(),
@@ -1424,6 +1429,8 @@ impl StreamSessionState {
     /// batches and sends it), so the returned [`OutputCut`] drops the first
     /// frames' text the snapshot already holds. Subscribing first means
     /// nothing applied after the snapshot can be missing from the stream.
+    /// A viewer that joins after the `Shutdown` was broadcast gets a receiver
+    /// holding only that message.
     pub(crate) fn join_output(
         &self,
         client_id: &str,
@@ -1432,7 +1439,16 @@ impl StreamSessionState {
     ) -> (ServerMessage, broadcast::Receiver<ServerMessage>, OutputCut) {
         let (rx, sent) = {
             let sent = self.output_sent.lock();
-            (self.broadcast_tx.subscribe(), *sent)
+            let ended = self.sent_shutdown.lock();
+            let rx = match ended.as_ref() {
+                Some(reason) => {
+                    let (tx, rx) = broadcast::channel(1);
+                    let _ = tx.send(ServerMessage::shutdown(reason.clone()));
+                    rx
+                }
+                None => self.broadcast_tx.subscribe(),
+            };
+            (rx, *sent)
         };
         let (connect, applied, pending) =
             self.connect_message_at(client_id, readonly, allow_pane_create);
@@ -2194,9 +2210,23 @@ impl StreamSessionState {
     }
 
     fn send_shutdown(&self) {
+        let mut sent = self.sent_shutdown.lock();
         if let Some((reason, _)) = self.pending_shutdown.lock().take() {
-            self.broadcast(ServerMessage::shutdown(reason));
+            // A later shutdown of an ended session says nothing more.
+            if sent.is_none() {
+                self.broadcast(ServerMessage::shutdown(reason.clone()));
+                *sent = Some(reason);
+            }
         }
+    }
+
+    /// The `Shutdown` already broadcast, for a viewer whose lag may have
+    /// dropped it.
+    pub(crate) fn sent_shutdown(&self) -> Option<ServerMessage> {
+        self.sent_shutdown
+            .lock()
+            .clone()
+            .map(ServerMessage::shutdown)
     }
 
     /// Emit the batch as one `output` frame with its merged damage, then the
@@ -2668,6 +2698,42 @@ mod tests {
                 broadcaster.await.expect("broadcaster task");
             }
         }
+    }
+
+    /// A viewer that joins while the `Shutdown` is still behind queued output
+    /// receives both in order; one that joins after it was sent receives it.
+    /// Each gets it once, however often the session is shut down.
+    #[tokio::test]
+    async fn a_late_viewer_receives_the_shutdown() {
+        let session = Arc::new(StreamSessionState::new(
+            "late".to_string(),
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            None,
+            true,
+        ));
+        let queue = Arc::clone(&session.output_rx);
+        let held = queue.lock().await;
+        let tx = session.get_output_sender();
+        tx.try_send(OutputChunk::plain("tail".to_string()))
+            .expect("queued");
+        session.shutdown("done".to_string());
+        let (_, mut during, _) = session.join_output("during", false, false);
+        drop(held);
+        session.output_broadcaster_loop().await;
+        session.shutdown("again".to_string());
+        let (_, mut after, _) = session.join_output("after", false, false);
+
+        let drain = |rx: &mut broadcast::Receiver<ServerMessage>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|msg| match msg {
+                    ServerMessage::Output { data, .. } => Some(data),
+                    ServerMessage::Shutdown { reason } => Some(reason),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drain(&mut during), ["tail", "done"]);
+        assert_eq!(drain(&mut after), ["done"]);
     }
 
     /// A streamer-owned PTY whose program leaves a synchronized update open:
