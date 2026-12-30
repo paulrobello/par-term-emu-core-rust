@@ -1133,7 +1133,7 @@ fn rename_chords_open_seeded_prompts() {
     );
     session.leave_prompt();
     chord(&mut session, &mut conn, b'$');
-    assert_eq!(session.prompt().target, PromptTarget::Pane);
+    assert_eq!(session.prompt().target, PromptTarget::Pane(1));
     assert_eq!(session.prompt().text, "build");
 }
 
@@ -1324,7 +1324,7 @@ fn prompt_commits_send_each_targets_wire_spelling() {
     let (rx, mut conn, mut session) = two_pane_session("prompt-ren", FakeScript::default());
     for (target, typed, wire) in [
         (
-            PromptTarget::Pane,
+            PromptTarget::Pane(1),
             "my build",
             "select-pane -t %1 -T 'my build'",
         ),
@@ -1449,7 +1449,7 @@ fn prompt_bytes_edit_the_buffer_and_escape_cancels() {
 #[test]
 fn prompt_keys_append_chars_and_swallow_the_mouse() {
     let (rx, mut conn, mut session) = two_pane_session("prompt-key", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
     session.route_key(&mut conn, &TermKeyEvent::char_('é', 0));
     session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Left, 0));
@@ -1475,7 +1475,7 @@ fn prompt_keys_append_chars_and_swallow_the_mouse() {
 #[test]
 fn csi_u_shifted_chars_land_in_the_rename_prompt_buffer() {
     let (_rx, mut conn, mut session) = two_pane_session("prompt-shift", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
     session.route_stdin_bytes(&mut conn, b"\x1b[64;2u\x1b[65;2u");
     assert_eq!(session.prompt().text, "@A");
@@ -2283,7 +2283,7 @@ fn non_ascii_chord_key_is_swallowed_whole_or_folded() {
 #[test]
 fn cjk_text_reaches_the_prompt_and_commits_intact() {
     let (rx, mut conn, mut session) = two_pane_session("cjk-prompt", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     type_and_commit(&mut session, &mut conn, "ビルド 1");
     assert_eq!(
         drained(&rx),
@@ -2294,7 +2294,7 @@ fn cjk_text_reaches_the_prompt_and_commits_intact() {
     assert_eq!(drained(&rx), vec!["rename-window -t @0 編集".to_string()]);
 
     // A torn byte (stray continuation) never enters the field.
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
     session.route_plain(&[0x80, b'a'], &mut conn);
     assert_eq!(session.prompt().text, "a");
@@ -3572,7 +3572,7 @@ fn mouse_hit_maps_drags_and_the_pointer_modals() {
 
     session.modals.current = Modal::Prompt(PromptState {
         text: String::new(),
-        target: PromptTarget::Pane,
+        target: PromptTarget::Pane(1),
     });
     assert_eq!(session.mouse_hit(&sgr(0, 10, 6, false)), Hit::Consumed);
     session.modals.current = Modal::None;
@@ -4342,7 +4342,7 @@ fn a_refused_name_flashes_in_every_naming_prompt() {
         },
     );
     for target in [
-        PromptTarget::Pane,
+        PromptTarget::Pane(1),
         PromptTarget::Window("@0".to_string()),
         PromptTarget::Workspace("+2".to_string()),
         PromptTarget::NewWindow,
@@ -4833,4 +4833,50 @@ fn ctrl_and_alt_chords_do_not_type_into_filters() {
             assert_eq!(dialog_state(&session), before, "{dialog}: {chord:?}");
         }
     }
+}
+
+/// r6-attach-11: the pane rename prompt names the pane it was opened on,
+/// wherever the focus is by the commit, and a refusal flashes.
+#[test]
+fn pane_rename_prompt_keeps_the_pane_it_opened_on() {
+    let (rx, mut conn, mut session) = two_pane_session("panekeep", FakeScript::default());
+    chord(&mut session, &mut conn, b'$');
+    session.renderer.focus(2);
+    drained(&rx);
+    type_and_commit(&mut session, &mut conn, "build");
+    assert_eq!(
+        drained(&rx),
+        vec!["select-pane -t %1 -T 'build'".to_string()]
+    );
+
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("select-pane -t %1 -T 'gone'".to_string());
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "select-pane -t %1 -T 'gone'".to_string(),
+        "no such pane".to_string(),
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "panegone",
+        FakeScript {
+            failing,
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    chord(&mut session, &mut conn, b'$');
+    session.renderer.focus(2);
+    drained(&rx);
+    type_and_commit(&mut session, &mut conn, "gone");
+    assert_eq!(
+        drained(&rx),
+        vec!["select-pane -t %1 -T 'gone'".to_string()]
+    );
+    assert_eq!(session.chrome.flash_text(), Some("no such pane"));
+
+    // No focused pane: nothing to name, no prompt.
+    let (_rx, mut conn) = recording_conn("panenone");
+    let mut empty = WindowSession::new(80, 25);
+    chord(&mut empty, &mut conn, b'$');
+    assert!(!empty.is_prompt());
 }

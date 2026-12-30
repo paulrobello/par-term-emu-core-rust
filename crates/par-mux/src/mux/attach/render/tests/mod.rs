@@ -1600,7 +1600,7 @@ impl WindowSession {
 fn modal_hides_cursor_per_variant() {
     let prompt = Modal::Prompt(PromptState {
         text: String::new(),
-        target: PromptTarget::Pane,
+        target: PromptTarget::Pane(1),
     });
     let menu = Modal::Menu(MenuState {
         target: MenuTarget::Commands,
@@ -1639,7 +1639,7 @@ fn opening_a_modal_replaces_the_open_one() {
         !session.renderer.scroll_mode_active(1),
         "the replaced mode released its hold"
     );
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     assert!(session.is_prompt() && !session.is_help());
 }
 

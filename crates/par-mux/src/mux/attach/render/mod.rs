@@ -568,8 +568,9 @@ struct WindowSession {
 /// paths pass the shown id).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PromptTarget {
-    /// The focused pane's sticky user title.
-    Pane,
+    /// A pane's sticky user title, by pane id: the pane focused when the
+    /// prompt opened.
+    Pane(u32),
     /// A window's name, by id (`@N`).
     Window(String),
     /// A new window's name (the daemon creates the window on commit).

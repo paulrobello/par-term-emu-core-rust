@@ -71,7 +71,11 @@ impl WindowSession {
             ManagementKey::RenameWindow => {
                 self.enter_prompt(PromptTarget::Window(self.window.clone()));
             }
-            ManagementKey::RenamePane => self.enter_prompt(PromptTarget::Pane),
+            ManagementKey::RenamePane => {
+                if let Some(pane) = self.renderer.focused() {
+                    self.enter_prompt(PromptTarget::Pane(pane));
+                }
+            }
             ManagementKey::StatusBar => self.toggle_status_bar(),
             ManagementKey::BorderCycle => self.cycle_border_style(),
             ManagementKey::BorderColorCycle => self.chord_border_colors(conn),

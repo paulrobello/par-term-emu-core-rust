@@ -19,7 +19,7 @@ impl WindowSession {
     /// them) seed the next free index.
     pub(super) fn enter_prompt(&mut self, target: PromptTarget) {
         let seed = match &target {
-            PromptTarget::Pane => self.status.pane_title().to_string(),
+            PromptTarget::Pane(_) => self.status.pane_title().to_string(),
             PromptTarget::Window(id) => self
                 .status
                 .windows()
@@ -69,7 +69,7 @@ impl WindowSession {
             return;
         };
         let title = match &prompt.target {
-            PromptTarget::Pane => PROMPT_PANE_OVERLAY_TITLE,
+            PromptTarget::Pane(_) => PROMPT_PANE_OVERLAY_TITLE,
             PromptTarget::Window(_) => PROMPT_WINDOW_OVERLAY_TITLE,
             PromptTarget::NewWindow => PROMPT_NEW_WINDOW_OVERLAY_TITLE,
             PromptTarget::PromotePane(_) => PROMPT_PROMOTE_PANE_OVERLAY_TITLE,
@@ -182,12 +182,8 @@ impl WindowSession {
                 // dialog (the same restore as leave_prompt).
                 self.setting_prompt_commit(conn, &edit, &text);
             }
-            PromptTarget::Pane => {
-                let command = format!(
-                    "select-pane -t {} -T {}",
-                    self.focused_pane(),
-                    wire_quote(&text)
-                );
+            PromptTarget::Pane(pane) => {
+                let command = format!("select-pane -t %{pane} -T {}", wire_quote(&text));
                 self.send_naming(conn, &command);
                 self.leave_prompt();
                 self.status_inflight.dirty = true;
