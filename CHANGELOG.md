@@ -88,6 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`aff006f7`)
 
 ### Fixed
+- Streaming: a viewer that joins while its session closes, or lags past the
+  `shutdown` message, receives it and is disconnected. It stayed connected and
+  counted. (`5dc9e35e`)
+- par-mux (Unix): a SIGTERM sent just after the daemon starts listening takes
+  the clean shutdown path. It ended the daemon with no final save and left the
+  socket and the registry entry. (`04e1c1d9`)
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
   no longer sometimes leaves the client stopped with the terminal still in raw
   mode. SIGTTIN and SIGTTOU now give the terminal back as SIGTSTP does. On
