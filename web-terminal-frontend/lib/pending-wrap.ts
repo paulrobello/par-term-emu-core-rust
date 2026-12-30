@@ -1,0 +1,105 @@
+/**
+ * After a character in the last column the cursor waits to wrap, which
+ * xterm.js holds as `buffer.x === cols`. xterm.js and the server's terminal
+ * disagree on which sequences end that wait, so the server's rule is applied
+ * here. It needs xterm.js internals and does nothing when they are missing.
+ */
+import type { Terminal } from '@xterm/xterm';
+
+// What the public parser hands a CSI handler.
+type Params = (number | number[])[];
+
+interface Core {
+  _bufferService?: { cols: number; buffer: { x: number; savedX: number } };
+  _inputHandler?: {
+    tab(): boolean;
+    deleteChars(params: unknown): boolean;
+    insertChars(params: unknown): boolean;
+    restoreCursor(): boolean;
+    resetModePrivate(params: unknown): boolean;
+    _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
+  };
+}
+
+export function endPendingWrapLikeTheServer(term: Terminal): void {
+  const core = (term as unknown as { _core?: Core })._core;
+  const service = core?._bufferService;
+  const input = core?._inputHandler;
+  const parser = input?._parser;
+  if (
+    !service?.buffer ||
+    !input ||
+    typeof parser?.setExecuteHandler !== 'function' ||
+    [input.tab, input.deleteChars, input.insertChars, input.restoreCursor, input.resetModePrivate].some(
+      (method) => typeof method !== 'function',
+    )
+  ) {
+    return;
+  }
+
+  const end = (): void => {
+    if (service.buffer.x === service.cols) service.buffer.x = service.cols - 1;
+  };
+  const has = (params: Params, mode: number): boolean =>
+    params.includes(mode);
+
+  // Ended by the server, kept by xterm.js. xterm.js's own handler still runs.
+  for (const prefix of ['', '?']) {
+    for (const final of ['J', 'K']) {
+      term.parser.registerCsiHandler({ prefix, final }, (params) => {
+        // 1 (erase to the cursor) keeps the wait in both.
+        const mode = params[0] || 0;
+        if (mode === 0 || mode === 2) end();
+        return false;
+      });
+    }
+  }
+  const ends = (): boolean => {
+    end();
+    return false;
+  };
+  term.parser.registerCsiHandler({ final: 'I' }, ends);
+  term.parser.registerCsiHandler({ final: 'Z' }, ends);
+  term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, ends);
+  parser.setExecuteHandler('\t', () => {
+    end();
+    return input.tab();
+  });
+
+  // Kept by the server, ended by xterm.js: run its handler, then wait again.
+  const waitAgain = (): void => {
+    service.buffer.x = service.cols;
+  };
+  const keeps = (run: (params: Params) => void) => (params: Params): boolean => {
+    const waiting = service.buffer.x === service.cols;
+    run(params);
+    if (waiting) waitAgain();
+    return true;
+  };
+  // These handlers take xterm.js's own parameter object, not the public array.
+  const raw = (params: Params): unknown => ({
+    params: params.map((p) => (Array.isArray(p) ? p[0] : p)),
+    length: params.length,
+  });
+  term.parser.registerCsiHandler({ final: 'P' }, keeps((p) => input.deleteChars(raw(p))));
+  term.parser.registerCsiHandler({ final: '@' }, keeps((p) => input.insertChars(raw(p))));
+
+  // A restored cursor waits if it did when saved, unless autowrap is now off.
+  const restored = (): void => {
+    if (service.buffer.savedX === service.cols && term.modes.wraparoundMode) waitAgain();
+  };
+  const restore = (): boolean => {
+    input.restoreCursor();
+    restored();
+    return true;
+  };
+  term.parser.registerEscHandler({ final: '8' }, restore);
+  term.parser.registerCsiHandler({ final: 'u' }, restore);
+  term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
+    if (has(params, 7)) end();
+    if (!has(params, 1048) && !has(params, 1049)) return false;
+    input.resetModePrivate(raw(params));
+    restored();
+    return true;
+  });
+}

@@ -30,6 +30,7 @@ import {
   suppressTerminalReplies,
   watchServerOnly,
 } from '@/lib/terminal-replies';
+import { endPendingWrapLikeTheServer } from '@/lib/pending-wrap';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -692,6 +693,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       term.loadAddon(imageAddon);
       suppressTerminalReplies(term.parser);
       ignoreServerIgnored(term.parser);
+      endPendingWrapLikeTheServer(term);
       // Not from refresh content: a screen taken with margins on turns them on.
       watchServerOnly(term.parser, () => {
         if (!restoringModesRef.current) requestResync();
