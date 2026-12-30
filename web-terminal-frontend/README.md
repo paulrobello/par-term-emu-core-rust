@@ -12,7 +12,7 @@ A modern, sleek web-based terminal emulator built with Next.js, TypeScript, Tail
 - 📱 **Responsive Design**: Works on desktop and mobile devices
 - ⚡ **Performance**: WebGL rendering for smooth performance
 - 🔗 **Link Detection**: Clickable URLs in terminal output
-- 🌈 **Unicode Support**: Full Unicode 11 support including emojis
+- 🌈 **Unicode Support**: Character widths as the server's terminal counts them, including flags, skin tones and ZWJ emoji
 - 📲 **PWA Support**: Installable as a progressive web app with custom icons
 - 🖼️ **Inline Graphics**: Sixel and iTerm2 inline images via `@xterm/addon-image`
 
@@ -137,7 +137,7 @@ web-terminal-frontend/
   - `@xterm/addon-fit`: Auto-sizing addon
   - `@xterm/addon-webgl`: WebGL renderer for performance
   - `@xterm/addon-web-links`: Clickable URL detection
-  - `@xterm/addon-unicode11`: Unicode 11 support
+  - `@xterm/addon-unicode11`: Unicode 11 widths, the fallback for the page's own provider (`lib/unicode-widths.ts`)
   - `@xterm/addon-image`: Sixel and iTerm2 inline image rendering
 
 ## Customization

@@ -31,6 +31,7 @@ import {
   watchServerOnly,
 } from '@/lib/terminal-replies';
 import { endPendingWrapLikeTheServer } from '@/lib/pending-wrap';
+import { applyServerWidths } from '@/lib/unicode-widths';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -698,7 +699,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       watchServerOnly(term.parser, () => {
         if (!restoringModesRef.current) requestResync();
       });
+      // The addon's version stays if the page's own cannot be registered.
       term.unicode.activeVersion = '11';
+      applyServerWidths(term);
 
       // Wait for fonts to load before opening terminal
       if (document.fonts) {
