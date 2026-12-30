@@ -1487,10 +1487,10 @@ impl WindowSession {
         self.refit_renderer(cols, rows);
         let report = self.size_report(conn, &pane);
         if let Err(err) = conn.send_checked(&report) {
-            use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+            use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
             // The daemon closed the connection (an eviction): the pump's
             // drain sees that next and reconnects, which reports the size.
-            if matches!(err.kind(), BrokenPipe | ConnectionReset | UnexpectedEof) {
+            if matches!(err.kind(), BrokenPipe | ConnectionAborted | ConnectionReset) {
                 return Ok(());
             }
             return Err(format!("resize report failed: {err}"));
