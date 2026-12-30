@@ -491,3 +491,56 @@ fn set_variable_action_skips_an_empty_name() {
     assert!(changed_vars(&mut term, "=").is_empty());
     assert!(term.get_user_vars().is_empty());
 }
+
+// --- fire_once_per_line: a write elsewhere on a line does not fire it again ---
+
+/// Process `text`, scan, and return the matched texts.
+fn matched(term: &mut Terminal, text: &str) -> Vec<String> {
+    term.process(text.as_bytes());
+    TriggerEngine::process_trigger_scans(term);
+    TriggerEngine::poll_trigger_matches(term)
+        .into_iter()
+        .map(|m| m.text)
+        .collect()
+}
+
+fn trigger_terminal(pattern: &str) -> Terminal {
+    let mut term = Terminal::new(40, 5);
+    TriggerEngine::add_trigger(&mut term, "t".into(), pattern.into(), vec![]).unwrap();
+    term
+}
+
+#[test]
+fn text_echoed_behind_a_match_does_not_fire_it_again() {
+    let mut term = trigger_terminal("Password:");
+    assert_eq!(matched(&mut term, "Password: "), ["Password:"]);
+    for echo in ["*", "*", "\x1b[1@x", "漢", "e\u{301}", "\u{2764}\u{fe0f}"] {
+        assert!(matched(&mut term, echo).is_empty(), "{echo:?}");
+    }
+    assert_eq!(matched(&mut term, "\r\nPassword: "), ["Password:"]);
+}
+
+#[test]
+fn a_match_that_grows_or_is_written_again_fires_again() {
+    let mut term = trigger_terminal("ERROR: [a-z ]*[a-z]");
+    assert_eq!(matched(&mut term, "ERROR: dis"), ["ERROR: dis"]);
+    assert_eq!(matched(&mut term, "k full"), ["ERROR: disk full"]);
+    assert!(matched(&mut term, ".").is_empty());
+    assert_eq!(matched(&mut term, "\rERROR"), ["ERROR: disk full"]);
+}
+
+#[test]
+fn a_pending_row_keeps_its_written_columns_when_they_move() {
+    // Scrolled between the write and the scan.
+    let mut term = trigger_terminal("ERROR");
+    assert_eq!(matched(&mut term, "\x1b[5;1HERROR one"), ["ERROR"]);
+    assert!(matched(&mut term, " two\n\n").is_empty());
+    assert_eq!(matched(&mut term, "\x1b[5;1HERROR three\n"), ["ERROR"]);
+
+    // Moved within the row by DCH, ICH and insert mode before the scan.
+    for edit in ["\r\x1b[10P", "\r\x1b[7@", "\r\x1b[4habc\x1b[4l"] {
+        let mut term = trigger_terminal("ERROR");
+        let text = format!("          ERROR{edit}");
+        assert_eq!(matched(&mut term, &text), ["ERROR"], "{edit:?}");
+    }
+}

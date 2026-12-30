@@ -160,6 +160,7 @@ impl Terminal {
         let (bg, border_id) = (self.insert_bg(), self.attrs.border_id);
         self.active_grid_mut()
             .insert_chars_before(col, row, 1, end, bg, border_id);
+        self.triggers.mark_shifted(row, col);
     }
 
     /// DECALN (`ESC # 8`): fill the screen with default-attribute `E`s,
@@ -194,7 +195,7 @@ impl Terminal {
         self.cursor.goto(0, 0);
         self.pending_wrap = false;
         for row in 0..rows {
-            self.triggers.mark_written(row);
+            self.triggers.mark_written(row, 0, cols);
         }
     }
 
@@ -273,7 +274,7 @@ impl Terminal {
             );
             self.active_grid_mut()
                 .write_ascii(col, row, &rest[..n], &pen);
-            self.triggers.mark_written(row);
+            self.triggers.mark_written(row, col, col + n);
             self.cursor.col = col + n;
             if self.cursor.col >= cols {
                 // Delayed autowrap: stay in the last column, wrap on the
@@ -338,7 +339,7 @@ impl Terminal {
         for (at, cell) in (col..end).zip(pattern.iter().cycle()) {
             self.active_grid_mut().set(at, row, cell.clone());
         }
-        self.triggers.mark_written(row);
+        self.triggers.mark_written(row, col, end);
         self.cursor.col = end;
         if end >= cols {
             self.cursor.col = cols - 1;
@@ -630,6 +631,7 @@ impl Terminal {
                 blank,
                 pen_border_id,
             );
+            self.triggers.mark_shifted(cursor_row, cursor_col);
         }
 
         // A wide character this one half overwrites is blanked.
@@ -643,7 +645,8 @@ impl Terminal {
         );
         self.active_grid_mut().set(cursor_col, cursor_row, cell);
         // New text landed: render damage plus trigger scan
-        self.triggers.mark_written(cursor_row);
+        self.triggers
+            .mark_written(cursor_row, cursor_col, cursor_col + char_width.max(1));
 
         // Advance cursor by character width
         self.cursor.col += char_width;
@@ -811,7 +814,8 @@ impl Terminal {
                 }
             }
 
-            self.triggers.mark_written(target_row);
+            self.triggers
+                .mark_written(target_row, target_col, target_col + 2);
             return true;
         }
 
@@ -858,7 +862,8 @@ impl Terminal {
                 }
             }
 
-            self.triggers.mark_written(target_row);
+            self.triggers
+                .mark_written(target_row, target_col, target_col + 2);
             return true;
         }
 
@@ -959,9 +964,10 @@ impl Terminal {
                 }
             }
 
-            self.triggers.mark_written(prev_row);
+            self.triggers.mark_written(prev_row, prev_col, prev_col + 2);
             if cursor_row != prev_row {
-                self.triggers.mark_written(cursor_row);
+                self.triggers
+                    .mark_written(cursor_row, cursor_col, cursor_col + 1);
             }
             return;
         }
@@ -993,7 +999,7 @@ impl Terminal {
             return false;
         };
         self.active_grid_mut().vacate(col, row);
-        self.triggers.mark_written(row);
+        self.triggers.mark_written(row, col, col + 1);
         self.resolve_pending_wrap();
 
         let row = self.cursor.row;
@@ -1003,6 +1009,7 @@ impl Terminal {
             let blank = self.insert_bg();
             self.active_grid_mut()
                 .insert_chars_before(start, row, 1, end, blank, border_id);
+            self.triggers.mark_shifted(row, start);
         }
         self.active_grid_mut()
             .split_wide_chars_with_pen(row, start, start + 1, bg, border_id);
@@ -1054,6 +1061,7 @@ impl Terminal {
                 blank,
                 pen_border_id,
             );
+            self.triggers.mark_shifted(cursor_row, cursor_col);
         }
 
         let bg = cell.bg;
@@ -1065,7 +1073,8 @@ impl Terminal {
             pen_border_id,
         );
         self.active_grid_mut().set(cursor_col, cursor_row, cell);
-        self.triggers.mark_written(cursor_row);
+        self.triggers
+            .mark_written(cursor_row, cursor_col, cursor_col + 1);
 
         // Advance cursor by 1
         self.cursor.col += 1;

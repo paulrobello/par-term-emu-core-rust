@@ -138,7 +138,12 @@ pub struct Trigger {
     regex: regex::Regex,
     /// Whether this trigger is active
     pub enabled: bool,
-    /// Only match once per line (prevent duplicate matches on same line)
+    /// Only match once per line (prevent duplicate matches on same line).
+    ///
+    /// A scan reports the first match of a row only, and a later write to the
+    /// row reports it again only when the matched text itself is written
+    /// again or grows. A program that redraws a line therefore fires it
+    /// again.
     pub fire_once_per_line: bool,
     /// Actions to execute on match
     pub actions: Vec<TriggerAction>,
@@ -200,7 +205,9 @@ pub(crate) struct TriggerState {
     alt_bookmarks: HashSet<usize>,
     trigger_action_results: Vec<ActionResult>,
     max_action_results: usize,
-    pending_trigger_rows: HashSet<usize>,
+    /// Each pending row with the columns written since its last scan, as
+    /// `(start, end)` with `end` exclusive.
+    pending_trigger_rows: HashMap<usize, (usize, usize)>,
 }
 
 impl Default for TriggerState {
@@ -211,21 +218,31 @@ impl Default for TriggerState {
             alt_bookmarks: HashSet::new(),
             trigger_action_results: Vec::new(),
             max_action_results: 100,
-            pending_trigger_rows: HashSet::new(),
+            pending_trigger_rows: HashMap::new(),
         }
     }
 }
 
 impl TriggerState {
-    /// Queue a row for trigger scanning (ARC-064).
+    /// Queue a row for trigger scanning (ARC-064) with the columns
+    /// `start..end` the write covered.
     ///
     /// Triggers observe written text, not incidental render damage: only
     /// the printable-write path calls this, so erases, scrolls, attribute
     /// changes and screen switches cannot re-fire a trigger that already
     /// matched. Render damage still goes through `mark_row_dirty`.
-    pub(crate) fn mark_written(&mut self, row: usize) {
+    pub(crate) fn mark_written(&mut self, row: usize, start: usize, end: usize) {
         if self.trigger_registry.has_active_triggers() {
-            self.pending_trigger_rows.insert(row);
+            let written = self.pending_trigger_rows.entry(row).or_insert((start, end));
+            *written = (written.0.min(start), written.1.max(end));
+        }
+    }
+
+    /// The text of `row` from column `col` on moved sideways. A pending row
+    /// counts all of it as written: its written columns moved with it.
+    pub(crate) fn mark_shifted(&mut self, row: usize, col: usize) {
+        if let Some(written) = self.pending_trigger_rows.get_mut(&row) {
+            *written = (written.0.min(col), usize::MAX);
         }
     }
 
@@ -241,14 +258,15 @@ impl TriggerState {
         let pending = std::mem::take(&mut self.pending_trigger_rows);
         self.pending_trigger_rows = pending
             .into_iter()
-            .filter_map(|r| {
-                if r < top || r > bottom {
+            .filter_map(|(r, written)| {
+                let moved = if r < top || r > bottom {
                     Some(r)
                 } else if down {
                     (r + n <= bottom).then_some(r + n)
                 } else {
                     r.checked_sub(n).filter(|nr| *nr >= top)
-                }
+                };
+                moved.map(|r| (r, written))
             })
             .collect();
     }
@@ -269,7 +287,7 @@ impl TriggerState {
         top: usize,
         bottom: usize,
         grid_rows: usize,
-    ) -> Vec<usize> {
+    ) -> Vec<PendingRow> {
         if self.pending_trigger_rows.is_empty() || !self.trigger_registry.has_active_triggers() {
             return Vec::new();
         }
@@ -283,17 +301,17 @@ impl TriggerState {
         } else {
             (top, top + n - 1)
         };
-        let mut departing: Vec<usize> = self
+        let mut departing: Vec<PendingRow> = self
             .pending_trigger_rows
             .iter()
-            .copied()
-            .filter(|r| (first..=last).contains(r))
+            .map(|(r, written)| (*r, *written))
+            .filter(|(r, _)| (first..=last).contains(r))
             .collect();
         if departing.is_empty() {
             return departing;
         }
         departing.sort_unstable();
-        for r in &departing {
+        for (r, _) in &departing {
             self.pending_trigger_rows.remove(r);
         }
         departing
@@ -324,7 +342,7 @@ impl TriggerState {
     }
 
     /// Remove and return every pending row.
-    pub(crate) fn take_pending(&mut self) -> Vec<usize> {
+    pub(crate) fn take_pending(&mut self) -> Vec<PendingRow> {
         self.pending_trigger_rows.drain().collect()
     }
 
@@ -351,6 +369,9 @@ impl TriggerState {
         std::mem::swap(&mut self.trigger_registry, &mut old.trigger_registry);
     }
 }
+
+/// A screen row waiting for a scan and its written columns `(start, end)`.
+pub(crate) type PendingRow = (usize, (usize, usize));
 
 use super::semantic_snapshot::MAX_BOOKMARKS;
 use super::{BadgeState, BookmarksState, EventBroker, NotificationState, Terminal};
@@ -475,7 +496,7 @@ impl TriggerEngine {
             return;
         }
 
-        let rows_to_scan: Vec<usize> = term.triggers.take_pending();
+        let rows_to_scan = term.triggers.take_pending();
         let grid = if term.alt_screen_active {
             &term.alt_grid
         } else {
@@ -498,12 +519,16 @@ impl TriggerEngine {
     /// Scan the given visible rows of the active grid and run the actions
     /// of every match. Callers remove the rows from the pending set first,
     /// so each written row is scanned exactly once (ARC-064).
-    pub(super) fn scan_rows(grid: &Grid, ctx: &mut TriggerScanCtx<'_>, rows_to_scan: Vec<usize>) {
+    pub(super) fn scan_rows(
+        grid: &Grid,
+        ctx: &mut TriggerScanCtx<'_>,
+        rows_to_scan: Vec<PendingRow>,
+    ) {
         let cols = grid.cols();
 
         // Collect row texts and their char-to-grid-col mappings
-        let mut row_data: Vec<(usize, String, Vec<usize>)> = Vec::new();
-        for row in &rows_to_scan {
+        let mut row_data = Vec::new();
+        for (row, written) in &rows_to_scan {
             let text = grid.row_text(*row);
             if !text.trim().is_empty() {
                 let r = *row;
@@ -519,16 +544,18 @@ impl TriggerEngine {
                             .unwrap_or(1)
                     },
                 );
-                row_data.push((*row, text, mapping));
+                row_data.push((*row, text, mapping, *written));
             }
         }
 
         // Scan each row
-        for (row, text, mapping) in &row_data {
-            let matches =
-                ctx.triggers
-                    .trigger_registry
-                    .scan_line(*row, text, Some(mapping.as_slice()));
+        for (row, text, mapping, written) in &row_data {
+            let matches = ctx.triggers.trigger_registry.scan_written(
+                *row,
+                text,
+                Some(mapping.as_slice()),
+                Some(*written),
+            );
 
             for trigger_match in &matches {
                 // Execute actions for this match
@@ -963,6 +990,19 @@ impl TriggerRegistry {
         text: &str,
         char_to_grid_col: Option<&[usize]>,
     ) -> Vec<TriggerMatch> {
+        self.scan_written(row, text, char_to_grid_col, None)
+    }
+
+    /// [`TriggerRegistry::scan_line`] for a row of which the columns
+    /// `written` changed: a `fire_once_per_line` trigger drops a match that
+    /// holds none of them.
+    fn scan_written(
+        &mut self,
+        row: usize,
+        text: &str,
+        char_to_grid_col: Option<&[usize]>,
+        written: Option<(usize, usize)>,
+    ) -> Vec<TriggerMatch> {
         let regex_set = match &self.regex_set {
             Some(rs) => rs,
             None => return Vec::new(),
@@ -1011,6 +1051,13 @@ impl TriggerRegistry {
                     full_match.end(),
                     char_to_grid_col,
                 );
+
+                if fire_once
+                    && !full_match.is_empty()
+                    && written.is_some_and(|(from, to)| end_col <= from || col >= to)
+                {
+                    break;
+                }
 
                 let trigger_match = TriggerMatch {
                     trigger_id,
