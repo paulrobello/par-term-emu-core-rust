@@ -195,3 +195,73 @@ fn a_full_screen_program_evicts_no_image_of_the_main_screen() {
     let ids: Vec<u32> = shown(&term).iter().map(|image| image.0).collect();
     assert_eq!(ids, (1..=10).collect::<Vec<_>>());
 }
+
+/// A 10x4 cell iTerm2 image and a 2x3 cell Sixel image, at the cursor.
+fn inline_images() -> [Vec<u8>; 2] {
+    use base64::Engine as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    [
+        format!("\x1b]1337;File=inline=1;width=10;height=4;preserveAspectRatio=0:{data}\x07")
+            .into_bytes(),
+        b"\x1bPq#1;2;100;0;0#1!2~\x1b\\".to_vec(),
+    ]
+}
+
+/// Images left after `output` follows `image` placed at `(row 2, col 3)`,
+/// counted from 1.
+fn left_after(image: &[u8], output: &str) -> usize {
+    let mut term = Terminal::with_scrollback(20, 8, 50);
+    term.process(b"\x1b[2;3H");
+    term.process(image);
+    assert_eq!(term.graphics_count(), 1);
+    term.process(output.as_bytes());
+    term.graphics_count()
+}
+
+#[test]
+fn erasing_all_the_cells_of_an_inline_image_removes_it() {
+    for image in inline_images() {
+        let (cols, rows) = {
+            let mut term = Terminal::new(20, 8);
+            term.process(&image);
+            term.all_graphics()[0].cell_span(1, 2)
+        };
+        let (last_row, last_col) = (2 + rows - 1, 3 + cols - 1);
+        for decsed in ["", "?"] {
+            // From the first cell of the image or before it, to the end.
+            for (row, col) in [(1, 1), (2, 1), (2, 3), (1, 20)] {
+                let output = format!("\x1b[{row};{col}H\x1b[{decsed}J");
+                assert_eq!(left_after(&image, &output), 0, "{output:?}");
+            }
+            // From the start, to the last cell of the image or past it.
+            for (row, col) in [(last_row, last_col), (last_row + 1, 1), (8, 20)] {
+                let output = format!("\x1b[{row};{col}H\x1b[{decsed}1J");
+                assert_eq!(left_after(&image, &output), 0, "{output:?}");
+            }
+            // Only a part of the image lies in the range.
+            for output in [
+                format!("\x1b[2;4H\x1b[{decsed}J"),
+                format!("\x1b[3;1H\x1b[{decsed}J"),
+                format!("\x1b[{last_row};{}H\x1b[{decsed}1J", last_col - 1),
+            ] {
+                assert_eq!(left_after(&image, &output), 1, "{output:?}");
+            }
+        }
+        // The other screen keeps its images.
+        let other = "\x1b[?47h\x1b[H\x1b[J\x1b[8;20H\x1b[1J\x1b[?47l";
+        assert_eq!(left_after(&image, other), 1);
+    }
+}
+
+#[test]
+fn erasing_below_or_above_keeps_a_kitty_image() {
+    for output in ["\x1b[H\x1b[J", "\x1b[6;20H\x1b[1J", "\x1b[H\x1b[?J"] {
+        let mut term = with_primary_image();
+        term.process(output.as_bytes());
+        assert_eq!(term.graphics_count(), 1, "{output:?}");
+    }
+}

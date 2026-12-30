@@ -1203,6 +1203,34 @@ impl GraphicsStore {
         self.retain_placements(|g| g.position.1 < rows);
     }
 
+    /// Drop the Sixel and iTerm2 placements of the screen in use whose
+    /// visible cells `erased` covers. It is given the first and the last of
+    /// them as `(row, col)` on a screen of `size` `(cols, rows)`. Kitty
+    /// images are not tied to the cells: their protocol deletes them.
+    pub(crate) fn erase_inline_placements(
+        &mut self,
+        (cols, rows): (usize, usize),
+        erased: impl Fn((usize, usize), (usize, usize)) -> bool,
+    ) {
+        let screen = self.active_buffer;
+        self.retain_placements(|g| {
+            if g.protocol == GraphicProtocol::Kitty || g.placement.buffer != screen {
+                return true;
+            }
+            let (col, row) = g.position;
+            let (width, height) = g.cell_span(1, 2);
+            let shown = height.saturating_sub(g.scroll_offset_rows);
+            if shown == 0 || col >= cols || row >= rows {
+                return true;
+            }
+            let last = (
+                (row + shown - 1).min(rows - 1),
+                (col + width.max(1) - 1).min(cols - 1),
+            );
+            !erased((row, col), last)
+        });
+    }
+
     /// [`Self::retain_placements`] for the scrollback.
     fn retain_scrollback(&mut self, mut keep: impl FnMut(&TerminalGraphic) -> bool) {
         self.settle_ledger();
