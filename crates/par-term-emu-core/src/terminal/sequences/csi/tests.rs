@@ -1423,6 +1423,25 @@ fn rep_repeats_the_character_printed_last() {
 }
 
 #[test]
+fn rep_does_not_repeat_a_character_that_joins_the_cell_before_it() {
+    // A skin tone joins its base and has no cell of its own to repeat.
+    let mut term = Terminal::new(20, 4);
+    term.process("\u{1F44D}\u{1F3FD}".as_bytes());
+    let before = (rep_row(&term, 0), term.cursor().col);
+    term.process(b"\x1b[3b");
+    assert_eq!((rep_row(&term, 0), term.cursor().col), before);
+    // A flag repeats its last code point only, as separate indicators.
+    let mut term = Terminal::new(20, 4);
+    term.process("\u{1F1FA}\u{1F1F8}\x1b[3b".as_bytes());
+    assert_eq!(rep_row(&term, 0).matches('\u{1F1F8}').count(), 4);
+    // With per-code-point widths a skin tone is a character of its own.
+    let mut term = Terminal::new(20, 4);
+    term.set_codepoint_widths(true);
+    term.process("\u{1F3FD}\x1b[1b".as_bytes());
+    assert_eq!(term.cursor().col, 4);
+}
+
+#[test]
 fn rep_does_nothing_without_a_character_right_before_it() {
     // Nothing printed yet, after a control, after another sequence, and a
     // second REP in a row (as xterm.js does).
