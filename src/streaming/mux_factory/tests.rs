@@ -5535,3 +5535,127 @@ fn a_cleared_user_title_stays_gone_when_the_program_restores_its_title() {
     next(&mut control, "THREE");
     assert_eq!(title(), "prog");
 }
+
+/// Two windows for a `workspace-active` mirror: the first runs `script` and is
+/// shown, the second is a shell. Returns both pane ids, `%N`.
+#[cfg(unix)]
+fn two_windows(control: &mut MuxClient, first: &str, script: &str) -> (String, String) {
+    let first = first
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let window = control
+        .send("new-window -t stream")
+        .expect("new-window")
+        .join("");
+    let second = control
+        .send(&format!("list-panes -t {}", window.trim()))
+        .expect("list-panes")
+        .join("");
+    let second = second
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    assert_ne!(second, first);
+    await_shell(control, &second);
+    control
+        .send(&format!("respawn-pane -k -t {first} sh -c '{script}'"))
+        .expect("respawn");
+    (first, second)
+}
+
+#[cfg(unix)]
+fn select_and_wait(control: &mut MuxClient, link: &super::mirror::MirrorLink, pane: &str) {
+    let info = control
+        .send(&format!("pane-info -t {pane}"))
+        .expect("pane-info")
+        .join("");
+    let (window, _, _) = parse_pane_info(&info).expect("pane-info reply");
+    control
+        .send(&format!("select-window -t {window}"))
+        .expect("select-window");
+    wait("the mirror to move", || {
+        (format!("%{}", link.pane()) != pane).then(|| format!("shows %{}", link.pane()))
+    });
+}
+
+/// r5-streamer-04: a send blocked on a program that does not read is given up
+/// when the shown pane changes, and nothing typed at that program reaches the
+/// new pane.
+#[cfg(unix)]
+#[test]
+fn input_blocked_on_the_old_pane_does_not_hold_up_the_new_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let (deaf, shell) = two_windows(
+        &mut control,
+        &pane,
+        "stty raw -echo; echo READY; dd bs=1 count=4 >/dev/null 2>&1; echo GOT; exec sleep 120",
+    );
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    wait_pane(&mut control, &deaf, "READY");
+
+    session.send_input(vec![b'z'; 200 * 1024]);
+    session.send_input(b"LEFTOVER".to_vec());
+    wait_pane(&mut control, &deaf, "GOT");
+    select_and_wait(&mut control, &link, &shell);
+    session.send_input(b"echo NEW''PANE\r".to_vec());
+    wait_pane(&mut control, &shell, "NEWPANE");
+
+    let screen = control
+        .send(&format!("capture-pane -t {shell}"))
+        .expect("capture")
+        .join("\n");
+    assert!(
+        !screen.contains("zzzz") && !screen.contains("LEFTOVER"),
+        "{screen}"
+    );
+    control.send(&format!("kill-pane -t {deaf}")).ok();
+}
+
+/// r5-streamer-04: what was sent to a pane that reads arrives there, although
+/// the input connection is replaced for the next pane right behind it.
+#[cfg(unix)]
+#[test]
+fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    let file = dir.path().join("got");
+    let (reader, shell) = two_windows(
+        &mut control,
+        &pane,
+        &format!("stty raw -echo; echo READY; cat > \"{}\"", file.display()),
+    );
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    wait_pane(&mut control, &reader, "READY");
+    let writer = session
+        .pty_writer
+        .read()
+        .as_ref()
+        .cloned()
+        .expect("a mux-backed session accepts input");
+
+    // Many commands, so that most are unread when the connection is replaced.
+    let chunk = [b'k'; 512];
+    let mut sent = 0;
+    for _ in 0..200 {
+        writer.lock().write_all(&chunk).expect("input write");
+        sent += chunk.len();
+    }
+    select_and_wait(&mut control, &link, &shell);
+    writer.lock().write_all(b"echo NEW''PANE\r").expect("write");
+    wait_pane(&mut control, &shell, "NEWPANE");
+
+    wait("every key in the first pane", || {
+        let got = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
+        (got != sent).then(|| format!("{got} of {sent}"))
+    });
+}

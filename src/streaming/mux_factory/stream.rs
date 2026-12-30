@@ -95,28 +95,38 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
 /// command grammar's quoting entirely. The pane is read at write time so a
 /// `workspace-active` mirror's input follows its retarget; one write() call
 /// stays on one pane even across a mid-paste switch.
+///
+/// Each pane has a connection of its own: a send to a program that does not
+/// read blocks the daemon's side of it, which must not delay the next pane. A
+/// send still blocked at the switch is given up.
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
     pub(super) socket: PathBuf,
-    pub(super) conn: Option<InputConn>,
+    /// The connection and the pane it has been sending to.
+    pub(super) conn: Option<(u32, InputConn)>,
 }
 
 impl Write for SendKeysWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let link = &self.link;
-        let gone = || link.closed.load(Ordering::Relaxed) || !link.alive.load(Ordering::Relaxed);
+        let pane = link.pane();
+        let gone = || {
+            link.closed.load(Ordering::Relaxed)
+                || !link.alive.load(Ordering::Relaxed)
+                || link.pane() != pane
+        };
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let pane = link.pane();
+        self.conn.take_if(|(sends_to, _)| *sends_to != pane);
         let conn = match &mut self.conn {
-            Some(conn) => conn,
+            Some((_, conn)) => conn,
             none => {
                 let conn = InputConn::open(&self.socket)?;
                 if conn.daemon != link.daemon {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                none.insert(conn)
+                &mut none.insert((pane, conn)).1
             }
         };
         for chunk in buf.chunks(INPUT_CHUNK) {
