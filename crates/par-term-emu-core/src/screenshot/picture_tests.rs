@@ -3,6 +3,7 @@
 use super::*;
 use crate::color::Color;
 use crate::graphics::{next_graphic_id, GraphicProtocol};
+use crate::test_time::{assert_within, TEST_DEADLINE};
 
 const COLS: usize = 6;
 const ROWS: usize = 4;
@@ -450,20 +451,27 @@ fn overlapping_half_block_images_blend_in_z_order() {
 }
 
 #[test]
-#[ignore = "load-sensitive: a wall-clock bound"]
+#[ignore = "load-sensitive: compares two render timings"]
 fn a_thousand_placements_in_half_blocks_render_quickly() {
-    // One 2x2 half-transparent red image, placed 1,000 times over the screen.
-    let mut term = Terminal::new(200, 60);
-    term.process(b"\x1b_Ga=t,i=1,s=2,v=2,q=2;/wAAgP8AAID/AACA/wAAgA==\x1b\\\x1b[H");
-    for p in 1..=1000 {
-        let place = format!("\x1b_Ga=p,i=1,p={p},C=1,q=2,c=200,r=60\x1b\\");
-        term.process(place.as_bytes());
-    }
-    assert_eq!(term.graphics_store().graphics_count(), 1000);
-    let start = std::time::Instant::now();
-    Shot::take(&term, mode_config(SixelRenderMode::HalfBlocks));
-    let took = start.elapsed();
-    assert!(took.as_secs_f32() < 2.0, "took {took:?}");
+    // One 2x2 half-transparent red image, placed over the whole screen.
+    let placed = |count: usize| {
+        let mut term = Terminal::new(200, 60);
+        term.process(b"\x1b_Ga=t,i=1,s=2,v=2,q=2;/wAAgP8AAID/AACA/wAAgA==\x1b\\\x1b[H");
+        for p in 1..=count {
+            let place = format!("\x1b_Ga=p,i=1,p={p},C=1,q=2,c=200,r=60\x1b\\");
+            term.process(place.as_bytes());
+        }
+        assert_eq!(term.graphics_store().graphics_count(), count);
+        term
+    };
+    let (one, thousand) = (placed(1), placed(1000));
+    let time = |term: &Terminal| {
+        let start = std::time::Instant::now();
+        Shot::take(term, mode_config(SixelRenderMode::HalfBlocks));
+        start.elapsed()
+    };
+    // A blend per pixel per placement would cost hundreds of times one.
+    assert_within(20, || time(&one), || time(&thousand));
 }
 
 /// A config that draws the colours given by SGR unchanged.
@@ -646,9 +654,7 @@ fn covered_images_in_pixels_mode_cost_little() {
             .unwrap();
         start.elapsed()
     };
-    let (one, many) = (took(1), took(150));
-    println!("one {one:?}, 150 {many:?}");
-    assert!(many < 10 * one, "one {one:?}, 150 {many:?}");
+    assert_within(10, || took(1), || took(150));
 }
 
 #[test]
@@ -701,7 +707,7 @@ fn a_damaged_main_font_is_not_shaped_on_a_flag_row() {
         let term = term_with("H \u{1F1FA}\u{1F1F8}");
         done.send(render_terminal(&term, config, 0).map(|_| ()))
     });
-    let result = rendered.recv_timeout(std::time::Duration::from_secs(20));
+    let result = rendered.recv_timeout(TEST_DEADLINE);
     std::fs::remove_file(path).ok();
     result
         .expect("the render did not finish")

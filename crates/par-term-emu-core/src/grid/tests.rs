@@ -2442,26 +2442,17 @@ fn rows_a_reflow_adds_have_no_written_part() {
 fn one_wrapped_line_reflows_about_as_fast_as_separate_lines() {
     let timed = |line_len: usize| {
         let (cols, rows) = (100, 4000);
-        (0..3)
-            .map(|_| {
-                let mut grid = Grid::new(cols, rows, 0);
-                for row in 0..rows {
-                    for col in 0..cols - 1 {
-                        grid.set(col, row, Cell::new('x'));
-                    }
-                    grid.set(cols - 1, row, Cell::new('x'));
-                    grid.set_line_wrapped(row, (row + 1) % line_len != 0);
-                }
-                let start = std::time::Instant::now();
-                grid.resize(cols - 1, rows);
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+        let mut grid = Grid::new(cols, rows, 0);
+        for row in 0..rows {
+            for col in 0..cols - 1 {
+                grid.set(col, row, Cell::new('x'));
+            }
+            grid.set(cols - 1, row, Cell::new('x'));
+            grid.set_line_wrapped(row, (row + 1) % line_len != 0);
+        }
+        let start = std::time::Instant::now();
+        grid.resize(cols - 1, rows);
+        start.elapsed()
     };
-    let (separate, one) = (timed(1), timed(4000));
-    assert!(
-        one < separate * 8,
-        "one line {one:?}, separate {separate:?}"
-    );
+    crate::test_time::assert_within(8, || timed(1), || timed(4000));
 }

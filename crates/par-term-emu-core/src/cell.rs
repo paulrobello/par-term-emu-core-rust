@@ -1096,33 +1096,19 @@ mod tests {
         assert_eq!(cell1.flags, cell2.flags);
     }
 
-    /// ARC-005/QA-004: bulk-cloning cells that carry combining marks must stay
-    /// cheap. With the packed layout, marks live in a refcount-shared
-    /// `Arc<[char]>` inside the cell, so each clone is an atomic increment
-    /// rather than a per-clone deep copy — the same allocation-free
-    /// characteristic SmallVec's inline buffer gave the 4-mark case.
+    /// Marks live in a refcount-shared `Arc<[char]>`, so that a reflow or a
+    /// scroll clones a cell without copying them.
     #[test]
-    fn cloning_combining_cells_is_fast_at_scale() {
+    fn cloning_a_combining_cell_shares_its_marks() {
         // base char + 3 combining marks
         let cell = Cell::from_grapheme("e\u{0301}\u{0302}\u{0303}");
         assert_eq!(cell.combining().len(), 3);
 
-        // ~800k clones ≈ a 10k-line × 80-col reflow/scroll (the audit's worst case).
-        let start = std::time::Instant::now();
-        let clones: Vec<Cell> = std::iter::repeat_with(|| cell.clone())
-            .take(80 * 10_000)
-            .collect();
-        let elapsed = start.elapsed();
-        assert!(clones.iter().all(|c| c == &cell));
-        drop(clones);
-
-        // Coarse sanity net only. The budget must absorb scheduler load while
-        // staying far below the seconds-scale allocation storm of a per-clone
-        // deep copy.
+        let clone = cell.clone();
+        assert_eq!(clone, cell);
         assert!(
-            elapsed < std::time::Duration::from_millis(5000),
-            "cloning 800k combining-bearing cells took {:?}, expected < 5000ms",
-            elapsed
+            std::ptr::eq(clone.combining(), cell.combining()),
+            "the clone copied the marks"
         );
     }
 }
