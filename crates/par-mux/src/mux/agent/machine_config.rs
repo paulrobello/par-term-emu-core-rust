@@ -591,8 +591,8 @@ mod tests {
     /// backslash may stay inside them.
     #[test]
     fn shell_quote_keeps_backslashes_out_of_the_quotes() {
-        assert_eq!(shell_quote(r"a\b"), r"'a'\\'b'");
-        assert_eq!(shell_quote(r"\'"), r"''\\''\'''");
+        assert_eq!(shell_quote(r#"a\b"#), r#"'a'\\'b'"#);
+        assert_eq!(shell_quote(r#"\'"#), r#"''\\''\'''"#);
         assert_eq!(shell_quote("=ls"), "'=ls'");
         assert_eq!(shell_quote("%self"), "'%self'");
         assert_eq!(shell_quote("a=%b"), "a=%b");
@@ -603,12 +603,12 @@ mod tests {
     #[test]
     fn shell_quote_round_trips_through_real_shells() {
         let words = [
-            r"a\b",
-            r"\",
-            r"\\",
+            r#"a\b"#,
+            r#"\"#,
+            r#"\\"#,
             "'",
-            r"\'",
-            r"don\'t; echo INJECTED; echo \'x",
+            r#"\'"#,
+            r#"don\'t; echo INJECTED; echo \'x"#,
             "=ls",
             "%self",
             "$HOME a",
