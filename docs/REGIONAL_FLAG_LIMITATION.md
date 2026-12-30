@@ -37,7 +37,7 @@ Regional indicator flags would violate this model if each codepoint were stored 
 2. **Width 1 each**: Each regional indicator has width 1 (per `unicode-width` crate)
 3. **Should be width 2**: Visually, they should render as a single wide (2-cell) emoji
 
-The backend resolves this by combining the pair into one cell (see [What Happens Now](#what-happens-now) below); the remaining problem is on the frontend side.
+The backend resolves this by combining the pair into one cell (see [What Happens Now](#what-happens-now) below); the remaining problem is in the HTML client.
 
 ```mermaid
 graph TD
@@ -47,7 +47,7 @@ graph TD
     Char2[U+1F1F8 Regional Indicator S]
     Cell1[Grid Cell: Width=2, second indicator as combining char]
     Spacer[Spacer Cell: Width=1]
-    Display[Web Frontend: Two Separate Chars]
+    Display[HTML Client: Two Separate Chars]
     Expected[Expected: Single Flag Emoji]
 
     Input --> Parser
@@ -96,6 +96,8 @@ The HTML client receives the data correctly but may not render properly:
 
 ## Why Can't We Fix This Now?
 
+This section is about the HTML client. The Next.js client already groups these emoji.
+
 ### xterm.js Grapheme Cluster Addon
 
 The xterm.js team developed a solution: `@xterm/addon-unicode-graphemes`
@@ -104,7 +106,7 @@ The xterm.js team developed a solution: `@xterm/addon-unicode-graphemes`
 - Published to npm on 2025-12-22: `0.4.0` is the `latest` tag; an active `0.5.0-beta` line is in progress
 - Available on CDN (jsDelivr, unpkg) at `lib/addon-unicode-graphemes.js` <!-- doc-path: example -->
 - **Still flagged experimental upstream**: the package is published with the warning "This addon is currently experimental and may introduce unexpected and non-standard behavior"
-- Not yet integrated into this project's web clients (both still use `@xterm/addon-unicode11`, which handles widths but not grapheme clustering)
+- Not used by this project's web clients: the Next.js client has its own width provider (`web-terminal-frontend/lib/unicode-widths.ts`), and the HTML client still uses `@xterm/addon-unicode11`, which handles widths but not grapheme clustering
 
 > **Warning:** A malicious typosquatting package exists (`xterm-addon-unicode-graphemes` without the `@xterm/` prefix). Do not install this package. See [Snyk Security Advisory](https://security.snyk.io/vuln/SNYK-JS-XTERMADDONUNICODEGRAPHEMES-6044724).
 
@@ -133,6 +135,8 @@ Regional indicators are just one type of grapheme cluster. The HTML client also 
 
 ## What Works Now
 
+The Next.js client also groups flag pairs, skin tones, ZWJ sequences and U+FE0F. In the HTML client these work:
+
 **Simple Emoji (single codepoint, width 2):**
 - Coffee: ☕ (U+2615)
 - Rocket: 🚀 (U+1F680)
@@ -160,18 +164,13 @@ When a regional indicator flag is sent to the HTML client:
 
 ### Integrating the Published Addon
 
-`@xterm/addon-unicode-graphemes` is on npm (see [Why Can't We Fix This Now?](#why-cant-we-fix-this-now) for current status). Integration would require:
+`@xterm/addon-unicode-graphemes` is on npm (see [Why Can't We Fix This Now?](#why-cant-we-fix-this-now) for current status). The steps below are for the HTML client only. The Next.js client must not activate `15-graphemes`, which would replace its provider that counts as the server does. Integration would require:
 
 **Step 1: Load the addon**
 
 Add to HTML client:
 ```html
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-unicode-graphemes@0.4.0/lib/addon-unicode-graphemes.js"></script>
-```
-
-Add to Next.js client:
-```bash
-npm install @xterm/addon-unicode-graphemes
 ```
 
 **Step 2: Activate the addon**
