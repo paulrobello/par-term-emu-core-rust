@@ -727,6 +727,15 @@ impl StatusState {
         &self.windows
     }
 
+    /// The daemon swapped two tabs: exchange their cached places, which
+    /// the next refresh would otherwise be the first to do.
+    pub(crate) fn swap_windows(&mut self, a: &str, b: &str) {
+        let at = |id: &str| self.windows.iter().position(|(wid, _)| wid == id);
+        if let (Some(a), Some(b)) = (at(a), at(b)) {
+            self.windows.swap(a, b);
+        }
+    }
+
     /// The seed's size report needs the TARGET view's session-strip
     /// decision, and the strip's visibility is decided from the target
     /// workspace's membership — facts the status commits only at its own

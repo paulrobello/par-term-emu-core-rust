@@ -508,7 +508,7 @@ impl WindowSession {
                 }
                 return;
             }
-            self.prefix_pane_arrow(conn, ev);
+            self.navigation(|s| s.prefix_pane_arrow(conn, ev));
             return;
         }
         // A dialog has one table per key, the byte handlers': a key a host
@@ -609,11 +609,14 @@ impl WindowSession {
                 self.draw_status_row();
                 return;
             };
-            // The daemon applies one connection's lines in order, so nothing
-            // below needs the swap's reply.
-            if conn
-                .send_forget(&format!("swap-pane -s %{focused_id} -t %{next}"))
-                .is_err()
+            // Owed, so a second press is computed from the order this leaves.
+            if self
+                .send_then_tracking(
+                    conn,
+                    &format!("swap-pane -s %{focused_id} -t %{next}"),
+                    |_, _, _| {},
+                )
+                .is_none()
             {
                 return;
             }

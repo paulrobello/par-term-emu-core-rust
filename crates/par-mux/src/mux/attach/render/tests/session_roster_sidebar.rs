@@ -472,6 +472,9 @@ fn move_window_chords_swap_the_shown_window_with_its_neighbor() {
         "the shown window swaps with its right neighbor"
     );
 
+    settle(&mut session, &mut conn);
+    // The swap moved the shown window to the second place.
+    session.status.swap_windows("@0", "@1");
     // The first tab has no left neighbor: a flash, no wire line.
     session.route_stdin_bytes(&mut conn, &[0x02, b'<']);
     assert!(

@@ -5037,3 +5037,61 @@ fn a_name_typed_behind_promote_never_reaches_the_old_pane() {
         "{sent:?}"
     );
 }
+
+/// r6-attach-14: a chord pressed twice in one run is computed from what
+/// the first press left.
+#[test]
+fn a_chord_pressed_twice_counts_twice() {
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b\n@2 - c", "@0", "%1");
+    let script = FakeScript {
+        replies,
+        ..FakeScript::default()
+    };
+    let (rx, mut conn, mut session) = two_pane_session("q-twice", script);
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session
+        .renderer
+        .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    drained(&rx);
+    let swaps = |rx: &std::sync::mpsc::Receiver<(String, String)>, verb: &str| {
+        drained(rx)
+            .into_iter()
+            .filter(|l| l.starts_with(verb))
+            .collect::<Vec<_>>()
+    };
+
+    session.route_plain(b"\x02>\x02>", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        swaps(&rx, "swap-window"),
+        ["swap-window -s @0 -t @1", "swap-window -s @0 -t @2"]
+    );
+
+    session.route_plain(b"\x02z\x02z", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(swaps(&rx, "resize-pane").len(), 2);
+    assert!(!session.zoomed, "zoomed and back");
+
+    // A refused swap leaves the cached order alone.
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("swap-window -s @0 -t @1".to_string());
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b", "@0", "%1");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-twice-no",
+        FakeScript {
+            replies,
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    session.route_plain(b"\x02>\x02>", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        swaps(&rx, "swap-window"),
+        ["swap-window -s @0 -t @1", "swap-window -s @0 -t @1"]
+    );
+}
