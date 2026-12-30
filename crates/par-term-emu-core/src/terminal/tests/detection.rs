@@ -99,3 +99,15 @@ fn a_path_ends_where_the_file_name_does() {
     assert_eq!(detected("cd ../.."), ["path ../.."]);
     assert_eq!(detected("(/a/b.rs:12)."), ["path /a/b.rs line 12"]);
 }
+
+#[test]
+fn an_address_is_found_at_the_end_of_a_sentence() {
+    assert_eq!(detected("ping 1.2.3.4."), ["ip 1.2.3.4"]);
+    assert_eq!(detected("...1.2.3.4..."), ["ip 1.2.3.4"]);
+    assert_eq!(detected("v1.2.3.4.5"), Vec::<String>::new());
+    for line in ["a@", "@b", "a@.", "<@b>", "x @ y"] {
+        assert_eq!(detected(line), Vec::<String>::new(), "{line}");
+    }
+    assert_eq!(detected("<me@host.example>,"), ["email me@host.example"]);
+    assert_eq!(detected("npm i @scope/pkg by a@b.org"), ["email a@b.org"]);
+}

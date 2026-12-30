@@ -695,7 +695,7 @@ impl Terminal {
     ///
     /// Returns all detected items in the visible screen, placed like those of
     /// [`Terminal::detect_urls`]. At most one e-mail address is reported for
-    /// each row: the one holding the row's first `@`.
+    /// each row: the one at the first `@` with a name and a host.
     pub fn detect_semantic_items(&self) -> Vec<DetectedItem> {
         let mut items = Vec::new();
 
@@ -714,6 +714,8 @@ impl Terminal {
 
             // IP address pattern (simple v4)
             for part in line_text.split(|c: char| !c.is_numeric() && c != '.') {
+                // A full stop behind an address is not part of it.
+                let part = part.trim_matches('.');
                 let nums: Vec<&str> = part.split('.').collect();
                 if nums.len() == 4 && nums.iter().all(|n| n.parse::<u8>().is_ok()) {
                     let start = part.as_ptr() as usize - line_text.as_ptr() as usize;
@@ -728,36 +730,41 @@ impl Terminal {
             for (index, row) in line.rows.iter().enumerate() {
                 let next = line.rows.get(index + 1);
                 let row_end = next.map_or(line_text.len(), |r| r.start);
-                let from = row.start.max(last_end);
-                if from >= row_end {
-                    continue;
-                }
-                let Some(at_pos) = line_text[from..row_end].find('@').map(|p| from + p) else {
-                    continue;
-                };
+                let mut from = row.start.max(last_end);
+                while from < row_end {
+                    let Some(at_pos) = line_text[from..row_end].find('@').map(|p| from + p) else {
+                        break;
+                    };
 
-                // Find start of email
-                let start = line_text[..at_pos]
-                    .char_indices()
-                    .rfind(|(_, c)| c.is_whitespace())
-                    .map_or(0, |(p, c)| p + c.len_utf8());
+                    // Find start of email
+                    let start = line_text[..at_pos]
+                        .char_indices()
+                        .rfind(|(_, c)| c.is_whitespace())
+                        .map_or(0, |(p, c)| p + c.len_utf8());
 
-                // Find end of email
-                let end = line_text[at_pos..]
-                    .find(|c: char| c.is_whitespace())
-                    .map(|p| at_pos + p)
-                    .unwrap_or(line_text.len());
+                    // Find end of email
+                    let end = line_text[at_pos..]
+                        .find(|c: char| c.is_whitespace())
+                        .map(|p| at_pos + p)
+                        .unwrap_or(line_text.len());
 
-                last_end = end;
-                let word = &line_text[start..end];
-                let start = end - word.trim_start_matches(AROUND_EMAIL).len();
-                let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
-                if let Some((col, row)) = line.on_screen(start, end) {
-                    items.push(DetectedItem::Email(
-                        line_text[start..end].to_string(),
-                        col,
-                        row,
-                    ));
+                    last_end = end;
+                    from = end;
+                    let word = &line_text[start..end];
+                    let start = end - word.trim_start_matches(AROUND_EMAIL).len();
+                    let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
+                    // A name and a host, or this word is no address.
+                    if start >= at_pos || at_pos + 1 >= end {
+                        continue;
+                    }
+                    if let Some((col, row)) = line.on_screen(start, end) {
+                        items.push(DetectedItem::Email(
+                            line_text[start..end].to_string(),
+                            col,
+                            row,
+                        ));
+                    }
+                    break;
                 }
             }
         }
