@@ -198,8 +198,7 @@ pub struct TriggerHighlight {
 /// (Feature 18: Triggers & Automation).
 pub(crate) struct TriggerState {
     trigger_registry: TriggerRegistry,
-    /// Each with whether it was made on the alternate screen.
-    trigger_highlights: Vec<(bool, TriggerHighlight)>,
+    trigger_highlights: Vec<MadeHighlight>,
     /// Ids of the bookmarks made on the alternate screen. A scroll moves
     /// only the marks of the screen it happens on.
     alt_bookmarks: HashSet<usize>,
@@ -208,6 +207,22 @@ pub(crate) struct TriggerState {
     /// Each pending row with the columns written since its last scan, as
     /// `(start, end)` with `end` exclusive.
     pending_trigger_rows: HashMap<usize, (usize, usize)>,
+}
+
+/// A highlight and what decides whether it is still shown.
+struct MadeHighlight {
+    /// Made on the alternate screen.
+    on_alt: bool,
+    /// The plain text of its cells when it was made. It is shown only while
+    /// they hold this, so an erase or overwrite ends it.
+    text: String,
+    highlight: TriggerHighlight,
+}
+
+/// The plain text of columns `start..end` of `row`.
+fn row_cols_text(grid: &Grid, row: usize, start: usize, end: usize) -> String {
+    grid.row(row)
+        .map_or_else(String::new, |cells| cols_text(cells, start, end))
 }
 
 impl Default for TriggerState {
@@ -348,7 +363,7 @@ impl TriggerState {
 
     /// The alternate screen was blanked: its highlights go with its text.
     pub(crate) fn drop_alt_highlights(&mut self) {
-        self.trigger_highlights.retain(|(on_alt, _)| !on_alt);
+        self.trigger_highlights.retain(|made| !made.on_alt);
     }
 
     /// Drop every pending row without scanning it.
@@ -381,6 +396,7 @@ pub(crate) type PendingRow = (usize, (usize, usize));
 use super::semantic_snapshot::MAX_BOOKMARKS;
 use super::{BadgeState, BookmarksState, EventBroker, NotificationState, Terminal};
 use crate::grid::Grid;
+use crate::text_utils::cols_text;
 
 pub(super) struct TriggerScanCtx<'a> {
     pub(super) triggers: &'a mut TriggerState,
@@ -418,16 +434,14 @@ impl TriggerScanCtx<'_> {
             }
         };
 
-        self.triggers
-            .trigger_highlights
-            .retain_mut(|(on_alt, highlight)| {
-                if *on_alt != alt {
-                    return true;
-                }
-                moved(highlight.row)
-                    .map(|row| highlight.row = row)
-                    .is_some()
-            });
+        self.triggers.trigger_highlights.retain_mut(|made| {
+            if made.on_alt != alt {
+                return true;
+            }
+            moved(made.highlight.row)
+                .map(|row| made.highlight.row = row)
+                .is_some()
+        });
 
         let alt_bookmarks = &self.triggers.alt_bookmarks;
         self.bookmarks.bookmarks.retain_mut(|bookmark| {
@@ -576,7 +590,7 @@ impl TriggerEngine {
 
             for trigger_match in &matches {
                 // Execute actions for this match
-                Self::execute_trigger_actions(ctx, trigger_match);
+                Self::execute_trigger_actions(grid, ctx, trigger_match);
 
                 // Emit event
                 ctx.events
@@ -588,7 +602,11 @@ impl TriggerEngine {
     }
 
     /// Execute trigger actions for a match
-    fn execute_trigger_actions(ctx: &mut TriggerScanCtx<'_>, trigger_match: &TriggerMatch) {
+    fn execute_trigger_actions(
+        grid: &Grid,
+        ctx: &mut TriggerScanCtx<'_>,
+        trigger_match: &TriggerMatch,
+    ) {
         let trigger_id = trigger_match.trigger_id;
         let actions = match ctx.triggers.trigger_registry.get(trigger_id) {
             Some(t) => t.actions.clone(),
@@ -617,9 +635,16 @@ impl TriggerEngine {
                         bg: *bg,
                         expiry,
                     };
-                    ctx.triggers
-                        .trigger_highlights
-                        .push((ctx.alt_screen, highlight));
+                    ctx.triggers.trigger_highlights.push(MadeHighlight {
+                        on_alt: ctx.alt_screen,
+                        text: row_cols_text(
+                            grid,
+                            trigger_match.row,
+                            trigger_match.col,
+                            trigger_match.end_col,
+                        ),
+                        highlight,
+                    });
                     // Permanent highlights (duration_ms == 0, expiry u64::MAX)
                     // never age out, so the buffer is bounded by evicting the
                     // oldest instead (QA-197).
@@ -724,15 +749,24 @@ impl TriggerEngine {
     }
 
     /// Get the active trigger highlights of the screen shown (filters expired
-    /// ones). The other screen's are kept for its return.
+    /// ones). The other screen's are kept for its return. One whose cells no
+    /// longer hold the text it was made on is left out.
     pub fn get_trigger_highlights(term: &Terminal) -> Vec<TriggerHighlight> {
         let now = crate::text_utils::unix_millis();
+        let grid = if term.alt_screen_active {
+            &term.alt_grid
+        } else {
+            &term.grid
+        };
         term.triggers
             .trigger_highlights
             .iter()
-            .filter(|(on_alt, h)| *on_alt == term.alt_screen_active && h.expiry > now)
-            .map(|(_, h)| h)
-            .cloned()
+            .filter(|made| made.on_alt == term.alt_screen_active && made.highlight.expiry > now)
+            .filter(|made| {
+                let h = &made.highlight;
+                row_cols_text(grid, h.row, h.col_start, h.col_end) == made.text
+            })
+            .map(|made| made.highlight.clone())
             .collect()
     }
 
@@ -746,7 +780,7 @@ impl TriggerEngine {
         let now = crate::text_utils::unix_millis();
         term.triggers
             .trigger_highlights
-            .retain(|(_, h)| h.expiry > now);
+            .retain(|made| made.highlight.expiry > now);
     }
 
     /// Drain pending action results for frontend consumption.
@@ -1725,7 +1759,11 @@ mod tests {
         assert_eq!(shown(&term), [(1, 0, 3)]);
         // A repeated 1049h blanks the screen: the same text printed again
         // without a trigger firing has no old highlight under it.
-        for blank in ["\x1b[?1049h", "\x1b[?1047l\x1b[?47h", "\x1b[?47l\x1b[?1047h"] {
+        for blank in [
+            "\x1b[?1049h",
+            "\x1b[?1047l\x1b[?47h",
+            "\x1b[?47l\x1b[?1047h",
+        ] {
             print(&mut term, "\x1b[2;1HERR");
             assert!(!shown(&term).is_empty());
             print(&mut term, blank);
@@ -1736,5 +1774,36 @@ mod tests {
         }
         print(&mut term, "\x1b[?1049l");
         assert_eq!(shown(&term), [(0, 0, 3)]);
+    }
+
+    #[test]
+    fn a_highlight_ends_with_its_text() {
+        // An anchored pattern and one with context behind the match.
+        for (pattern, line) in [("^ERR", "ERR x"), ("ERR x$", "ERR x")] {
+            for change in ["\r\x1b[K", "\x1b[2J", "\rfine!", "\r\x1b[@", "\r\x1b[P"] {
+                let mut term = highlighting(pattern);
+                print(&mut term, line);
+                assert_eq!(shown(&term).len(), 1);
+                print(&mut term, change);
+                assert_eq!(shown(&term), [], "{pattern:?} {change:?}");
+            }
+        }
+        // A wide character, and a cell with a mark the match leaves out.
+        let mut term = highlighting("漢e");
+        print(&mut term, "漢e\u{301}");
+        assert_eq!(shown(&term), [(0, 0, 3)]);
+        print(&mut term, "\x1b[1;1Hab");
+        assert_eq!(shown(&term), []);
+    }
+
+    #[test]
+    fn a_highlight_scrolls_with_its_text() {
+        let mut term = highlighting("ERR");
+        print(&mut term, "\x1b[3;1HERR");
+        print(&mut term, "\r\n");
+        assert_eq!(shown(&term), [(1, 0, 3)]);
+        // Changing another part of its row leaves it.
+        print(&mut term, "\x1b[2;10Hmore");
+        assert_eq!(shown(&term), [(1, 0, 3)]);
     }
 }
