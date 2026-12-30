@@ -380,6 +380,9 @@ impl SessionFactory for MuxSessionFactory {
             .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
         terminal.process(seed.pushed_state().as_bytes());
+        if let Some((stack, flags)) = &seed.hidden {
+            terminal.set_hidden_keyboard_state(stack, *flags);
+        }
         let label = (info.first().is_some_and(|l| parse_label_token(l)) && !title.is_empty())
             .then(|| title.clone());
         terminal.set_title(title);

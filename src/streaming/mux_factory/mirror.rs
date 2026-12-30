@@ -610,6 +610,9 @@ pub(super) struct Seed {
     keyboard: Option<u16>,
     /// The flag stack under them (`kbdstack=`), empty when not named.
     stack: Vec<u16>,
+    /// The main screen's flag stack and flags (`kbdmain=`), named while the
+    /// pane shows the alternate screen.
+    pub(super) hidden: Option<(Vec<u16>, u16)>,
     pub(super) graphics: Vec<SeedGraphicFrame>,
     /// The replay fence (card 01a20beb); `None` from a daemon without one.
     pub(super) generation: Option<u64>,
@@ -622,6 +625,7 @@ impl Seed {
             state: seed_state(lines, closing),
             keyboard: closing_flag(closing, "kbd").and_then(|flags| flags.try_into().ok()),
             stack: seed_keyboard_stack(closing),
+            hidden: seed_hidden_keyboard(closing),
             screen,
             graphics,
             generation: closing_flag(closing, "gen"),
@@ -659,6 +663,33 @@ fn seed_keyboard_stack(closing: &str) -> Vec<u16> {
         })
         .filter(|stack| stack.len() <= 16)
         .unwrap_or_default()
+}
+
+/// The stack and, last, the flags `kbdmain=` names; `None` when it is
+/// missing or malformed.
+fn seed_hidden_keyboard(closing: &str) -> Option<(Vec<u16>, u16)> {
+    let list = closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("kbdmain="))?;
+    let mut numbers = list
+        .split(',')
+        .take(18)
+        .map(|n| n.parse().ok())
+        .collect::<Option<Vec<u16>>>()?;
+    if numbers.len() > 17 {
+        return None;
+    }
+    let flags = numbers.pop()?;
+    Some((numbers, flags))
+}
+
+/// What goes ahead of a screen replay so that a viewer's main screen has the
+/// keyboard state `term` holds under its alternate screen; empty when none.
+fn hidden_keyboard_sequences(term: &Terminal) -> String {
+    term.hidden_keyboard_state()
+        .map_or_else(String::new, |(stack, flags)| {
+            keyboard_push_sequences(stack, flags)
+        })
 }
 
 /// The longest badge and pointer shape a seed may name, as base64.
@@ -778,6 +809,7 @@ struct WorkspaceTarget {
     /// re-seed arms (card 01a20beb). `None` feeds unfenced (pre-fence
     /// daemon) until the next seeded re-seed.
     generation: Option<u64>,
+    hidden: Option<(Vec<u16>, u16)>,
 }
 
 /// One graphics placement the seed carried: the daemon's store entry in
@@ -1165,6 +1197,7 @@ fn resolve_workspace_target(
     let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
     Ok(Some(WorkspaceTarget {
         state: seed.pushed_state(),
+        hidden: seed.hidden,
         title,
         session,
         pane,
@@ -1231,6 +1264,9 @@ fn apply_workspace_target(
             default_tab_stops(target.cols) + RESET_PROGRAM_COLORS + &target.screen + &target.state;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
+        if let Some((stack, flags)) = &target.hidden {
+            term.set_hidden_keyboard_state(stack, *flags);
+        }
         term.set_title(target.title.clone());
         // The daemon names only the user title here, so the program's is
         // unknown until it sets one.
@@ -1372,15 +1408,16 @@ fn apply_workspace_target(
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (restore, images, new_badge, new_pointer) = {
+    let (hidden, restore, images, new_badge, new_pointer) = {
         let term = link.terminal.read();
         let images = session.map_or_else(Vec::new, |session| {
             session.graphics_replay(&term, usize::MAX)
         });
+        let hidden = hidden_keyboard_sequences(&term);
         let restore = term.export_screen_restore_sequence();
-        let restore = trim_history(restore, screen_frame_budget());
+        let restore = trim_history(restore, screen_frame_budget().saturating_sub(hidden.len()));
         let pointer = term.pointer_shape().map(str::to_string);
-        (restore, images, term.evaluate_badge(), pointer)
+        (hidden, restore, images, term.evaluate_badge(), pointer)
     };
     // Ahead of the screen reset.
     if let Some(closed) = closed {
@@ -1434,7 +1471,8 @@ fn apply_workspace_target(
     let state = &target.state;
     forward(
         link,
-        format!("{SCREEN_RESET}{tabs}{RESET_PROGRAM_COLORS}{badge}{restore}{state}").as_bytes(),
+        format!("{SCREEN_RESET}{tabs}{RESET_PROGRAM_COLORS}{badge}{hidden}{restore}{state}")
+            .as_bytes(),
         None,
     );
     for image in images.into_iter().rev() {
@@ -1592,6 +1630,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         mut state,
         keyboard,
         stack,
+        hidden,
         graphics,
         generation,
     } = Seed::parse(reply, closing);
@@ -1615,7 +1654,12 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         // sends it ahead of the first chunk past the stamp.
         *link.output_fence.lock() = generation;
         let before = named_state(&term);
-        if !link.reflowed_images.swap(false, Ordering::Relaxed)
+        let own_hidden = term
+            .hidden_keyboard_state()
+            .map(|(stack, flags)| (stack.to_vec(), flags));
+        // A viewer can only be given another main-screen state by a replay.
+        if (hidden.is_none() || hidden == own_hidden)
+            && !link.reflowed_images.swap(false, Ordering::Relaxed)
             && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
             && !term.synchronized_updates()
@@ -1675,6 +1719,10 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let seeded = default_tab_stops(cols) + &screen + &kept;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
+        // An older daemon names none. Does nothing on the main screen.
+        if let Some((stack, flags)) = hidden.or(own_hidden) {
+            term.set_hidden_keyboard_state(&stack, flags);
+        }
         let ingested = ingest_graphics_seed(&mut term, &graphics);
         for bar in bars {
             term.set_named_progress_bar(bar);
@@ -1685,9 +1733,10 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         // Cut and counted under the lock, for a joiner's snapshot.
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
-        let budget = screen_frame_budget().saturating_sub(saved_len);
+        let hidden = hidden_keyboard_sequences(&term);
+        let budget = screen_frame_budget().saturating_sub(saved_len + hidden.len());
         let restore = trim_history(term.export_screen_restore_sequence(), budget);
-        let push = format!("{SCREEN_RESET}{tabs}{restore}{kept}");
+        let push = format!("{SCREEN_RESET}{tabs}{hidden}{restore}{kept}");
         {
             // Before the replay, which reads each frame's pane from it.
             let mut map = link.graphics_panes.lock();
@@ -1795,6 +1844,7 @@ fn read_pane_target(
     let seed = seed_reply(writer, reader, pane, &link.history, timeout)?;
     Ok(WorkspaceTarget {
         state: seed.pushed_state(),
+        hidden: seed.hidden,
         title,
         session: String::new(),
         pane,
@@ -2094,6 +2144,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2163,6 +2214,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2205,6 +2257,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: "next".to_string(),
             },
@@ -2238,6 +2291,7 @@ mod retarget_tests {
                     screen: String::new(),
                     graphics: Vec::new(),
                     state: state.to_string(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2288,6 +2342,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2335,6 +2390,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             };
@@ -2444,6 +2500,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },
@@ -2533,6 +2590,74 @@ mod retarget_tests {
         let push = &chunks.last().expect("push").data;
         for absent in ["\x1b]2;", "\x1b[22t", "\x1b[#P"] {
             assert!(!push.contains(absent), "{push:?}");
+        }
+    }
+
+    const ALT: &str = "\x1b[H\x1b[?1049h\x1b[2J\x1b[Halt";
+
+    /// The main screen's keyboard state after `term` leaves the alternate one.
+    fn left_alt(term: &mut Terminal) -> (Vec<u16>, u16) {
+        term.process(b"\x1b[?1049l");
+        (term.keyboard_stack().to_vec(), term.keyboard_flags())
+    }
+
+    fn pushed_screen(link: &MirrorLink) -> String {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .rfind(|chunk| chunk.data.starts_with(SCREEN_RESET))
+            .expect("a push")
+            .data
+            .clone()
+    }
+
+    /// r5-new-code-01: a mirror seeded on the alternate screen, and its
+    /// viewers, have the main screen's keyboard state the seed names.
+    #[test]
+    fn a_seed_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
+        for retarget in [false, true] {
+            let link = buffering_link();
+            if retarget {
+                let mut target = blank_target("");
+                target.screen = ALT.to_string();
+                target.hidden = Seed::parse(&[], "%end 0 1 1 kbdmain=3,1,8").hidden;
+                apply_workspace_target(&link, "s", &None, target);
+            } else {
+                apply_resize_seed(&link, &[ALT.to_string()], "%end 0 1 1 gen=2 kbdmain=3,1,8");
+            }
+            let mut viewer = Terminal::new(80, 24);
+            viewer.process(pushed_screen(&link).as_bytes());
+            assert!(viewer.is_alt_screen_active());
+            for term in [&mut *link.terminal.write(), &mut viewer] {
+                assert_eq!(left_alt(term), (vec![3, 1], 8), "retarget={retarget}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_seed_without_the_token_keeps_the_mirrors_main_screen_state() {
+        let link = buffering_link();
+        link.terminal.write().process(b"\x1b[>5u\x1b[?1049h");
+
+        apply_resize_seed(&link, &[ALT.to_string()], "%end 0 1 1 gen=2");
+
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(pushed_screen(&link).as_bytes());
+        for term in [&mut *link.terminal.write(), &mut viewer] {
+            assert_eq!(left_alt(term), (vec![0], 5));
+        }
+    }
+
+    #[test]
+    fn a_malformed_main_screen_keyboard_token_counts_as_missing() {
+        let read = |token: &str| Seed::parse(&[], &format!("%end 0 1 1 {token}")).hidden;
+        assert_eq!(read("kbdmain=5"), Some((vec![], 5)));
+        assert_eq!(read("kbdmain=0,5"), Some((vec![0], 5)));
+        let over = format!("kbdmain={}9", "1,".repeat(17));
+        for bad in ["kbdmain=", "kbdmain=1,", "kbdmain=65536", over.as_str()] {
+            assert_eq!(read(bad), None, "{bad:?}");
         }
     }
 
@@ -2642,6 +2767,7 @@ mod retarget_tests {
             screen: String::new(),
             graphics: Vec::new(),
             state: String::new(),
+            hidden: None,
             generation: None,
             title: String::new(),
         }
@@ -2703,6 +2829,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: String::new(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2738,6 +2865,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], "%end 0 1 1 gen=2 kbd=5").pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2807,6 +2935,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], CLOSING).pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -2908,6 +3037,7 @@ mod retarget_tests {
                     screen: "seeded".to_string(),
                     graphics: Vec::new(),
                     state: Seed::parse(&[], NAMED).pushed_state(),
+                    hidden: None,
                     generation: None,
                     title: String::new(),
                 },
@@ -3350,6 +3480,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 state: String::new(),
+                hidden: None,
                 generation: None,
                 title: String::new(),
             },

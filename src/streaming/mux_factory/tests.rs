@@ -5659,3 +5659,29 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
         (got != sent).then(|| format!("{got} of {sent}"))
     });
 }
+
+/// r5-new-code-01: a new mirror of a pane on the alternate screen has the
+/// main screen's keyboard flags.
+#[cfg(unix)]
+#[test]
+fn a_new_mirror_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'printf \"\\033[>5u\\033[?1049hALT\"; exec sleep 120'"
+        ))
+        .expect("respawn");
+    wait_pane(&mut control, &pane, "ALT");
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &pane[1..]));
+
+    let term = session.terminal.read();
+    assert_eq!(term.hidden_keyboard_state(), Some((&[0][..], 5)));
+}
