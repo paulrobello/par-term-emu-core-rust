@@ -88,3 +88,17 @@ def test_detect_file_paths_takes_whole_words(line, paths):
     term = Terminal(80, 24)
     term.process_str(line)
     assert [i.text for i in term.detect_file_paths()] == paths
+
+
+def test_urls_paths_and_addresses_end_where_they_do():
+    term = Terminal(100, 24)
+    url = "http://a.example/?next=https://b.example/x"
+    term.process_str(f"{url}\r\n[/etc/hosts]. a@ b@host.example 10.0.0.1.")
+    assert term.get_url_at(url.index("https"), 0) == url
+    found = sorted((i.item_type, i.text) for i in term.detect_semantic_items())
+    assert found == [
+        ("email", "b@host.example"),
+        ("filepath", "/etc/hosts"),
+        ("ip", "10.0.0.1"),
+        ("url", url),
+    ]

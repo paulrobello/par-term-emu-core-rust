@@ -212,6 +212,7 @@ impl Terminal {
                     self.save_cursor();
                     if self.alt_screen_active {
                         self.alt_grid.clear();
+                        self.triggers.drop_alt_highlights();
                         self.pending_wrap = false;
                         self.invalidate_visible_screen();
                     } else {

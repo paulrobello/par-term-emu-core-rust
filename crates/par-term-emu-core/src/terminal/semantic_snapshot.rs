@@ -329,6 +329,9 @@ fn push_cup(out: &mut String, row: usize, col: usize) {
     out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
 }
 
+/// How many times over a snapshot's zone texts may cover the buffer.
+const ZONE_TEXT_BUFFERS: usize = 4;
+
 impl Terminal {
     // === Scrollback Operations ===
 
@@ -923,7 +926,9 @@ impl Terminal {
         snapshot
     }
 
-    /// Zones from the `max_prompts`-th newest prompt onwards.
+    /// Zones from the `max_prompts`-th newest prompt onwards. When their rows
+    /// add up to more than `ZONE_TEXT_BUFFERS` times the buffer, the oldest
+    /// have an empty text.
     fn snapshot_zones(&self, max_prompts: usize) -> Vec<ZoneInfo> {
         let zones = self.grid.zones();
         let start = zones
@@ -933,21 +938,40 @@ impl Terminal {
             .filter(|(_, z)| z.zone_type == crate::zone::ZoneType::Prompt)
             .nth(max_prompts - 1)
             .map_or(0, |(i, _)| i);
-        zones[start..]
+        // Zones can span the same rows, so their text is bounded by a number
+        // of rows, spent newest first.
+        let buffer = self.grid.scrollback_len() + self.grid.rows();
+        let mut budget = ZONE_TEXT_BUFFERS * buffer;
+        let mut infos: Vec<ZoneInfo> = zones[start..]
             .iter()
-            .map(|z| ZoneInfo {
-                id: z.id,
-                zone_type: z.zone_type.to_string(),
-                abs_row_start: z.abs_row_start,
-                abs_row_end: z.abs_row_end,
-                text: self
-                    .extract_text_from_row_range(z.abs_row_start, z.abs_row_end)
-                    .unwrap_or_default(),
-                command: z.command.clone(),
-                exit_code: z.exit_code,
-                timestamp: z.timestamp,
+            .rev()
+            .map(|z| {
+                let rows = (z.abs_row_end.saturating_sub(z.abs_row_start) + 1).min(buffer);
+                let text = match budget.checked_sub(rows) {
+                    Some(left) => {
+                        budget = left;
+                        self.extract_text_from_row_range(z.abs_row_start, z.abs_row_end)
+                            .unwrap_or_default()
+                    }
+                    None => {
+                        budget = 0;
+                        String::new()
+                    }
+                };
+                ZoneInfo {
+                    id: z.id,
+                    zone_type: z.zone_type.to_string(),
+                    abs_row_start: z.abs_row_start,
+                    abs_row_end: z.abs_row_end,
+                    text,
+                    command: z.command.clone(),
+                    exit_code: z.exit_code,
+                    timestamp: z.timestamp,
+                }
             })
-            .collect()
+            .collect();
+        infos.reverse();
+        infos
     }
 
     /// The newest `max_commands` commands, oldest first.
@@ -1581,5 +1605,38 @@ mod tests {
         // Recent(0) should have no commands
         let snap = term.get_semantic_snapshot(SnapshotScope::Recent(0));
         assert!(snap.commands.is_empty());
+    }
+
+    #[test]
+    fn overlapping_zones_share_a_budget_of_rows() {
+        let mut term = Terminal::with_scrollback(40, 20, 0);
+        term.process("x".repeat(40 * 19).as_bytes());
+        for _ in 0..500 {
+            term.process(b"\x1b[H\x1b]133;C\x07\x1b[19H\x1b]133;C\x07");
+        }
+        let zones = term.get_semantic_snapshot(SnapshotScope::Full).zones;
+        assert!(zones.len() > 500, "{}", zones.len());
+        let total: usize = zones.iter().map(|z| z.text.len()).sum();
+        assert!(total <= 4 * 20 * 41, "{total}");
+        // The newest zones keep their text, the oldest give theirs up.
+        assert!(!zones[zones.len() - 2].text.is_empty());
+        assert!(zones[0].text.is_empty());
+        assert!(zones.windows(2).all(|z| z[0].id < z[1].id));
+    }
+
+    #[test]
+    fn every_zone_of_an_ordinary_session_keeps_its_text() {
+        let mut term = Terminal::with_scrollback(40, 5, 1000);
+        for i in 0..100 {
+            term.process(
+                format!(
+                    "\x1b]133;A\x07$ \x1b]133;B\x07cmd{i}\r\n\x1b]133;C\x07out{i}\r\n\x1b]133;D;0\x07"
+                )
+                .as_bytes(),
+            );
+        }
+        let zones = term.get_semantic_snapshot(SnapshotScope::Full).zones;
+        assert_eq!(zones.len(), 300);
+        assert!(zones.iter().all(|z| !z.text.is_empty()));
     }
 }

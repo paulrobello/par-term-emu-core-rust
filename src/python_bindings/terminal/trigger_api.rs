@@ -165,6 +165,9 @@ impl PyTerminal {
 
     /// Get active trigger highlights (filters expired ones)
     ///
+    /// Only the highlights of the screen shown are returned, and a highlight
+    /// ends when its text is erased or replaced.
+    ///
     /// Returns:
     ///     list[tuple]: List of (row, col_start, col_end, fg, bg) tuples
     ///         where fg and bg are optional (r, g, b) tuples

@@ -295,6 +295,30 @@ fn url_end(text: &str, start: usize) -> usize {
             .len()
 }
 
+/// The URLs of `text` as byte ranges, in order. One scan from the left that
+/// goes on behind each, so an address inside a URL is part of it.
+fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    // ASCII folding keeps every byte offset of the original.
+    let lower = text.to_ascii_lowercase();
+    let mut urls = Vec::new();
+    let mut from = 0;
+    for (colon, _) in lower.match_indices("://") {
+        let head = &lower[..colon + 3];
+        let Some(prefix) = URL_PREFIXES.iter().find(|p| head.ends_with(*p)) else {
+            continue;
+        };
+        let start = head.len() - prefix.len();
+        // `sftp://` is another scheme. Text without spaces may touch http.
+        let inside_word = prefix.starts_with("ftp")
+            && lower[..start].ends_with(|c: char| c.is_ascii_alphanumeric());
+        if start >= from && !inside_word {
+            from = url_end(text, start);
+            urls.push(start..from);
+        }
+    }
+    urls
+}
+
 /// Whether a file path may start at byte `col` of `text`: at the start of a
 /// word, and not at the `//` behind a scheme.
 fn starts_path(text: &str, col: usize) -> bool {
@@ -302,6 +326,45 @@ fn starts_path(text: &str, col: usize) -> bool {
         None => true,
         Some(':') => !text[col..].starts_with("//"),
         Some(c) => c.is_whitespace() || "([{<>\"'`=,;|&".contains(c),
+    }
+}
+
+/// Where the path that starts at byte `start` of `text` stops, before its
+/// trailing punctuation is trimmed: white space, `: , ; " ' \` < >` or a
+/// bracket it did not open.
+fn path_stop(text: &str, start: usize) -> usize {
+    // Open `(`, `[` and `{` inside the path.
+    let mut open = [0usize; 3];
+    let stop = text[start..].find(|c: char| {
+        let (kind, opens) = match c {
+            '(' => (0, true),
+            ')' => (0, false),
+            '[' => (1, true),
+            ']' => (1, false),
+            '{' => (2, true),
+            '}' => (2, false),
+            _ => return c.is_whitespace() || ":,;\"'`<>".contains(c),
+        };
+        if opens {
+            open[kind] += 1;
+        } else if open[kind] == 0 {
+            return true;
+        } else {
+            open[kind] -= 1;
+        }
+        false
+    });
+    stop.map_or(text.len(), |p| start + p)
+}
+
+/// `path` without the sentence punctuation behind it. Dots that name a
+/// directory, as in `../..`, stay.
+fn trim_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['.', '!', '?']);
+    if trimmed.is_empty() || trimmed.ends_with('/') {
+        path
+    } else {
+        trimmed
     }
 }
 
@@ -549,24 +612,14 @@ impl Terminal {
         let mut spans = Vec::new();
 
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
-            // ASCII folding keeps every byte offset of the original.
-            let lower = line.text.to_ascii_lowercase();
-
-            for prefix in URL_PREFIXES {
-                let mut from = 0;
-                while let Some(pos) = lower[from..].find(prefix) {
-                    let start = from + pos;
-                    let end = url_end(&line.text, start);
-
-                    if let Some(at) = line.on_screen(start, end) {
-                        spans.push(UrlSpan {
-                            url: line.text[start..end].to_string(),
-                            at,
-                            start: line.start_of(start),
-                            end: line.end_of(end),
-                        });
-                    }
-                    from = end;
+            for url in url_ranges(&line.text) {
+                if let Some(at) = line.on_screen(url.start, url.end) {
+                    spans.push(UrlSpan {
+                        url: line.text[url.clone()].to_string(),
+                        at,
+                        start: line.start_of(url.start),
+                        end: line.end_of(url.end),
+                    });
                 }
             }
         }
@@ -577,7 +630,8 @@ impl Terminal {
     /// Detect file paths in the visible screen
     ///
     /// A path starts with `/`, `./` or `../` at the start of a word, outside
-    /// any URL.
+    /// any URL. It ends at white space, `: , ; " ' \` < >` or a bracket it
+    /// did not open, without trailing `. ! ?`.
     /// Returns a vector of detected file paths with their positions.
     /// Optionally includes line numbers if detected (e.g., "file.txt:123").
     pub fn detect_file_paths(&self) -> Vec<DetectedItem> {
@@ -586,18 +640,7 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
-            let lower = line_text.to_ascii_lowercase();
-            let mut urls = Vec::new();
-            for prefix in URL_PREFIXES {
-                let mut from = 0;
-                for (start, _) in lower.match_indices(prefix) {
-                    // Scanning each occurrence inside a URL is quadratic.
-                    if start >= from {
-                        from = url_end(line_text, start);
-                        urls.push(start..from);
-                    }
-                }
-            }
+            let urls = url_ranges(line_text);
 
             // Simple detection: paths starting with / or ./ or ../
             let path_patterns = ["/", "./", "../"];
@@ -606,22 +649,22 @@ impl Terminal {
                 let mut start_col = 0;
                 while let Some(pos) = line_text[start_col..].find(pattern) {
                     let col = start_col + pos;
-                    if !starts_path(line_text, col) || urls.iter().any(|u| u.contains(&col)) {
+                    // The URL that starts last at or before `col`.
+                    let before = urls.partition_point(|u| u.start <= col);
+                    let in_url = urls[..before].last().is_some_and(|u| u.contains(&col));
+                    if !starts_path(line_text, col) || in_url {
                         start_col = col + 1;
                         continue;
                     }
-                    // Find end of path (whitespace or common delimiters)
-                    let end = line_text[col..]
-                        .find(|c: char| c.is_whitespace() || ":,)\"'`<>".contains(c))
-                        .map(|p| col + p)
-                        .unwrap_or(line_text.len());
+                    let stop = path_stop(line_text, col);
+                    let end = col + trim_path(&line_text[col..stop]).len();
 
                     if end > col {
                         let path_str = line_text[col..end].to_string();
 
                         // Check for line number suffix (e.g., ":123")
-                        let line_num = if line_text[end..].starts_with(':') {
-                            let num_start = end + 1;
+                        let line_num = if line_text[stop..].starts_with(':') {
+                            let num_start = stop + 1;
                             let num_end = line_text[num_start..]
                                 .find(|c: char| !c.is_numeric())
                                 .map(|p| num_start + p)
@@ -640,7 +683,7 @@ impl Terminal {
                             items.push(DetectedItem::FilePath(path_str, col, row, line_num));
                         }
                     }
-                    start_col = end.max(col + 1);
+                    start_col = stop.max(col + 1);
                 }
             }
         }
@@ -652,7 +695,7 @@ impl Terminal {
     ///
     /// Returns all detected items in the visible screen, placed like those of
     /// [`Terminal::detect_urls`]. At most one e-mail address is reported for
-    /// each row: the one holding the row's first `@`.
+    /// each row: the one at the first `@` with a name and a host.
     pub fn detect_semantic_items(&self) -> Vec<DetectedItem> {
         let mut items = Vec::new();
 
@@ -671,6 +714,8 @@ impl Terminal {
 
             // IP address pattern (simple v4)
             for part in line_text.split(|c: char| !c.is_numeric() && c != '.') {
+                // A full stop behind an address is not part of it.
+                let part = part.trim_matches('.');
                 let nums: Vec<&str> = part.split('.').collect();
                 if nums.len() == 4 && nums.iter().all(|n| n.parse::<u8>().is_ok()) {
                     let start = part.as_ptr() as usize - line_text.as_ptr() as usize;
@@ -685,36 +730,41 @@ impl Terminal {
             for (index, row) in line.rows.iter().enumerate() {
                 let next = line.rows.get(index + 1);
                 let row_end = next.map_or(line_text.len(), |r| r.start);
-                let from = row.start.max(last_end);
-                if from >= row_end {
-                    continue;
-                }
-                let Some(at_pos) = line_text[from..row_end].find('@').map(|p| from + p) else {
-                    continue;
-                };
+                let mut from = row.start.max(last_end);
+                while from < row_end {
+                    let Some(at_pos) = line_text[from..row_end].find('@').map(|p| from + p) else {
+                        break;
+                    };
 
-                // Find start of email
-                let start = line_text[..at_pos]
-                    .char_indices()
-                    .rfind(|(_, c)| c.is_whitespace())
-                    .map_or(0, |(p, c)| p + c.len_utf8());
+                    // Find start of email
+                    let start = line_text[..at_pos]
+                        .char_indices()
+                        .rfind(|(_, c)| c.is_whitespace())
+                        .map_or(0, |(p, c)| p + c.len_utf8());
 
-                // Find end of email
-                let end = line_text[at_pos..]
-                    .find(|c: char| c.is_whitespace())
-                    .map(|p| at_pos + p)
-                    .unwrap_or(line_text.len());
+                    // Find end of email
+                    let end = line_text[at_pos..]
+                        .find(|c: char| c.is_whitespace())
+                        .map(|p| at_pos + p)
+                        .unwrap_or(line_text.len());
 
-                last_end = end;
-                let word = &line_text[start..end];
-                let start = end - word.trim_start_matches(AROUND_EMAIL).len();
-                let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
-                if let Some((col, row)) = line.on_screen(start, end) {
-                    items.push(DetectedItem::Email(
-                        line_text[start..end].to_string(),
-                        col,
-                        row,
-                    ));
+                    last_end = end;
+                    from = end;
+                    let word = &line_text[start..end];
+                    let start = end - word.trim_start_matches(AROUND_EMAIL).len();
+                    let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
+                    // A name and a host, or this word is no address.
+                    if start >= at_pos || at_pos + 1 >= end {
+                        continue;
+                    }
+                    if let Some((col, row)) = line.on_screen(start, end) {
+                        items.push(DetectedItem::Email(
+                            line_text[start..end].to_string(),
+                            col,
+                            row,
+                        ));
+                    }
+                    break;
                 }
             }
         }

@@ -77,6 +77,7 @@ impl Terminal {
             if clear_alt {
                 // Clear the alternate screen buffer to ensure it starts blank
                 self.clear_alternate_screen();
+                self.triggers.drop_alt_highlights();
             }
             self.invalidate_visible_screen();
             // Notify about alt screen entry
@@ -104,6 +105,7 @@ impl Terminal {
             debug::log_screen_switch(false, "use_primary_screen");
             if clear_alt {
                 self.clear_alternate_screen();
+                self.triggers.drop_alt_highlights();
             }
             self.alt_cursor = self.cursor;
             self.alt_screen_active = false;
