@@ -939,8 +939,11 @@ impl WindowSession {
             if !self.reconnect(conn, sink, &mut interrupted) {
                 return Ok(());
             }
-            // The pane ids may be another daemon's now.
-            self.focus_receiver = None;
+            // The pane ids may be another daemon's now, so no pane is owed
+            // a focus-out. The focused program is told again that it has
+            // the focus: an earlier report may have gone to the lost
+            // connection.
+            self.focus_receiver = Some(None);
         }
     }
 
@@ -1791,7 +1794,8 @@ impl WindowSession {
 
     /// Report a change of the focused program to the ones that set mode
     /// 1004: the popup's pane, else the focused one, none while the host
-    /// has no focus. The first one after attach gets no report.
+    /// has no focus. The first one after attach gets no report; after a
+    /// reconnect the focused one is told it has the focus.
     fn report_focus(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let popup = self
             .renderer

@@ -1181,3 +1181,100 @@ fn clear_history_leaves_the_passthrough_host_its_history() {
         "the program's own clear",
     );
 }
+
+/// Wait until `got` holds `tail` at its end, past the first `from` bytes.
+#[cfg(unix)]
+fn wait_for_tail(got: &std::path::Path, from: usize, tail: &[u8], what: &str) {
+    let end = Instant::now() + common::CEILING;
+    loop {
+        let bytes = std::fs::read(got).unwrap_or_default();
+        if bytes.get(from..).is_some_and(|new| new.ends_with(tail)) {
+            return;
+        }
+        assert!(Instant::now() < end, "{what}: {bytes:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// After a reconnect the focused program, having set mode 1004, is told
+/// that it has the focus: the report the host lost while the client was
+/// away is not lost with the connection.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_reports_the_focus_again_after_a_reconnect() {
+    let (fixture, _daemon, mut client) = fixture_with_session("refocus");
+    let pane = session_first_pane(&mut client, "$0");
+    let got = fixture.dir().join("got");
+    client
+        .send(&format!(
+            "send-keys -t {pane} \"stty raw -echo; printf '\\033[?1004hREA%s' DY; cat >> {}\" Enter",
+            got.display()
+        ))
+        .expect("reader");
+    let end = Instant::now() + common::CEILING;
+    while !client
+        .send(&format!("capture-pane -t {pane}"))
+        .expect("capture")
+        .join("\n")
+        .contains("READY")
+    {
+        assert!(Instant::now() < end, "the reader never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (mut host, _) = spawn_attach_render(&fixture, &["-t", &pane]);
+    expect_output(&host, b"READY", common::CEILING, "attached");
+    let mut type_host = |bytes: &[u8]| {
+        host.to_child.write_all(bytes).expect("host input");
+        host.to_child.flush().expect("host input");
+    };
+    type_host(b"a");
+    wait_for_tail(&got, 0, b"a", "typing reaches the reader");
+    type_host(b"\x1b[O");
+    wait_for_tail(&got, 0, b"\x1b[O", "the focus loss is reported");
+
+    let pid = host.child.process_id().expect("pid") as libc::pid_t;
+    // SAFETY: signals the child this test spawned and still owns.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let resume = render_stalled::Resume(pid);
+    // Three times the daemon's per-client budget, in a second window. A
+    // file marks the flood's end.
+    let done = fixture.dir().join("flooded");
+    client.send("new-window -t $0").expect("window");
+    let flood = client
+        .send("list-panes -a")
+        .expect("list-panes")
+        .iter()
+        .filter_map(|line| line.split_whitespace().find(|word| word.starts_with('%')))
+        .map(|word| word.trim_end_matches(':').to_string())
+        .find(|id| *id != pane)
+        .expect("the second window's pane");
+    let line = "A".repeat(64);
+    client
+        .send(&format!(
+            "send-keys -t {flood} \"yes {line} | head -n 400000; touch {}\" Enter",
+            done.display()
+        ))
+        .expect("flood");
+    let end = Instant::now() + common::CEILING;
+    while !done.exists() {
+        assert!(Instant::now() < end, "the flood never finished");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The flood evicted this control client too.
+    let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
+    client.send("select-window -t @0").expect("back");
+    let before = std::fs::read(&got).expect("got").len();
+    drop(resume);
+    expect_output(
+        &host,
+        b"reconnected to the daemon",
+        common::CEILING,
+        "reconnect",
+    );
+    host.to_child.write_all(b"\x1b[I").expect("focus");
+    host.to_child.flush().expect("focus");
+    wait_for_tail(&got, before, b"\x1b[I", "the focus is reported again");
+    assert_eq!(child_exit(&mut host, Duration::from_millis(500)), None);
+    let _ = host.killer.kill();
+}
