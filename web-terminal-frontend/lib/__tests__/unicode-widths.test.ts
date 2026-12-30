@@ -106,3 +106,24 @@ it('a wide character in the last column with autowrap off is left to the page', 
   const after = await screen('0123456789\x1b[?7l\r\x1b[9C\u6f22');
   expect(after.row).toBe(0);
 });
+
+// Only the last code point repeats, and one that joins the cell before does not.
+describe('REP', () => {
+  it.each([
+    ['a letter', 'a', 'aaaa|'],
+    ['a wide character', '\u6f22', '\u6f22\u6f22\u6f22\u6f22|'],
+    ['an accented letter', 'e\u0301', 'e\u0301|'],
+    ['a skin tone', '\u{1f44d}\u{1f3fd}', '\u{1f44d}\u{1f3fd}|'],
+    ['a flag', '\u{1f1eb}\u{1f1f7}', '\u{1f1eb}\u{1f1f7}\u{1f1f7}\u{1f1f7}\u{1f1f7}|'],
+  ])('after %s', async (_name, text, line) => {
+    expect((await screen(`${text}\x1b[3b|`)).lines[0]).toBe(line);
+  });
+
+  it('does nothing after an escape sequence', async () => {
+    expect((await screen('\u6f22\x1b[31m\x1b[3b|')).lines[0]).toBe('\u6f22|');
+  });
+
+  it('keeps the line drawing charset', async () => {
+    expect((await screen('\x1b(0q\x1b[2b')).lines[0]).toBe('\u2500\u2500\u2500');
+  });
+});

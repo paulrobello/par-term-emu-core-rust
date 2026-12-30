@@ -34,6 +34,7 @@ const wcwidth = (cp: number): 0 | 1 | 2 => {
   return inTable(WIDE, cp) ? 2 : 1;
 };
 
+const isSkinTone = (cp: number): boolean => cp >= 0x1f3fb && cp <= 0x1f3ff;
 const isRegional = (cp: number): boolean => cp >= 0x1f1e6 && cp <= 0x1f1ff;
 const isEmoji = (cp: number): boolean => (cp >= 0x2600 && cp <= 0x27bf) || (cp >= 0x1f000 && cp <= 0x1ffff);
 
@@ -102,7 +103,22 @@ function patchPrint(term: Terminal): (width: number) => void {
     }
   };
 
+  // REP: the server repeats the last code point only, and nothing when that one
+  // joins the cell before it. xterm.js repeats the whole cluster.
+  let last = 0;
+  term.parser.registerCsiHandler({ final: 'b' }, (params) => {
+    // Nothing right before it, or ASCII, which the built-in maps to the charset.
+    if (!parser.precedingJoinState) return true;
+    if (last < 0x80) return false;
+    if (!isMark(last) && !isSkinTone(last)) {
+      const count = Number(params[0]) || 1;
+      print(new Uint32Array(count).fill(last), 0, count);
+    }
+    return true;
+  });
+
   parser.setPrintHandler((data, start, end) => {
+    if (end > start) last = data[end - 1];
     if (parser.precedingJoinState === 0 && data[start] >= 0x80) {
       if (service.buffer.x === 0) while (start < end && isMark(data[start])) start++;
       else parser.precedingJoinState = stateBefore();
