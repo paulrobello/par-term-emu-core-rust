@@ -730,4 +730,3 @@ def test_decoded_agent_carries_workspace_project_and_pane_label():
     roster = field(number("ServerMessage", "agent_roster"), field(1, entry))
     (agent,) = decode_server_message(b"\0" + roster)["agents"]
     assert {key: agent[key] for key in wanted} == wanted
-
