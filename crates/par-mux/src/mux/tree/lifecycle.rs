@@ -663,19 +663,20 @@ impl MuxTree {
 
     /// Phase 3 of `respawn-pane`: swap the freshly spawned pane in for
     /// the old one — same id, so window and layout are untouched. The
-    /// old pane's process is killed off the tree's books; the window may
-    /// have been killed while the spawn ran, in which case the new pane
-    /// is killed and the error reported.
+    /// old pane's process is killed off the tree's books. The pane may have
+    /// moved to another window while the spawn ran, and is re-fitted where
+    /// it is now; one killed meanwhile takes the new pane with it, and the
+    /// error is reported.
     pub fn complete_respawn(
         &mut self,
         plan: RespawnSpawn,
         pane: MuxPane,
     ) -> Result<PaneId, MuxError> {
-        if self.window_of_pane(plan.pane_id) != Some(plan.window_id) {
+        let Some(window_id) = self.window_of_pane(plan.pane_id) else {
             self.kills.kill(pane);
-            return Err(MuxError::NoSuchWindow(plan.window_id));
-        }
-        self.configure_pane_borders(&pane, self.session_of_window(plan.window_id));
+            return Err(MuxError::NoSuchPane(plan.pane_id));
+        };
+        self.configure_pane_borders(&pane, self.session_of_window(window_id));
         let user_title = plan.user_title.clone();
         let old = self
             .panes
@@ -698,7 +699,7 @@ impl MuxTree {
         if let Some(pane) = self.panes.get_mut(&plan.pane_id) {
             pane.set_restore_start_command(plan.restore_start_command);
         }
-        self.sync_pane_sizes(plan.window_id);
+        self.sync_pane_sizes(window_id);
         Ok(plan.pane_id)
     }
 

@@ -238,7 +238,8 @@ pub struct RespawnSpawn {
     /// The pane being restarted — the replacement keeps this id, so the
     /// window and layout never change.
     pub pane_id: PaneId,
-    /// The pane's window, re-validated at insert.
+    /// The pane's window when the restart was reserved, exported to the new
+    /// process; the insert looks the pane up again.
     pub window_id: WindowId,
     /// The owning session's identity, re-exported to the new process.
     pub session_id: SessionId,
