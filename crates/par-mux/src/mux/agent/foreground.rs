@@ -26,6 +26,33 @@
 //! so [`ProcessTable::snapshot`] is `None` there and hook release stays the
 //! only claim-clearing path.
 
+/// Quote one word for a shell that is not ours to pick: the remote login
+/// shell openssh runs a relayed command through, or the shell of a pane.
+/// Covers sh, bash, zsh, dash and fish. fish reads `\\` and `\'` as escapes
+/// inside single quotes, so backslashes and apostrophes are written outside
+/// them. A leading `=` (zsh) or `%` (fish) expands, so such a word is quoted.
+pub(crate) fn quote_for_shell(word: &str) -> String {
+    if !word.is_empty()
+        && !word.starts_with(['=', '%'])
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=,%@+^".contains(ch))
+    {
+        return word.to_string();
+    }
+    let mut quoted = String::with_capacity(word.len() + 2);
+    quoted.push('\'');
+    for ch in word.chars() {
+        match ch {
+            '\'' => quoted.push_str("'\\''"),
+            '\\' => quoted.push_str(r"'\\'"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// What a liveness probe proved about a pane's claimed agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Liveness {
