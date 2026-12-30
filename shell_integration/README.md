@@ -274,7 +274,14 @@ export ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX=1
 ### Integration not working
 
 1. **Check if sourced**: Run `type par_term_emu_prompt_mark` - should output a function definition
-2. **Check PS1**: Run `echo "$PS1"` - should contain escape sequences like `\033]133;`
+2. **Check the marked prompt**: The output should contain `]133;A` and `]133;B`
+   (in fish, the function text should name `par_term_emu_fish_prompt`):
+   - bash: `printf '%q\n' "$PAR_TERM_EMU_PREV_PS1"`
+   - zsh: `print -r -- ${(V)PAR_TERM_EMU_DECORATED_PS1}`
+   - fish: `functions fish_prompt`
+
+   `$PS1` itself shows only your own prompt while a command runs, so
+   `echo "$PS1"` shows no marks on a working setup.
 3. **Check terminal**: Verify your terminal emulator supports OSC 133
 
 ### Prompt looks wrong

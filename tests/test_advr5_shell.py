@@ -4,6 +4,7 @@ A shell that is not installed is skipped.
 """
 
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from test_advr3_shell import (
+    BASHES,
     FISH,
     FISH_NATIVE_MARKS,
     PROMPT_END,
@@ -328,3 +330,28 @@ def test_installer_leaves_a_login_file_that_needs_no_block(
 
     assert (tmp_path / ".profile").read_text() == text
     assert MARKER in (tmp_path / ".bashrc").read_text()
+
+
+# r5-embed-02
+@pytest.mark.parametrize(
+    "shell",
+    [BASHES[0], ZSH] if ZSH else [BASHES[0]],
+    ids=lambda s: Path(s).name,
+)
+def test_readme_troubleshooting_check(shell: str, tmp_path: Path) -> None:
+    name = "zsh" if shell.endswith("zsh") else "bash"
+    text = (SI / "README.md").read_text()
+    section = text.split("### Integration not working")[1].split("\n### ")[0]
+    found = re.search(rf"{name}: `(print[^`]+)`", section)
+    assert found, section
+    rc = _zsh_rc() if name == "zsh" else _bash_rc()
+    sh = Shell(shell, tmp_path, rc)
+    try:
+        sh.read_until(PROMPT_END)
+        # To a file, so the marks of the prompts are not taken for its output
+        sh.run(f"{found[1]} > check")
+    finally:
+        sh.close()
+
+    value = (tmp_path / "check").read_text()
+    assert "133;A" in value and "133;B" in value, value
