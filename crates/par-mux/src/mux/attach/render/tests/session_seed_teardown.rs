@@ -356,7 +356,11 @@ fn an_unknown_window_name_refuses_and_an_id_skips_the_lookup() {
 
 /// A daemon taking one connection and answering from `script`'s replies,
 /// refusals and notifications.
-fn reconnect_daemon(tag: &str, script: FakeScript) -> std::path::PathBuf {
+fn reconnect_daemon(
+    tag: &str,
+    script: FakeScript,
+) -> (std::sync::mpsc::Receiver<String>, std::path::PathBuf) {
+    let (asked, lines_asked) = std::sync::mpsc::channel();
     use std::io::{BufRead, Write};
     let path = std::env::temp_dir().join(format!("pr-{tag}-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -371,6 +375,7 @@ fn reconnect_daemon(tag: &str, script: FakeScript) -> std::path::PathBuf {
         let mut writer = stream.try_clone().expect("clone");
         let lines = std::io::BufReader::new(stream).lines();
         for (number, line) in (1u32..).zip(lines.map_while(Result::ok)) {
+            let _ = asked.send(line.clone());
             if let Some(note) = script.notify.get(&line) {
                 let _ = writer.write_all(format!("{note}\n").as_bytes());
             }
@@ -382,7 +387,7 @@ fn reconnect_daemon(tag: &str, script: FakeScript) -> std::path::PathBuf {
             }
         }
     });
-    path
+    (lines_asked, path)
 }
 
 /// A view of window `@0` (session `$0`) that lost its connection.
@@ -391,7 +396,7 @@ fn evicted_view(tag: &str, script: FakeScript) -> (bool, WindowSession) {
     let mut session = WindowSession::new(80, 25);
     session.window = "@0".to_string();
     session.status.session_id = Some("$0".to_string());
-    session.modals.socket = Some(reconnect_daemon(tag, script));
+    session.modals.socket = Some(reconnect_daemon(tag, script).1);
     session.end_reason = Some(EndReason::ServerLost);
     let back = session.reconnect(&mut conn, &mut RecordingSink::default(), &mut || false);
     (back, session)
@@ -425,4 +430,58 @@ fn a_reconnect_with_nothing_left_ends_the_session() {
     let (back, session) = evicted_view("re-none", script);
     assert!(!back);
     assert_eq!(session.end_reason, Some(EndReason::SessionEnded));
+}
+
+/// The `kill-window` lines a reconnect sends for a popup recorded as pane `%9`
+/// of window `@7`, when the daemon answers `pane-info` and the name lookup so.
+fn popup_kills(tag: &str, pane_info: &str, names: &str) -> Vec<String> {
+    let mut script = torn_down_seed_script();
+    let replies = &mut script.replies;
+    replies.insert("pane-info -t %9".to_string(), pane_info.to_string());
+    replies.insert(
+        crate::mux::attach::targets::WINDOW_NAMES_QUERY.to_string(),
+        names.to_string(),
+    );
+    let (asked, path) = reconnect_daemon(tag, script);
+    let (_rx, mut conn) = fake_daemon("seed-popup", FakeScript::default());
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.modals.socket = Some(path);
+    let popup = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
+        key: "t".to_string(),
+        command: "lazygit".to_string(),
+        width: None,
+        height: None,
+        description: None,
+    }])
+    .expect("valid")
+    .remove(0);
+    session.modals.popup = Some(super::super::popup::OpenPopup {
+        popup,
+        window: Some("@7".to_string()),
+        pane: Some(9),
+        link: None,
+    });
+    session.reconnect(&mut conn, &mut RecordingSink::default(), &mut || false);
+    assert!(!session.modals.popup_active(), "the popup is closed");
+    asked
+        .try_iter()
+        .filter(|line| line.starts_with("kill-window"))
+        .collect()
+}
+
+#[test]
+fn a_reconnect_kills_the_popup_window_that_is_still_its_own() {
+    assert_eq!(
+        popup_kills("re-pop", "%9 @7 46x9", "@0 n\n@7 popup"),
+        ["kill-window -t @7"]
+    );
+}
+
+/// A restarted daemon may have given the ids to something else.
+#[test]
+fn a_reconnect_leaves_a_window_that_is_not_the_popup_it_opened() {
+    let none: [&str; 0] = [];
+    assert_eq!(popup_kills("re-pop-name", "%9 @7 46x9", "@7 build"), none);
+    assert_eq!(popup_kills("re-pop-pane", "%9 @3 46x9", "@7 popup"), none);
 }

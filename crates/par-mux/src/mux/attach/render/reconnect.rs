@@ -4,7 +4,7 @@
 
 use super::{EndReason, FlushSink, Modal, PendingWork, StatusInflight, WindowSession};
 use crate::mux::attach::conn::AttachConn;
-use crate::mux::attach::targets::cascade_landing;
+use crate::mux::attach::targets::{cascade_landing, WINDOW_NAMES_QUERY};
 
 /// How long a failed step waits for the reader to report the daemon's end.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -27,6 +27,26 @@ fn closes<T>(
             return false;
         }
     }
+}
+
+/// The name `popup.rs` gives a popup's window.
+const POPUP_WINDOW_NAME: &str = "popup";
+
+fn is_popup_window(conn: &mut AttachConn, pane: u32, window: &str) -> bool {
+    let mut body = |command: &str| {
+        conn.send_checked(command)
+            .ok()
+            .filter(|reply| reply.ok)
+            .map(|reply| reply.body)
+    };
+    body(&format!("pane-info -t %{pane}")).is_some_and(|rows| {
+        rows.first()
+            .and_then(|row| crate::mux::ipc::PaneInfoRow::parse(row))
+            .is_some_and(|row| row.window == window)
+    }) && body(WINDOW_NAMES_QUERY).is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row.split_once(' ') == Some((window, POPUP_WINDOW_NAME)))
+    })
 }
 
 impl WindowSession {
@@ -115,9 +135,16 @@ impl WindowSession {
         }
         self.modals.close();
         self.apply_theme();
-        // The popup's window is not killed: a restarted daemon may have
-        // given its id to another window.
-        self.modals.popup = None;
+        // A reconnect closes the popup. A restarted daemon may have given its
+        // ids away, so its window is killed only while its pane still names
+        // that window and the window is still called as a popup's is.
+        if let Some(open) = self.modals.popup.take() {
+            if let (Some(window), Some(pane)) = (open.window, open.pane) {
+                if is_popup_window(conn, pane, &window) {
+                    let _ = conn.send_forget(&format!("kill-window -t {window}"));
+                }
+            }
+        }
         self.renderer.set_popup(None);
 
         let pane = self.focused_pane();
