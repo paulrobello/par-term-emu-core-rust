@@ -5,6 +5,7 @@
 
 use crate::mux::popup::{PopupEntry, PopupSize, SizeSpec};
 use crate::mux::theme::{normalize, Rgb, COLOR_KEYS};
+use crate::mux::toml_comments::{carry_comments, set_apart_comments};
 use std::path::Path;
 use toml_edit::{DocumentMut, Item, Key, Table, TableLike, Value};
 
@@ -483,25 +484,11 @@ pub(crate) fn delete_theme(path: &Path, name: &str, base: &str) -> Result<(), St
     rewrite(path, |text| {
         let mut doc = parse_doc(text)?;
         if let Some(themes) = doc.get_mut("themes") {
-            // Comments a blank line sets apart from the header are about
-            // the file, not the theme: they move to whatever follows.
             let removed = themes
                 .as_table()
                 .and_then(|themes| themes.get(name))
                 .and_then(Item::as_table)
-                .and_then(|table| {
-                    let prefix = table.decor().prefix()?.as_str()?;
-                    let mut end = 0;
-                    let mut kept = 0;
-                    for line in prefix.split_inclusive('\n') {
-                        end += line.len();
-                        if line.trim().is_empty() {
-                            kept = end;
-                        }
-                    }
-                    let kept = prefix[..kept].to_string();
-                    Some((kept, table.position()?)).filter(|(kept, _)| kept.contains('#'))
-                });
+                .and_then(set_apart_comments);
             table_like(themes, "themes")?.remove(name);
             if let Some((kept, position)) = removed {
                 carry_comments(&mut doc, &kept, position);
@@ -510,46 +497,6 @@ pub(crate) fn delete_theme(path: &Path, name: &str, base: &str) -> Result<(), St
         repoint(&mut doc, name, base)?;
         Ok(doc.to_string())
     })
-}
-
-/// Put `kept` ahead of the first table after `position`, else at the end.
-fn carry_comments(doc: &mut DocumentMut, kept: &str, position: isize) {
-    fn positions(table: &Table, out: &mut Vec<isize>) {
-        for (_, item) in table.iter() {
-            if let Some(child) = item.as_table() {
-                out.extend(child.position().filter(|_| !child.is_implicit()));
-                positions(child, out);
-            }
-        }
-    }
-    fn prepend(table: &mut Table, at: isize, kept: &str) -> bool {
-        for (_, item) in table.iter_mut() {
-            let Some(child) = item.as_table_mut() else {
-                continue;
-            };
-            if child.position() == Some(at) && !child.is_implicit() {
-                let old = child
-                    .decor()
-                    .prefix()
-                    .and_then(|p| p.as_str())
-                    .unwrap_or("");
-                let joined = format!("{kept}{}", old.trim_start_matches('\n'));
-                child.decor_mut().set_prefix(joined);
-                return true;
-            }
-            if prepend(child, at, kept) {
-                return true;
-            }
-        }
-        false
-    }
-    let mut all = Vec::new();
-    positions(doc.as_table(), &mut all);
-    let next = all.into_iter().filter(|at| *at > position).min();
-    if !next.is_some_and(|at| prepend(doc.as_table_mut(), at, kept)) {
-        let trailing = doc.trailing().as_str().unwrap_or("").to_string();
-        doc.set_trailing(format!("{trailing}\n{kept}"));
-    }
 }
 
 #[cfg(test)]

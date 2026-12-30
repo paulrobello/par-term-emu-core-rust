@@ -190,6 +190,57 @@ fn an_update_that_does_not_finish_keeps_the_plugin() {
     assert_eq!(entries(&plugins_dir(&fixture)), ["bell", "installed.json"]);
 }
 
+/// r5-daemon-07: a relative local source is recorded as an absolute path, so
+/// an update from another directory reads the same plugin.
+#[test]
+fn a_relative_source_is_recorded_as_the_place_it_named() {
+    let fixture = MuxFixture::new("rel");
+    let base = fixture.dir().canonicalize().expect("fixture dir");
+    for (cwd, version) in [("good", "1"), ("other", "9")] {
+        let dir = base.join(cwd).join("plug");
+        std::fs::create_dir_all(&dir).expect("source dir");
+        write_manifest(&dir, "bell", version);
+    }
+    std::fs::create_dir(base.join("empty")).expect("empty dir");
+    let run = |cwd: &str, args: &[&str]| {
+        succeeds(
+            par_mux(&fixture, "a")
+                .current_dir(base.join(cwd))
+                .arg("--state-dir")
+                .arg(fixture.state_dir())
+                .arg("plugin")
+                .args(args),
+        )
+    };
+    let absolute = base.join("good/plug").display().to_string();
+    let preview = run("good", &["install", "./plug"]);
+    assert!(
+        preview.contains(&format!("source: {absolute}\n")),
+        "{preview}"
+    );
+    run("good", &["install", "--trust", "./plug"]);
+    let listed = run("empty", &["list"]);
+    assert!(listed.contains(&format!("from {absolute}\n")), "{listed}");
+    for (cwd, version) in [("empty", "2"), ("other", "3")] {
+        write_manifest(&base.join("good/plug"), "bell", version);
+        run(cwd, &["update", "bell", "--trust"]);
+        let listed = run(cwd, &["list"]);
+        assert!(
+            listed.starts_with(&format!("bell  v{version} ")),
+            "{listed}"
+        );
+    }
+
+    // A record an older par-mux wrote still reads from the current directory,
+    // and the trusted update stores where that was.
+    let records = plugins_dir(&fixture).join("installed.json");
+    let old = std::fs::read_to_string(&records).expect("installed.json");
+    std::fs::write(&records, old.replace(&absolute, "./plug")).expect("write");
+    run("good", &["update", "bell", "--trust"]);
+    let listed = run("empty", &["list"]);
+    assert!(listed.contains(&format!("from {absolute}\n")), "{listed}");
+}
+
 /// r2-daemon-16: installs that overlap are all recorded.
 #[test]
 fn overlapping_installs_are_all_recorded() {

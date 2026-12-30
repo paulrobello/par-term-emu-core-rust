@@ -4012,8 +4012,35 @@ fn a_relayed_attach_uses_the_saved_session() {
     let config = config_in(
         &dir,
         b"[machines.lab]\ntarget = \"h\"\nsession = \"work\"\n\n\
-          [machines.bare]\ntarget = \"h\"\n\n[machines.bad]\n",
+          [machines.bare]\ntarget = \"h\"\n\n[machines.bad]\n\n\
+          [machines.dash]\ntarget = \"h\"\nsession = \"-work\"\n\n\
+          [machines.empty]\ntarget = \"h\"\nsession = \"\"\n",
     );
+    // r5-daemon-06: clap refuses a separate value that begins with a dash,
+    // and an empty session names nothing.
+    for (label, args, remote) in [
+        (
+            "dash",
+            &["attach"][..],
+            "par-mux attach -t=-work --mode passthrough\n",
+        ),
+        (
+            "dash",
+            &["attach", "-t", "x"],
+            "par-mux attach -t x --mode passthrough\n",
+        ),
+        ("empty", &["attach"], " par-mux attach --mode passthrough\n"),
+    ] {
+        let mut argv = vec!["--machine", label];
+        argv.extend_from_slice(args);
+        let run = relay(&dir, &config, &argv);
+        assert!(
+            run.stdout.ends_with(remote),
+            "{label} {args:?}: {}{}",
+            run.stdout,
+            run.stderr
+        );
+    }
     for (args, remote) in [
         (
             &["attach"][..],
@@ -4053,6 +4080,23 @@ fn a_relayed_attach_uses_the_saved_session() {
     let run = relay(&dir, &config, &["--machine", "bad", "ls"]);
     assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
     assert!(run.stderr.contains("`bad` has no target"), "{}", run.stderr);
+}
+
+/// r5-daemon-06: an empty `--session` is refused before the config is touched.
+#[cfg(unix)]
+#[test]
+fn machine_add_refuses_an_empty_session() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let before = b"# mine\n[machines.lab]\ntarget = \"h\"\n";
+    let config = config_in(&dir, before);
+    for session in [&["--session="][..], &["--session", ""]] {
+        let mut argv = vec!["machine", "add", "h2"];
+        argv.extend_from_slice(session);
+        let run = relay(&dir, &config, &argv);
+        assert_eq!(run.code, Some(2), "{session:?}: {}", run.stdout);
+        assert!(run.stderr.contains("--session"), "{}", run.stderr);
+        assert_eq!(std::fs::read(&config).unwrap(), before, "{session:?}");
+    }
 }
 
 /// r2-daemon-15: the local verbs are refused by their parsed meaning, not

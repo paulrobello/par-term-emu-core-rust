@@ -74,6 +74,9 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             refuse_option_target(&target)?;
             // `machine list` prints the session as it is, one line each.
             if let Some(session) = &session {
+                if session.is_empty() {
+                    return Err("--session is empty; leave it out to save no session".to_string());
+                }
                 if par_mux::mux::strip_controls(session) != session.as_str() {
                     return Err(format!(
                         "--session {session:?} holds control or direction-changing characters"
@@ -125,10 +128,18 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
     }
 }
 
+/// The saved session; a hand-edited empty one names none.
+fn saved_session(profile: &MachineProfile) -> Option<&str> {
+    profile
+        .session
+        .as_deref()
+        .filter(|session| !session.is_empty())
+}
+
 /// One `machine list` row in the column order the verb's help documents:
 /// `label  target  session  enabled|disabled`.
 fn list_row(label: &str, profile: &MachineProfile) -> String {
-    let session = profile.session.as_deref().unwrap_or("-");
+    let session = saved_session(profile).unwrap_or("-");
     let state = if profile.enabled {
         "enabled"
     } else {
@@ -281,8 +292,12 @@ fn machine_relay(label: &str, cli: &Cli) -> Result<std::process::Child, String> 
         interactive = true;
         let mut extra = Vec::new();
         if attach.target.is_none() {
-            if let Some(session) = &profile.session {
-                extra.extend(["-t".to_string(), session.clone()]);
+            match saved_session(profile) {
+                // The remote's parser refuses a separate value that begins
+                // with a dash.
+                Some(session) if session.starts_with('-') => extra.push(format!("-t={session}")),
+                Some(session) => extra.extend(["-t".to_string(), session.to_string()]),
+                None => {}
             }
         }
         // The thin client rides passthrough; an explicit --mode wins.
