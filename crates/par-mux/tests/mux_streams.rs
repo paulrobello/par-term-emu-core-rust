@@ -775,8 +775,15 @@ fn seed_export_racing_output_stays_ordered() {
             hammer.command(&type_marker(&format!("RACEH{i:03}MARKER")));
         }
     });
-    // Let the hammer reach full flow before opening the stream.
-    std::thread::sleep(Duration::from_millis(50));
+    // The hammer's output shows on the pane before the stream opens.
+    let deadline = Instant::now() + common::CEILING;
+    while !ctl
+        .command("capture-pane -t %0 -S -5")
+        .join("")
+        .contains("RACEH")
+    {
+        assert!(Instant::now() < deadline, "the hammer never printed");
+    }
     let mut observer = Conn::connect(fixture.socket());
     observer.send("observe-pane -t %0");
 

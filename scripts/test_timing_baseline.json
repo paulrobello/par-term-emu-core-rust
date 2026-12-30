@@ -4,9 +4,5 @@
   "crates/par-term-emu-core/src/pty_session/reader.rs": 1,
   "crates/par-term-emu-core/src/pty_session/sync_timer_tests.rs": 1,
   "crates/par-term-emu-core/src/pty_session/tests.rs": 3,
-  "src/bin/streaming_server/bootstrap.rs": 7,
-  "src/python_bindings/pty.rs": 7,
-  "src/python_bindings/streaming.rs": 7,
-  "src/streaming/server/tests.rs": 2,
   "tests/test_macros_extended.py": 1
 }
