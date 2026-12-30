@@ -331,9 +331,17 @@ impl WindowSession {
                 if let Some(ch) = char::from_u32(ev.codepoint) {
                     self.copy_mode_char(ch);
                 }
+                return;
             }
             _ => {}
         }
+        self.end_copy_count();
+    }
+
+    /// A count belongs to the command typed after it: once that command has
+    /// run, whether or not it takes one, the count is gone.
+    fn end_copy_count(&mut self) {
+        self.modals.with_copy_state(|s| s.count = None);
     }
 
     /// The search line's Key-token path: Enter commits, Escape cancels,
@@ -392,9 +400,10 @@ impl WindowSession {
                 0x06 => self.copy_motion(CopyModeState::page_down),
                 0x15 => self.copy_motion(CopyModeState::half_page_up),
                 0x16 => self.copy_visual(VisualMode::Block),
-                b if b.is_ascii_graphic() => self.copy_mode_char(b as char),
+                b if b.is_ascii_graphic() => return self.copy_mode_char(b as char),
                 _ => {}
             }
+            self.end_copy_count();
         }
     }
 
@@ -455,21 +464,32 @@ impl WindowSession {
     /// then the motion tables, the count prefix, and the remaining
     /// commands. Mirrors par-term's handler.
     fn copy_mode_char(&mut self, ch: char) {
+        if !self.copy_mode_run(ch) {
+            self.end_copy_count();
+        }
+    }
+
+    /// Run `ch`; true while the count still waits for its command: after a
+    /// digit, and after `g`, `m` or `'` until their second key.
+    fn copy_mode_run(&mut self, ch: char) -> bool {
         if self.copy_mode_pending(ch) {
-            return;
+            return false;
         }
         if let Some(motion) = lookup(COPY_MOTIONS, ch) {
             self.copy_motion(motion);
-            return;
+            return false;
         }
         if let Some(motion) = lookup(COPY_LINE_MOTIONS, ch) {
             self.copy_line_motion(motion);
-            return;
+            return false;
         }
         if self.copy_mode_count(ch) {
-            return;
+            return ch.is_ascii_digit();
         }
         self.copy_mode_command(ch);
+        self.modals
+            .with_copy_state(|s| s.pending_g || s.pending_mark_set || s.pending_mark_goto)
+            .unwrap_or(false)
     }
 
     /// The pending two-key sequences (`gg`, `m{a-z}`, `'{a-z}`): true

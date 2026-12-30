@@ -4,6 +4,7 @@
 
 use super::copy_mode::VisualMode;
 use super::*;
+use par_term_emu_core::keyboard::TermKey;
 
 fn copy_lines(session: &mut WindowSession, count: usize) {
     for i in 0..count {
@@ -998,4 +999,48 @@ fn a_cleared_history_keeps_the_matches_on_the_screen() {
     assert!(left > 0 && left < before, "{left} of {before}");
     assert!(session.modals.scroll_match_ix < left);
     assert_walk_reads_hits(&mut session, &mut conn);
+}
+
+/// r6-attach-01: every command that is not a count digit, or the first key
+/// of a two-key sequence, ends the count typed before it.
+#[test]
+fn a_command_that_takes_no_count_ends_it() {
+    use par_term_emu_core::keyboard::modifiers::CTRL;
+    let bytes: [&[u8]; 17] = [
+        b"$", b"^", b"gg", b"H", b"M", b"L", b"v", b"V", b"y", b"n", b"N", b"ma", b"'a", b"gx",
+        b"z", b"/x\r", b"\x16",
+    ];
+    let keys = [
+        TermKeyEvent::functional(TermKey::Home, 0),
+        TermKeyEvent::functional(TermKey::End, 0),
+        TermKeyEvent::char_('v', CTRL),
+        TermKeyEvent::functional(TermKey::Escape, 0),
+    ];
+    let (_rx, mut conn, mut session) = two_pane_session("cm-count", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.modals.copy_mode_auto_exit = false;
+    let mut kept = Vec::new();
+    for command in bytes {
+        session.route_plain(b"3", &mut conn);
+        assert_eq!(session.copy_state().count, Some(3));
+        session.route_plain(command, &mut conn);
+        if session.copy_state().count.is_some() {
+            kept.push(format!("{:?}", String::from_utf8_lossy(command)));
+        }
+        session.modals.with_copy_state(|s| s.count = None);
+    }
+    for key in keys {
+        // Escape ends a visual mode and stays in copy mode.
+        session.route_plain(b"v3", &mut conn);
+        session.copy_mode_input(&mut conn, &key);
+        if session.copy_state().count.is_some() {
+            kept.push(format!("key {:?} {}", key.key(), key.modifiers));
+        }
+        session.modals.with_copy_state(|s| {
+            s.count = None;
+            s.clear_visual();
+        });
+    }
+    assert_eq!(kept, Vec::<String>::new());
 }
