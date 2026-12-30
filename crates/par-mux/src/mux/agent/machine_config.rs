@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::mux::config::MachineProfile;
+use crate::mux::toml_comments::{carry_comments, set_apart_comments};
 
 /// The `[machines]` entries `text` declares.
 #[derive(Debug, Default)]
@@ -184,19 +185,37 @@ pub fn rename_machine(text: &str, from: &str, to: &str) -> Result<String, String
 }
 
 /// `text` with `[machines.<label>]` removed; unchanged (`Ok(text)`) when
-/// the machine never existed.
+/// the machine never existed. Comments a blank line sets apart from a removed
+/// header stay in the file.
 pub fn remove_machine(text: &str, label: &str) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|err| format!("config.toml does not parse: {err}"))?;
-    if let Some(machines) = doc
-        .get_mut("machines")
-        .and_then(|item| item.as_table_like_mut())
-    {
-        machines.remove(label);
-        if machines.is_empty() {
-            doc.remove("machines");
+    let mut doc = parse(text)?;
+    let mut kept = Vec::new();
+    if let Some(machines) = doc.get_mut("machines") {
+        let entry = machines
+            .as_table()
+            .and_then(|table| table.get(label))
+            .and_then(toml_edit::Item::as_table)
+            .and_then(set_apart_comments);
+        // An explicit `[machines]` header goes with its last entry.
+        let header = machines
+            .as_table()
+            .filter(|table| !table.is_implicit())
+            .and_then(set_apart_comments);
+        if let Some(table) = machines.as_table_like_mut() {
+            table.remove(label);
+            let empty = table.is_empty();
+            kept.extend(entry);
+            if empty {
+                doc.remove("machines");
+                kept.extend(header);
+            }
         }
+    }
+    // Carried as one block, in the order they stood.
+    kept.sort_by_key(|(_, position)| *position);
+    if let Some(&(_, position)) = kept.last() {
+        let block: String = kept.into_iter().map(|(comments, _)| comments).collect();
+        carry_comments(&mut doc, &block, position);
     }
     Ok(doc.to_string())
 }
@@ -399,6 +418,48 @@ mod tests {
         assert!(machines_from(&removed).unwrap().good.is_empty());
         // Removing an absent machine is a no-op, not an error.
         assert_eq!(remove_machine(&removed, "gone").unwrap(), removed);
+    }
+
+    /// r5-daemon-05: comments a blank line sets apart from a header are about
+    /// the file and outlive the profile; a comment on the header goes with it.
+    #[test]
+    fn remove_keeps_the_comments_a_blank_line_sets_apart() {
+        const FILE: &str = "# file header\n\n";
+        const LAB: &str = "# about lab\n[machines.lab]\ntarget = \"h1\"\n";
+        const BOX: &str = "[machines.box]\ntarget = \"h2\"\n";
+        const CLIENT: &str = "# client note\n[client]\nmode = \"render\"\n";
+        for text in [
+            format!("{FILE}{LAB}\n{BOX}\n{CLIENT}"),
+            format!("{BOX}\n{FILE}{LAB}\n{CLIENT}"),
+            format!("{BOX}\n{CLIENT}\n{FILE}{LAB}"),
+            format!("{FILE}{LAB}\n{CLIENT}"),
+            format!("{FILE}{LAB}"),
+            format!("{FILE}# about machines\n[machines]\n{LAB}\n{CLIENT}"),
+        ] {
+            let out = remove_machine(&text, "lab").unwrap();
+            assert_eq!(
+                out.matches("# file header").count(),
+                1,
+                "{text:?} -> {out:?}"
+            );
+            assert!(!out.contains("# about"), "{text:?} -> {out:?}");
+            assert!(!out.contains("lab"), "{text:?} -> {out:?}");
+            assert_eq!(
+                out.contains("# client note"),
+                text.contains("# client note"),
+                "{out:?}"
+            );
+            out.parse::<toml_edit::DocumentMut>().unwrap();
+        }
+        // The header of an emptied [machines] table has comments of its own.
+        let text = format!("# file header\n\n[machines]\n\n# set apart\n\n{LAB}\n{CLIENT}");
+        let out = remove_machine(&text, "lab").unwrap();
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {out:?}"))
+        };
+        assert!(at("# file header") < at("# set apart"), "{out:?}");
+        assert!(at("# set apart") < at("[client]"), "{out:?}");
     }
 
     #[test]

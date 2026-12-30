@@ -74,6 +74,8 @@ pub(crate) mod test_log;
 #[cfg(test)]
 pub(crate) mod test_wait;
 pub mod theme;
+#[cfg(feature = "mux-bin")]
+pub(crate) mod toml_comments;
 pub mod tree;
 /// The self-update tier (mux-bin: clap's Channel rides it).
 #[cfg(feature = "mux-bin")]
