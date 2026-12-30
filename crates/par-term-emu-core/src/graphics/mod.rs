@@ -115,6 +115,10 @@ pub(crate) fn decode_bounded_rgba(
             .with_guessed_format()
             .map_err(|e| GraphicsError::ImageError(e.to_string()))
             .map(|mut reader| {
+                // TGA has no signature at the start, only this footer.
+                if reader.format().is_none() && data.ends_with(b"TRUEVISION-XFILE.\0") {
+                    reader.set_format(image::ImageFormat::Tga);
+                }
                 reader.limits(limits());
                 reader
             })

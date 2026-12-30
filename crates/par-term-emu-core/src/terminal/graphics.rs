@@ -2177,4 +2177,33 @@ mod tests {
             .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
     }
 
+
+    #[test]
+    fn a_tga_with_its_footer_is_shown() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let tga = |width: u16, height: u16, footer: bool| {
+            let mut data = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            data.extend(width.to_le_bytes());
+            data.extend(height.to_le_bytes());
+            data.extend([24, 0, 0, 0, 255]);
+            if footer {
+                data.extend([0; 8]);
+                data.extend_from_slice(b"TRUEVISION-XFILE.\0");
+            }
+            format!("File=inline=1:{}", STANDARD.encode(data))
+        };
+        for (command, shown) in [
+            (tga(1, 1, true), 1),
+            (tga(1, 1, false), 0),
+            (tga(u16::MAX, u16::MAX, true), 0),
+        ] {
+            let mut term = Terminal::new(20, 8);
+            term.handle_iterm_image(&command);
+            let dropped = term
+                .poll_events()
+                .iter()
+                .any(|e| matches!(e, TerminalEvent::InlineImageDropped { .. }));
+            assert_eq!((term.graphics_count(), dropped), (shown, shown == 0));
+        }
+    }
 }
