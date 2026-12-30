@@ -368,8 +368,14 @@ impl MuxTree {
             for session_id in &sessions {
                 self.session_workspace.insert(*session_id, workspace_id);
             }
-            let active = workspace
-                .active_session_index
+            // The saved index counts the sessions skipped above.
+            let skipped_before = workspace
+                .sessions
+                .iter()
+                .take(workspace.active_session_index)
+                .filter(|id| !self.sessions.contains_key(&SessionId(**id)))
+                .count();
+            let active = (workspace.active_session_index - skipped_before)
                 .min(sessions.len().saturating_sub(1));
             self.workspaces.insert(
                 workspace_id,

@@ -7,6 +7,8 @@ mod layout_ops;
 mod lifecycle;
 mod lock;
 #[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
 mod tests;
 mod worktrees;
 
@@ -745,8 +747,8 @@ impl MuxTree {
         }
     }
 
-    /// Take `window_id` out of its session's window list, clamping the
-    /// session's active index to the shortened list.
+    /// Take `window_id` out of its session's window list. The
+    /// active window stays active; removing it selects its successor.
     fn unlink_window(&mut self, window_id: WindowId) {
         let Some(session_id) = self.window_session.remove(&window_id) else {
             return;
@@ -756,6 +758,9 @@ impl MuxTree {
         };
         if let Some(pos) = session.windows.iter().position(|w| *w == window_id) {
             session.windows.remove(pos);
+            if pos < session.active {
+                session.active -= 1;
+            }
         }
         if session.active >= session.windows.len() && !session.windows.is_empty() {
             session.active = session.windows.len() - 1;
@@ -1163,8 +1168,8 @@ impl MuxTree {
         true
     }
 
-    /// Take `session_id` out of its workspace's session list, clamping the
-    /// workspace's active index to the shortened list. A workspace left
+    /// Take `session_id` out of its workspace's session list. The active
+    /// session stays active; removing it selects its successor. A workspace left
     /// with no sessions is REMOVED entirely (its last session died, so the
     /// user closed everything in it) — a workspace born empty
     /// (`new-workspace` before any session joins) is untouched by this
@@ -1178,6 +1183,9 @@ impl MuxTree {
         };
         if let Some(pos) = workspace.sessions.iter().position(|s| *s == session_id) {
             workspace.sessions.remove(pos);
+            if pos < workspace.active {
+                workspace.active -= 1;
+            }
         }
         if workspace.active >= workspace.sessions.len() && !workspace.sessions.is_empty() {
             workspace.active = workspace.sessions.len() - 1;
