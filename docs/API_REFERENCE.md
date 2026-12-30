@@ -2371,6 +2371,26 @@ Encode a server message into binary protobuf format.
 | `"upload_requested"` | `format` | Host requested a file upload (e.g., `"tgz"`) |
 | `"screen_cleared"` | `include_scrollback` | Screen or scrollback cleared (`True` if scrollback was cleared: ED 3J, which keeps the screen, or `ESC c`). `CSI 3 J` on the alternate screen clears nothing and raises no event |
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
+| `"zone_opened"` | `zone_id`, `zone_type`, `abs_row_start` | Semantic zone opened |
+| `"zone_closed"` | `zone_id`, `zone_type`, `abs_row_start`, `abs_row_end`, `exit_code` | Semantic zone closed |
+| `"zone_scrolled_out"` | `zone_id`, `zone_type` | Semantic zone evicted from scrollback |
+| `"environment_changed"` | `key`, `value`, `old_value` | Environment variable changed |
+| `"remote_host_transition"` | `hostname`, `username`, `old_hostname`, `old_username` | Remote host changed |
+| `"sub_shell_detected"` | `depth`, `shell_type` | Sub-shell depth changed |
+| `"semantic_snapshot"` | `snapshot_json` | Semantic snapshot as a JSON string |
+| `"pane_size_status"` | `cols`, `rows`, `column_viewer`, `row_viewer` | Mirrored pane size and the viewers that limit it |
+| `"viewer_presence"` | `count`, `viewers` | Number and names of connected viewers |
+| `"pointer_shape_changed"` | `shape` | Mouse pointer shape changed (OSC 22) |
+| `"inline_image"` | `image_id`, `pane_id`, `format`, `width`, `height`, `data`, `col`, `row`, `pane`, `cols`, `rows` | Inline image |
+| `"upload_started"` | `upload_id` | Upload started |
+| `"upload_finished"` | `upload_id`, `path`, `error` | Upload finished |
+| `"mux_tree_snapshot"` | *(none — server-generated)* | par-mux workspace tree |
+| `"agent_roster"` | *(none — server-generated)* | par-mux agent roster |
+| `"agent_state_changed"` | *(none — server-generated)* | One agent's state changed or its pane was released |
+| `"pane_process_state"` | `pane_id`, `state`, `exit_code` | Pane process state changed |
+| `"pane_created"` | `correlation_id`, `session_id`, `window_id`, `pane_id` | Reply to a `pane_create_request` |
+| `"cell_borders"` | *(none — server-generated)* | Cell border sets and rows |
+| `"cell_border_rows"` | *(none — server-generated)* | Changed cell border rows |
 
 **Example:**
 ```python

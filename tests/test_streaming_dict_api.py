@@ -13,11 +13,8 @@ macro-generated conversion). Run against a streaming build:
 
     make dev-streaming && uv run pytest tests/test_streaming_dict_api.py -v
 
-Seven ServerMessage variants (zone_*, environment_changed,
-remote_host_transition, sub_shell_detected, semantic_snapshot) are not
-constructible through ``encode_server_message`` (server-originated only)
-and are therefore not covered here; their decode arms are generated from
-the same enum fields as the covered variants.
+Not every ServerMessage variant has a case here; the decode arms of the
+others are generated from the same enum fields as the covered variants.
 """
 
 from __future__ import annotations
@@ -685,6 +682,20 @@ def test_encode_ignores_wrong_typed_values() -> None:
 def test_encode_server_unknown_type_lists_valid_types() -> None:
     with pytest.raises(RuntimeError, match="Unknown message type: nope"):
         encode_server_message("nope")
+
+
+def test_api_reference_lists_every_server_message_type() -> None:
+    with pytest.raises(RuntimeError) as raised:
+        encode_server_message("nope")
+    names = str(raised.value).split("Valid types:")[1].strip().split(", ")
+
+    doc = Path(__file__).parent.parent / "docs" / "API_REFERENCE.md"
+    section = doc.read_text(encoding="utf-8")
+    section = section.split("### encode_server_message\n")[1]
+    section = section.split("### encode_client_message\n")[0]
+    rows = re.findall(r'^\| `"(\w+)"` \|', section, re.MULTILINE)
+
+    assert sorted(rows) == sorted(names)
 
 
 def test_encode_client_unknown_type_lists_valid_types() -> None:
