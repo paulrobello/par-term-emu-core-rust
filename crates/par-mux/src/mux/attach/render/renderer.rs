@@ -2,6 +2,7 @@
 //! options, and the frame orchestrator.
 
 use super::cell_borders::{symbol_width, CellBorder};
+use super::emulator::Reflow;
 use super::row_text::RowText;
 use super::selection::shift_line;
 use super::{DividerHit, Glyphs, PaneChrome, PaneEmulator, PaneRect, PaneRenderer};
@@ -1038,6 +1039,11 @@ impl PaneRenderer {
             .get(&pane)
             .map(|e| e.line_text(line))
             .unwrap_or_default()
+    }
+
+    /// What `pane`'s last replay did to the line numbers copy mode holds.
+    pub(crate) fn take_reflow(&mut self, pane: u32) -> Option<Reflow> {
+        self.emulators.get_mut(&pane)?.take_reflow()
     }
 
     /// The history before `pane`'s frozen screen was cleared.

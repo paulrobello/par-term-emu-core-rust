@@ -2,6 +2,7 @@
 //! mode and copy mode's keys. Help, the pickers, the prompt, the context
 //! menus, and the settings/layouts dialogs live in their modal_* siblings.
 
+use super::emulator::Reflow;
 use super::renderer::{cols_overlap, rows_overlap};
 use super::row_text::RowText;
 use super::selection::shift_line;
@@ -194,6 +195,30 @@ impl WindowSession {
             // A wheel-scrolled view has nothing left to hold.
             self.renderer.exit_scroll_mode(pane);
         }
+    }
+
+    /// A replay rewrapped the pane's history: copy mode's positions follow
+    /// their text. The selection, marks and matches are dropped when the
+    /// replayed history is another one.
+    pub(super) fn remap_copy_state(&mut self, pane: u32, reflow: &Reflow) {
+        if self.modals.copy_pane() != Some(pane) {
+            return;
+        }
+        let kept = self.modals.with_copy_state(|s| s.remap(reflow)) == Some(true);
+        let current = self.modals.scroll_match_ix;
+        let (mut ix, mut gone) = (0, 0);
+        self.modals.scroll_matches.retain_mut(|at| {
+            let new = reflow.position(at.0, at.1).filter(|_| kept);
+            match new {
+                Some(new) => *at = new,
+                None if ix < current => gone += 1,
+                None => {}
+            }
+            ix += 1;
+            new.is_some()
+        });
+        let last = self.modals.scroll_matches.len().saturating_sub(1);
+        self.modals.scroll_match_ix = (current - gone).min(last);
     }
 
     /// Remove the search matches above line `first`; the current match's

@@ -412,3 +412,140 @@ fn replay_requests_carry_the_mirrors_history_limit() {
         assert_eq!(report.contains(" -H "), !limit.is_empty(), "{report}");
     }
 }
+
+/// Sixty numbered lines, every other one wrapping in a 40-column pane.
+fn wrapped_history() -> Vec<u8> {
+    let lines: Vec<String> = (0..60)
+        .map(|i| format!("L{i:03} {}", "x".repeat(if i % 2 == 1 { 50 } else { 5 })))
+        .collect();
+    lines.join("\r\n").into_bytes()
+}
+
+/// A session whose pane %1 holds [`wrapped_history`] and whose daemon
+/// replays it at `cols / 2` columns.
+fn rewidthed(tag: &str, cols: u16) -> (crate::mux::attach::conn::AttachConn, WindowSession) {
+    let seed = wrapped_history();
+    let mut daemon = Terminal::new(40, 24);
+    daemon.process(&seed);
+    daemon.resize(usize::from(cols / 2), 24);
+    let mut gen_replies = std::collections::HashMap::new();
+    gen_replies.insert(
+        "refresh-client -t %1".to_string(),
+        (daemon.export_screen_restore_sequence(), CROSSING),
+    );
+    let (_rx, conn, mut session) = two_pane_session(
+        tag,
+        FakeScript {
+            gen_replies,
+            ..FakeScript::default()
+        },
+    );
+    session.renderer.feed_output(1, &seed);
+    session.renderer.focus(1);
+    (conn, session)
+}
+
+fn rewidth(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    cols: u16,
+) {
+    session.handle_event(layout_event(cols, 24));
+    session
+        .apply_pending(conn, &mut RecordingSink::default())
+        .expect("apply");
+    assert_eq!(
+        session.renderer.pane_terminal(1).expect("pane").size().0,
+        usize::from(cols / 2)
+    );
+}
+
+/// The label of the logical line absolute line `line` belongs to.
+fn label(session: &WindowSession, line: usize) -> String {
+    (0..=line)
+        .rev()
+        .map(|l| session.copy_line_text(l))
+        .find(|text| text.starts_with('L'))
+        .map(|text| text[..4].to_string())
+        .unwrap_or_default()
+}
+
+/// r6-attach-09: a width change rewraps the history, and the copy cursor,
+/// the selection anchor, a mark and the search matches keep to their text.
+#[test]
+fn copy_positions_keep_their_text_across_a_width_change() {
+    for cols in [40, 160] {
+        let (mut conn, mut session) = rewidthed("cm-rewidth", cols);
+        chord(&mut session, &mut conn, b'[');
+        session.route_plain(b"/L01\r", &mut conn);
+        // The mark on L020's second character, the anchor on L034's third,
+        // the cursor three lines further down.
+        session.route_plain(b"?L020\rlma", &mut conn);
+        session.route_plain(b"/L034\rllv", &mut conn);
+        session.route_plain(b"/L037\rl", &mut conn);
+        session.route_plain(b"/L01\r", &mut conn);
+        let cursor = session.copy_state().cursor_absolute_line;
+        let before = label(&session, cursor);
+        let matches = session.modals.scroll_matches.len();
+
+        rewidth(&mut session, &mut conn, cols);
+
+        let state = session.copy_state();
+        let at = |line: usize, col: usize| {
+            let text = session.copy_line_text(line);
+            (label(&session, line), text.chars().nth(col))
+        };
+        assert_eq!(
+            label(&session, state.cursor_absolute_line),
+            before,
+            "{cols}"
+        );
+        let (line, col) = state.selection_anchor.expect("anchor");
+        assert_eq!(at(line, col), ("L034".to_string(), Some('3')), "{cols}");
+        let mark = state.marks[&'a'];
+        assert_eq!(
+            at(mark.absolute_line, mark.col),
+            ("L020".to_string(), Some('0')),
+            "{cols}"
+        );
+        assert_eq!(session.modals.scroll_matches.len(), matches, "{cols}");
+        for &(line, col) in &session.modals.scroll_matches {
+            let text = session.copy_line_text(line);
+            assert!(
+                text.chars()
+                    .skip(col)
+                    .collect::<String>()
+                    .starts_with("L01"),
+                "{cols}"
+            );
+        }
+    }
+}
+
+/// r6-attach-09: a view held with the wheel keeps its top line.
+#[test]
+fn a_held_view_keeps_its_text_across_a_width_change() {
+    for cols in [40, 160] {
+        let (mut conn, mut session) = rewidthed("held-rewidth", cols);
+        let rect = session.renderer.pane_rect(1).expect("pane 1");
+        assert!(session.renderer.wheel_scroll(rect.x + 1, rect.y + 1, 30));
+        let top = |session: &mut WindowSession| {
+            session.renderer.render_frame();
+            let rect = session.renderer.pane_rect(1).expect("pane 1");
+            // The first row that starts a line: the top one may continue one.
+            (rect.y..rect.y + rect.height)
+                .map(|y| {
+                    (rect.x..rect.x + 4)
+                        .map(|x| session.renderer.frames.buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .find(|row| row.starts_with('L'))
+                .expect("a labelled row")
+        };
+        let before = top(&mut session);
+
+        rewidth(&mut session, &mut conn, cols);
+
+        assert_eq!(top(&mut session), before, "{cols}");
+    }
+}
