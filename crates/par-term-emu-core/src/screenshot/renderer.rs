@@ -13,10 +13,11 @@ use crate::grid::Grid;
 
 use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
-use super::font_cache::{BitmapFormat, FontCache};
-use super::shaper::{ShapedGlyphWithFont, TextShaper};
+use super::font_cache::{BitmapFormat, CachedGlyph, FontCache};
+use super::placeholders::Tiles;
+use super::shaper::{ShapedGlyph, ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
-use super::{cell_colors, DefaultColors};
+use super::{cell_colors, themed_fg, DefaultColors};
 
 /// A graphic, the image row of its top edge (negative when its top is above
 /// the image) and how many of its cell rows, from that edge, are not drawn.
@@ -33,6 +34,42 @@ struct GlyphDraw {
     bold: bool,
     clip_right: u32,
     clip_bottom: u32,
+}
+
+/// Whether a cell holds a Regional Indicator, half of a flag.
+fn has_regional_indicator(cell: &Cell) -> bool {
+    std::iter::once(cell.c)
+        .chain(cell.combining().iter().copied())
+        .any(|c| matches!(c as u32, 0x1F1E6..=0x1F1FF))
+}
+
+/// Which of one cell's shaped glyphs to draw, by index, each with its offset
+/// from the cell's origin in pixels, x rightwards and y downwards.
+///
+/// A sequence the font lacks shapes to its parts, which would be drawn on top
+/// of each other: the first stands for the cell, with the glyphs the font
+/// attaches to it (a couple is two halves). A flag the font lacks keeps both
+/// letters.
+fn cell_glyphs<'a>(
+    glyphs: impl Iterator<Item = &'a ShapedGlyph>,
+    flag: bool,
+) -> Vec<(usize, (i32, i32))> {
+    let mut drawn = Vec::new();
+    // Where the position stands after the drawn glyphs.
+    let mut pen = 0.0;
+    let mut previous_drawn = false;
+    for (at, glyph) in glyphs.enumerate() {
+        // An attached glyph counts from the position after what it is on.
+        let attached = glyph.attached && previous_drawn;
+        previous_drawn = at == 0 || attached || (flag && !glyph.attached);
+        if !previous_drawn {
+            continue;
+        }
+        let x = if attached { pen } else { 0.0 } + glyph.x_offset;
+        drawn.push((at, (x.round() as i32, -glyph.y_offset.round() as i32)));
+        pen += glyph.advance;
+    }
+    drawn
 }
 
 /// Largest canvas rendered: 400 MB of RGBA.
@@ -67,6 +104,8 @@ pub struct Renderer {
     images_under_text: bool,
     /// The rendered terminal's default colours.
     defaults: Option<DefaultColors>,
+    /// The placeholder cells that draw part of an image.
+    placeholders: Tiles,
 }
 
 impl Renderer {
@@ -102,6 +141,7 @@ impl Renderer {
             shaper: None,
             images_under_text: false,
             defaults: None,
+            placeholders: Tiles::new(),
         })
     }
 
@@ -110,10 +150,17 @@ impl Renderer {
         self.defaults = defaults;
     }
 
+    /// Draw these cells' parts of images in place of their characters.
+    pub(super) fn set_placeholders(&mut self, placeholders: Tiles) {
+        self.placeholders = placeholders;
+    }
+
     /// A shaper over the emoji font, the only one that is shaped: the main
     /// font, which the caller chooses, is only rasterized by character.
-    fn create_text_shaper(font_cache: &mut FontCache) -> Option<TextShaper> {
-        font_cache.emoji_font_data().map(TextShaper::new)
+    fn create_text_shaper(font_cache: &mut FontCache, font_size: f32) -> Option<TextShaper> {
+        font_cache
+            .emoji_font_data()
+            .map(|data| TextShaper::new(data, font_size))
     }
 
     /// [`Renderer::render_placed`] with each graphic at its own row, without
@@ -208,10 +255,8 @@ impl Renderer {
 
         // The shaper reads the large system fonts, so only a screen with a
         // row to shape creates it.
-        if self.shaper.is_none()
-            && (0..grid.rows()).any(|row| Self::row_has_regional_indicators(grid, row))
-        {
-            self.shaper = Self::create_text_shaper(&mut self.font_cache);
+        if self.shaper.is_none() && (0..grid.rows()).any(|row| Self::row_needs_shaping(grid, row)) {
+            self.shaper = Self::create_text_shaper(&mut self.font_cache, self.config.font_size);
         }
 
         let layered = bordered || !under.is_empty();
@@ -228,10 +273,10 @@ impl Renderer {
                 &strokes[BorderLayer::BelowText as usize],
                 default_fg,
             );
-            // Render each row - use shaped rendering for lines with Regional Indicators
+            // Render each row - shape the lines that need it
             for row in 0..grid.rows() {
                 let clip_bottom = self.clip_bottom(grid, row);
-                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                if self.shaper.is_some() && Self::row_needs_shaping(grid, row) {
                     self.render_flag_row(&mut image, row, grid, clip_bottom)?;
                 } else {
                     for col in 0..grid.cols() {
@@ -252,7 +297,7 @@ impl Renderer {
             // A block cursor blends over the text and the below-text strokes;
             // the above-text strokes draw over it below.
             if let Some(cursor) = cursor.filter(|c| bordered && is_block(c.style)) {
-                self.render_cursor(&mut image, cursor);
+                self.render_cursor(&mut image, cursor, cursor_cells(grid, cursor));
             }
             self.paint_border_layer(
                 &mut image,
@@ -261,9 +306,9 @@ impl Renderer {
             );
         } else {
             for row in 0..grid.rows() {
-                // Use shaped rendering if the line contains Regional Indicators (flags)
-                // and we have a shaper available
-                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                // Shape a row with a flag, a skin tone or a joined emoji, if
+                // there is a shaper
+                if self.shaper.is_some() && Self::row_needs_shaping(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
                     self.render_flag_row(&mut image, row, grid, self.canvas_height)?;
                 } else {
@@ -280,7 +325,7 @@ impl Renderer {
         // The last layer: every cursor on a border-free screen, and every
         // shape but a block cursor on a bordered one, which drew above.
         if let Some(cursor) = cursor.filter(|c| !bordered || !is_block(c.style)) {
-            self.render_cursor(&mut image, cursor);
+            self.render_cursor(&mut image, cursor, cursor_cells(grid, cursor));
         }
 
         Ok(image)
@@ -516,8 +561,11 @@ impl Renderer {
         // Resolve effective colors
         let (fg, bg) = self.resolve_colors(cell);
 
-        // Render character (if not hidden)
-        if !cell.flags.hidden() {
+        if let Some(tile) = self.placeholders.get(&(col, row)) {
+            let size = (self.cell_width, self.cell_height);
+            tile.paint(image, (x, y), size, self.config.sixel_render_mode);
+        } else if !cell.flags.hidden() {
+            // Render character (if not hidden)
             let draw = GlyphDraw {
                 x,
                 y,
@@ -531,15 +579,19 @@ impl Renderer {
             if base != ' ' {
                 self.render_char(image, base, draw, bg, italic)?;
             }
-            // A mark has no advance and sits left of its origin, so its pen
-            // position is where the base glyph ends.
+            // A font draws its marks either inside their own cell or back
+            // from their origin, which then goes where the base glyph ends.
             let cells = if cell.flags.wide_char() { 2 } else { 1 };
-            let pen = GlyphDraw {
-                x: x + cells * self.cell_width,
-                ..draw
-            };
             for mark in marks {
-                self.render_char(image, mark, pen, bg, italic)?;
+                let found = self.font_cache.mark_glyph(base, mark, draw.bold, italic);
+                if let Some((glyph, at_origin)) = found {
+                    let back = if at_origin { 0 } else { cells };
+                    let pen = GlyphDraw {
+                        x: x + back * self.cell_width,
+                        ..draw
+                    };
+                    self.blit_glyph(image, mark, &glyph, pen);
+                }
             }
         }
 
@@ -550,9 +602,10 @@ impl Renderer {
 
     /// The character to draw for a cell and the combining marks to draw
     /// over it. A base and marks that the main font has composed (NFC) are
-    /// one character. What is left of the marks is drawn only when the main
-    /// font has it, so a selector or a joiner loads no fallback font. The
-    /// diacritics of a Kitty placeholder encode its row and column.
+    /// one character. [`FontCache::mark_glyph`] says which font draws each
+    /// mark that is left; a selector or a joiner is no mark it draws, and
+    /// none loads a fallback font. The diacritics of a Kitty placeholder
+    /// encode its row and column.
     fn compose(&self, cell: &Cell) -> (char, Vec<char>) {
         if cell.combining().is_empty() || cell.c == '\u{10EEEE}' {
             return (cell.c, Vec::new());
@@ -568,7 +621,7 @@ impl Renderer {
         };
         let drawn = marks
             .into_iter()
-            .filter(|&m| is_combining_mark(m) && self.font_cache.main_font_has(m))
+            .filter(|&m| is_combining_mark(m))
             // An enclosing keycap stays as it is.
             .filter(|&m| m != '\u{20E3}')
             .collect();
@@ -601,40 +654,10 @@ impl Renderer {
     /// Resolve effective foreground and background colors
     fn resolve_colors(&self, cell: &Cell) -> ((u8, u8, u8), (u8, u8, u8)) {
         let background = self.config.background_color.unwrap_or((0, 0, 0));
-        let (mut fg, bg) = cell_colors(cell, self.defaults, background);
+        let (fg, bg) = cell_colors(cell, self.defaults, background);
         let mut bg = bg.to_rgb();
-
-        // Apply bold brightening: if bold and color is ANSI 0-7, use bright variant 8-15
-        if self.config.bold_brightening && cell.flags.bold() {
-            if let crate::color::Color::Named(named) = fg {
-                if (named as u8) < 8 {
-                    // Convert normal ANSI color (0-7) to bright variant (8-15)
-                    fg = crate::color::Color::Named(crate::color::NamedColor::from_u8(
-                        named as u8 + 8,
-                    ));
-                }
-            }
-        }
-
-        // Convert fg to RGB after bold brightening
-        let mut fg_rgb = fg.to_rgb();
-
-        // Apply theme colors AFTER bold brightening but BEFORE reverse/dim transformations
-        // This ensures theme colors work correctly with reverse video and dim
-
-        // Use link color for hyperlinked text
-        if cell.flags.hyperlink_id.is_some() {
-            if let Some(link_color) = self.config.link_color {
-                fg_rgb = link_color;
-            }
-        }
-
-        // Use custom bold color when enabled and cell is bold
-        if cell.flags.bold() && self.config.use_bold_color {
-            if let Some(bold_color) = self.config.bold_color {
-                fg_rgb = bold_color;
-            }
-        }
+        // Theme colours come before reverse video and dim.
+        let mut fg_rgb = themed_fg(cell, fg, &self.config);
 
         // Apply Display P3 color space conversion + brightness boost (ARC-022)
         // iTerm2's P3 rendering makes colors both more vibrant AND lighter.
@@ -660,7 +683,7 @@ impl Renderer {
 
         // Handle dim/faint text by blending toward the background using configurable alpha
         if cell.flags.dim() {
-            let faint_alpha = self.config.faint_text_alpha.clamp(0.0, 1.0);
+            let faint_alpha = self.config.faint_alpha();
             if faint_alpha < 1.0 {
                 let inv_alpha = 1.0 - faint_alpha;
                 fg_rgb = (
@@ -772,6 +795,70 @@ impl Renderer {
         bg: (u8, u8, u8),
         italic: bool,
     ) -> ScreenshotResult<()> {
+        let GlyphDraw { x, y, fg, bold, .. } = draw;
+        // For block-drawing characters, render them as filled rectangles for pixel-perfect rendering
+        // Font glyphs often have spacing/bearing that causes gaps
+        let is_block_element = matches!(c, '\u{2580}'..='\u{259F}');
+
+        if is_block_element {
+            self.render_block_element(image, c, x, y, fg, bg)?;
+            return Ok(());
+        }
+
+        let mut glyph = self.font_cache.get_glyph(c, bold, italic).clone();
+        // The diagonals reach the corners of their glyph, not a line's ends.
+        if matches!(c, '\u{2500}'..='\u{2570}' | '\u{2574}'..='\u{257F}') {
+            self.join_rows(&mut glyph, bold);
+        }
+        self.blit_glyph(image, c, &glyph, draw);
+
+        Ok(())
+    }
+
+    /// Stretch a box-drawing glyph to the top and bottom of its cell, where
+    /// it reaches as far as the vertical line U+2502 does: a cell is higher
+    /// than the font's box glyphs at some sizes. The row next to an edge row
+    /// is repeated, over the soft edge row too.
+    fn join_rows(&mut self, glyph: &mut CachedGlyph, bold: bool) {
+        let line = &self.font_cache.get_glyph('\u{2502}', bold, false).metrics;
+        let (line_top, line_bottom) = (line.ymin, line.ymin + line.height as i32);
+        let (width, height) = (glyph.metrics.width, glyph.metrics.height as i32);
+        let top = glyph.metrics.ymin;
+        if !matches!(glyph.format, BitmapFormat::Grayscale) || height < 3 {
+            return;
+        }
+        let (up, down) = (top <= line_top, top + height >= line_bottom);
+        if !up && !down {
+            return;
+        }
+        // Box glyphs hang from the cell's top at the font's ascent.
+        let cell_top = -self.font_cache.ascent();
+        let new_top = if up { top.min(cell_top) } else { top };
+        let new_bottom = if down {
+            (top + height).max(cell_top + self.cell_height as i32)
+        } else {
+            top + height
+        };
+        let mut bitmap = Vec::new();
+        for row in (new_top - top)..(new_bottom - top) {
+            let from = if up && row <= 0 {
+                1
+            } else if down && row >= height - 1 {
+                height - 2
+            } else {
+                row
+            };
+            let at = from as usize * width;
+            bitmap.extend_from_slice(&glyph.bitmap[at..at + width]);
+        }
+        glyph.metrics.ymin = new_top;
+        glyph.metrics.height = (new_bottom - new_top) as usize;
+        glyph.bitmap = bitmap.into();
+    }
+
+    /// Paint `glyph`, the glyph of `c`, with its pen at the [`GlyphDraw`]
+    /// cell's origin, within its clip edges.
+    fn blit_glyph(&mut self, image: &mut RgbaImage, c: char, glyph: &CachedGlyph, draw: GlyphDraw) {
         let GlyphDraw {
             x,
             y,
@@ -784,19 +871,8 @@ impl Renderer {
             clip_right.min(self.canvas_width),
             clip_bottom.min(self.canvas_height),
         );
-        // Get all needed values from font_cache first to avoid multiple mutable borrows
-        // For block-drawing characters, render them as filled rectangles for pixel-perfect rendering
-        // Font glyphs often have spacing/bearing that causes gaps
-        let is_block_element = matches!(c, '\u{2580}'..='\u{259F}');
-
-        if is_block_element {
-            self.render_block_element(image, c, x, y, fg, bg)?;
-            return Ok(());
-        }
-
         let ascent = self.font_cache.ascent();
         let descent = self.font_cache.descent(); // Note: negative value
-        let glyph = self.font_cache.get_glyph(c, bold, italic);
 
         // Calculate baseline position within the cell
         // The baseline is positioned to center the font's line height within the cell
@@ -899,36 +975,35 @@ impl Renderer {
                 }
             } // End of bold offset loop
         }
-
-        Ok(())
     }
 
-    /// Check if a grid row contains Regional Indicator characters (flag emojis)
-    /// by scanning cells directly, avoiding the per-row `String` allocation
-    /// that a `row_text`-based check would require.
-    fn row_has_regional_indicators(grid: &Grid, row: usize) -> bool {
+    /// Whether a row has a cell only the shaper draws right: a Regional
+    /// Indicator, or an emoji with combining characters (a skin tone or a
+    /// joined sequence). Scans the cells directly, avoiding the per-row
+    /// `String` allocation that a `row_text`-based check would require.
+    fn row_needs_shaping(grid: &Grid, row: usize) -> bool {
         match grid.row(row) {
             Some(cells) => cells.iter().any(|cell| {
-                matches!(cell.c as u32, 0x1F1E6..=0x1F1FF)
-                    || cell
-                        .combining()
-                        .iter()
-                        .any(|&c| matches!(c as u32, 0x1F1E6..=0x1F1FF))
+                has_regional_indicator(cell) || (is_emoji(cell.c) && !cell.combining().is_empty())
             }),
             None => false,
         }
     }
 
-    /// Whether a cell of a row with flags is shaped: it shows emoji only,
-    /// and the shaped font has it. Any other is drawn as on any row.
+    /// Whether a cell of a shaped row is itself shaped: it shows emoji and
+    /// their joiners only, and the shaped font has it. Any other is drawn as
+    /// on any row.
     fn is_emoji_cell(&mut self, cell: &Cell) -> bool {
         !cell.flags.hidden()
             && is_emoji(cell.c)
-            && cell.combining().iter().all(|&c| is_emoji(c))
+            && cell
+                .combining()
+                .iter()
+                .all(|&c| is_emoji(c) || c == '\u{200D}')
             && self.font_cache.emoji_font_has(cell.c)
     }
 
-    /// Paint the text of a row with flag emojis over its backgrounds. Each
+    /// Paint the text of a row to be shaped over its backgrounds. Each
     /// run of adjacent emoji cells is shaped, so that two Regional
     /// Indicators make one flag; every other cell is drawn as on any row.
     /// `clip_bottom` is the exclusive bottom edge the glyphs may paint to.
@@ -998,24 +1073,27 @@ impl Renderer {
             return Ok(());
         };
 
-        for shaped in shaper.shape_line(&text) {
-            let Some(&col) = byte_to_col.get(shaped.glyph.cluster as usize) else {
+        let shaped = shaper.shape_line(&text);
+        let col_of = |g: &ShapedGlyphWithFont| byte_to_col.get(g.glyph.cluster as usize).copied();
+        for glyphs in shaped.chunk_by(|a, b| col_of(a) == col_of(b)) {
+            let Some(col) = col_of(&glyphs[0]) else {
                 continue;
             };
-            if let Some(cell) = grid.get(col, row) {
-                let (fg, _) = self.resolve_colors(cell);
-                self.render_shaped_glyph(
-                    image,
-                    &shaped,
-                    GlyphDraw {
-                        x: col as u32 * self.cell_width + self.config.padding_px,
-                        y,
-                        fg,
-                        bold: cell.flags.bold(),
-                        clip_right: self.canvas_width,
-                        clip_bottom,
-                    },
-                )?;
+            let Some(cell) = grid.get(col, row) else {
+                continue;
+            };
+            let (fg, _) = self.resolve_colors(cell);
+            let draw = GlyphDraw {
+                x: col as u32 * self.cell_width + self.config.padding_px,
+                y,
+                fg,
+                bold: cell.flags.bold(),
+                clip_right: self.canvas_width,
+                clip_bottom,
+            };
+            let parts = glyphs.iter().map(|g| &g.glyph);
+            for (at, offset) in cell_glyphs(parts, has_regional_indicator(cell)) {
+                self.render_shaped_glyph(image, &glyphs[at], offset, draw)?;
             }
         }
 
@@ -1027,6 +1105,7 @@ impl Renderer {
         &mut self,
         image: &mut RgbaImage,
         shaped: &ShapedGlyphWithFont,
+        (glyph_x_offset, glyph_y_offset): (i32, i32),
         draw: GlyphDraw,
     ) -> ScreenshotResult<()> {
         let GlyphDraw {
@@ -1060,10 +1139,6 @@ impl Renderer {
 
         let vertical_padding = (self.cell_height as i32 - font_line_height) / 2;
         let baseline_y = y as i32 + vertical_padding + ascent;
-
-        // Apply HarfBuzz positioning (convert from 26.6 fixed point to pixels)
-        let glyph_x_offset = shaped.glyph.x_offset / 64;
-        let glyph_y_offset = shaped.glyph.y_offset / 64;
 
         // Calculate final glyph position
         let glyph_left_x = x as i32 + glyph.metrics.xmin + glyph_x_offset;
@@ -1451,16 +1526,18 @@ impl Renderer {
     }
 
     /// Render cursor at the given position
-    fn render_cursor(&self, image: &mut RgbaImage, cursor: &Cursor) {
+    fn render_cursor(&self, image: &mut RgbaImage, cursor: &Cursor, cells: u32) {
+        // The block and underline cover the whole character.
+        let width = cells * self.cell_width;
         let cursor_color = self.config.cursor_color;
         let x = self.config.padding_px + cursor.col as u32 * self.cell_width;
         let y = self.config.padding_px + cursor.row as u32 * self.cell_height;
 
         match cursor.style {
             CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock => {
-                // Render block cursor - fill the entire cell
+                // Render block cursor - fill the character's cells
                 for dy in 0..self.cell_height {
-                    for dx in 0..self.cell_width {
+                    for dx in 0..width {
                         let px = x + dx;
                         let py = y + dy;
                         if px < self.canvas_width && py < self.canvas_height {
@@ -1481,7 +1558,7 @@ impl Renderer {
                 // Render underline cursor - 2 pixels high at bottom of cell
                 let underline_start = y + self.cell_height - 2;
                 for dy in 0..2 {
-                    for dx in 0..self.cell_width {
+                    for dx in 0..width {
                         let px = x + dx;
                         let py = underline_start + dy;
                         if px < self.canvas_width && py < self.canvas_height {
@@ -1695,6 +1772,17 @@ fn neighbor_set(borders: &BorderStore, cell: Option<&Cell>) -> Option<BorderSet>
     (!set.is_empty()).then_some(set)
 }
 
+/// The width in cells of the character under `cursor`: two on a wide
+/// character, one elsewhere, its spacer included.
+fn cursor_cells(grid: &Grid, cursor: &Cursor) -> u32 {
+    let next = grid.get(cursor.col + 1, cursor.row);
+    if next.is_some_and(|cell| cell.flags.wide_char_spacer()) {
+        2
+    } else {
+        1
+    }
+}
+
 /// Whether a cursor shape fills its cell: the two block shapes, the only
 /// ones that draw under above-text strokes.
 fn is_block(style: CursorStyle) -> bool {
@@ -1739,14 +1827,46 @@ mod tests {
             cursor_color: (255, 255, 255),
             link_color: None,
             bold_color: None,
-            use_bold_color: false,
-            bold_brightening: false,
+            use_bold_color: None,
+            bold_brightening: None,
             minimum_contrast: 0.5,
-            faint_text_alpha: 0.5,
+            faint_text_alpha: None,
             iterm2_color_boost: true,
             quality: 90,
             format: crate::screenshot::config::ImageFormat::Png,
         }
+    }
+
+    fn part(x_offset: f32, advance: f32, attached: bool) -> ShapedGlyph {
+        ShapedGlyph {
+            glyph_id: 1,
+            cluster: 0,
+            x_offset,
+            y_offset: 0.0,
+            advance,
+            attached,
+        }
+    }
+
+    #[test]
+    fn a_cell_draws_its_first_glyph_and_what_is_attached_to_it() {
+        let whole = part(0.0, 800.0, false);
+        let unknown = [whole.clone(), part(0.0, 800.0, false)];
+        assert_eq!(cell_glyphs(unknown.iter(), false), [(0, (0, 0))]);
+        // A couple: the right half is attached to the left one.
+        let couple = [whole.clone(), part(-800.0, 0.0, true)];
+        assert_eq!(
+            cell_glyphs(couple.iter(), false),
+            [(0, (0, 0)), (1, (0, 0))]
+        );
+        // Both letters of a flag the font lacks.
+        assert_eq!(
+            cell_glyphs(unknown.iter(), true),
+            [(0, (0, 0)), (1, (0, 0))]
+        );
+        // What is attached to a glyph that is left out is left out too.
+        let orphan = [whole, part(0.0, 800.0, false), part(-800.0, 0.0, true)];
+        assert_eq!(cell_glyphs(orphan.iter(), false), [(0, (0, 0))]);
     }
 
     #[test]
@@ -1820,7 +1940,7 @@ mod tests {
         // boost, no contrast adjustment, and the default 0.5 faint alpha.
         config.iterm2_color_boost = false;
         config.minimum_contrast = 0.0;
-        config.faint_text_alpha = 0.5;
+        config.faint_text_alpha = Some(0.5);
         let renderer = Renderer::new(24, 80, config).expect("embedded fonts load");
 
         let mut cell = Cell::with_colors('X', Color::Rgb(200, 100, 50), Color::Rgb(0, 0, 255));
@@ -2011,11 +2131,11 @@ mod tests {
         let mut config = create_test_config();
         config.link_color = Some((0, 0, 255));
         config.bold_color = Some((255, 255, 0));
-        config.use_bold_color = true;
+        config.use_bold_color = Some(true);
 
         assert_eq!(config.link_color, Some((0, 0, 255)));
         assert_eq!(config.bold_color, Some((255, 255, 0)));
-        assert!(config.use_bold_color);
+        assert_eq!(config.use_bold_color, Some(true));
     }
 
     #[test]
@@ -2401,7 +2521,7 @@ mod tests {
             visible: true,
             style: CursorStyle::SteadyBlock,
         };
-        renderer.render_cursor(&mut image, &cursor);
+        renderer.render_cursor(&mut image, &cursor, 1);
         // Block cursor at (col=2, row=2) blends at 50% alpha with white cursor_color
         // Background is black (0,0,0) + white (255,255,255) / 2 = (127,127,127)
         let cx = renderer.config.padding_px + cell_w * 2 + cell_w / 2;

@@ -24,6 +24,11 @@ pub(crate) fn unit_or(value: f64, default: f64) -> f64 {
     }
 }
 
+/// A faint-text alpha clamped to 0.0-1.0; NaN means not given.
+pub(crate) fn unit_interval(value: Option<f32>) -> Option<f32> {
+    value.filter(|a| !a.is_nan()).map(|a| a.clamp(0.0, 1.0))
+}
+
 /// Reusable screenshot rendering options (QA-005).
 ///
 /// Pass to ``screenshot_config(config, scrollback_offset=0)`` /
@@ -55,14 +60,16 @@ pub struct PyScreenshotConfig {
     pub(crate) link_color: Option<(u8, u8, u8)>,
     /// Bold text color (None = foreground).
     pub(crate) bold_color: Option<(u8, u8, u8)>,
-    /// Whether `bold_color` overrides the cell color.
-    pub(crate) use_bold_color: bool,
-    /// Bold brightening (ANSI 0-7 → bright 8-15 when bold).
-    pub(crate) bold_brightening: bool,
+    /// Whether `bold_color` overrides the cell color (None = the terminal's
+    /// setting).
+    pub(crate) use_bold_color: Option<bool>,
+    /// Bold brightening (ANSI 0-7 → bright 8-15 when bold;
+    /// None = the terminal's setting).
+    pub(crate) bold_brightening: Option<bool>,
     /// Background color override (None = terminal background).
     pub(crate) background_color: Option<(u8, u8, u8)>,
-    /// Faint/dim text alpha (0.0-1.0).
-    pub(crate) faint_text_alpha: f32,
+    /// Faint/dim text alpha (0.0-1.0; None = the terminal's setting).
+    pub(crate) faint_text_alpha: Option<f32>,
     /// Minimum contrast adjustment (0.0-1.0).
     pub(crate) minimum_contrast: f64,
 }
@@ -115,10 +122,10 @@ impl PyScreenshotConfig {
         sixel_mode = "halfblocks",
         link_color = None,
         bold_color = None,
-        use_bold_color = false,
-        bold_brightening = false,
+        use_bold_color = None,
+        bold_brightening = None,
         background_color = None,
-        faint_text_alpha = 0.5,
+        faint_text_alpha = None,
         minimum_contrast = 0.5
     ))]
     #[allow(
@@ -137,10 +144,10 @@ impl PyScreenshotConfig {
         sixel_mode: &str,
         link_color: Option<(u8, u8, u8)>,
         bold_color: Option<(u8, u8, u8)>,
-        use_bold_color: bool,
-        bold_brightening: bool,
+        use_bold_color: Option<bool>,
+        bold_brightening: Option<bool>,
         background_color: Option<(u8, u8, u8)>,
-        faint_text_alpha: f32,
+        faint_text_alpha: Option<f32>,
         minimum_contrast: f64,
     ) -> Self {
         Self {
@@ -198,7 +205,7 @@ impl PyScreenshotConfig {
             bold_brightening: self.bold_brightening,
             background_color: self.background_color,
             minimum_contrast: unit_or(self.minimum_contrast, 0.5),
-            faint_text_alpha: unit_or(f64::from(self.faint_text_alpha), 0.5) as f32,
+            faint_text_alpha: unit_interval(self.faint_text_alpha),
             ..Default::default()
         })
     }
@@ -231,7 +238,7 @@ mod nan_tests {
                 .borrow()
                 .to_screenshot_config()
                 .expect("core config");
-            assert_eq!(config.faint_text_alpha, 0.5);
+            assert_eq!(config.faint_text_alpha, None);
             assert_eq!(config.minimum_contrast, 0.5);
         });
     }

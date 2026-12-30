@@ -74,9 +74,11 @@ pub struct ScreenshotConfig {
     /// Bold text custom color (None = use cell's foreground color)
     pub bold_color: Option<(u8, u8, u8)>,
     /// Use custom bold color instead of cell's color
-    pub use_bold_color: bool,
+    /// (None = the terminal's setting; false for a bare grid)
+    pub use_bold_color: Option<bool>,
     /// Enable bold brightening (bold text with ANSI colors 0-7 uses bright variants 8-15)
-    pub bold_brightening: bool,
+    /// (None = the terminal's setting; false for a bare grid)
+    pub bold_brightening: Option<bool>,
 
     // Contrast settings
     /// Minimum contrast adjustment (0.0-1.0, iTerm2-compatible)
@@ -85,8 +87,8 @@ pub struct ScreenshotConfig {
     /// Automatically adjusts text colors to maintain readability against backgrounds
     pub minimum_contrast: f64,
     /// Alpha multiplier for faint/dim text (0.0 = fully transparent, 1.0 = no dimming)
-    /// Matches iTerm2's "Faint text" slider. Default: 0.5 (50%).
-    pub faint_text_alpha: f32,
+    /// Matches iTerm2's "Faint text" slider. (None = the terminal's setting; 0.5 for a bare grid)
+    pub faint_text_alpha: Option<f32>,
 
     // Color-space emulation
     /// Apply iTerm2-style Display P3 color-space conversion + ~40% brightness
@@ -115,10 +117,10 @@ impl Default for ScreenshotConfig {
             sixel_render_mode: SixelRenderMode::HalfBlocks,
             link_color: None,
             bold_color: None,
-            use_bold_color: false,
-            bold_brightening: false,
+            use_bold_color: None,
+            bold_brightening: None,
             minimum_contrast: 0.5, // Moderate contrast by default (0.5 = 50% adjustment)
-            faint_text_alpha: 0.5,
+            faint_text_alpha: None,
             iterm2_color_boost: true,
         }
     }
@@ -132,6 +134,18 @@ const MULTIPLIER_RANGE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 const MAX_PADDING_PX: u32 = 4096;
 
 impl ScreenshotConfig {
+    pub(super) fn brightens_bold(&self) -> bool {
+        self.bold_brightening.unwrap_or(false)
+    }
+
+    pub(super) fn uses_bold_color(&self) -> bool {
+        self.use_bold_color.unwrap_or(false)
+    }
+
+    pub(super) fn faint_alpha(&self) -> f32 {
+        self.faint_text_alpha.unwrap_or(0.5).clamp(0.0, 1.0)
+    }
+
     /// Reject settings whose canvas or glyphs could not be allocated.
     pub(super) fn validate(&self) -> ScreenshotResult<()> {
         let check = |name: &str, value: f32, range: &std::ops::RangeInclusive<f32>| {
@@ -231,13 +245,13 @@ impl ScreenshotConfig {
 
     /// Enable/disable custom bold color
     pub fn with_use_bold_color(mut self, use_bold: bool) -> Self {
-        self.use_bold_color = use_bold;
+        self.use_bold_color = Some(use_bold);
         self
     }
 
     /// Enable/disable bold brightening
     pub fn with_bold_brightening(mut self, enabled: bool) -> Self {
-        self.bold_brightening = enabled;
+        self.bold_brightening = Some(enabled);
         self
     }
 
@@ -255,7 +269,7 @@ impl ScreenshotConfig {
     /// current value.
     pub fn with_faint_text_alpha(mut self, alpha: f32) -> Self {
         if !alpha.is_nan() {
-            self.faint_text_alpha = alpha.clamp(0.0, 1.0);
+            self.faint_text_alpha = Some(alpha.clamp(0.0, 1.0));
         }
         self
     }
@@ -290,8 +304,8 @@ mod tests {
         assert_eq!(config.sixel_render_mode, SixelRenderMode::HalfBlocks);
         assert_eq!(config.link_color, None);
         assert_eq!(config.bold_color, None);
-        assert!(!config.use_bold_color);
-        assert!(!config.bold_brightening);
+        assert_eq!(config.use_bold_color, None);
+        assert_eq!(config.bold_brightening, None);
     }
 
     #[test]
@@ -403,10 +417,10 @@ mod tests {
     #[test]
     fn test_with_use_bold_color() {
         let config = ScreenshotConfig::new().with_use_bold_color(true);
-        assert!(config.use_bold_color);
+        assert_eq!(config.use_bold_color, Some(true));
 
         let config = ScreenshotConfig::new().with_use_bold_color(false);
-        assert!(!config.use_bold_color);
+        assert_eq!(config.use_bold_color, Some(false));
     }
 
     #[test]
@@ -433,8 +447,8 @@ mod tests {
         assert_eq!(config.sixel_render_mode, SixelRenderMode::Pixels);
         assert_eq!(config.link_color, Some((0, 100, 200)));
         assert_eq!(config.bold_color, Some((200, 0, 0)));
-        assert!(config.use_bold_color);
-        assert!(config.bold_brightening);
+        assert_eq!(config.use_bold_color, Some(true));
+        assert_eq!(config.bold_brightening, Some(true));
     }
 
     #[test]
@@ -480,10 +494,10 @@ mod tests {
     #[test]
     fn test_with_bold_brightening() {
         let config = ScreenshotConfig::new().with_bold_brightening(true);
-        assert!(config.bold_brightening);
+        assert_eq!(config.bold_brightening, Some(true));
 
         let config = ScreenshotConfig::new().with_bold_brightening(false);
-        assert!(!config.bold_brightening);
+        assert_eq!(config.bold_brightening, Some(false));
     }
 
     #[test]
@@ -514,7 +528,7 @@ mod tests {
     #[test]
     fn test_default_faint_text_alpha() {
         let config = ScreenshotConfig::default();
-        assert!((config.faint_text_alpha - 0.5).abs() < f32::EPSILON);
+        assert_eq!(config.faint_text_alpha, None);
     }
 
     #[test]
@@ -524,19 +538,19 @@ mod tests {
             .with_minimum_contrast(0.75)
             .with_faint_text_alpha(f32::NAN)
             .with_minimum_contrast(f64::NAN);
-        assert_eq!(config.faint_text_alpha, 0.25);
+        assert_eq!(config.faint_text_alpha, Some(0.25));
         assert_eq!(config.minimum_contrast, 0.75);
     }
 
     #[test]
     fn test_with_faint_text_alpha() {
         let config = ScreenshotConfig::new().with_faint_text_alpha(0.25);
-        assert!((config.faint_text_alpha - 0.25).abs() < f32::EPSILON);
+        assert_eq!(config.faint_text_alpha, Some(0.25));
 
         let config = ScreenshotConfig::new().with_faint_text_alpha(1.5);
-        assert!((config.faint_text_alpha - 1.0).abs() < f32::EPSILON);
+        assert_eq!(config.faint_text_alpha, Some(1.0));
 
         let config = ScreenshotConfig::new().with_faint_text_alpha(-0.5);
-        assert!((config.faint_text_alpha - 0.0).abs() < f32::EPSILON);
+        assert_eq!(config.faint_text_alpha, Some(0.0));
     }
 }

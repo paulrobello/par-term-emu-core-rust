@@ -1020,3 +1020,257 @@ fn svg_draws_overlines_and_the_decorations_of_blanks() {
     }
     assert!(!svg("").contains("<text"));
 }
+
+/// The first two cells of `text` drawn with `font_path`.
+fn marked_cells(text: &str, font_path: Option<&str>) -> [Vec<[u8; 3]>; 2] {
+    let term = term_with(&format!("\x1b[?25l{text}"));
+    let config = ScreenshotConfig {
+        font_path: font_path.map(std::path::PathBuf::from),
+        font_size: 24.0,
+        ..exact_colours()
+    };
+    let shot = Shot::take(&term, config);
+    [pixels_of(&shot, 0), pixels_of(&shot, 1)]
+}
+
+#[test]
+fn a_mark_drawn_inside_its_cell_stays_over_its_letter() {
+    let font = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+    if !std::path::Path::new(font).exists() {
+        return;
+    }
+    for marked in ["x\u{323}", "x\u{301}", "\x1b[3mx\u{302}"] {
+        let bare: String = marked.chars().take(marked.chars().count() - 1).collect();
+        let [letter, next] = marked_cells(marked, Some(font));
+        let [plain, empty] = marked_cells(&bare, Some(font));
+        assert_ne!(letter, plain, "{marked:?} has no mark over its letter");
+        assert_eq!(next, empty, "{marked:?} inks the next cell");
+    }
+}
+
+#[test]
+fn a_fallback_letter_keeps_the_marks_of_its_font() {
+    if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").exists() {
+        return;
+    }
+    // U+1E8D0 is a mark that no font here has.
+    let cases = [("\u{5E9}", '\u{5B8}'), ("\u{628}", '\u{64E}')];
+    for (letter, mark) in cases {
+        let [marked, next] = marked_cells(&format!("{letter}{mark}"), None);
+        let [plain, empty] = marked_cells(letter, None);
+        assert_ne!(marked, plain, "{mark:?} is not drawn");
+        assert_eq!(next, empty, "{mark:?} inks the next cell");
+        let [unknown, _] = marked_cells(&format!("{letter}\u{1E8D0}"), None);
+        assert_eq!(unknown, plain, "a mark no font has");
+    }
+}
+
+/// The first two cells of the row `text`, drawn in colour.
+fn emoji_cells(text: &str) -> [Vec<[u8; 3]>; 2] {
+    let mut term = Terminal::new(12, 1);
+    term.process(format!("\x1b[?25l{text}").as_bytes());
+    let shot = Shot::take(&term, exact_colours());
+    [pixels_of(&shot, 0), pixels_of(&shot, 1)]
+}
+
+#[test]
+fn a_skin_tone_shows_with_or_without_a_flag_on_the_line() {
+    let flag = "\u{1F1FA}\u{1F1F8}";
+    for emoji in ["\u{1F44B}\u{1F3FD}", "\u{1F44D}\u{1F3FF}"] {
+        let base: String = emoji.chars().take(1).collect();
+        let alone = emoji_cells(emoji);
+        assert_eq!(
+            alone,
+            emoji_cells(&format!("{emoji}    {flag}")),
+            "{emoji:?}"
+        );
+        assert_ne!(alone, emoji_cells(&base), "{emoji:?}");
+    }
+}
+
+#[test]
+fn a_joined_emoji_is_one_picture() {
+    let man = "\u{1F468}";
+    // No font joins two waving hands.
+    let hand = "\u{1F44B}";
+    assert_eq!(
+        emoji_cells(&format!("{hand}\u{200D}{hand}")),
+        emoji_cells(hand)
+    );
+    let colour = [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/System/Library/Fonts/Apple Color Emoji.ttc",
+    ];
+    if colour
+        .iter()
+        .any(|font| std::path::Path::new(font).exists())
+    {
+        let family = format!("{man}\u{200D}\u{1F469}\u{200D}\u{1F467}");
+        assert_ne!(emoji_cells(&family), emoji_cells(man));
+    }
+}
+
+#[test]
+fn a_cursor_covers_both_cells_of_a_wide_character() {
+    let config = |render_cursor| ScreenshotConfig {
+        render_cursor,
+        cursor_color: (255, 0, 0),
+        ..exact_colours()
+    };
+    let bordered = "\x1b]1337;SetCellBorder=top=0000ff\x07";
+    // Block and underline, without and with borders on the screen.
+    for (style, border) in [(2, ""), (4, ""), (2, bordered), (4, bordered)] {
+        for (text, col, covered) in [("\u{4E2D}", 0, [true, true]), ("ab", 0, [true, false])] {
+            let input = format!("\x1b[{style} q{border}{text}\x1b[1;{}H", col + 1);
+            let term = term_with(&input);
+            let (with, without) = (
+                Shot::take(&term, config(true)),
+                Shot::take(&term, config(false)),
+            );
+            let got = [0, 1].map(|c| pixels_of(&with, c) != pixels_of(&without, c));
+            assert_eq!(got, covered, "style {style} {text:?} {border:?}");
+        }
+    }
+}
+
+#[test]
+fn box_lines_join_between_rows() {
+    let mono = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+    let mut cases = vec![(None, 14.0), (None, 27.0), (None, 48.0)];
+    if std::path::Path::new(mono).exists() {
+        cases.extend([(Some(mono), 14.0), (Some(mono), 24.0)]);
+    }
+    // Each pair is a character above one below, both with a stroke between.
+    let pairs = [
+        "\u{2502}\u{2502}",
+        "\u{2502}\u{2514}",
+        "\u{250C}\u{2518}",
+        "\u{251C}\u{2524}",
+        "\u{253C}\u{253C}",
+        "\u{252C}\u{2534}",
+        "\u{2551}\u{255A}",
+        "\u{256D}\u{256F}",
+    ];
+    for (font, font_size) in cases {
+        for pair in pairs {
+            let mut chars = pair.chars();
+            let (above, below) = (chars.next().unwrap(), chars.next().unwrap());
+            let term = term_with(&format!("\x1b[?25l{above}\r\n{below}"));
+            let config = ScreenshotConfig {
+                font_path: font.map(std::path::PathBuf::from),
+                font_size,
+                ..exact_colours()
+            };
+            let shot = Shot::take(&term, config);
+            let brightest = |y: u32| {
+                (0..shot.cw)
+                    .map(|x| u32::from(shot.at(0, 0, x, y)[0]))
+                    .max()
+                    .unwrap()
+            };
+            // The stroke is unbroken around the boundary of the two rows.
+            let gaps: Vec<u32> = (shot.ch - 4..shot.ch + 4)
+                .filter(|&y| brightest(y) < 64)
+                .collect();
+            assert!(gaps.is_empty(), "{pair} {font:?} {font_size}: {gaps:?}");
+        }
+    }
+}
+
+/// The diacritics for 0..4.
+const MARKS: [char; 4] = ['\u{305}', '\u{30D}', '\u{30E}', '\u{310}'];
+
+/// A terminal with image 50, one pixel wide and high and red, as a virtual
+/// placement of 4 by 2 cells, followed by `cells` in the image's colour.
+fn placeholder_screen(cells: &str) -> Terminal {
+    term_with(&format!(
+        "\x1b[?25l\x1b_Ga=T,U=1,i=50,p=1,c=4,r=2,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\
+         \x1b[38;2;0;0;50m{cells}"
+    ))
+}
+
+/// Which cells of the 4 by 2 area are red in the middle.
+fn red_cells(shot: &Shot) -> Vec<bool> {
+    (0..2)
+        .flat_map(|row| (0..4).map(move |col| (col, row)))
+        .map(|(col, row)| shot.at(col, row, shot.cw / 2, shot.ch / 2) == RED)
+        .collect()
+}
+
+#[test]
+fn placeholder_cells_show_their_part_of_the_image() {
+    // With every diacritic, and with those the cell to the left gives.
+    let full: Vec<String> = (0..2)
+        .map(|r| {
+            let row: String = (0..4)
+                .map(|c| format!("\u{10EEEE}{}{}", MARKS[r], MARKS[c]))
+                .collect();
+            row
+        })
+        .collect();
+    let inherited: Vec<String> = (0..2)
+        .map(|r| format!("\u{10EEEE}{}{}", MARKS[r], "\u{10EEEE}".repeat(3)))
+        .collect();
+    for rows in [full, inherited] {
+        let term = placeholder_screen(&rows.join("\r\n"));
+        for mode in MODES {
+            let config = ScreenshotConfig {
+                iterm2_color_boost: false,
+                ..mode_config(mode)
+            };
+            let shot = Shot::take(&term, config);
+            assert_eq!(red_cells(&shot), [true; 8], "{mode:?}");
+        }
+        let disabled = Shot::take(&term, mode_config(SixelRenderMode::Disabled));
+        assert!(!red_cells(&disabled).contains(&true));
+    }
+}
+
+/// A square image in a placement of 4 by 1 cells leaves its sides blank.
+#[test]
+fn a_placeholder_image_keeps_its_aspect_ratio() {
+    let cells: String = (0..4)
+        .map(|c| format!("\u{10EEEE}{}{}", MARKS[0], MARKS[c]))
+        .collect();
+    let term = term_with(&format!(
+        "\x1b[?25l\x1b_Ga=T,U=1,i=50,p=1,c=4,r=1,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\
+         \x1b[38;2;0;0;50m{cells}"
+    ));
+    let shot = Shot::take(&term, exact_colours());
+    let middle = [0, 1, 2, 3].map(|col| shot.at(col, 0, shot.cw / 2, shot.ch / 2) == RED);
+    assert_eq!(middle, [false, true, true, false]);
+}
+
+#[test]
+fn a_placeholder_of_an_unknown_image_or_outside_its_area_stays_blank() {
+    let blank = Shot::take(&term_with("\x1b[?25l"), exact_colours());
+    for cells in [
+        "\x1b[38;2;0;0;51m\u{10EEEE}\u{305}\u{30D}",
+        "\x1b[58;2;0;0;9m\u{10EEEE}\u{305}\u{30D}",
+        "\u{10EEEE}\u{30E}\u{30D}",
+    ] {
+        let shot = Shot::take(&placeholder_screen(cells), exact_colours());
+        assert_eq!(pixels_of(&shot, 0), pixels_of(&blank, 0), "{cells:?}");
+    }
+}
+
+#[test]
+fn placeholder_cells_in_the_scrollback_show_their_image() {
+    let mut term = placeholder_screen("\u{10EEEE}\u{305}\u{30D}");
+    term.process("\r\n".repeat(ROWS).as_bytes());
+    let config = ScreenshotConfig {
+        include_scrollback: true,
+        ..exact_colours()
+    };
+    let shot = Shot::take(&term, config);
+    assert_eq!(shot.top(0, 0), RED);
+}
+
+#[test]
+fn a_couple_of_two_glyphs_keeps_both_halves() {
+    if !std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+        return;
+    }
+    let couple = "\u{1F469}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F468}";
+    assert_ne!(emoji_cells(couple)[1], emoji_cells("")[1]);
+}

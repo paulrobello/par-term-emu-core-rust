@@ -11,7 +11,7 @@
 #[cfg(test)]
 use super::with_border_ids;
 use super::{
-    render_view, wanted_history, Borders, DefaultColors, History, ScreenshotConfig,
+    render_view, wanted_history, Borders, DefaultColors, History, Images, ScreenshotConfig,
     ScreenshotResult, SixelRenderMode,
 };
 use crate::cell::Cell;
@@ -124,9 +124,15 @@ impl TerminalRenderSnapshot {
         if config.bold_color.is_none() {
             config.bold_color = Some(self.theme.bold_color);
         }
-        config.use_bold_color = self.theme.use_bold_color;
-        config.bold_brightening = self.theme.bold_brightening;
-        config.faint_text_alpha = self.theme.faint_text_alpha;
+        config
+            .use_bold_color
+            .get_or_insert(self.theme.use_bold_color);
+        config
+            .bold_brightening
+            .get_or_insert(self.theme.bold_brightening);
+        if config.faint_text_alpha.is_none_or(f32::is_nan) {
+            config.faint_text_alpha = Some(self.theme.faint_text_alpha);
+        }
         if config.background_color.is_none() {
             config.background_color = Some(self.theme.default_bg.to_rgb());
         }
@@ -190,7 +196,7 @@ impl Terminal {
             graphics: if scrollback_offset == 0 {
                 self.graphics.graphics_store.snapshot()
             } else {
-                GraphicsStoreSnapshot::default()
+                GraphicsStoreSnapshot::virtual_only(&self.graphics.graphics_store)
             },
             borders: self.border_store().sets().to_vec(),
             theme: RenderTheme {
@@ -236,7 +242,10 @@ pub fn render_terminal_from_snapshot(
         &snap.grid,
         &history,
         cursor,
-        graphics,
+        Images {
+            placed: graphics,
+            placeholders: snap.graphics.virtual_images(),
+        },
         Some(Borders {
             store: &borders,
             default_fg: snap.theme.default_fg.to_rgb(),
@@ -329,9 +338,15 @@ mod tests {
         if config.bold_color.is_none() {
             config.bold_color = Some(term.theme.bold_color.to_rgb());
         }
-        config.use_bold_color = term.theme.use_bold_color;
-        config.bold_brightening = term.host.bold_brightening;
-        config.faint_text_alpha = term.theme.faint_text_alpha;
+        config
+            .use_bold_color
+            .get_or_insert(term.theme.use_bold_color);
+        config
+            .bold_brightening
+            .get_or_insert(term.host.bold_brightening);
+        config
+            .faint_text_alpha
+            .get_or_insert(term.theme.faint_text_alpha);
         if config.background_color.is_none() {
             config.background_color = Some(term.theme.default_bg.to_rgb());
         }
@@ -362,7 +377,10 @@ mod tests {
             &grid,
             &history,
             cursor,
-            graphics,
+            Images {
+                placed: graphics,
+                placeholders: term.graphics_store().snapshot().virtual_images(),
+            },
             Some(borders),
             Some(defaults),
             config,

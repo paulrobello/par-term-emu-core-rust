@@ -2732,7 +2732,7 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     use_bold_color: Use custom bold color. Default: None (use theme setting)
             ///     bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             ///     background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            ///     faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            ///     faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             ///     minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
             ///
             /// Returns:
@@ -2765,7 +2765,7 @@ macro_rules! impl_terminal_screenshot_methods {
                                                                         use_bold_color = None,
                                                                         bold_brightening = None,
                                                                         background_color = None,
-                                                                        faint_text_alpha = 0.5,
+                                                                        faint_text_alpha = None,
                                                                         minimum_contrast = 0.5
                                                                     ))]
             #[allow(
@@ -2812,11 +2812,10 @@ macro_rules! impl_terminal_screenshot_methods {
                 // borrow and the read guard live only inside this block: the
                 // render below releases the GIL, and a borrow held over it
                 // refuses every `&mut self` method on other threads (ARC-004).
-                let (term_bold_brightening, term_bg_color, snap) = {
+                let (term_bg_color, snap) = {
                     let this = slf.try_borrow()?;
                     let t = $crate::python_bindings::common::TerminalAccess::term_ref(&*this);
                     (
-                        t.bold_brightening(),
                         t.default_bg().to_rgb(),
                         t.render_snapshot_for(
                             &ScreenshotConfig {
@@ -2842,17 +2841,16 @@ macro_rules! impl_terminal_screenshot_methods {
                     )?,
                     link_color,
                     bold_color,
-                    use_bold_color: use_bold_color.unwrap_or(false),
-                    bold_brightening: bold_brightening.unwrap_or(term_bold_brightening),
+                    use_bold_color,
+                    bold_brightening,
                     background_color: background_color.or(Some(term_bg_color)),
                     minimum_contrast: $crate::python_bindings::screenshot_config::unit_or(
                         minimum_contrast,
                         0.5,
                     ),
-                    faint_text_alpha: $crate::python_bindings::screenshot_config::unit_or(
-                        f64::from(faint_text_alpha.unwrap_or(0.5)),
-                        0.5,
-                    ) as f32,
+                    faint_text_alpha: $crate::python_bindings::screenshot_config::unit_interval(
+                        faint_text_alpha,
+                    ),
                     ..Default::default()
                 };
 
@@ -2881,7 +2879,7 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     use_bold_color: Use custom bold color. Default: None (use theme setting)
             ///     bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             ///     background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            ///     faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            ///     faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             ///     minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
             ///
             /// Returns:
@@ -2916,7 +2914,7 @@ macro_rules! impl_terminal_screenshot_methods {
                                                                         use_bold_color = None,
                                                                         bold_brightening = None,
                                                                         background_color = None,
-                                                                        faint_text_alpha = 0.5,
+                                                                        faint_text_alpha = None,
                                                                         minimum_contrast = 0.5
                                                                     ))]
             #[allow(

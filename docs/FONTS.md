@@ -150,6 +150,8 @@ The main font renders all regular text. Emoji and CJK characters are always rout
 
 Other characters that the main font lacks (symbols, Braille, check marks) are searched the same way as emoji.
 
+**Combining marks** are drawn over their letter. A letter the main font has takes only the marks the main font has. A letter from a fallback font takes each mark from that font, else from the main font, and a mark neither has is left out. No font is loaded for a mark. A mark with a left bearing of 0 or more is drawn from the cell's left edge, one with a negative bearing from the end of the letter.
+
 ### Behavior Summary
 
 | Character Type | Primary Font | Complete Order |
@@ -163,7 +165,7 @@ Other characters that the main font lacks (symbols, Braille, check marks) are se
 - **Font loading**: System fonts are lazy-loaded only when needed (first emoji/CJK character encountered)
 - **Comprehensive fallback**: The library tries multiple font sources in sequence to maximize glyph coverage
 - **CJK character caching**: The library caches which system CJK font has each character for performance optimization
-- **Flag emoji shaping**: On a line with regional-indicator flag emoji, each run of adjacent emoji cells is shaped with the emoji font; every other cell, and all other text, renders character by character
+- **Emoji shaping**: On a line with a flag (regional indicators), a skin tone or a joined (ZWJ) emoji, each run of adjacent emoji cells is shaped with the emoji font; every other cell, and all other text, renders character by character. A sequence the emoji font lacks is drawn as its first character (a flag it lacks keeps both letters)
 - **No system fonts needed**: Works out-of-the-box with embedded fonts (JetBrains Mono + Noto Emoji)
 
 ## Installation Options (Optional)
