@@ -2092,6 +2092,7 @@ fn two_pane_session(
         .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
     session.window = "@0".to_string();
     session.status.session_id = Some("$0".to_string());
+    session.pending_cmds.limit = Some(crate::mux::test_wait::CEILING);
     drained(&rx);
     (rx, conn, session)
 }

@@ -37,6 +37,21 @@ pub(super) struct PendingCommands {
     since: Option<Instant>,
     /// The wait ran out: the waiting input routes without a new one.
     expired: bool,
+    /// Tests raise the wait limit, which a slow machine would otherwise
+    /// reach under them.
+    #[cfg(test)]
+    pub(super) limit: Option<std::time::Duration>,
+}
+
+impl PendingCommands {
+    /// How long input waits at most.
+    fn limit(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        INTERACTIVE_TIMEOUT
+    }
 }
 
 impl PendingCommands {
@@ -159,7 +174,7 @@ impl WindowSession {
             && self
                 .pending_cmds
                 .since
-                .is_some_and(|since| since.elapsed() >= INTERACTIVE_TIMEOUT);
+                .is_some_and(|since| since.elapsed() >= self.pending_cmds.limit());
         if expired {
             self.pending_cmds.expired = true;
             self.pending_cmds.owed.clear();

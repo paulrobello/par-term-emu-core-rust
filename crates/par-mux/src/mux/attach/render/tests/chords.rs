@@ -4682,12 +4682,11 @@ fn dialog_session(
 fn dialog_state(session: &WindowSession) -> (String, Vec<String>, Option<String>, bool) {
     (
         format!("{:?}", session.modals.current),
-        session
-            .renderer
-            .overlay
-            .is_some()
-            .then(|| overlay_text(session))
-            .unwrap_or_default(),
+        if session.renderer.overlay.is_some() {
+            overlay_text(session)
+        } else {
+            Vec::new()
+        },
         session.chrome.flash_text().map(str::to_string),
         session.detach_requested,
     )
@@ -4974,10 +4973,11 @@ fn a_silent_daemon_holds_input_only_for_the_interactive_timeout() {
             ..FakeScript::default()
         },
     );
+    session.pending_cmds.limit = None;
     let typed = std::time::Instant::now();
     assert!(!session.route_stdin_bytes(&mut conn, b"\x02%\x03"));
     assert!(!session.route_stdin_bytes(&mut conn, b"\x02d"));
-    assert!(!session.release_held_input(&mut conn), "still held");
+    assert!(session.input_held(), "held");
     assert_eq!(session.pending_cmds.input.len(), 2);
     while !session.release_held_input(&mut conn) {
         assert!(
