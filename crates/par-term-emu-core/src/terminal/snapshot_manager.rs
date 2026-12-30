@@ -118,6 +118,9 @@ pub struct SnapshotManager {
     /// Settings of the terminal last passed to `take_snapshot`, which an
     /// entry from `push_entry` takes.
     last_settings: Option<HostSettings>,
+    /// Output was missed while disabled, so the newest entry takes no more
+    /// bytes.
+    gap: bool,
 }
 
 impl SnapshotManager {
@@ -132,6 +135,7 @@ impl SnapshotManager {
             enabled: true,
             entry_settings: VecDeque::new(),
             last_settings: None,
+            gap: false,
         }
     }
 
@@ -177,6 +181,7 @@ impl SnapshotManager {
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
         self.entry_settings.push_back(self.last_settings.clone());
+        self.gap = false;
         self.last_snapshot_time = Some(Instant::now());
         self.evict();
         self.entries.len() - 1
@@ -185,13 +190,14 @@ impl SnapshotManager {
     /// Record input bytes that were fed to `Terminal::process()`.
     ///
     /// The bytes are appended to the most recent entry's `input_bytes`.
-    /// No-op if the manager is disabled or has no entries.
+    /// No-op if the manager is disabled or has no entries, and after it was
+    /// enabled again until the next snapshot.
     ///
     /// Resizes are not recorded: only bytes are kept. Call
     /// [`take_snapshot`](Self::take_snapshot) right after each resize, or the
     /// frames replayed from the current entry keep the old size.
     pub fn record_input(&mut self, bytes: &[u8]) {
-        if !self.enabled || self.entries.is_empty() {
+        if !self.enabled || self.gap || self.entries.is_empty() {
             return;
         }
         if let Some(entry) = self.entries.back_mut() {
@@ -238,7 +244,15 @@ impl SnapshotManager {
     }
 
     /// Set whether the manager is enabled.
+    ///
+    /// Output fed while disabled is not recorded. On enabling again a
+    /// snapshot is due at once, and [`record_input`](Self::record_input)
+    /// ignores bytes until there is one.
     pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled && !self.enabled {
+            self.last_snapshot_time = None;
+            self.gap = !self.entries.is_empty();
+        }
         self.enabled = enabled;
     }
 
@@ -253,6 +267,7 @@ impl SnapshotManager {
         self.entry_settings.clear();
         self.current_memory_bytes = 0;
         self.last_snapshot_time = None;
+        self.gap = false;
     }
 
     /// Return the time range of stored snapshots as `(oldest_ms, newest_ms)`.
@@ -278,6 +293,7 @@ impl SnapshotManager {
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
         self.entry_settings.push_back(self.last_settings.clone());
+        self.gap = false;
         self.evict();
     }
 
@@ -504,6 +520,69 @@ pub(crate) mod tests {
         mgr.set_enabled(false);
         mgr.record_input(b"ignored");
         assert!(mgr.get_entry(0).unwrap().input_bytes.is_empty());
+    }
+
+    /// The text of the last frame the manager would replay.
+    fn last_frame(mgr: &SnapshotManager) -> String {
+        let index = mgr.entry_count() - 1;
+        let len = mgr.get_entry(index).unwrap().input_bytes.len();
+        mgr.reconstruct_at(index, len).unwrap().content().trim().to_string()
+    }
+
+    #[test]
+    fn test_output_after_a_pause_waits_for_a_snapshot() {
+        let mut term = make_terminal();
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        let feed = |term: &mut Terminal, mgr: &mut SnapshotManager, bytes: &[u8]| {
+            term.process(bytes);
+            mgr.record_input(bytes);
+        };
+        mgr.take_snapshot(&term);
+        feed(&mut term, &mut mgr, b"one");
+        mgr.set_enabled(false);
+        feed(&mut term, &mut mgr, b"\x1b[2J\x1b[Htwo");
+        mgr.set_enabled(true);
+        assert!(mgr.should_snapshot(), "a snapshot is due at once");
+
+        // A host that does not ask yet records nothing.
+        feed(&mut term, &mut mgr, b" three");
+        assert_eq!(mgr.get_entry(0).unwrap().input_bytes, b"one");
+        assert_eq!(last_frame(&mgr), "one");
+
+        mgr.take_snapshot(&term);
+        feed(&mut term, &mut mgr, b" four");
+        assert_eq!(last_frame(&mgr), "two three four");
+    }
+
+    #[test]
+    fn test_repeated_enable_keeps_recording() {
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        mgr.take_snapshot(&make_terminal());
+        mgr.set_enabled(true);
+        assert!(!mgr.should_snapshot());
+        mgr.record_input(b"kept");
+        assert_eq!(mgr.get_entry(0).unwrap().input_bytes, b"kept");
+    }
+
+    #[test]
+    fn test_pause_before_the_first_snapshot_changes_nothing() {
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        mgr.set_enabled(false);
+        mgr.set_enabled(true);
+        assert!(mgr.should_snapshot());
+        let term = make_terminal();
+        let entry = {
+            let mut other = SnapshotManager::with_defaults();
+            other.take_snapshot(&term);
+            other.get_entry(0).unwrap().clone()
+        };
+        // An entry pushed after a pause records again.
+        mgr.push_entry(entry);
+        mgr.set_enabled(false);
+        mgr.set_enabled(true);
+        mgr.push_entry(mgr.get_entry(0).unwrap().clone());
+        mgr.record_input(b"kept");
+        assert_eq!(mgr.get_entry(1).unwrap().input_bytes, b"kept");
     }
 
     #[test]
