@@ -91,7 +91,10 @@ python-source = "python"
 module-name = "par_term_emu_core_rust._native"
 
 [tool.pytest.ini_options]
-timeout = 5
+# Only ends a hang; tests/conftest.py bounds each wait below this. "thread"
+# ends the whole run, but does not need a hung Rust call that released the GIL
+# to return to Python.
+timeout = 90
 timeout_method = "thread"
 filterwarnings = [
     "ignore:.*PyPtyTerminal is unsendable.*:pytest.PytestUnraisableExceptionWarning",

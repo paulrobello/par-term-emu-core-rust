@@ -10,13 +10,37 @@ Tests import it directly: ``from conftest import wait_for``. When ENH-011's
 become thin wrappers over it.
 """
 
+import shutil
+import subprocess
 import time
 from collections.abc import Callable
+
+import pytest
+
+# The ceiling of every wait for something that should happen. It only ends a
+# hang, so it is far above what a loaded machine needs, and below pytest's
+# per-test limit (pyproject.toml) so that the wait reports what it missed.
+WAIT = 60.0
+
+
+def _has_locale(name: str) -> bool:
+    if not shutil.which("locale"):
+        return False
+    listed = subprocess.run(
+        ["locale", "-a"], capture_output=True, text=True, check=False
+    ).stdout
+    wanted = name.lower().replace("-", "")
+    return any(line.lower().replace("-", "") == wanted for line in listed.split())
+
+
+needs_en_us_utf8 = pytest.mark.skipif(
+    not _has_locale("en_US.UTF-8"), reason="the en_US.UTF-8 locale is not generated"
+)
 
 
 def wait_for[T](
     predicate: Callable[[], T],
-    timeout: float = 5.0,
+    timeout: float = WAIT,
     interval: float = 0.02,
     description: str | None = None,
 ) -> T:
