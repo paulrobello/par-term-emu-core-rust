@@ -461,6 +461,8 @@ fn popup_kills(tag: &str, pane_info: &str, names: &str) -> Vec<String> {
         window: Some("@7".to_string()),
         pane: Some(9),
         link: None,
+        held: Vec::new(),
+        held_full: false,
     });
     session.reconnect(&mut conn, &mut RecordingSink::default(), &mut || false);
     assert!(!session.modals.popup_active(), "the popup is closed");

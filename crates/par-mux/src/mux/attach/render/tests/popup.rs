@@ -959,3 +959,56 @@ fn the_popup_mirror_takes_the_main_screens_keyboard_state_the_seed_names() {
     assert_eq!(mirror.keyboard_flags(), 5);
     assert_eq!(mirror.keyboard_stack(), [0]);
 }
+
+/// r6-attach-15: text, a key and a paste typed while the popup is still
+/// opening reach its pane, in order; a popup that fails to open takes them
+/// with it.
+#[cfg(unix)]
+#[test]
+fn input_typed_while_a_popup_opens_reaches_its_pane() {
+    use par_term_emu_core::keyboard::{TermKey, TermKeyEvent};
+    let (rx, mut conn, mut session) = popup_session("popupearly");
+    session.route_stdin_bytes(&mut conn, b"\x02tls");
+    session.popup_route_key(&mut conn, &TermKeyEvent::functional(TermKey::Up, 0));
+    session.route_stdin_bytes(&mut conn, b"\x1b[200~hi\x1b[201~");
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    session.route_stdin_bytes(&mut conn, b"!");
+    settle(&mut session, &mut conn);
+    let typed: Vec<String> = drained(&rx)
+        .into_iter()
+        .filter(|l| l.starts_with("send-keys"))
+        .collect();
+    assert_eq!(
+        typed,
+        [
+            "send-keys -t %9 -H 6c 73 1b 5b 41 68 69",
+            "send-keys -t %9 -H 21"
+        ]
+    );
+
+    let failing = std::collections::HashSet::from(["new-window *".to_string()]);
+    let (rx, mut conn, mut session) = two_pane_session(
+        "popupearlyfail",
+        FakeScript {
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    session.modals.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
+        key: "t".to_string(),
+        command: "true".to_string(),
+        ..Default::default()
+    }])
+    .expect("valid");
+    session.route_stdin_bytes(&mut conn, b"\x02trm -rf x\r");
+    settle(&mut session, &mut conn);
+    assert!(!session.modals.popup_active());
+    session.route_stdin_bytes(&mut conn, b"a");
+    settle(&mut session, &mut conn);
+    let typed: Vec<String> = drained(&rx)
+        .into_iter()
+        .filter(|l| l.starts_with("send-keys"))
+        .collect();
+    assert_eq!(typed, ["send-keys -t %1 -H 61"], "nothing tiled got it");
+}
