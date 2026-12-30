@@ -70,3 +70,32 @@ fn a_path_between_urls_is_told_from_one_inside_a_url() {
         ]
     );
 }
+
+#[test]
+fn a_path_ends_where_the_file_name_does() {
+    for line in [
+        "[/etc/hosts]",
+        "{/etc/hosts}",
+        "cat /etc/hosts; ls",
+        "Edit /etc/hosts.",
+        "Edit /etc/hosts!",
+        "Is it /etc/hosts?",
+        "((/etc/hosts))",
+    ] {
+        assert_eq!(detected(line), ["path /etc/hosts"], "{line}");
+    }
+    for path in [
+        "/app/[id]/page.tsx",
+        "/app/[id]",
+        "/app/(group)/x",
+        "/app/{a}/x",
+        "..",
+        "../..",
+        "/a/..",
+    ] {
+        let start = if path == ".." { "../" } else { path };
+        assert_eq!(detected(&format!("cd {start}")), [format!("path {start}")]);
+    }
+    assert_eq!(detected("cd ../.."), ["path ../.."]);
+    assert_eq!(detected("(/a/b.rs:12)."), ["path /a/b.rs line 12"]);
+}

@@ -329,6 +329,45 @@ fn starts_path(text: &str, col: usize) -> bool {
     }
 }
 
+/// Where the path that starts at byte `start` of `text` stops, before its
+/// trailing punctuation is trimmed: white space, `: , ; " ' \` < >` or a
+/// bracket it did not open.
+fn path_stop(text: &str, start: usize) -> usize {
+    // Open `(`, `[` and `{` inside the path.
+    let mut open = [0usize; 3];
+    let stop = text[start..].find(|c: char| {
+        let (kind, opens) = match c {
+            '(' => (0, true),
+            ')' => (0, false),
+            '[' => (1, true),
+            ']' => (1, false),
+            '{' => (2, true),
+            '}' => (2, false),
+            _ => return c.is_whitespace() || ":,;\"'`<>".contains(c),
+        };
+        if opens {
+            open[kind] += 1;
+        } else if open[kind] == 0 {
+            return true;
+        } else {
+            open[kind] -= 1;
+        }
+        false
+    });
+    stop.map_or(text.len(), |p| start + p)
+}
+
+/// `path` without the sentence punctuation behind it. Dots that name a
+/// directory, as in `../..`, stay.
+fn trim_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['.', '!', '?']);
+    if trimmed.is_empty() || trimmed.ends_with('/') {
+        path
+    } else {
+        trimmed
+    }
+}
+
 /// The marks that surround an e-mail address in text.
 const AROUND_EMAIL: [char; 14] = [
     '<', '>', '(', ')', '[', ']', '{', '}', '"', '\'', '`', ',', ';', '.',
@@ -591,7 +630,8 @@ impl Terminal {
     /// Detect file paths in the visible screen
     ///
     /// A path starts with `/`, `./` or `../` at the start of a word, outside
-    /// any URL.
+    /// any URL. It ends at white space, `: , ; " ' \` < >` or a bracket it
+    /// did not open, without trailing `. ! ?`.
     /// Returns a vector of detected file paths with their positions.
     /// Optionally includes line numbers if detected (e.g., "file.txt:123").
     pub fn detect_file_paths(&self) -> Vec<DetectedItem> {
@@ -616,18 +656,15 @@ impl Terminal {
                         start_col = col + 1;
                         continue;
                     }
-                    // Find end of path (whitespace or common delimiters)
-                    let end = line_text[col..]
-                        .find(|c: char| c.is_whitespace() || ":,)\"'`<>".contains(c))
-                        .map(|p| col + p)
-                        .unwrap_or(line_text.len());
+                    let stop = path_stop(line_text, col);
+                    let end = col + trim_path(&line_text[col..stop]).len();
 
                     if end > col {
                         let path_str = line_text[col..end].to_string();
 
                         // Check for line number suffix (e.g., ":123")
-                        let line_num = if line_text[end..].starts_with(':') {
-                            let num_start = end + 1;
+                        let line_num = if line_text[stop..].starts_with(':') {
+                            let num_start = stop + 1;
                             let num_end = line_text[num_start..]
                                 .find(|c: char| !c.is_numeric())
                                 .map(|p| num_start + p)
@@ -646,7 +683,7 @@ impl Terminal {
                             items.push(DetectedItem::FilePath(path_str, col, row, line_num));
                         }
                     }
-                    start_col = end.max(col + 1);
+                    start_col = stop.max(col + 1);
                 }
             }
         }
