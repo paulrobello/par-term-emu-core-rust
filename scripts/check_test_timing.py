@@ -128,8 +128,10 @@ def scan_rust(lines: list[str], inside: list[bool]) -> list[tuple[int, str]]:
             continue
         for index in range(start, statement_end(code, start) + 1):
             # A split comparison: `elapsed()\n < limit`.
-            joined = code[index] + " " + (
-                code[index + 1].strip() if index + 1 < len(code) else ""
+            joined = (
+                code[index]
+                + " "
+                + (code[index + 1].strip() if index + 1 < len(code) else "")
             )
             match = RUST_UPPER.search(joined)
             if match and match.start() < len(code[index]):
