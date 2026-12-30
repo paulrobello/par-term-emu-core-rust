@@ -43,7 +43,7 @@ pub enum DetectedItem {
     Url(String, usize, usize),
     /// File path with position and optional line number (path, col, row, line_number)
     FilePath(String, usize, usize, Option<usize>),
-    /// Git hash (7-40 chars) with position (hash, col, row)
+    /// Git hash (40 hex digits) with position (hash, col, row)
     GitHash(String, usize, usize),
     /// IP address with position (ip, col, row)
     IpAddress(String, usize, usize),
@@ -659,12 +659,12 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
-            // Git hash pattern (40 hex chars)
-            for (i, window) in line_text.as_bytes().windows(40).enumerate() {
-                if window.iter().all(|&b| b.is_ascii_hexdigit()) {
-                    let hash = String::from_utf8_lossy(window).to_string();
-                    if let Some((col, row)) = line.on_screen(i, i + 40) {
-                        items.push(DetectedItem::GitHash(hash, col, row));
+            // Git hash: exactly 40 hex digits, not a piece of a longer value.
+            for word in line_text.split(|c: char| !c.is_ascii_hexdigit()) {
+                if word.len() == 40 {
+                    let start = word.as_ptr() as usize - line_text.as_ptr() as usize;
+                    if let Some((col, row)) = line.on_screen(start, start + 40) {
+                        items.push(DetectedItem::GitHash(word.to_string(), col, row));
                     }
                 }
             }
