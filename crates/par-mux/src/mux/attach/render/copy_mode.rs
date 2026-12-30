@@ -165,7 +165,7 @@ impl CopyModeState {
     /// Push a digit to the count prefix
     pub(crate) fn push_count_digit(&mut self, digit: u8) {
         let current = self.count.unwrap_or(0);
-        self.count = Some(current * 10 + digit as usize);
+        self.count = Some(current.saturating_mul(10).saturating_add(digit as usize));
     }
 
     /// Get the effective count (defaults to 1 if no count set)
@@ -382,7 +382,7 @@ impl CopyModeState {
     /// Move cursor right by count
     pub(crate) fn move_right(&mut self) {
         let count = self.effective_count();
-        self.cursor_col = (self.cursor_col + count).min(self.cols.saturating_sub(1));
+        self.cursor_col = self.cursor_col.saturating_add(count).min(self.cols.saturating_sub(1));
     }
 
     /// Move cursor up by count
@@ -394,7 +394,10 @@ impl CopyModeState {
     /// Move cursor down by count
     pub(crate) fn move_down(&mut self) {
         let count = self.effective_count();
-        self.cursor_absolute_line = (self.cursor_absolute_line + count).min(self.max_line());
+        self.cursor_absolute_line = self
+            .cursor_absolute_line
+            .saturating_add(count)
+            .min(self.max_line());
     }
 
     /// Move cursor to start of line
@@ -424,27 +427,32 @@ impl CopyModeState {
     pub(crate) fn half_page_up(&mut self) {
         let half = self.rows / 2;
         let count = self.effective_count();
-        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(half * count);
+        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(half.saturating_mul(count));
     }
 
     /// Move half page down
     pub(crate) fn half_page_down(&mut self) {
         let half = self.rows / 2;
         let count = self.effective_count();
-        self.cursor_absolute_line = (self.cursor_absolute_line + half * count).min(self.max_line());
+        self.cursor_absolute_line = self
+            .cursor_absolute_line
+            .saturating_add(half.saturating_mul(count))
+            .min(self.max_line());
     }
 
     /// Move full page up
     pub(crate) fn page_up(&mut self) {
         let count = self.effective_count();
-        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(self.rows * count);
+        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(self.rows.saturating_mul(count));
     }
 
     /// Move full page down
     pub(crate) fn page_down(&mut self) {
         let count = self.effective_count();
-        self.cursor_absolute_line =
-            (self.cursor_absolute_line + self.rows * count).min(self.max_line());
+        self.cursor_absolute_line = self
+            .cursor_absolute_line
+            .saturating_add(self.rows.saturating_mul(count))
+            .min(self.max_line());
     }
 
     /// Go to top of buffer (line 0)
