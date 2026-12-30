@@ -81,6 +81,8 @@ Screen content and metadata changes:
 | `BadgeChanged` | Badge text changed via OSC 1337 |
 | `TriggerMatched` | Output pattern matched (from `Trigger`) |
 
+A full reset from the program (`ESC c`) raises, before `ScreenCleared`, one event for each thing it takes away: `ZoneClosed` (no exit code) for an open zone, `TitleChanged("")`, `PointerShapeChanged(None)`, `ProgressBarChanged` with `RemoveAll` for named progress bars, and `BadgeChanged` when a badge change was still unpolled. It raises no `ModeChanged`. A reset the host performs raises nothing.
+
 ### File Transfer Events
 
 File transfer lifecycle events:

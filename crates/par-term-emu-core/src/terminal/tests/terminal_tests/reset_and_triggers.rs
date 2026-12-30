@@ -569,3 +569,73 @@ fn disabled_graphics_discard_kitty_commands_and_survive_ris() {
     term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1;AAAAAA==\x1b\\");
     assert_eq!(term.graphics_count(), 1);
 }
+
+/// The events `ESC c` raises when `before` was fed (and polled, unless the
+/// reset is part of the same feed).
+fn ris_events(before: &str, same_feed: bool) -> Vec<String> {
+    use crate::terminal::TerminalEvent as Event;
+
+    let mut term = Terminal::new(20, 5);
+    if same_feed {
+        term.process(format!("{before}\x1bc").as_bytes());
+    } else {
+        term.process(before.as_bytes());
+        term.poll_events();
+        term.process(b"\x1bc");
+    }
+    term.poll_events()
+        .into_iter()
+        .map(|event| match event {
+            Event::ZoneClosed { exit_code, .. } => format!("zone closed {exit_code:?}"),
+            Event::TitleChanged(title) => format!("title {title:?}"),
+            Event::PointerShapeChanged(shape) => format!("pointer {shape:?}"),
+            Event::ProgressBarChanged { action, .. } => format!("bars {action:?}"),
+            Event::BadgeChanged(badge) => format!("badge {badge:?}"),
+            Event::ScreenCleared { include_scrollback } => format!("cleared {include_scrollback}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_program_reset_announces_what_it_takes_away() {
+    let cleared = "cleared true";
+    for (before, gone) in [
+        ("\x1b]2;t\x07", "title \"\""),
+        ("\x1b]22;text\x07", "pointer None"),
+        ("\x1b]934;set;a;percent=5\x07", "bars RemoveAll"),
+        ("\x1b]133;A\x07", "zone closed None"),
+    ] {
+        assert_eq!(ris_events(before, false), [gone, cleared], "{before:?}");
+        assert_eq!(ris_events(before, true), [gone, cleared], "{before:?}");
+    }
+    assert_eq!(ris_events("plain", false), [cleared]);
+    assert_eq!(ris_events("plain", true), [cleared]);
+    // Set, cleared and reset within one feed: the viewer heard the earlier
+    // value, and the event that cleared it is discarded.
+    for (set, clear, gone) in [
+        ("\x1b]2;t\x07", "\x1b]2;\x07", "title \"\""),
+        ("\x1b]22;text\x07", "\x1b]22;\x07", "pointer None"),
+        (
+            "\x1b]934;set;a;percent=5\x07",
+            "\x1b]934;remove;a\x07",
+            "bars RemoveAll",
+        ),
+    ] {
+        let mut term = Terminal::new(20, 5);
+        term.process(set.as_bytes());
+        term.poll_events();
+        term.process(format!("{clear}\x1bc").as_bytes());
+        assert_eq!(term.poll_events().len(), 2, "{gone}");
+    }
+    let badge = "\x1b]1337;SetBadgeFormat=aGk=\x07";
+    assert_eq!(ris_events(badge, true), ["badge Some(\"hi\")", cleared]);
+    assert_eq!(ris_events(badge, false), [cleared]);
+
+    // A reset the host performs stays silent.
+    let mut term = Terminal::new(20, 5);
+    term.process(b"\x1b]2;t\x07\x1b]22;text\x07");
+    term.poll_events();
+    term.reset();
+    assert!(term.poll_events().is_empty());
+}

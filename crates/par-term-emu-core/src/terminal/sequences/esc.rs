@@ -57,12 +57,7 @@ impl Terminal {
             }
             (b'c', []) => {
                 // Reset to initial state (RIS)
-                self.reset_from_stream();
-                // After the reset, which discards buffered events.
-                self.events
-                    .push(crate::terminal::TerminalEvent::ScreenCleared {
-                        include_scrollback: true,
-                    });
+                self.reset_and_announce();
             }
             (b'V', []) => {
                 // SPA - Start of Protected Area (DECSCA)
@@ -789,5 +784,60 @@ mod tests {
             term.cursor.col, 9,
             "col should be restored to 9 (0-indexed)"
         );
+    }
+}
+
+impl Terminal {
+    /// RIS from program output: reset, then tell viewers what is gone.
+    /// [`Terminal::reset`] called by the host raises nothing.
+    fn reset_and_announce(&mut self) {
+        use crate::terminal::TerminalEvent as Event;
+
+        // The reset discards queued events, and the value one of them
+        // cleared was announced earlier.
+        let queued = |wanted: fn(&Event) -> bool| self.events.terminal_events.iter().any(wanted);
+        let title = !self.title_state.title.is_empty()
+            || queued(|e| matches!(e, Event::TitleChanged(_)));
+        let pointer = self.pointer_state.shape.is_some()
+            || queued(|e| matches!(e, Event::PointerShapeChanged(_)));
+        let bars = !self.progress_state.named_progress_bars.is_empty()
+            || queued(|e| matches!(e, Event::ProgressBarChanged { .. }));
+        let badge = queued(|e| matches!(e, Event::BadgeChanged(_)));
+        let zone = self.open_zone();
+
+        self.reset_from_stream();
+
+        if let Some(zone) = zone {
+            self.events.push(Event::ZoneClosed {
+                zone_id: zone.id,
+                zone_type: zone.zone_type,
+                abs_row_start: zone.abs_row_start,
+                abs_row_end: zone.abs_row_end,
+                exit_code: None,
+            });
+        }
+        if title {
+            self.events.push(Event::TitleChanged(String::new()));
+        }
+        if pointer {
+            self.events.push(Event::PointerShapeChanged(None));
+        }
+        if bars {
+            self.events.push(Event::ProgressBarChanged {
+                action: crate::terminal::ProgressBarAction::RemoveAll,
+                id: String::new(),
+                state: None,
+                percent: None,
+                label: None,
+            });
+        }
+        // The format survives the reset; only the queued change is lost.
+        if badge {
+            let value = self.evaluate_badge();
+            self.events.push(Event::BadgeChanged(value));
+        }
+        self.events.push(Event::ScreenCleared {
+            include_scrollback: true,
+        });
     }
 }
