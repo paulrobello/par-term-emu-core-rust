@@ -3577,3 +3577,17 @@ fn a_virtual_placement_is_held_to_the_largest_image() {
         [(max, max); 2]
     );
 }
+
+#[test]
+fn a_frame_takes_base_0_as_no_base() {
+    let mut term = crate::terminal::Terminal::new(20, 8);
+    term.process(b"\x1b_Ga=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
+    for (base, reply) in [
+        (0, "OK"),
+        (9, "Base frame 9 does not exist"),
+    ] {
+        term.process(format!("\x1b_Ga=f,i=1,c={base},f=32,s=1,v=1;/wAA/w==\x1b\\").as_bytes());
+        let got = String::from_utf8(term.drain_responses()).unwrap();
+        assert!(got.contains(reply), "c={base}: {got:?}");
+    }
+}
