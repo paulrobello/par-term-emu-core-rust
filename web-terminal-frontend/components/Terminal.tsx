@@ -15,6 +15,7 @@ import {
   createInputBytesMessage,
   createPasteMessage,
   themeToXtermOptions,
+  type DropCell,
   type ClientMessage,
 } from '@/lib/protocol';
 import { TerminalConnection } from '@/lib/terminal-connection';
@@ -30,6 +31,8 @@ import {
   suppressTerminalReplies,
   watchServerOnly,
 } from '@/lib/terminal-replies';
+import { endPendingWrapLikeTheServer } from '@/lib/pending-wrap';
+import { applyServerWidths } from '@/lib/unicode-widths';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -255,9 +258,10 @@ const DEFAULT_BORDER_THEME: BorderTheme = {
 };
 
 // Modes that change how xterm.js encodes input, by their modeChanged names, as
-// the DECSET that turns each on. A screen refresh resets xterm and carries no
-// modes, so they are re-applied after it. xterm.js does its own mouse and focus
-// reporting from these; the page must not add a second encoder.
+// the DECSET that turns each on. A screen refresh resets xterm, and content from
+// an older server carries no modes, so the page re-applies them after it.
+// xterm.js does its own mouse and focus reporting from these; the page must not
+// add a second encoder.
 const INPUT_MODE_SEQUENCES: Readonly<Record<string, string>> = {
   mouse_x10: '\x1b[?9h',
   mouse_normal: '\x1b[?1000h',
@@ -282,6 +286,9 @@ const MOUSE_TRACKING_MODES: readonly string[] = [
 // Private OSC bracketing a mode restore, so the focus report xterm.js sends on
 // seeing 1004 is not passed on: nothing about this viewer's focus changed.
 const MODE_RESTORE_OSC = 7717;
+// Refresh content that starts with this (OSC 104) restores the input modes
+// itself: build_refresh_replies writes it first.
+const SERVER_RESTORES_MODES = '\x1b]104\x07';
 // xterm.js lists only the active buffer's markers, so a reset of the page's own
 // leaves the alternate screen first: that clears its markers.
 const SCREEN_RESET = '\x1b[?47l\x1bc';
@@ -370,6 +377,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // Modes the last refresh re-applied: xterm.js may not hear their changes from
   // the output, so later messages about them are written to it too.
   const reappliedModesRef = useRef<Set<string>>(new Set());
+  // Whether this socket's server takes the cell of a dropped file.
+  const dropCellSupportedRef = useRef(false);
   // False until this socket's Connected frame has been handled.
   const greetedRef = useRef(false);
   // A warning to repeat after the refresh that would otherwise erase it.
@@ -688,11 +697,14 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       term.loadAddon(imageAddon);
       suppressTerminalReplies(term.parser);
       ignoreServerIgnored(term.parser);
+      endPendingWrapLikeTheServer(term);
       // Not from refresh content: a screen taken with margins on turns them on.
       watchServerOnly(term.parser, () => {
         if (!restoringModesRef.current) requestResync();
       });
+      // The addon's version stays if the page's own cannot be registered.
       term.unicode.activeVersion = '11';
+      applyServerWidths(term);
 
       // Wait for fonts to load before opening terminal
       if (document.fonts) {
@@ -1223,9 +1235,21 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // because xterm's textarea handler stops the event and sends the text
     // itself, unsanitized.
     // Without the access and the socket the uploader would wait for ever.
-    const uploadFile = (file: File): void => {
+    const uploadFile = (file: File, cell?: DropCell): void => {
       if (accessRef.current !== 'readwrite' || !connectionRef.current?.isOpen()) return;
-      getUploader().start(toUploadFile(file));
+      getUploader().start(toUploadFile(file), cell);
+    };
+    // The cell of the pane's screen under a drop. A view scrolled into history
+    // shows other lines there, so it has none.
+    const dropCellAt = (e: DragEvent): DropCell | undefined => {
+      const buffer = term.buffer.active;
+      if (!dropCellSupportedRef.current || buffer.viewportY !== buffer.baseY) return;
+      const rect = term.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return;
+      return {
+        col: clamp(Math.floor(((e.clientX - rect.left) * term.cols) / rect.width) + 1, 1, term.cols),
+        row: clamp(Math.floor(((e.clientY - rect.top) * term.rows) / rect.height) + 1, 1, term.rows),
+      };
     };
     const handlePaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text');
@@ -1266,7 +1290,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (!hasFiles(e)) return;
       e.preventDefault();
       const file = e.dataTransfer?.files[0];
-      if (file && shell?.contains(e.target as Node)) uploadFile(file);
+      if (file && shell?.contains(e.target as Node)) uploadFile(file, dropCellAt(e));
     };
     window.addEventListener('dragover', handleDragOver);
     window.addEventListener('drop', handleDrop);
@@ -1362,6 +1386,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           if (newStatus !== 'connected') {
             setAccess('unknown');
             greetedRef.current = false;
+            dropCellSupportedRef.current = false;
             droppedWarningRef.current = '';
           }
           // 'connecting' too: replacing a socket reports no close of the old one.
@@ -1436,6 +1461,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           }
 
           setAccess(connected.readonly ? 'readonly' : 'readwrite');
+          dropCellSupportedRef.current = connected.dropCellSupported === true;
           sessionNameRef.current = connected.sessionId;
           setSessionName(connected.sessionId);
           propsRef.current.onSessionChange?.(connected.sessionId);
@@ -1539,13 +1565,19 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // follows the refresh with the border snapshot, which must apply
           // once xterm laid the screen out.
           // The content may restore modes itself, so it sits inside the same
-          // bracket as this page's own list (which older servers rely on).
+          // bracket as this page's own list, which only older servers need.
           // The reset is part of the stream, so it lands after the output
           // already queued; CAN ends a sequence that output cut off.
           queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}${SCREEN_RESET}` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
+            // The page's list can be another pane's: the reply shows the pane
+            // of a switch whose reset its cut dropped.
+            if (content.startsWith(SERVER_RESTORES_MODES)) inputModesRef.current.clear();
             queueWrite({ kind: 'write', restore: true, data: content });
+            // So does content with the keyboard state (CSI > 4 ;), which screen
+            // text cannot contain.
+            if (content.includes('\x1b[>4;')) inputModesRef.current.clear();
           }
           reappliedModesRef.current = new Set(inputModesRef.current);
           const modes = [...inputModesRef.current].map((mode) => INPUT_MODE_SEQUENCES[mode]).join('');

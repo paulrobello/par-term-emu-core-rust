@@ -126,6 +126,11 @@ describe('what only the server runs', () => {
     expect(await seenFor(`\x1b[1;1;2;2${tail}`)).toBe(1);
   });
 
+  // The server restores what xterm.js keeps: pushed colours and the palette.
+  it.each([['XTPOPCOLORS', '\x1b[#Q'], ['a full reset', '\x1bc']])('reports %s', async (_name, data) => {
+    expect(await seenFor(data)).toBe(1);
+  });
+
   it('reports DECLRMM among other modes, and no other mode', async () => {
     expect(await seenFor('\x1b[?69h\x1b[?25;69l\x1b[?25h\x1b[?1049l\x1b[$p')).toBe(2);
   });

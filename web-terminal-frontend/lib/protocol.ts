@@ -297,15 +297,21 @@ export function createUploadChunkMessage(data: Uint8Array): ClientMessage {
   });
 }
 
+/** A 1-based cell of the pane's screen. */
+export interface DropCell {
+  col: number;
+  row: number;
+}
+
 /**
  * Create an upload_commit message: seals the staged upload and
  * bracket-pastes its materialized path into the session's pane.
  */
-export function createUploadCommitMessage(): ClientMessage {
+export function createUploadCommitMessage(cell?: DropCell): ClientMessage {
   return create(ClientMessageSchema, {
     message: {
       case: 'uploadCommit',
-      value: create(UploadCommitSchema, {}),
+      value: create(UploadCommitSchema, cell ? { dropCol: cell.col, dropRow: cell.row } : {}),
     },
   });
 }

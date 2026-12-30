@@ -617,3 +617,82 @@ mod tests {
         assert!(config.ambiguous_width.is_narrow());
     }
 }
+
+/// The web page counts widths from a table generated from this terminal
+/// (`web-terminal-frontend/lib/unicode-widths-table.ts`). Regenerate it with
+/// `UPDATE_WIDTH_TABLE=1 cargo test -p par-term-emu-core web_width_table`.
+#[cfg(test)]
+mod web_width_table {
+    use super::{char_width, WidthConfig};
+    use crate::terminal::Terminal;
+
+    fn ranges(name: &str, codes: &[u32]) -> String {
+        let mut merged: Vec<(u32, u32)> = Vec::new();
+        for &code in codes {
+            match merged.last_mut() {
+                Some((_, last)) if *last + 1 == code => *last = code,
+                _ => merged.push((code, code)),
+            }
+        }
+        let pairs: Vec<String> = merged
+            .iter()
+            .map(|(first, last)| format!("0x{first:x}, 0x{last:x},"))
+            .collect();
+        let lines: Vec<String> = pairs
+            .chunks(5)
+            .map(|l| format!("  {}", l.join(" ")))
+            .collect();
+        format!(
+            "export const {name}: readonly number[] = [\n{}\n];\n",
+            lines.join("\n")
+        )
+    }
+
+    #[test]
+    fn matches_the_terminal() {
+        let config = WidthConfig::default();
+        let mut term = Terminal::new(10, 2);
+        let (mut zero, mut wide, mut marks) = (Vec::new(), Vec::new(), Vec::new());
+        for c in (0xa0..=0x10_ffff).filter_map(char::from_u32) {
+            let width = char_width(c, &config);
+            match width {
+                0 => zero.push(c as u32),
+                2 => wide.push(c as u32),
+                _ => {}
+            }
+            // Whether the terminal puts it into the cell before it.
+            term.process(format!("\r\x1b[2Ka{c}").as_bytes());
+            let attached = term
+                .active_grid()
+                .get(0, 0)
+                .is_some_and(|cell| cell.combining_has(c));
+            if attached && width > 0 {
+                marks.push(c as u32);
+            }
+        }
+        let table = format!(
+            "// Generated from the server's terminal; do not edit. Regenerate with\n\
+             // UPDATE_WIDTH_TABLE=1 cargo test -p par-term-emu-core web_width_table\n\
+             // Sorted [first, last] pairs of code points.\n\n{}\n{}\n{}",
+            ranges("ZERO", &zero),
+            ranges("WIDE", &wide),
+            ranges("MARKS_WITH_WIDTH", &marks),
+        );
+
+        let frontend =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web-terminal-frontend");
+        // The published crate has no web page beside it.
+        if !frontend.is_dir() {
+            return;
+        }
+        let path = frontend.join("lib/unicode-widths-table.ts");
+        if std::env::var_os("UPDATE_WIDTH_TABLE").is_some() {
+            std::fs::write(&path, &table).expect("write the width table");
+        }
+        let checked_in = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            checked_in.replace("\r\n", "\n") == table,
+            "the web page's width table differs from the terminal; see this module's comment"
+        );
+    }
+}

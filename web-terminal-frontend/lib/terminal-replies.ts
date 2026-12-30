@@ -61,7 +61,8 @@ export function ignoreServerIgnored(parser: IParser): void {
 /**
  * Call `onSeen` for what the server's terminal runs and xterm.js does not, so
  * the page can ask for the screen: the rectangle commands (DECCRA, DECFRA,
- * DECERA, DECSERA, DECCARA, DECRARA) and left/right margins (DECLRMM).
+ * DECERA, DECSERA, DECCARA, DECRARA), left/right margins (DECLRMM),
+ * XTPOPCOLORS, and a full reset, which restores the palette there.
  */
 export function watchServerOnly(parser: IParser, onSeen: () => void): void {
   const seen = (): boolean => {
@@ -71,6 +72,8 @@ export function watchServerOnly(parser: IParser, onSeen: () => void): void {
   for (const final of ['v', 'x', 'z', '{', 'r', 't']) {
     parser.registerCsiHandler({ intermediates: '$', final }, seen);
   }
+  parser.registerCsiHandler({ intermediates: '#', final: 'Q' }, seen);
+  parser.registerEscHandler({ final: 'c' }, seen);
   for (const final of ['h', 'l']) {
     parser.registerCsiHandler({ prefix: '?', final }, (params) => {
       if (params.includes(69)) onSeen();
