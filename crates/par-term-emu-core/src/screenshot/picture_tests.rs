@@ -1064,3 +1064,48 @@ fn a_fallback_letter_keeps_the_marks_of_its_font() {
         assert_eq!(unknown, plain, "a mark no font has");
     }
 }
+
+/// The first two cells of the row `text`, drawn in colour.
+fn emoji_cells(text: &str) -> [Vec<[u8; 3]>; 2] {
+    let mut term = Terminal::new(12, 1);
+    term.process(format!("\x1b[?25l{text}").as_bytes());
+    let shot = Shot::take(&term, exact_colours());
+    [pixels_of(&shot, 0), pixels_of(&shot, 1)]
+}
+
+#[test]
+fn a_skin_tone_shows_with_or_without_a_flag_on_the_line() {
+    let flag = "\u{1F1FA}\u{1F1F8}";
+    for emoji in ["\u{1F44B}\u{1F3FD}", "\u{1F44D}\u{1F3FF}"] {
+        let base: String = emoji.chars().take(1).collect();
+        let alone = emoji_cells(emoji);
+        assert_eq!(
+            alone,
+            emoji_cells(&format!("{emoji}    {flag}")),
+            "{emoji:?}"
+        );
+        assert_ne!(alone, emoji_cells(&base), "{emoji:?}");
+    }
+}
+
+#[test]
+fn a_joined_emoji_is_one_picture() {
+    let man = "\u{1F468}";
+    // No font joins two waving hands.
+    let hand = "\u{1F44B}";
+    assert_eq!(
+        emoji_cells(&format!("{hand}\u{200D}{hand}")),
+        emoji_cells(hand)
+    );
+    let colour = [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/System/Library/Fonts/Apple Color Emoji.ttc",
+    ];
+    if colour
+        .iter()
+        .any(|font| std::path::Path::new(font).exists())
+    {
+        let family = format!("{man}\u{200D}\u{1F469}\u{200D}\u{1F467}");
+        assert_ne!(emoji_cells(&family), emoji_cells(man));
+    }
+}

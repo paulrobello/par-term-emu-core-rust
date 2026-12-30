@@ -35,6 +35,13 @@ struct GlyphDraw {
     clip_bottom: u32,
 }
 
+/// Whether a cell holds a Regional Indicator, half of a flag.
+fn has_regional_indicator(cell: &Cell) -> bool {
+    std::iter::once(cell.c)
+        .chain(cell.combining().iter().copied())
+        .any(|c| matches!(c as u32, 0x1F1E6..=0x1F1FF))
+}
+
 /// Largest canvas rendered: 400 MB of RGBA.
 const MAX_CANVAS_PIXELS: u64 = 100_000_000;
 
@@ -208,9 +215,7 @@ impl Renderer {
 
         // The shaper reads the large system fonts, so only a screen with a
         // row to shape creates it.
-        if self.shaper.is_none()
-            && (0..grid.rows()).any(|row| Self::row_has_regional_indicators(grid, row))
-        {
+        if self.shaper.is_none() && (0..grid.rows()).any(|row| Self::row_needs_shaping(grid, row)) {
             self.shaper = Self::create_text_shaper(&mut self.font_cache);
         }
 
@@ -228,10 +233,10 @@ impl Renderer {
                 &strokes[BorderLayer::BelowText as usize],
                 default_fg,
             );
-            // Render each row - use shaped rendering for lines with Regional Indicators
+            // Render each row - shape the lines that need it
             for row in 0..grid.rows() {
                 let clip_bottom = self.clip_bottom(grid, row);
-                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                if self.shaper.is_some() && Self::row_needs_shaping(grid, row) {
                     self.render_flag_row(&mut image, row, grid, clip_bottom)?;
                 } else {
                     for col in 0..grid.cols() {
@@ -263,7 +268,7 @@ impl Renderer {
             for row in 0..grid.rows() {
                 // Use shaped rendering if the line contains Regional Indicators (flags)
                 // and we have a shaper available
-                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                if self.shaper.is_some() && Self::row_needs_shaping(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
                     self.render_flag_row(&mut image, row, grid, self.canvas_height)?;
                 } else {
@@ -884,32 +889,33 @@ impl Renderer {
         }
     }
 
-    /// Check if a grid row contains Regional Indicator characters (flag emojis)
-    /// by scanning cells directly, avoiding the per-row `String` allocation
-    /// that a `row_text`-based check would require.
-    fn row_has_regional_indicators(grid: &Grid, row: usize) -> bool {
+    /// Whether a row has a cell only the shaper draws right: a Regional
+    /// Indicator, or an emoji with combining characters (a skin tone or a
+    /// joined sequence). Scans the cells directly, avoiding the per-row
+    /// `String` allocation that a `row_text`-based check would require.
+    fn row_needs_shaping(grid: &Grid, row: usize) -> bool {
         match grid.row(row) {
             Some(cells) => cells.iter().any(|cell| {
-                matches!(cell.c as u32, 0x1F1E6..=0x1F1FF)
-                    || cell
-                        .combining()
-                        .iter()
-                        .any(|&c| matches!(c as u32, 0x1F1E6..=0x1F1FF))
+                has_regional_indicator(cell) || (is_emoji(cell.c) && !cell.combining().is_empty())
             }),
             None => false,
         }
     }
 
-    /// Whether a cell of a row with flags is shaped: it shows emoji only,
-    /// and the shaped font has it. Any other is drawn as on any row.
+    /// Whether a cell of a shaped row is itself shaped: it shows emoji and
+    /// their joiners only, and the shaped font has it. Any other is drawn as
+    /// on any row.
     fn is_emoji_cell(&mut self, cell: &Cell) -> bool {
         !cell.flags.hidden()
             && is_emoji(cell.c)
-            && cell.combining().iter().all(|&c| is_emoji(c))
+            && cell
+                .combining()
+                .iter()
+                .all(|&c| is_emoji(c) || c == '\u{200D}')
             && self.font_cache.emoji_font_has(cell.c)
     }
 
-    /// Paint the text of a row with flag emojis over its backgrounds. Each
+    /// Paint the text of a row to be shaped over its backgrounds. Each
     /// run of adjacent emoji cells is shaped, so that two Regional
     /// Indicators make one flag; every other cell is drawn as on any row.
     /// `clip_bottom` is the exclusive bottom edge the glyphs may paint to.
@@ -979,11 +985,18 @@ impl Renderer {
             return Ok(());
         };
 
+        // A sequence the font lacks shapes to its parts, which would be
+        // drawn on top of each other: the first stands for the cell. A flag
+        // the font lacks keeps both letters.
+        let mut drawn = None;
         for shaped in shaper.shape_line(&text) {
             let Some(&col) = byte_to_col.get(shaped.glyph.cluster as usize) else {
                 continue;
             };
             if let Some(cell) = grid.get(col, row) {
+                if drawn.replace(col) == Some(col) && !has_regional_indicator(cell) {
+                    continue;
+                }
                 let (fg, _) = self.resolve_colors(cell);
                 self.render_shaped_glyph(
                     image,
