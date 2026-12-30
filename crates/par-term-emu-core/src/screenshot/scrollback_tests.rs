@@ -484,6 +484,7 @@ fn images_keep_their_order_across_the_history() {
         format!("\x1b_Ga=T,i={id},p=1,f=32,s=1,v=1,{size},C=1,q=2;{rgba}\x1b\\")
     };
     let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.set_xterm_resize(true);
     term.process(put(1, "/wAA/w==").as_bytes());
     term.process(format!("\x1b[2;2H{}\x1b[8;1H", put(2, "AP8A/w==")).as_bytes());
     let shared = |term: &Terminal| {
