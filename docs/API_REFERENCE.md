@@ -2434,15 +2434,15 @@ Decode a binary protobuf server message into a Python dict with a `"type"` key a
 
 **`system_stats` message fields:**
 
-When `type` is `"system_stats"`, the dict contains:
+When `type` is `"system_stats"`, the dict contains the fields below. `cpu`, `memory`, `disks`, `networks` and `load_average` are absent from the dict when the host has no value, so read them with `msg.get()`. The other fields are always present and are `None` when unknown.
 
 | Field | Type | Description |
 |---|---|---|
-| `cpu` | `dict \| None` | `overall_usage_percent`, `physical_core_count`, `per_core_usage_percent`, `brand`, `frequency_mhz` |
-| `memory` | `dict \| None` | `total_bytes`, `used_bytes`, `available_bytes`, `swap_total_bytes`, `swap_used_bytes` |
+| `cpu` | `dict` | `overall_usage_percent`, `physical_core_count`, `per_core_usage_percent`, `brand`, `frequency_mhz` |
+| `memory` | `dict` | `total_bytes`, `used_bytes`, `available_bytes`, `swap_total_bytes`, `swap_used_bytes` |
 | `disks` | `list[dict]` | Each: `name`, `mount_point`, `total_bytes`, `available_bytes`, `kind`, `file_system`, `is_removable` |
 | `networks` | `list[dict]` | Each: `name`, `received_bytes`, `transmitted_bytes`, `total_received_bytes`, `total_transmitted_bytes`, `packets_received`, `packets_transmitted`, `errors_received`, `errors_transmitted` |
-| `load_average` | `dict \| None` | `one_minute`, `five_minutes`, `fifteen_minutes` |
+| `load_average` | `dict` | `one_minute`, `five_minutes`, `fifteen_minutes` |
 | `hostname` | `str \| None` | System hostname |
 | `os_name` | `str \| None` | Operating system name |
 | `os_version` | `str \| None` | OS version string |
