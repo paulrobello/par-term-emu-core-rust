@@ -646,3 +646,30 @@ describe('the cell of a dropped file', () => {
     expectNoCell(await finish());
   });
 });
+
+// Every server that sends the keyboard state writes CSI > 4 ; in each refresh,
+// which screen text cannot contain.
+describe('refresh content with the keyboard state marker', () => {
+  const MARKED = 'SCREEN\x1b[>4;0m';
+  const refresh = (content: string) => {
+    xterm.writes.length = 0;
+    act(() => {
+      callbacks[0].onRefresh?.({ cols: 80, rows: 24, screenContent: new TextEncoder().encode(content) } as never);
+      vi.advanceTimersByTime(20);
+    });
+    return xterm.writes.join('');
+  };
+
+  it('leaves a tracked mode off when the content does not set it', () => {
+    act(() => {
+      callbacks[0].onModeChanged?.('mouse_any_event', true);
+      callbacks[0].onModeChanged?.('bracketed_paste', true);
+    });
+    expect(refresh(MARKED)).toBe(`\x1b[?47l\x1bc${MARKED}`);
+  });
+
+  it('keeps the modes the content sets, written once', () => {
+    act(() => { callbacks[0].onModeChanged?.('mouse_any_event', true); });
+    expect(refresh(`${MARKED}\x1b[?1003h`)).toBe(`\x1b[?47l\x1bc${MARKED}\x1b[?1003h`);
+  });
+});

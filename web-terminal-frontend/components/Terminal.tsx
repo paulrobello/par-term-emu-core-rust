@@ -1575,6 +1575,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             // of a switch whose reset its cut dropped.
             if (content.startsWith(SERVER_RESTORES_MODES)) inputModesRef.current.clear();
             queueWrite({ kind: 'write', restore: true, data: content });
+            // So does content with the keyboard state (CSI > 4 ;), which screen
+            // text cannot contain.
+            if (content.includes('\x1b[>4;')) inputModesRef.current.clear();
           }
           reappliedModesRef.current = new Set(inputModesRef.current);
           const modes = [...inputModesRef.current].map((mode) => INPUT_MODE_SEQUENCES[mode]).join('');
