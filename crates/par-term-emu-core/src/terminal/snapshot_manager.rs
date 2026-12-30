@@ -37,8 +37,8 @@ impl SnapshotEntry {
     }
 }
 
-/// Host settings that change how input bytes are applied. A
-/// [`TerminalSnapshot`] does not carry them.
+/// Host settings that change how input bytes are applied, and the program
+/// state a [`TerminalSnapshot`] does not carry.
 #[derive(Debug, Clone)]
 struct HostSettings {
     width_config: crate::unicode_width_config::WidthConfig,
@@ -53,6 +53,10 @@ struct HostSettings {
     disable_insecure_sequences: bool,
     max_osc_data_length: usize,
     file_media_off: bool,
+    /// Holds the user variables, the one part a program can make large.
+    badge: super::state::BadgeState,
+    pointer: super::state::PointerShapeState,
+    progress: super::state::ProgressBellState,
 }
 
 impl HostSettings {
@@ -69,7 +73,42 @@ impl HostSettings {
             disable_insecure_sequences: terminal.disable_insecure_sequences(),
             max_osc_data_length: terminal.max_osc_data_length(),
             file_media_off: terminal.allow_file_media() == FileMediaMode::Off,
+            badge: terminal.badge_state.clone(),
+            pointer: terminal.pointer_state.clone(),
+            progress: terminal.progress_state.clone(),
         }
+    }
+
+    /// Bytes of the strings copied from program output, for the memory budget.
+    fn copied_string_bytes(&self) -> usize {
+        let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let vars = &self.badge.session_variables;
+        let named = [
+            &vars.hostname,
+            &vars.username,
+            &vars.path,
+            &vars.job,
+            &vars.last_command,
+            &vars.profile_name,
+            &vars.tty,
+            &vars.selection,
+            &vars.tmux_pane_title,
+            &vars.session_name,
+            &vars.title,
+        ];
+        let custom: usize = vars.custom.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let bars: usize = self
+            .progress
+            .named_progress_bars
+            .values()
+            // The id is stored as key, field and order entry.
+            .map(|b| 3 * b.id.len() + len(&b.label))
+            .sum();
+        named.into_iter().map(len).sum::<usize>()
+            + custom
+            + bars
+            + len(&self.badge.badge_format)
+            + len(&self.pointer.shape)
     }
 
     fn apply(&self, terminal: &mut Terminal) {
@@ -78,6 +117,9 @@ impl HostSettings {
         terminal.set_codepoint_widths(self.codepoint_widths);
         terminal.set_cell_borders(self.cell_borders);
         terminal.theme = self.theme.clone();
+        terminal.badge_state = self.badge.clone();
+        terminal.pointer_state = self.pointer.clone();
+        terminal.progress_state = self.progress.clone();
         // Both as recorded: a host may set the cell size apart from the
         // text-area size.
         terminal.pixels = self.pixels;
@@ -168,12 +210,15 @@ impl SnapshotManager {
     ///
     /// Also notes the terminal's host settings (width, normalization, cell
     /// borders, colours, pixel and cell size, sixel limits, the insecure
-    /// sequence and OSC length limits, and Kitty file media set to `Off`),
-    /// which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
+    /// sequence and OSC length limits, and Kitty file media set to `Off`)
+    /// and the pointer shape, badge format, session and user variables,
+    /// progress bars and bell count, which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
     /// of this entry.
     pub fn take_snapshot(&mut self, terminal: &Terminal) -> usize {
-        self.last_settings = Some(HostSettings::of(terminal));
-        let snapshot = terminal.capture_snapshot();
+        let settings = HostSettings::of(terminal);
+        let mut snapshot = terminal.capture_snapshot();
+        snapshot.estimated_size_bytes += settings.copied_string_bytes();
+        self.last_settings = Some(settings);
         let entry = SnapshotEntry {
             snapshot,
             input_bytes: Vec::new(),
@@ -526,7 +571,11 @@ pub(crate) mod tests {
     fn last_frame(mgr: &SnapshotManager) -> String {
         let index = mgr.entry_count() - 1;
         let len = mgr.get_entry(index).unwrap().input_bytes.len();
-        mgr.reconstruct_at(index, len).unwrap().content().trim().to_string()
+        mgr.reconstruct_at(index, len)
+            .unwrap()
+            .content()
+            .trim()
+            .to_string()
     }
 
     #[test]
@@ -583,6 +632,40 @@ pub(crate) mod tests {
         mgr.push_entry(mgr.get_entry(0).unwrap().clone());
         mgr.record_input(b"kept");
         assert_eq!(mgr.get_entry(1).unwrap().input_bytes, b"kept");
+    }
+
+    #[test]
+    fn test_reconstruct_keeps_pointer_badge_variables_and_progress() {
+        let mut live = make_terminal();
+        live.process(
+            b"\x1b]22;text\x07\x1b]1337;SetBadgeFormat=aGk=\x07\x1b]1337;SetUserVar=k=dg==\x07\
+              \x1b]9;4;1;40\x07\x1b]934;set;build;percent=55;label=b\x07\x07",
+        );
+        let mut mgr = SnapshotManager::with_defaults();
+        mgr.take_snapshot(&live);
+        let frame = mgr.reconstruct_at(0, 0).unwrap();
+        assert_eq!(frame.pointer_shape(), Some("text"));
+        assert_eq!(frame.badge_format(), live.badge_format());
+        assert_eq!(frame.get_user_var("k"), Some("v"));
+        assert_eq!(frame.progress_value(), 40);
+        assert_eq!(frame.named_progress_bars(), live.named_progress_bars());
+        assert!(!frame.named_progress_bars().is_empty());
+    }
+
+    #[test]
+    fn test_user_variables_count_against_the_memory_budget() {
+        let mut live = make_terminal();
+        let mut mgr = SnapshotManager::new(64 * 1024 * 1024, Duration::from_secs(60));
+        mgr.take_snapshot(&live);
+        let before = mgr.memory_usage();
+        live.set_user_var("big".to_string(), "v".repeat(100_000));
+        mgr.clear();
+        mgr.take_snapshot(&live);
+        assert!(
+            mgr.memory_usage() >= before + 100_000,
+            "{} {before}",
+            mgr.memory_usage()
+        );
     }
 
     #[test]
