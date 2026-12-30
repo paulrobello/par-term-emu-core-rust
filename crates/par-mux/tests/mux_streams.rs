@@ -467,8 +467,29 @@ fn the_observe_and_control_subcommands_stream_raw_bytes() {
         .stderr(Stdio::null())
         .spawn()
         .expect("observe spawns");
-    // The observer's stream must be registered before the input lands.
-    std::thread::sleep(Duration::from_millis(500));
+    let mut stdout = observer.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = stdout.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    // The observer's stream must be on before the input lands. It has no
+    // seed to show that, so type spaces until one is echoed to it.
+    wait_prompt(fixture.socket(), &a);
+    let deadline = Instant::now() + common::CEILING;
+    let mut seen = Vec::new();
+    while seen.is_empty() {
+        assert!(Instant::now() < deadline, "the observer never streamed");
+        ctl.command(&format!("send-keys -t {a} -l ' '"));
+        if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
+            seen.extend(bytes);
+        }
+    }
 
     let mut controller = Command::new(bin)
         .args(["control", "-t", &a, "--size", "80x24", "--socket", socket])
@@ -487,17 +508,10 @@ fn the_observe_and_control_subcommands_stream_raw_bytes() {
     let status = controller.wait().expect("control exits at stdin EOF");
     assert!(status.success(), "control exit: {status:?}");
 
-    let mut stdout = BufReader::new(observer.stdout.take().expect("piped stdout"));
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut seen = Vec::new();
-    while Instant::now() < deadline {
-        let mut chunk = Vec::new();
-        if stdout.read_until(b'\n', &mut chunk).unwrap_or(0) == 0 {
-            break;
-        }
-        seen.extend_from_slice(&chunk);
-        if seen.windows(7).any(|w| w == b"CLIMARK") {
-            break;
+    let deadline = Instant::now() + common::CEILING;
+    while !seen.windows(7).any(|w| w == b"CLIMARK") && Instant::now() < deadline {
+        if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
+            seen.extend(bytes);
         }
     }
     let _ = observer.kill();
@@ -520,11 +534,13 @@ fn the_observe_and_control_subcommands_stream_raw_bytes() {
     let mut ended = Command::new(bin)
         .args(["observe", "-t", &a, "--socket", socket])
         .env_remove("PAR_MUX_SOCKET")
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("observe spawns");
-    std::thread::sleep(Duration::from_millis(500));
+    // The seed: once it arrives the stream is on.
+    let mut seeded = ended.stdout.take().expect("piped stdout");
+    std::io::Read::read_exact(&mut seeded, &mut [0u8; 1]).expect("the seed");
     ctl.command(&format!("kill-pane -t {a}"));
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -552,7 +568,7 @@ fn a_large_piped_input_reaches_the_pane_whole_before_control_exits() {
     let mut ctl = Conn::connect(fixture.socket());
     let received = fixture.dir().join("received.bin");
     ctl.command(&format!(
-        "new-session -s sink -x 80 -y 24 -- sh -c 'stty raw -echo; cat > {}'",
+        "new-session -s sink -x 80 -y 24 -- sh -c 'stty raw -echo; echo RAWNOW; cat > {}'",
         received.display()
     ));
     let pane = pane_ids(&ctl.command("list-panes").join(""))
@@ -560,7 +576,7 @@ fn a_large_piped_input_reaches_the_pane_whole_before_control_exits() {
         .expect("the sink session has a pane")
         .clone();
     // The pane must be in raw mode before the first byte lands.
-    std::thread::sleep(Duration::from_millis(500));
+    wait_output(&mut ctl, &pane, "RAWNOW");
 
     // 1 MiB of printable bytes, no newline among them, from a file.
     let total = 1024 * 1024;
