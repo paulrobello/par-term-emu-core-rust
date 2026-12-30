@@ -5,6 +5,14 @@
 use super::*;
 use std::io::Write as _;
 
+/// `colors` in place of the colors a terminal holds. Entries from 16 up stay
+/// unless `colors` names them, since `HostModes` restores those: no bare
+/// `OSC 104`.
+fn replaced_colors(colors: &str) -> Vec<u8> {
+    let entries: String = (0..16).map(|index| format!(";{index}")).collect();
+    format!("\x1b]104{entries}\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07{colors}").into_bytes()
+}
+
 impl Session {
     /// Resync the target pane's screen: the replay body goes to stdout
     /// verbatim (each reply line plus its newline — the draw's absolute
@@ -142,6 +150,15 @@ impl Session {
             .reporting
             .restore(self.emulator.terminal(), reply.keyboard.is_none());
         self.emulator.feed(&returned);
+        // The daemon's word on the program's colors, set before this client
+        // saw the pane or reset while it did not.
+        let recolor = reply
+            .colors
+            .as_deref()
+            .filter(|colors| *colors != self.emulator.terminal().program_color_sequences())
+            .map(replaced_colors)
+            .unwrap_or_default();
+        self.emulator.feed(&recolor);
         self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
         // 01a20644); a reply without one (a pre-fence daemon) proves no
@@ -175,6 +192,7 @@ impl Session {
         // The client's own, not the pane's: it can restore the host's title,
         // which the filter would drop.
         replay.extend_from_slice(&returned);
+        replay.extend_from_slice(&recolor);
         // A redraw of the same pane comes inside the link its program has
         // open, which neither the replay nor the reset before it closes.
         if let Some(link) = super::status_row::open_link(old.terminal()) {
