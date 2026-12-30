@@ -51,17 +51,30 @@ interface Core {
 const isMark = (cp: number): boolean => wcwidth(cp) === 0 || inTable(MARKS_WITH_WIDTH, cp);
 
 /**
- * xterm.js forgets the character before the cursor at every escape sequence, so
+ * Returns what charProperties calls for a character that takes cells of its own.
+ *
+ * A wide character that does not fit makes xterm.js clear the rest of the row
+ * before it wraps; the server, like xterm, keeps the last cell. With the cursor
+ * already past it there is nothing to clear.
+ *
+ * Also, xterm.js forgets the character before the cursor at every escape sequence, so
  * a mark printed after one gets a column of its own. The server attaches it to
  * the cell before the cursor whatever came between, and drops it in column 0.
  */
-function joinAcrossSequences(term: Terminal): void {
+function patchPrint(term: Terminal): (width: number) => void {
+  // Set only while printing: the WebGL renderer asks for widths too.
+  let printing = false;
   const core = (term as unknown as { _core?: Core })._core;
   const service = core?._bufferService;
   const input = core?._inputHandler;
   const parser = input?._parser;
+  const skipLastColumn = (width: number): void => {
+    if (printing && width === 2 && service && service.buffer.x === service.cols - 1 && term.modes.wraparoundMode) {
+      service.buffer.x = service.cols;
+    }
+  };
   if (!service?.buffer || typeof input?.print !== 'function' || typeof parser?.setPrintHandler !== 'function') {
-    return;
+    return skipLastColumn;
   }
 
   // What charProperties would have handed on after the cell before the cursor.
@@ -80,17 +93,31 @@ function joinAcrossSequences(term: Terminal): void {
     return value(state, cell.getWidth());
   };
 
+  const print = (data: Uint32Array, start: number, end: number): void => {
+    printing = true;
+    try {
+      input.print(data, start, end);
+    } finally {
+      printing = false;
+    }
+  };
+
   parser.setPrintHandler((data, start, end) => {
     if (parser.precedingJoinState === 0 && data[start] >= 0x80) {
       if (service.buffer.x === 0) while (start < end && isMark(data[start])) start++;
       else parser.precedingJoinState = stateBefore();
     }
-    if (start < end) input.print(data, start, end);
+    if (start < end) print(data, start, end);
   });
+  return skipLastColumn;
 }
 
 export function applyServerWidths(term: Terminal): void {
-  joinAcrossSequences(term);
+  const skipLastColumn = patchPrint(term);
+  const own = (state: number, width: number): number => {
+    skipLastColumn(width);
+    return value(state, width);
+  };
   if (typeof term.unicode?.register !== 'function') return;
   // A cluster widens only while the column after its first cell is free.
   const columnFree = (): boolean => term.buffer.active.cursorX < term.cols;
@@ -104,7 +131,7 @@ export function applyServerWidths(term: Terminal): void {
       const state = preceding >> 3;
       if (isRegional(cp)) {
         // A pair may wrap: xterm.js then moves its first half along.
-        return before && state & REGIONAL ? value(EMOJI, 2, true) : value(REGIONAL | EMOJI, width);
+        return before && state & REGIONAL ? value(EMOJI, 2, true) : own(REGIONAL | EMOJI, width);
       }
       if (isMark(cp)) {
         if (!before) return value(0, width);
@@ -116,7 +143,7 @@ export function applyServerWidths(term: Terminal): void {
       if (before && state & ZWJ && state & EMOJI && isEmoji(cp)) {
         return value(EMOJI, before === 1 && columnFree() ? 2 : before, true);
       }
-      return value(isEmoji(cp) ? EMOJI : 0, width);
+      return own(isEmoji(cp) ? EMOJI : 0, width);
     },
   });
   term.unicode.activeVersion = VERSION;

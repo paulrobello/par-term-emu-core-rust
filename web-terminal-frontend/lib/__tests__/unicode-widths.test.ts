@@ -96,3 +96,13 @@ describe('a joining character after an escape sequence', () => {
     expect([after.col, after.lines[0]]).toEqual([col, line]);
   });
 });
+
+it('a wide character from the last column keeps the cell it skips', async () => {
+  const after = await screen('0123456789\r\x1b[9C\u6f22');
+  expect(after.lines).toEqual(['0123456789', '\u6f22']);
+});
+
+it('a wide character in the last column with autowrap off is left to the page', async () => {
+  const after = await screen('0123456789\x1b[?7l\r\x1b[9C\u6f22');
+  expect(after.row).toBe(0);
+});
