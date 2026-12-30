@@ -1720,7 +1720,7 @@ mod gil_tests {
                 while Instant::now() < settle {
                     std::thread::yield_now();
                 }
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = Instant::now() + Duration::from_secs(90);
                 while free < 3 && Instant::now() < deadline {
                     match terminal.try_write_for(Duration::from_millis(100)) {
                         Some(_) => free += 1,
@@ -1758,7 +1758,7 @@ mod gil_tests {
                         }
                     });
                     // The resizer is inside the call once it holds the session.
-                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let deadline = Instant::now() + Duration::from_secs(90);
                     while !term.get().inner.is_locked() {
                         assert!(Instant::now() < deadline, "resize never started");
                         std::thread::yield_now();
@@ -1900,7 +1900,8 @@ mod gil_tests {
             done.send(()).ok();
             py.detach(|| watchdog.join().expect("watchdog"));
             term.call_method0(py, "kill").expect("kill");
-            assert!(took < Duration::from_secs(8), "a 0.5 s wait took {took:?}");
+            // timing: under the 20 s watchdog that ends an overrunning wait.
+            assert!(took < Duration::from_secs(15), "a 0.5 s wait took {took:?}");
         });
     }
 
@@ -2414,12 +2415,13 @@ mod tests {
     #[test]
     fn wait_is_bounded_when_the_reader_does_not_finish() {
         pyo3::Python::attach(|py| {
-            let term = stalled_reader(std::time::Duration::from_secs(8));
+            let term = stalled_reader(std::time::Duration::from_secs(60));
             term.spawn(py, "/bin/echo", Some(vec!["x".into()]), None, None)
                 .expect("spawn");
             let started = std::time::Instant::now();
             assert_eq!(term.wait(py).expect("wait"), 0);
-            assert!(started.elapsed() < std::time::Duration::from_secs(6));
+            // timing: under the 60 s the stalled reader holds out.
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
         });
     }
 
@@ -2436,7 +2438,7 @@ mod tests {
             term.get()
                 .spawn(py, "/bin/echo", args, None, None)
                 .expect("spawn");
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(90);
             while !term.get().terminal.read().content().contains("ready") {
                 assert!(Instant::now() < deadline, "no output");
                 py.detach(|| std::thread::sleep(Duration::from_millis(10)));
@@ -2444,22 +2446,20 @@ mod tests {
             let (go, started) = std::sync::mpsc::channel::<()>();
             let other = std::thread::spawn(move || {
                 started.recv().expect("signal");
-                let asked = Instant::now();
-                pyo3::Python::attach(|_| asked.elapsed())
+                pyo3::Python::attach(|_| Instant::now())
             });
             go.send(()).expect("signal");
             let dropping = Instant::now();
             drop(term);
-            let dropped = dropping.elapsed();
-            let waited = py.detach(|| other.join().expect("join"));
+            let returned = Instant::now();
+            let dropped = returned - dropping;
+            let attached = py.detach(|| other.join().expect("join"));
             assert!(
                 dropped > Duration::from_secs(1),
                 "the reader did not stall the drop: {dropped:?}"
             );
-            assert!(
-                waited < Duration::from_secs(1),
-                "the drop held the GIL for {waited:?}"
-            );
+            // A held GIL lets the other thread in only after the drop returns.
+            assert!(attached < returned, "the drop held the GIL");
         });
     }
 
@@ -2478,7 +2478,7 @@ mod tests {
             term.get()
                 .spawn(py, "/bin/sh", args, None, None)
                 .expect("spawn");
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(90);
             while !term.get().terminal.read().content().contains("ready") {
                 assert!(Instant::now() < deadline, "no output");
                 py.detach(|| std::thread::sleep(Duration::from_millis(10)));

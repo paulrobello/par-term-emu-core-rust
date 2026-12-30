@@ -367,17 +367,9 @@ fn render_mode_workspace_chord_selects_and_lands() {
 
     // The resync half: the chord-attributable output re-seeds the target
     // pane, whose seeded marker must appear in the reconstructed frame.
-    let end = std::time::Instant::now() + common::CEILING;
-    let mut all: Vec<u8> = Vec::new();
-    while std::time::Instant::now() < end {
-        match host.output_rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(bytes) => all.extend_from_slice(&bytes),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let (final_grid, _ever) = reconstructed_screen(&all, 24, 80);
-    let shown = final_grid.join("\n");
+    let shown = screen_until(&host, &mut Vec::new(), common::CEILING, |screen| {
+        screen.contains("WS-LAB-MARKER")
+    });
     assert!(
         shown.contains("WS-LAB-MARKER"),
         "the chord must land the view on the new workspace's pane (its \
