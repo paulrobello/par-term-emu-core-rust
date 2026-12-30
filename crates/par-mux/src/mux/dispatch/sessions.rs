@@ -1,6 +1,7 @@
 //! Session, workspace, and server command handlers, plus the workspace
 //! roster fingerprint the server's change detection reads.
 
+use crate::mux::pane::MuxError;
 use super::*;
 
 /// The session/workspace/server group's router; `route_command` sends only
@@ -288,10 +289,15 @@ pub(super) fn cmd_rename_session(
             Err(err) => return Outcome::err(ctx, &err.to_string()),
         }
     };
-    match ctx.tree.lock().rename_session(session, &name) {
-        Ok(()) => Outcome::ok(ctx, "").notifying(TmuxNotification::SessionRenamed {
+    // What the tree stored, which is what every later listing shows.
+    let stored = crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+        tree.rename_session(session, &name)?;
+        Ok::<_, MuxError>(tree.session(session).map(|s| s.name.clone()))
+    });
+    match stored {
+        Ok(stored) => Outcome::ok(ctx, "").notifying(TmuxNotification::SessionRenamed {
             session_id: session.to_string(),
-            name,
+            name: stored.unwrap_or_default(),
         }),
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }

@@ -477,7 +477,7 @@ pub(super) fn cmd_select_pane(
                 // the display title remains user-or-OSC per the precedence rule.
                 title_notification = Some(TmuxNotification::PaneTitleChanged {
                     pane_id: pane.to_string(),
-                    title,
+                    title: pane_mut.user_title().unwrap_or("").to_string(),
                 });
             }
         }

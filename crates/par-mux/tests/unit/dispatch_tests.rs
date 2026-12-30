@@ -5525,3 +5525,33 @@ fn a_directory_that_does_not_answer_is_not_used() {
         assert_eq!(recorded.lock().last().cloned().flatten(), None, "{command}");
     }
 }
+
+/// r6-mirror-05: the notifications of a title or a name carry what the tree
+/// stored. A rename refuses control characters, so it gets a bidi override.
+#[test]
+fn title_and_name_notifications_carry_the_stored_text() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s main"));
+    let window = h.windows_of(h.session_named("main"))[0];
+    let pane = h.panes_of(window)[0];
+    let session = h.session_named("main");
+    for (line, expected) in [
+        (
+            format!("select-pane -t {pane} -T 'a\tb\x1b\x7fc'"),
+            format!("%pane-title-changed {pane} abc"),
+        ),
+        (
+            format!("rename-window -t {window} 'w\u{202e}x'"),
+            format!("%window-renamed {window} wx"),
+        ),
+        (
+            format!("rename-session -t {session} 's\u{202e}t'"),
+            format!("%session-renamed {session} st"),
+        ),
+    ] {
+        h.drain();
+        assert_ok(&h.run(&line));
+        let sent = h.drain().join("");
+        assert!(sent.lines().any(|l| l == expected), "{expected:?}: {sent:?}");
+    }
+}
