@@ -4995,3 +4995,36 @@ fn only_a_keyboard_navigation_holds_input() {
     let sent = drained(&rx);
     assert_eq!(typed_lines(&sent).len(), 3, "{sent:?}");
 }
+
+/// r6-attach-16: a name typed at once after `prefix !` fills the prompt of
+/// a pane without a name, and follows a named pane to its new tab.
+#[test]
+fn a_name_typed_behind_promote_never_reaches_the_old_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("q-promote", FakeScript::default());
+    session.route_stdin_bytes(&mut conn, b"\x02!\x03logs\r");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(
+        sent.contains(&"break-pane -s %1 -n 'logs'".to_string()),
+        "{sent:?}"
+    );
+    assert!(typed_lines(&sent).is_empty(), "{sent:?}");
+
+    let mut script = next_window_script();
+    script.replies.insert(
+        "list-panes -t %1 -F '#{pane_id} #{pane_user_title}'".to_string(),
+        "%1 build".to_string(),
+    );
+    script
+        .replies
+        .insert("break-pane -s %1 -n 'build'".to_string(), "@1".to_string());
+    let (rx, mut conn, mut session) = two_pane_session("q-promoted", script);
+    session.route_stdin_bytes(&mut conn, b"\x02!\x03logs\r");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(
+        typed_lines(&sent),
+        ["send-keys -t %5 -H 03 6c 6f 67 73 0d"],
+        "{sent:?}"
+    );
+}
