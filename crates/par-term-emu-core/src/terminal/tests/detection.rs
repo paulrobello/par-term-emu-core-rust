@@ -57,3 +57,16 @@ fn a_url_holding_another_one_is_one_url() {
         assert_eq!(detected(line), ["url https://a.example/x"]);
     }
 }
+
+#[test]
+fn a_path_between_urls_is_told_from_one_inside_a_url() {
+    assert_eq!(
+        detected("http://a.example/x /etc/hosts http://b.example/?f=(/y) /z"),
+        [
+            "url http://a.example/x",
+            "url http://b.example/?f=(/y)",
+            "path /etc/hosts",
+            "path /z",
+        ]
+    );
+}

@@ -609,7 +609,10 @@ impl Terminal {
                 let mut start_col = 0;
                 while let Some(pos) = line_text[start_col..].find(pattern) {
                     let col = start_col + pos;
-                    if !starts_path(line_text, col) || urls.iter().any(|u| u.contains(&col)) {
+                    // The URL that starts last at or before `col`.
+                    let before = urls.partition_point(|u| u.start <= col);
+                    let in_url = urls[..before].last().is_some_and(|u| u.contains(&col));
+                    if !starts_path(line_text, col) || in_url {
                         start_col = col + 1;
                         continue;
                     }
