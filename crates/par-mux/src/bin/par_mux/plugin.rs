@@ -100,6 +100,23 @@ fn run_plugin(
     }
 }
 
+/// A source that names a local path, as that path's absolute form, so the
+/// record means the same place from any directory. Symlinks stay as the user
+/// chose them. A URL or other remote source stays as typed.
+fn resolve_source(source: &str) -> Result<String, String> {
+    if source.starts_with("http://")
+        || source.starts_with("https://")
+        || !std::path::Path::new(source).exists()
+    {
+        return Ok(source.to_string());
+    }
+    std::path::absolute(source)
+        .map_err(|err| format!("{source}: {err}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|path| format!("{}: not a UTF-8 path", path.to_string_lossy()))
+}
+
 /// Resolve a source to a plugin directory with a manifest: a local
 /// directory as-is, a git URL through a depth-1 clone into a temp dir.
 fn fetch_source(source: &str) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
@@ -155,8 +172,11 @@ fn preview(source: &str, manifest: &par_mux::mux::plugins::PluginManifest) -> St
     let version = par_mux::mux::strip_controls(&manifest.version);
     let description = par_mux::mux::strip_controls(&manifest.description);
     let mut out = format!(
-        "plugin {} v{}\n  source: {source}\n",
-        manifest.name, version
+        "plugin {} v{}\n  source: {}\n",
+        manifest.name,
+        version,
+        // An absolute source carries directory names the user did not type.
+        par_mux::mux::strip_controls(source)
     );
     if !manifest.description.is_empty() {
         out.push_str(&format!("  {description}\n"));
@@ -332,6 +352,7 @@ fn placed(mut out: String, verb: &str, target: &std::path::Path) -> String {
 }
 
 fn install(dir: &std::path::Path, source: &str, trust: bool) -> Result<String, String> {
+    let source = &resolve_source(source)?;
     let fetched = fetch(source)?;
     let mut out = preview(source, &fetched.manifest);
     if !trust {
@@ -416,6 +437,7 @@ fn update(dir: &std::path::Path, name: &str, trust: bool) -> Result<String, Stri
         .find(|record| record.name == name)
         .ok_or_else(|| format!("no installed plugin {name:?}"))?
         .source;
+    let source = resolve_source(&source)?;
     let fetched = fetch(&source)?;
     if fetched.manifest.name != name {
         return Err(format!(
