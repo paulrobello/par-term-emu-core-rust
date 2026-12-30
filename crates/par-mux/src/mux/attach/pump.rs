@@ -720,9 +720,10 @@ impl Session {
 
     /// One reconnect-and-requery after a connection loss: re-handshake on
     /// the same socket, verify the pane still exists (a held pane keeps
-    /// its id), and resync. `Err` is how the pump ends: the daemon is really
-    /// gone or too busy to take the connection, or `interrupted` ended the
-    /// wait, which is a detach.
+    /// its id, a gone one is left for where the exit cascade lands), and
+    /// resync. `Err` is how the pump ends: nothing is left to show, the
+    /// daemon is really gone or too busy to take the connection, or
+    /// `interrupted` ended the wait, which is a detach.
     pub(super) fn reconnect(
         &mut self,
         interrupted: &mut dyn FnMut() -> bool,
@@ -748,8 +749,34 @@ impl Session {
             self.draw_status();
             Ok(())
         } else {
-            Err(PumpOutcome::ConnectionClosed)
+            self.land_on_survivor()
         }
+    }
+
+    /// The shown pane went while the connection was down: show the marked
+    /// pane where the exit cascade lands.
+    fn land_on_survivor(&mut self) -> Result<(), PumpOutcome> {
+        let lost = |_| PumpOutcome::ConnectionClosed;
+        let window = super::targets::cascade_landing(
+            &mut self.conn,
+            self.session_id.as_deref(),
+            self.session_workspace.as_deref(),
+        )
+        .map_err(lost)?;
+        let Some(window) = window else {
+            // A lost connection answers nothing too.
+            self.conn.send_checked("list-sessions").map_err(lost)?;
+            return Err(PumpOutcome::SessionEnded);
+        };
+        let panes = self
+            .conn
+            .send_checked(&format!("list-panes -t {window}"))
+            .map_err(lost)?;
+        let pane = super::targets::marked_pane(&panes.body, &window)
+            .map_err(|_| PumpOutcome::ConnectionClosed)?;
+        self.window = window;
+        self.switch_to_pane(&pane);
+        Ok(())
     }
 
     /// Read available stdin bytes and route them. Returns true on detach

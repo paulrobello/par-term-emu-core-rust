@@ -4,6 +4,7 @@
 
 use super::{EndReason, FlushSink, Modal, PendingWork, StatusInflight, WindowSession};
 use crate::mux::attach::conn::AttachConn;
+use crate::mux::attach::targets::cascade_landing;
 
 /// How long a failed step waits for the reader to report the daemon's end.
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -40,9 +41,32 @@ impl WindowSession {
         )
     }
 
+    /// The view's pane and window went while the connection was down: seed
+    /// where the exit cascade lands. The end reason when that shows nothing.
+    fn seed_survivor(
+        &mut self,
+        conn: &mut AttachConn,
+        sink: &mut dyn FlushSink,
+    ) -> Option<EndReason> {
+        let session = self.status.session_id.clone();
+        let workspace = self.status.session_workspace.clone();
+        match cascade_landing(conn, session.as_deref(), workspace.as_deref()) {
+            Ok(Some(window)) => match self.seed(conn, Some(&window), sink) {
+                Ok(true) => None,
+                Ok(false) => Some(EndReason::SessionEnded),
+                Err(_) => Some(EndReason::ServerLost),
+            },
+            // A lost connection answers nothing too.
+            Ok(None) if conn.send_checked("list-sessions").is_ok() => {
+                Some(EndReason::SessionEnded)
+            }
+            Ok(None) | Err(_) => Some(EndReason::ServerLost),
+        }
+    }
+
     /// Replace `conn` and seed the view again on the focused pane (the
-    /// window when the pane is gone). False when the daemon is really gone
-    /// or too busy to take the connection, `interrupted` ended the wait (a
+    /// window when the pane is gone, else where the exit cascade lands).
+    /// False when the daemon is really gone or too busy to take the connection, `interrupted` ended the wait (a
     /// detach), or there is nothing left to show; the lost connection then
     /// stands.
     pub(super) fn reconnect(
@@ -103,14 +127,17 @@ impl WindowSession {
             .iter()
             .filter(|target| !target.is_empty())
             .any(|target| matches!(self.seed(conn, Some(target), sink), Ok(true)));
-        if seeded {
-            self.end_reason = None;
+        let ended = if seeded {
+            None
+        } else {
+            self.seed_survivor(conn, sink)
+        };
+        self.end_reason = ended;
+        if ended.is_none() {
             self.chrome.flash("reconnected to the daemon".to_string());
             self.draw_status_row();
-        } else {
-            self.end_reason = Some(EndReason::ServerLost);
         }
-        seeded
+        ended.is_none()
     }
 }
 

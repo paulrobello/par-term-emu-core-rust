@@ -353,3 +353,76 @@ fn an_unknown_window_name_refuses_and_an_id_skips_the_lookup() {
         "an id target never asks for the name listing"
     );
 }
+
+/// A daemon taking one connection and answering from `script`'s replies,
+/// refusals and notifications.
+fn reconnect_daemon(tag: &str, script: FakeScript) -> std::path::PathBuf {
+    use std::io::{BufRead, Write};
+    let path = std::env::temp_dir().join(format!("pr-{tag}-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    std::thread::spawn(move || {
+        #[cfg(unix)]
+        use interprocess::local_socket::traits::Listener as _;
+        use interprocess::TryClone as _;
+        let Ok(stream) = listener.accept() else {
+            return;
+        };
+        let mut writer = stream.try_clone().expect("clone");
+        let lines = std::io::BufReader::new(stream).lines();
+        for (number, line) in (1u32..).zip(lines.map_while(Result::ok)) {
+            if let Some(note) = script.notify.get(&line) {
+                let _ = writer.write_all(format!("{note}\n").as_bytes());
+            }
+            let reply = script.replies.get(&line).cloned().unwrap_or_default();
+            let ok = !script.failing.contains(&line);
+            let block = crate::mux::emit_block(number, &reply, ok);
+            if writer.write_all(block.as_bytes()).is_err() {
+                return;
+            }
+        }
+    });
+    path
+}
+
+/// A view of window `@0` (session `$0`) that lost its connection.
+fn evicted_view(tag: &str, script: FakeScript) -> (bool, WindowSession) {
+    let (_rx, mut conn) = fake_daemon("seed-evicted", FakeScript::default());
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.session_id = Some("$0".to_string());
+    session.modals.socket = Some(reconnect_daemon(tag, script));
+    session.end_reason = Some(EndReason::ServerLost);
+    let back = session.reconnect(&mut conn, &mut RecordingSink::default(), &mut || false);
+    (back, session)
+}
+
+#[test]
+fn a_reconnect_after_the_window_closed_lands_on_a_survivor() {
+    let mut script = torn_down_seed_script();
+    // A window id is no pane and no session.
+    for line in [
+        "pane-info -t @0",
+        "list-windows -t @0",
+        "list-panes -t @0",
+        "list-windows -t $0",
+        "pane-info -t @5",
+        "list-windows -t @5",
+    ] {
+        script.failing.insert(line.to_string());
+    }
+    let (back, session) = evicted_view("re-land", script);
+    assert!(back, "{:?}", session.end_reason);
+    assert_eq!(session.window, "@5");
+    assert_eq!(session.end_reason, None);
+}
+
+#[test]
+fn a_reconnect_with_nothing_left_ends_the_session() {
+    let mut script = FakeScript::default();
+    script.failing.insert("list-panes -t @0".to_string());
+    script.failing.insert("list-windows -t $0".to_string());
+    let (back, session) = evicted_view("re-none", script);
+    assert!(!back);
+    assert_eq!(session.end_reason, Some(EndReason::SessionEnded));
+}
