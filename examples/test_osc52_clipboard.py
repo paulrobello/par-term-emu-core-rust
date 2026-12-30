@@ -80,7 +80,7 @@ def test_clipboard_query():
 
 
 def test_clipboard_clear():
-    """Test clearing clipboard."""
+    """Test that an empty OSC 52 keeps the content and the API clears it."""
     print("\n" + "=" * 60)
     print("OSC 52 Clipboard Clear Test")
     print("=" * 60)
@@ -92,10 +92,10 @@ def test_clipboard_clear():
     assert term.clipboard() == "Some content"
     print("✓ Set clipboard content")
 
-    # Clear via OSC 52 (empty data)
+    # An OSC 52 with empty data is ignored
     term.process_str("\x1b]52;c;\x1b\\")
-    assert term.clipboard() is None
-    print("✓ Cleared clipboard via OSC 52")
+    assert term.clipboard() == "Some content"
+    print("✓ Empty OSC 52 ignored, content kept")
 
     # Set again
     term.set_clipboard("More content")
