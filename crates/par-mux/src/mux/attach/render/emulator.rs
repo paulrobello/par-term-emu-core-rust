@@ -730,4 +730,34 @@ mod tests {
             assert_eq!(flags_after_leaving(&mut replayed(absent)), 0);
         }
     }
+
+    /// r6-attach-09: a full history drops its oldest lines when it rewraps,
+    /// so lines are found back from the frozen screen.
+    #[test]
+    fn a_full_history_rewrapped_keeps_its_lines_by_their_text() {
+        let lines: Vec<String> = (0..11_000)
+            .map(|i| format!("L{i:05} {}", "x".repeat(30)))
+            .collect();
+        let seed = lines.join("\r\n");
+        let mut daemon = par_term_emu_core::terminal::Terminal::new(40, 4);
+        daemon.process(seed.as_bytes());
+        let mut emulator = PaneEmulator::new(40, 4);
+        emulator.feed(seed.as_bytes());
+        emulator.freeze();
+        let line = emulator.history_len() - 100;
+        let (text, len) = (emulator.line_text(line).text(), emulator.history_len());
+        let gone = emulator.line_text(0).text();
+
+        daemon.resize(20, 4);
+        emulator.resize(20, 4);
+        emulator.replay(daemon.export_screen_restore_sequence().as_bytes());
+        let reflow = emulator.take_reflow().expect("a width change");
+
+        assert!(reflow.same_history());
+        let (now, col) = reflow.position(line, 0).expect("kept");
+        assert_eq!(col, 0);
+        assert!(text.starts_with(&emulator.line_text(now).text()), "{text}");
+        assert!(reflow.boundary <= len, "lines were dropped: {gone}");
+        assert_eq!(reflow.position(0, 0), None, "{gone} is gone");
+    }
 }
