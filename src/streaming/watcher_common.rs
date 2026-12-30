@@ -104,18 +104,23 @@ mod tests {
             let reply = control.send_checked(command).expect(command);
             assert!(reply.ok, "{command}: {:?}", reply.body);
         };
-        run(&mut control, "new-session -s w");
-        run(&mut control, "send-keys -t %0 -l 'echo printed-$((6*7))'");
-        run(&mut control, "send-keys -t %0 Enter");
-        loop {
+        // Registered too, before anything is there to miss.
+        run(&mut control, "list-workspaces");
+        // The pane's own command prints: keys typed into a shell that does
+        // not read yet can be lost.
+        run(
+            &mut control,
+            "new-session -s w -- sh -c 'echo printed-42; sleep 300'",
+        );
+        // One marker can be split over two %output lines.
+        let mut printed = Vec::new();
+        while !printed.windows(10).any(|w| w == b"printed-42") {
             let seen = control
                 .notifications()
                 .recv_timeout(CEILING)
                 .expect("output");
-            if matches!(&seen, TmuxNotification::Output { data, .. }
-                if data.windows(10).any(|w| w == b"printed-42"))
-            {
-                break;
+            if let TmuxNotification::Output { data, .. } = seen {
+                printed.extend(data);
             }
         }
         // Broadcast after the output, so it arrives behind any copy of it.
