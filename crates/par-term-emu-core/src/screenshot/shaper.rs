@@ -17,7 +17,7 @@ pub struct ShapedGlyph {
 }
 
 /// Font type indicator for shaped text
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontType {
     /// Primary text font.
     Regular,

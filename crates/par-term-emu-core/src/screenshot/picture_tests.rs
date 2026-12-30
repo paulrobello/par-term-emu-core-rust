@@ -744,3 +744,279 @@ fn overlapping_pixel_images_blend_in_z_order() {
         );
     }
 }
+
+/// Whether the first CJK fallback font of this host has a glyph for `c`: a
+/// font having loaded is not enough.
+fn a_cjk_font_maps(c: char) -> bool {
+    let mut fonts = super::font_cache::FontCache::new(None, 14.0).unwrap();
+    fonts.cjk_font_data().is_some_and(|data| {
+        swash::FontRef::from_index(&data, 0).is_some_and(|font| font.charmap().map(c) > 0)
+    })
+}
+
+#[test]
+fn a_wide_character_is_painted_on_both_its_cells() {
+    // A plain row, a row with a flag, and the layered draw order.
+    for (what, flag, image_under) in [
+        ("plain", "", false),
+        ("flag row", "\x1b[1;5H\u{1F1FA}\u{1F1F8}", false),
+        ("layered", "", true),
+    ] {
+        for text in ["\u{4E2D}", "\u{1F600}"] {
+            let take = |sgr: &str| {
+                let mut term = term_with(&format!("\x1b[?25l\x1b[{sgr}m{text}\x1b[0m{flag}"));
+                if image_under {
+                    add_image(&mut term, (0, 2), (1, 1), -1, solid(GREEN));
+                }
+                Shot::take(&term, exact_colours())
+            };
+            let edge = |sgr: &str, dy: fn(u32) -> u32| {
+                let shot = take(sgr);
+                let dy = dy(shot.ch);
+                [shot.at(0, 0, 0, dy), shot.at(1, 0, shot.cw - 1, dy)]
+            };
+            let what = format!("{what} {text:?}");
+            assert_eq!(edge("48;2;255;0;0", |_| 0), [RED; 2], "{what} background");
+            assert_eq!(
+                edge("7;38;2;255;0;0", |_| 0),
+                [RED; 2],
+                "{what} reverse video"
+            );
+            let underline = "4;58;2;0;255;0";
+            assert_eq!(edge(underline, |ch| ch - 2), [GREEN; 2], "{what} underline");
+            let line = "38;2;0;0;255";
+            assert_eq!(
+                edge(&format!("9;{line}"), |ch| ch / 2)[1],
+                BLUE,
+                "{what} strikethrough"
+            );
+            assert_eq!(
+                edge(&format!("53;{line}"), |_| 1),
+                [BLUE; 2],
+                "{what} overline"
+            );
+            // The background of the second cell does not erase the glyph.
+            // Without a CJK font the ideograph is the main font's box, which
+            // lies inside the first cell. The embedded font draws the emoji.
+            if text != "\u{4E2D}" || a_cjk_font_maps('\u{4E2D}') {
+                let shot = take("48;2;255;0;0");
+                assert!(
+                    pixels_of(&shot, 1).iter().any(|&p| p != RED),
+                    "{what}: right half of the glyph"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn svg_background_of_a_wide_character_is_two_cells_wide() {
+    let rects = |input: &str| {
+        let svg = svg_of(&term_with(input), ScreenshotConfig::default());
+        svg.lines()
+            .filter(|l| l.starts_with("<rect x="))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rects("\x1b[41m\u{4E2D}"), rects("\x1b[41mab"));
+}
+
+#[test]
+fn combining_marks_are_drawn() {
+    let take = |text: &str| {
+        let term = term_with(&format!("\x1b[?25l{text}"));
+        Shot::take(&term, exact_colours())
+    };
+    let cells = |text: &str| {
+        let shot = take(text);
+        (0..4).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    for (marked, base) in [
+        ("e\u{301}", "e"),
+        ("n\u{303}", "n"),
+        ("u\u{308}", "u"),
+        ("a\u{338}", "a"),
+        ("x\u{302}", "x"),
+    ] {
+        assert_ne!(cells(marked), cells(base), "{marked:?}");
+    }
+    assert_eq!(cells("e\u{301}"), cells("\u{e9}"));
+    // A mark the font cannot compose inks its own cell, not the one before.
+    let (marked, bare) = (cells("ax\u{302}"), cells("ax"));
+    assert_eq!(marked[0], bare[0], "the cell before");
+    assert_ne!(marked[1], bare[1], "its own cell");
+    assert_eq!(marked[2..], bare[2..]);
+    // Concealed text shows no mark.
+    assert_eq!(cells("\x1b[8mx\u{302}"), cells(""));
+    // The diacritics of a Kitty placeholder encode its row and column.
+    assert_eq!(cells("\u{10EEEE}\u{305}\u{30D}"), cells("\u{10EEEE}"));
+}
+
+#[test]
+fn italic_text_leans_to_the_right() {
+    let take = |sgr: &str, text: &str| {
+        let term = term_with(&format!("\x1b[?25l\x1b[{sgr}m{text}"));
+        Shot::take(&term, exact_colours())
+    };
+    let cells = |sgr: &str, text: &str| {
+        let shot = take(sgr, text);
+        (0..3).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    let [plain, bold, italic, both] = ["0", "1", "3", "1;3"].map(|sgr| cells(sgr, "l"));
+    assert_ne!(italic, plain);
+    assert_ne!(italic, bold);
+    assert_ne!(both, bold);
+    assert_ne!(both, italic);
+    // The mean x of the ink on the highest and lowest inked rows.
+    let ends = |shot: Shot| {
+        let rows: Vec<f32> = (0..shot.ch)
+            .filter_map(|dy| {
+                let ink = lit(&shot, 0, 0, dy);
+                (!ink.is_empty()).then(|| ink.iter().sum::<u32>() as f32 / ink.len() as f32)
+            })
+            .collect();
+        (rows[0], rows[rows.len() - 1])
+    };
+    let (upright, slanted) = (ends(take("0", "l")), ends(take("3", "l")));
+    assert!(slanted.0 > upright.0 + 0.5, "top: {upright:?} {slanted:?}");
+    assert!(
+        (slanted.1 - upright.1).abs() <= 1.0,
+        "foot: {upright:?} {slanted:?}"
+    );
+    for line in ["\u{2500}\u{253C}\u{2502}", "\u{2588}\u{258C}\u{2592}"] {
+        assert_eq!(cells("3", line), cells("0", line), "{line:?}");
+    }
+}
+
+#[test]
+fn a_shaped_glyph_is_rasterized_once() {
+    use super::font_cache::FontCache;
+    use super::shaper::FontType;
+    let mut fonts = FontCache::new(None, 14.0).unwrap();
+    let mut get = |id, bold| {
+        fonts
+            .get_glyph_by_id(id, FontType::Regular, bold)
+            .unwrap()
+            .bitmap
+    };
+    let (first, again, bold) = (get(40, false), get(40, false), get(40, true));
+    assert!(std::sync::Arc::ptr_eq(&first, &again), "cached");
+    assert!(!std::sync::Arc::ptr_eq(&first, &bold), "bold is its own");
+    assert_ne!(first, bold);
+}
+
+#[test]
+fn a_glyph_the_emoji_font_lacks_comes_from_a_later_font() {
+    if !std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").exists() {
+        return;
+    }
+    let cells = |text: &str| {
+        let term = term_with(&format!("\x1b[?25l{text}"));
+        let shot = Shot::take(&term, exact_colours());
+        (0..2).map(|col| pixels_of(&shot, col)).collect::<Vec<_>>()
+    };
+    let signs = [
+        "\u{280B}", "\u{28FF}", "\u{2610}", "\u{2718}", "\u{25A2}", "\u{21B5}",
+    ];
+    let drawn: Vec<_> = signs.iter().map(|s| cells(s)).collect();
+    for (i, picture) in drawn.iter().enumerate() {
+        assert_ne!(*picture, cells(""), "{:?} is blank", signs[i]);
+        assert!(!drawn[..i].contains(picture), "{:?} repeats", signs[i]);
+    }
+    // A flag elsewhere on the row changes none of them.
+    for (sign, picture) in signs.iter().zip(&drawn) {
+        let flagged = cells(&format!("{sign}\x1b[1;5H\u{1F1FA}\u{1F1F8}"));
+        assert_eq!(flagged, *picture, "{sign:?} on a flag row");
+    }
+}
+
+#[test]
+fn a_character_no_font_has_draws_the_box_and_invisible_ones_load_nothing() {
+    use super::font_cache::FontCache;
+    let mut fonts = FontCache::new(None, 14.0).unwrap();
+    for c in [
+        '\u{A0}',
+        '\u{10EEEE}',
+        '\u{E000}',
+        '\u{100000}',
+        '\u{200B}',
+        '\u{FE0F}',
+        '\u{1}',
+    ] {
+        let glyph = fonts.get_glyph(c, false, false);
+        assert!(glyph.bitmap.iter().all(|&b| b == 0), "{c:?} draws");
+    }
+    assert!(!fonts.has_fallback_fonts());
+    // U+0378 and U+0379 are unassigned, so no font maps them.
+    let box_of = |fonts: &mut FontCache, c| fonts.get_glyph(c, false, false).bitmap.clone();
+    let first = box_of(&mut fonts, '\u{378}');
+    assert!(first.iter().any(|&b| b != 0), "no box");
+    assert_eq!(first, box_of(&mut fonts, '\u{379}'));
+}
+
+#[test]
+fn pixels_mode_starts_an_image_at_its_offset_in_the_cell() {
+    let (cw, ch) = cell();
+    // The bounds of what is drawn, relative to the first cell.
+    let bounds = |offsets: (u32, u32), size: (Option<u32>, Option<u32>)| {
+        let mut term = Terminal::new(COLS, ROWS);
+        add_pixels(&mut term, (8, 8), [255, 0, 0, 255], size);
+        let mut placed = term.graphics_store().all_graphics()[0].clone();
+        (placed.placement.x_offset, placed.placement.y_offset) = offsets;
+        // A terminal cell twice the screenshot's: offsets are halved.
+        placed.set_cell_dimensions(2 * cw as u32, 2 * ch as u32);
+        term.graphics_store_mut().clear();
+        term.graphics_store_mut().add_graphic(placed);
+        let shot = Shot::take(&term, mode_config(SixelRenderMode::Pixels));
+        let red: Vec<(usize, usize)> = shot
+            .image
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0[..3] == RED)
+            .map(|(x, y, _)| (x as usize - 10, y as usize - 10))
+            .collect();
+        (
+            red.iter().map(|p| p.0).min().unwrap(),
+            red.iter().map(|p| p.1).min().unwrap(),
+            red.iter().map(|p| p.0).max().unwrap() + 1,
+            red.iter().map(|p| p.1).max().unwrap() + 1,
+        )
+    };
+    assert_eq!(bounds((6, 10), (None, None)), (3, 5, 11, 13));
+    let (x, y, ..) = bounds((u32::MAX, u32::MAX), (None, None));
+    assert!(x < cw && y < ch, "({x}, {y}) is past the first cell");
+    assert_eq!(bounds((6, 10), (Some(2), Some(1))), (3, 5, 2 * cw, ch));
+    // Without a cell size from the host the offsets are image pixels.
+    let shot = {
+        let term = term_with("\x1b_Ga=T,i=1,s=1,v=1,f=32,X=3,Y=5,q=2;/wAA/w==\x1b\\");
+        Shot::take(&term, mode_config(SixelRenderMode::Pixels))
+    };
+    assert_eq!(shot.at(0, 0, 3, 5), RED);
+    assert_eq!(drawn(&shot), 1);
+}
+
+#[test]
+fn svg_draws_overlines_and_the_decorations_of_blanks() {
+    let svg = |input: &str| svg_of(&term_with(input), ScreenshotConfig::default());
+    assert_ne!(svg("\x1b[53mab"), svg("ab"));
+    for (sgr, class) in [
+        ("4", "underline"),
+        ("9", "strikethrough"),
+        ("53", "overline"),
+    ] {
+        let blanks = svg(&format!("\x1b[{sgr}m   "));
+        assert!(
+            blanks.contains(&format!("class=\"{class}\">   ")),
+            "{blanks}"
+        );
+    }
+    let both = svg("\x1b[4;9;53mab");
+    for rule in [
+        ".underline.strikethrough { text-decoration: underline line-through; }",
+        ".underline.overline { text-decoration: underline overline; }",
+        ".strikethrough.overline { text-decoration: line-through overline; }",
+        ".underline.strikethrough.overline { text-decoration: underline line-through overline; }",
+    ] {
+        assert!(both.contains(rule), "{rule}");
+    }
+    assert!(!svg("").contains("<text"));
+}

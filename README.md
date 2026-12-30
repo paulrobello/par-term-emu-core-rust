@@ -226,7 +226,6 @@ interval. See [streamer configuration](docs/STREAMING.md#binary-updates) and
 
 - **Multiple Formats** - PNG, JPEG, BMP, SVG (vector); HTML via `export_html()`
 - **Embedded Font** - JetBrains Mono bundled - no installation required
-- **Programming Ligatures** - =>, !=, >=, and other code ligatures
 - **True Font Rendering** - High-quality antialiasing for raster formats
 - **Color Emoji Support** - Full emoji rendering with automatic font fallback
 - **Session Recording** - Record/replay sessions (asciicast v2, JSON)

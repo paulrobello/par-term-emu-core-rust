@@ -4,14 +4,15 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+use swash::zeno::{Angle, Transform};
 use swash::FontRef;
 
 use super::error::{ScreenshotError, ScreenshotResult};
+use super::shaper::FontType;
 use super::utils::{is_cjk, is_emoji};
 
 // Embedded default font (JetBrains Mono Regular)
 // This is a high-quality monospace font with:
-// - Programming ligatures (=>, !=, >=, etc.)
 // - Full box drawing character support
 // - Excellent Unicode coverage
 // - Clean, modern design
@@ -29,10 +30,69 @@ const DEFAULT_FONT: &[u8] = include_bytes!("JetBrainsMono-Regular.ttf");
 // Size: ~409 KB
 const EMOJI_FALLBACK_FONT: &[u8] = include_bytes!("NotoEmoji-Regular.ttf");
 
+/// Emoji and symbol fonts across platforms, in the order of preference. The
+/// embedded Noto Emoji follows them.
+const EMOJI_FONT_PATHS: &[&str] = &[
+    // macOS - Apple Color Emoji (primary emoji font)
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+    // macOS - Arial Unicode has excellent coverage (23MB font with lots of glyphs)
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    // macOS - Supplemental folder has good fonts for unicode
+    "/System/Library/Fonts/Supplemental/DejaVu Sans.ttf",
+    "/System/Library/Fonts/Supplemental/DejaVuSans.ttf",
+    // macOS - CJK and symbol fonts
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "/System/Library/Fonts/CJKSymbolsFallback.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    // macOS - Apple Symbols has many symbols
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    // Linux - Noto Color Emoji (best for emoji)
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/noto-color-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto-color-emoji/NotoColorEmoji.ttf",
+    // Linux - Noto fonts have excellent unicode coverage
+    "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    // Windows - Segoe UI Emoji (color emoji font)
+    "C:\\Windows\\Fonts\\seguiemj.ttf",
+    // Windows - Segoe UI Symbol has good symbol/emoji coverage
+    "C:\\Windows\\Fonts\\seguisym.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+    "C:\\Windows\\Fonts\\msgothic.ttc",
+    "C:\\Windows\\Fonts\\msyh.ttc",
+];
+
 /// Maximum number of glyphs retained in the LRU font cache (ARC-017).
 /// Past this limit the least-recently-used glyph is evicted one at a time
 /// instead of clearing the entire cache (which caused re-rasterization spikes).
 const GLYPH_CACHE_CAPACITY: usize = 10_000;
+
+/// The lean of synthetic italic text.
+const ITALIC_SKEW_DEGREES: f32 = 12.0;
+
+/// Whether `c` has no picture: white space, control, format and other
+/// default-ignorable characters, the blank Braille pattern, and private use
+/// characters, which include the Kitty placeholder U+10EEEE. U+1680 OGHAM
+/// SPACE MARK is the white space with a visible mark.
+fn draws_nothing(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{1680}')
+        || c.is_control()
+        || matches!(u32::from(c),
+            // Format and default-ignorable
+            0xAD | 0x34F | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2
+            | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+            | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF
+            | 0xFFA0 | 0xFFF0..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF
+            // Private use
+            | 0xE000..=0xF8FF | 0xF0000..=0x10FFFF)
+}
 
 /// Bitmap format for cached glyphs
 #[derive(Clone, Debug)]
@@ -85,6 +145,11 @@ impl SwashFont {
         FontRef::from_index(&self.data, 0)
     }
 
+    fn has(&self, c: char) -> bool {
+        self.font_ref()
+            .is_some_and(|font| font.charmap().map(c) > 0)
+    }
+
     /// Get the font data (for sharing with shaper)
     fn font_data(&self) -> &Arc<Vec<u8>> {
         &self.data
@@ -97,6 +162,11 @@ pub struct FontCache {
     regular: SwashFont,
     /// Optional emoji fallback font (lazy-loaded from system)
     emoji_font: Option<SwashFont>,
+    /// Which candidate `emoji_font` is.
+    emoji_font_index: usize,
+    /// The candidates after it that a search has reached, `None` for one
+    /// that did not load.
+    later_fonts: Vec<Option<SwashFont>>,
     /// CJK fallback fonts (lazy-loaded from system, ordered by priority)
     cjk_fonts: Vec<SwashFont>,
     /// Cache mapping characters to their font index in cjk_fonts
@@ -105,6 +175,9 @@ pub struct FontCache {
     /// Bounded LRU (ARC-017) — least-recently-used glyphs are evicted at
     /// `GLYPH_CACHE_CAPACITY` instead of clearing the whole cache.
     cache: LruCache<(char, u32, bool, bool), CachedGlyph>,
+    /// Shaped glyphs: (glyph id, font, bold) -> final, scaled glyph. Apart
+    /// from `cache`, as glyph ids and characters are different key spaces.
+    id_cache: LruCache<(u32, FontType, bool), CachedGlyph>,
     /// Font size in pixels
     font_size: f32,
     /// Cached cell dimensions (width, height)
@@ -132,10 +205,15 @@ impl FontCache {
 
         Ok(Self {
             regular,
-            emoji_font: None,               // Lazy-loaded when needed
+            emoji_font: None, // Lazy-loaded when needed
+            emoji_font_index: 0,
+            later_fonts: Vec::new(),
             cjk_fonts: Vec::new(),          // Lazy-loaded when needed
             cjk_font_cache: HashMap::new(), // Cache for character-to-font mapping
             cache: LruCache::new(
+                NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
+            ),
+            id_cache: LruCache::new(
                 NonZeroUsize::new(GLYPH_CACHE_CAPACITY).expect("capacity is nonzero"),
             ),
             font_size,
@@ -145,65 +223,107 @@ impl FontCache {
         })
     }
 
+    /// Whether the main font maps `c`.
+    pub(super) fn main_font_has(&self, c: char) -> bool {
+        self.regular.has(c)
+    }
+
     /// Try to load a system emoji font (lazy-loaded)
     fn try_load_emoji_font(&mut self) {
         if self.emoji_font.is_some() {
             return; // Already loaded
         }
 
-        // Common emoji/unicode font paths across platforms
-        let emoji_paths = [
-            // macOS - Apple Color Emoji (primary emoji font)
-            "/System/Library/Fonts/Apple Color Emoji.ttc",
-            // macOS - Arial Unicode has excellent coverage (23MB font with lots of glyphs)
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-            "/Library/Fonts/Arial Unicode.ttf",
-            // macOS - Supplemental folder has good fonts for unicode
-            "/System/Library/Fonts/Supplemental/DejaVu Sans.ttf",
-            "/System/Library/Fonts/Supplemental/DejaVuSans.ttf",
-            // macOS - CJK and symbol fonts
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-            "/System/Library/Fonts/CJKSymbolsFallback.ttc",
-            "/System/Library/Fonts/PingFang.ttc",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            // macOS - Apple Symbols has many symbols
-            "/System/Library/Fonts/Apple Symbols.ttf",
-            // Linux - Noto Color Emoji (best for emoji)
-            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
-            "/usr/share/fonts/truetype/noto-color-emoji/NotoColorEmoji.ttf",
-            "/usr/share/fonts/noto-color-emoji/NotoColorEmoji.ttf",
-            // Linux - Noto fonts have excellent unicode coverage
-            "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            // Windows - Segoe UI Emoji (color emoji font)
-            "C:\\Windows\\Fonts\\seguiemj.ttf",
-            // Windows - Segoe UI Symbol has good symbol/emoji coverage
-            "C:\\Windows\\Fonts\\seguisym.ttf",
-            "C:\\Windows\\Fonts\\arial.ttf",
-            "C:\\Windows\\Fonts\\msgothic.ttc",
-            "C:\\Windows\\Fonts\\msyh.ttc",
-        ];
-
-        for path in &emoji_paths {
-            if let Ok(data) = std::fs::read(path) {
-                if let Ok(font) = SwashFont::new(data) {
-                    self.emoji_font = Some(font);
-                    return;
-                }
+        for index in 0..=EMOJI_FONT_PATHS.len() {
+            if let Some(font) = Self::load_emoji_candidate(index) {
+                self.emoji_font = Some(font);
+                self.emoji_font_index = index;
+                return;
             }
         }
 
-        // After all system fonts fail, try embedded emoji font as final fallback
-        // This ensures emoji render (even if monochrome) on all platforms
-        if let Ok(font) = SwashFont::new(EMOJI_FALLBACK_FONT.to_vec()) {
-            self.emoji_font = Some(font);
+        // If even embedded font fails to load, emoji/unicode will render as tofu (□) boxes
+    }
+
+    /// The emoji font candidate at `index`: a system path of
+    /// [`EMOJI_FONT_PATHS`], or after them the embedded Noto Emoji.
+    fn load_emoji_candidate(index: usize) -> Option<SwashFont> {
+        let data = match EMOJI_FONT_PATHS.get(index) {
+            Some(path) => std::fs::read(path).ok()?,
+            None => EMOJI_FALLBACK_FONT.to_vec(),
+        };
+        SwashFont::new(data).ok()
+    }
+
+    /// Whether the selected emoji font maps `c`, loading it if need be.
+    pub(super) fn emoji_font_has(&mut self, c: char) -> bool {
+        self.try_load_emoji_font();
+        self.emoji_font.as_ref().is_some_and(|font| font.has(c))
+    }
+
+    /// The glyph of `c` from the candidates after the selected emoji font,
+    /// each read once and only when the search reaches it. The flag says
+    /// whether one of them maps `c`.
+    fn later_font_glyph(&mut self, c: char) -> (Option<CachedGlyph>, bool) {
+        let mut mapped = false;
+        let mut at = 0;
+        loop {
+            let index = self.emoji_font_index + 1 + at;
+            if index > EMOJI_FONT_PATHS.len() {
+                return (None, mapped);
+            }
+            if at == self.later_fonts.len() {
+                self.later_fonts.push(Self::load_emoji_candidate(index));
+            }
+            if let Some(font) = self.later_fonts[at].as_ref().filter(|f| f.has(c)) {
+                mapped = true;
+                let glyph = Self::fallback_glyph(&mut self.scaler, font, c, self.font_size);
+                if glyph.is_some() {
+                    return (glyph, mapped);
+                }
+            }
+            at += 1;
+        }
+    }
+
+    /// The glyph of `c` from a fallback font, upright and unemboldened, and
+    /// scaled down to the font size; `None` when it has nothing to show.
+    fn fallback_glyph(
+        scaler: &mut ScaleContext,
+        font: &SwashFont,
+        c: char,
+        font_size: f32,
+    ) -> Option<CachedGlyph> {
+        let (mut metrics, mut bitmap, format) =
+            Self::rasterize_glyph(scaler, font, c, font_size, false, false).ok()?;
+        if (metrics.advance_width <= 0.0 && metrics.width == 0) || Self::is_bitmap_empty(&bitmap) {
+            return None;
         }
 
-        // If even embedded font fails to load, emoji/unicode will render as tofu (□) boxes
+        // Scale emoji to fit cell height if needed
+        let target_height = font_size.ceil() as usize;
+        if metrics.height > target_height {
+            let scale = target_height as f32 / metrics.height as f32;
+            let target_width = (metrics.width as f32 * scale).ceil() as usize;
+            bitmap = Self::scale_bitmap(
+                &bitmap,
+                metrics.width,
+                metrics.height,
+                target_width,
+                target_height,
+                &format,
+            );
+            metrics.width = target_width;
+            metrics.height = target_height;
+            metrics.ymin = (metrics.ymin as f32 * scale) as i32;
+            metrics.xmin = (metrics.xmin as f32 * scale) as i32;
+        }
+
+        Some(CachedGlyph {
+            metrics,
+            bitmap: bitmap.into(),
+            format,
+        })
     }
 
     /// Try to load system CJK fonts (lazy-loaded)
@@ -312,6 +432,7 @@ impl FontCache {
         c: char,
         font_size: f32,
         bold: bool,
+        italic: bool,
     ) -> ScreenshotResult<(GlyphMetrics, Vec<u8>, BitmapFormat)> {
         let font_ref = font
             .font_ref()
@@ -345,6 +466,13 @@ impl FontCache {
         // Apply synthetic bold via swash emboldening
         if bold {
             render.embolden(font_size * 0.02);
+        }
+
+        // Synthetic italic: skew about the baseline. Box drawing and block
+        // elements stay upright so that lines still join.
+        if italic && !matches!(c, '\u{2500}'..='\u{259F}') {
+            let skew = Angle::from_degrees(ITALIC_SKEW_DEGREES);
+            render.transform(Some(Transform::skew(skew, Angle::ZERO)));
         }
 
         let image = render.render(&mut font_scaler, glyph_id);
@@ -432,25 +560,31 @@ impl FontCache {
         }
 
         // Render new glyph - try main font first
-        let (metrics, bitmap, format) =
-            Self::rasterize_glyph(&mut self.scaler, &self.regular, c, self.font_size, bold)
-                .unwrap_or_else(|_| {
-                    (
-                        GlyphMetrics {
-                            xmin: 0,
-                            ymin: 0,
-                            width: 0,
-                            height: 0,
-                            advance_width: 0.0,
-                        },
-                        vec![],
-                        BitmapFormat::Grayscale,
-                    )
-                });
+        let (metrics, bitmap, format) = Self::rasterize_glyph(
+            &mut self.scaler,
+            &self.regular,
+            c,
+            self.font_size,
+            bold,
+            italic,
+        )
+        .unwrap_or_else(|_| {
+            (
+                GlyphMetrics {
+                    xmin: 0,
+                    ymin: 0,
+                    width: 0,
+                    height: 0,
+                    advance_width: 0.0,
+                },
+                vec![],
+                BitmapFormat::Grayscale,
+            )
+        });
 
-        // White space has nothing to draw, so no fallback font can add to it.
-        // U+1680 OGHAM SPACE MARK is the white space with a visible mark.
-        if c.is_whitespace() && c != '\u{1680}' {
+        // Nothing to draw: no fallback font can add to it, and no box stands
+        // for it.
+        if draws_nothing(c) {
             self.cache.put(
                 key,
                 CachedGlyph {
@@ -473,7 +607,6 @@ impl FontCache {
 
         let cached_glyph = if needs_fallback {
             // Determine which fallback to try based on character type
-            let is_emoji_char = is_emoji(c);
             let is_cjk_char = is_cjk(c);
 
             // Try CJK fonts if it's a CJK character
@@ -493,6 +626,7 @@ impl FontCache {
                                 c,
                                 self.font_size,
                                 false,
+                                italic,
                             ) {
                                 if (cjk_metrics.advance_width > 0.0 || cjk_metrics.width > 0)
                                     && !Self::is_bitmap_empty(&cjk_bitmap)
@@ -520,6 +654,7 @@ impl FontCache {
                         c,
                         self.font_size,
                         false,
+                        italic,
                     ) {
                         let is_empty = Self::is_bitmap_empty(&cjk_bitmap);
 
@@ -544,75 +679,36 @@ impl FontCache {
             }
 
             // Try emoji font if it's an emoji or if CJK fallback failed
-            if is_emoji_char || needs_fallback {
-                if self.emoji_font.is_none() {
-                    self.try_load_emoji_font();
-                }
-
-                if let Some(emoji_font) = self.emoji_font.as_ref() {
-                    // Temporarily take ownership to avoid borrow issues
-                    let emoji_result = {
-                        Self::rasterize_glyph(
-                            &mut self.scaler,
-                            emoji_font,
-                            c,
-                            self.font_size,
-                            false,
-                        )
-                    };
-
-                    if let Ok((emoji_metrics, emoji_bitmap, emoji_format)) = emoji_result {
-                        if (emoji_metrics.advance_width > 0.0 || emoji_metrics.width > 0)
-                            && !Self::is_bitmap_empty(&emoji_bitmap)
-                        {
-                            // Scale emoji to fit cell height if needed
-                            let target_height = self.font_size.ceil() as usize;
-                            let (scaled_bitmap, scaled_metrics) = if emoji_metrics.height
-                                > target_height
-                            {
-                                let scale = target_height as f32 / emoji_metrics.height as f32;
-                                let target_width =
-                                    (emoji_metrics.width as f32 * scale).ceil() as usize;
-
-                                let scaled = Self::scale_bitmap(
-                                    &emoji_bitmap,
-                                    emoji_metrics.width,
-                                    emoji_metrics.height,
-                                    target_width,
-                                    target_height,
-                                    &emoji_format,
-                                );
-
-                                let mut scaled_metrics = emoji_metrics.clone();
-                                scaled_metrics.width = target_width;
-                                scaled_metrics.height = target_height;
-                                scaled_metrics.ymin = (emoji_metrics.ymin as f32 * scale) as i32;
-                                scaled_metrics.xmin = (emoji_metrics.xmin as f32 * scale) as i32;
-
-                                (scaled, scaled_metrics)
-                            } else {
-                                (emoji_bitmap, emoji_metrics)
-                            };
-
-                            self.cache.put(
-                                key,
-                                CachedGlyph {
-                                    metrics: scaled_metrics,
-                                    bitmap: scaled_bitmap.into(),
-                                    format: emoji_format,
-                                },
-                            );
-                            return self.cache.get(&key).expect("just inserted");
-                        }
-                    }
-                }
+            self.try_load_emoji_font();
+            if let Some(glyph) = self
+                .emoji_font
+                .as_ref()
+                .and_then(|font| Self::fallback_glyph(&mut self.scaler, font, c, self.font_size))
+            {
+                self.cache.put(key, glyph);
+                return self.cache.get(&key).expect("just inserted");
             }
 
-            // Fallback failed, use main font result
-            CachedGlyph {
+            // Then the main font's own glyph, then the other fonts, and the
+            // main font's missing-glyph box for a character none of them has.
+            let main = CachedGlyph {
                 metrics,
                 bitmap: bitmap.into(),
                 format,
+            };
+            if !Self::is_bitmap_empty(&main.bitmap) {
+                main
+            } else {
+                let (later, mapped) = self.later_font_glyph(c);
+                let mapped = mapped
+                    || self.main_font_has(c)
+                    || self.emoji_font.as_ref().is_some_and(|font| font.has(c))
+                    || self.cjk_fonts.iter().any(|font| font.has(c));
+                match later {
+                    Some(glyph) => glyph,
+                    None if !mapped => self.missing_glyph(bold).unwrap_or(main),
+                    None => main,
+                }
             }
         } else {
             // Main font has the glyph
@@ -628,6 +724,18 @@ impl FontCache {
         // (ARC-017), replacing the previous nuclear `clear()` on overflow.
         self.cache.put(key, cached_glyph);
         self.cache.get(&key).expect("just inserted")
+    }
+
+    /// The main font's glyph 0, its box for a missing character.
+    fn missing_glyph(&mut self, bold: bool) -> Option<CachedGlyph> {
+        let (metrics, bitmap, format) =
+            Self::rasterize_glyph_by_id(&mut self.scaler, &self.regular, 0, self.font_size, bold)
+                .ok()?;
+        Some(CachedGlyph {
+            metrics,
+            bitmap: bitmap.into(),
+            format,
+        })
     }
 
     /// Rasterize a glyph by glyph ID (from shaped text)
@@ -727,10 +835,13 @@ impl FontCache {
     pub fn get_glyph_by_id(
         &mut self,
         glyph_id: u32,
-        font_type: super::shaper::FontType,
+        font_type: FontType,
         bold: bool,
     ) -> Option<CachedGlyph> {
-        use super::shaper::FontType;
+        let key = (glyph_id, font_type, bold);
+        if let Some(glyph) = self.id_cache.get(&key) {
+            return Some(glyph.clone());
+        }
 
         // Ensure fonts are loaded
         match font_type {
@@ -780,11 +891,13 @@ impl FontCache {
                 (bitmap, metrics)
             };
 
-        Some(CachedGlyph {
+        let glyph = CachedGlyph {
             metrics: final_metrics,
             bitmap: final_bitmap.into(),
             format,
-        })
+        };
+        self.id_cache.put(key, glyph.clone());
+        Some(glyph)
     }
 
     /// Get cell dimensions (width, height) in pixels
@@ -852,7 +965,7 @@ impl FontCache {
     /// Whether any system emoji or CJK font has been read.
     #[cfg(test)]
     pub(super) fn has_fallback_fonts(&self) -> bool {
-        self.emoji_font.is_some() || !self.cjk_fonts.is_empty()
+        self.emoji_font.is_some() || !self.later_fonts.is_empty() || !self.cjk_fonts.is_empty()
     }
 
     /// Get the emoji font data for use with text shaper (if loaded)
