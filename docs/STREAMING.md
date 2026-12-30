@@ -2270,12 +2270,17 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 - Ensure correct protocol (ws:// for HTTP, wss:// for HTTPS)
 - Verify URL matches server address
 
-**Problem:** The socket opens and closes at once, with no close frame (code 1006)
+**Problem:** The socket opens and closes at once with close code 1013
+
+A refused connection gets an `error` message with code `session_refused` followed by close code 1013. When `--max-clients` is reached it gets close code 1013 with reason `server full` and no `error` message. A close with code 1006 is a lost connection or a viewer dropped as stalled, not a refusal.
 
 **Solutions:**
-- Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)), so this is a refused connection, not a transport failure. The reason is in the server log.
-- `Session not found: <id>`: the id names no pane the mux factory can mirror, or a dial found its session gone or not yet registered and no mirror could be kept for 2 s. A dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused.
-- `Maximum number of sessions reached` or `Maximum number of clients reached`: raise `--max-sessions` or `--max-clients`, or close viewers.
+- Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)). The `error` message names the reason class, and the raw refusal is in the server log.
+- `mux pane does not exist`: the id names no pane the mux factory can mirror, or a dial found its session gone or not yet registered and no mirror could be kept for 2 s. A dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused.
+- `session is full`: the session has `max_clients_per_session` viewers; close one or raise the cap.
+- `session limit reached`: raise `--max-sessions`, or close viewers of another session.
+- `mux daemon unreachable` or `mux daemon unresponsive`: check that the par-mux daemon is running and answering on `--mux-socket`.
+- `invalid session id`: the id is not one the server accepts.
 
 **Problem:** Client connects but no output
 
