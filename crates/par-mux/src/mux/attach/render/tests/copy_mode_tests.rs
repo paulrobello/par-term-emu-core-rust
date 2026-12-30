@@ -940,3 +940,62 @@ fn a_huge_count_stops_at_the_edge() {
     state.goto_line(usize::MAX);
     assert_eq!(state.cursor_absolute_line, last_line, "G");
 }
+
+/// Feed pane 1 the lines `range`, every `every`th one ending in `HIT`.
+fn print_hits(session: &mut WindowSession, range: std::ops::Range<usize>, every: usize) {
+    for i in range {
+        let hit = if i % every == 1 { " HIT" } else { "" };
+        let line = format!("\r\nN{i:05}{hit}");
+        session.feed_pane("%1", line.as_bytes(), None);
+    }
+}
+
+/// `n` once per match: each stop is on a line that holds `HIT`.
+fn assert_walk_reads_hits(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+) {
+    let count = session.modals.scroll_matches.len();
+    assert!(count > 0, "matches are left");
+    for _ in 0..=count {
+        session.route_plain(b"n", conn);
+        let line = session.copy_state().cursor_absolute_line;
+        let text = session.copy_line_text(line);
+        let flash = session.chrome.flash_text().unwrap_or_default().to_string();
+        assert!(text.contains("HIT"), "{flash}: line {line} is {text:?}");
+    }
+}
+
+/// r6-attach-17: a match the full history dropped leaves the list.
+#[test]
+fn an_evicted_match_leaves_the_search() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-evicted", FakeScript::default());
+    print_hits(&mut session, 0..12_000, 2000);
+    session.renderer.focus(1);
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"/HIT\r", &mut conn);
+    let before = session.modals.scroll_matches.len();
+    assert_walk_reads_hits(&mut session, &mut conn);
+    // Walk to the last match, so that the index outlives the list.
+    session.route_plain(b"GN", &mut conn);
+    print_hits(&mut session, 12_000..15_000, usize::MAX);
+    assert!(session.modals.scroll_matches.len() < before, "some dropped");
+    assert!(session.modals.scroll_match_ix < session.modals.scroll_matches.len());
+    assert_walk_reads_hits(&mut session, &mut conn);
+}
+
+/// r6-attach-17: a cleared history takes only the matches that stood in it.
+#[test]
+fn a_cleared_history_keeps_the_matches_on_the_screen() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-ed3-hits", FakeScript::default());
+    print_hits(&mut session, 0..60, 4);
+    session.renderer.focus(1);
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"?HIT\r", &mut conn);
+    let before = session.modals.scroll_matches.len();
+    session.feed_pane("%1", b"\x1b[3J", None);
+    let left = session.modals.scroll_matches.len();
+    assert!(left > 0 && left < before, "{left} of {before}");
+    assert!(session.modals.scroll_match_ix < left);
+    assert_walk_reads_hits(&mut session, &mut conn);
+}

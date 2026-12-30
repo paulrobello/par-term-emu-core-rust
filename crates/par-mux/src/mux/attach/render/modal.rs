@@ -163,6 +163,8 @@ impl WindowSession {
         }
         if self.modals.copy_pane() == Some(pane) {
             self.modals.with_copy_state(|s| s.shift(evicted));
+            // A match on an evicted line is gone with it.
+            self.drop_copy_matches_before(evicted.min(base));
             for (line, _) in &mut self.modals.scroll_matches {
                 *line = shift_line(*line, base, evicted);
             }
@@ -177,14 +179,31 @@ impl WindowSession {
             self.text_drag = None;
         }
         if self.modals.copy_pane() == Some(pane) {
-            self.modals.with_copy_state(|s| s.drop_history());
-            self.modals.scroll_matches.clear();
-            self.modals.scroll_match_ix = 0;
+            let dropped = self.modals.with_copy_state(|s| {
+                let dropped = s.scrollback_len;
+                s.drop_history();
+                dropped
+            });
+            let dropped = dropped.unwrap_or(0);
+            self.drop_copy_matches_before(dropped);
+            for (line, _) in &mut self.modals.scroll_matches {
+                *line -= dropped;
+            }
             self.renderer.drop_frozen_history(pane);
         } else {
             // A wheel-scrolled view has nothing left to hold.
             self.renderer.exit_scroll_mode(pane);
         }
+    }
+
+    /// Remove the search matches above line `first`; the current match's
+    /// index follows the list.
+    fn drop_copy_matches_before(&mut self, first: usize) {
+        let matches = &mut self.modals.scroll_matches;
+        let gone = matches.partition_point(|&(line, _)| line < first);
+        matches.drain(..gone);
+        let last = matches.len().saturating_sub(1);
+        self.modals.scroll_match_ix = self.modals.scroll_match_ix.saturating_sub(gone).min(last);
     }
 
     /// Repaint copy mode's cursor and selection after its lines moved. The
