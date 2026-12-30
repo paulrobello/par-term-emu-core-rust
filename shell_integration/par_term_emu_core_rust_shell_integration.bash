@@ -60,10 +60,11 @@ PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
 unset PAR_TERM_EMU_ORIG_PS1 PAR_TERM_EMU_PREV_PS1
 PAR_TERM_EMU_PREV_PS1="$PS1"
 
+# A readonly LC_ALL stays as the user set it, without an error message.
 # Used by the prompt functions too, which also run beside another bash-preexec
 # The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
 __bp_history_entry() {
-    export "LC_ALL=C"
+    export "LC_ALL=C" 2>/dev/null || :
     __bp_history_list 1
 }
 
@@ -97,7 +98,7 @@ __bp_history_list() {
 }
 
 __bp_history_text() {
-    export "LC_ALL=C"
+    export "LC_ALL=C" 2>/dev/null || :
     sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$1"
 }
 
@@ -105,7 +106,7 @@ __bp_history_text() {
 # only. Without cmdhist each line of a command is an entry of its own, so take
 # all that are newer than the one remembered at the prompt.
 __bp_history_command() {
-    export "LC_ALL=C"
+    export "LC_ALL=C" 2>/dev/null || :
     if ! shopt -q cmdhist; then
         local new old
         new="${1#"${1%%[0-9]*}"}"
@@ -451,10 +452,14 @@ function par_term_emu_end_osc {
 
 # Percent-encode $1 for a file:// URL into __par_term_emu_clean
 __par_term_emu_urlencode() {
-  local "LC_ALL=C"
   local text char code i
   text="$1"
   __par_term_emu_clean=""
+  # In the user's locale the loop below takes characters, not bytes
+  if ! local "LC_ALL=C" 2>/dev/null && [[ "$text" == *[![:ascii:]]* ]]; then
+    __par_term_emu_urlencode_od "$text"
+    return
+  fi
   for (( i = 0; i < ${#text}; i++ )); do
     char="${text:i:1}"
     case "$char" in
@@ -469,10 +474,25 @@ __par_term_emu_urlencode() {
   done
 }
 
+# The same for a non-ASCII $1 under a readonly LC_ALL: od reads the bytes
+__par_term_emu_urlencode_od() {
+  local hex byte char i
+  hex=$(printf '%s' "$1" | od -An -v -tx1)
+  hex="${hex//[!0-9a-f]/}"
+  for (( i = 0; i < ${#hex}; i += 2 )); do
+    byte="${hex:i:2}"
+    printf -v char "\\x$byte"
+    if (( 0x$byte > 127 )) || [[ "$char" != [a-zA-Z0-9/._~-] ]]; then
+      printf -v char '%%%02X' "0x$byte"
+    fi
+    __par_term_emu_clean+="$char"
+  done
+}
+
 # Remove control characters (C0, DEL, UTF-8 encoded C1) from $1 into
 # __par_term_emu_clean
 __par_term_emu_strip_controls() {
-  local "LC_ALL=C"
+  local "LC_ALL=C" 2>/dev/null || :
   local c1 before
   c1=$'\302['$'\200'-$'\237'']'
   # Line breaks and tabs of a multi-line command stay word separators

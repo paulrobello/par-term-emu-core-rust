@@ -47,12 +47,12 @@ if [[ -o interactive ]]; then
     par_term_emu_strip_controls() {
       emulate -L zsh
       setopt no_multibyte
-      # Elsewhere [[:cntrl:]] also takes bytes out of UTF-8 characters
-      local LC_ALL=C
       local c1=$'\302['$'\200'-$'\237'']'
       # Line breaks and tabs of a multi-line command stay word separators
       REPLY=${1//[$'\n\t']/ }
-      REPLY=${REPLY//[[:cntrl:]]/}
+      # A byte range needs no locale, unlike [[:cntrl:]], which outside C also
+      # takes bytes out of UTF-8 characters
+      REPLY=${REPLY//[$'\0'-$'\037'$'\177']/}
       while [[ $REPLY == *${~c1}* ]]; do
         REPLY=${REPLY//${~c1}/}
       done
