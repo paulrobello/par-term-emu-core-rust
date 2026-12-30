@@ -987,6 +987,21 @@ fn border_toggle_redeclares_chrome_on_the_next_size_report() {
     );
 }
 
+/// A size report that finds the connection closed (an eviction) leaves the
+/// client running: the pump's drain sees the close next and reconnects.
+#[test]
+fn a_size_report_on_a_closed_connection_does_not_end_the_client() {
+    let (_rx, mut conn, mut session) = two_pane_session(
+        "size-closed",
+        FakeScript {
+            close_on: Some("refresh-client -t %1 -C 80x23".to_string()),
+            ..FakeScript::default()
+        },
+    );
+    let mut sink = RecordingSink::default();
+    assert_eq!(session.resize_to(&mut conn, 80, 23, &mut sink), Ok(()));
+}
+
 /// The size report declares the connection the attach TUI (`-T`) against
 /// a daemon that advertises `refresh-client tui`, so `pane-info` can name
 /// the pane it shows. The declaration rides every report, after the
