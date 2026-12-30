@@ -477,9 +477,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2134bec3`, `7b8cd27b`)
 - Rust: `Terminal::keyboard_stack`, `sixel_display_mode`,
   `attribute_change_extent_is_stream`, `program_palette` and
-  `set_host_default_colors`, `keyboard_push_sequences`,
-  `badge::badge_format_variables` and `PtySession::holds_size`. None has a
-  Python binding. (`355b9a65`, `e0992b96`, `5fc823d5`, `ecfb6d8a`)
+  `set_host_default_colors`, `keyboard_push_sequences` and
+  `badge::badge_format_variables`. None has a Python binding. (`355b9a65`,
+  `e0992b96`, `5fc823d5`)
 
 ## [0.105.0] - 2026-12-27
 

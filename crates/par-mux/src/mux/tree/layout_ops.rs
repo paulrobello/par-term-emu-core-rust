@@ -1335,16 +1335,6 @@ impl MuxTree {
                     u16::try_from(rect_width).unwrap_or(u16::MAX),
                     u16::try_from(rect_height).unwrap_or(u16::MAX),
                 );
-                // A resize signals the program even when nothing changes, so
-                // the PTY is left alone. The terminal half still runs: it
-                // hands over observer events the terminal has queued.
-                if pane.holds_size(width, height, self.client_cell_pixels) {
-                    let batch = pane.with_terminal_mut(|term| {
-                        term.resize_deferred(usize::from(width), usize::from(height))
-                    });
-                    self.defer_observer_batch(batch);
-                    continue;
-                }
                 let (resized, batch) = match self.client_cell_pixels {
                     Some((cell_w, cell_h)) => {
                         pane.resize_with_cell_pixels_deferred(width, height, cell_w, cell_h)

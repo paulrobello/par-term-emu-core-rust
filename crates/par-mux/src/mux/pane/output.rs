@@ -137,18 +137,6 @@ impl MuxPane {
         self.session.resize(cols, rows).map_err(MuxError::from)
     }
 
-    /// Whether a re-fit to `cols`x`rows` at the client's per-cell pixel size
-    /// would change nothing.
-    pub(crate) fn holds_size(&self, cols: u16, rows: u16, cell: Option<(u16, u16)>) -> bool {
-        let pixels = cell.map(|(cell_w, cell_h)| {
-            (
-                par_term_emu_core::pty_session::pixel_extent(cols, cell_w),
-                par_term_emu_core::pty_session::pixel_extent(rows, cell_h),
-            )
-        });
-        self.session.holds_size(cols, rows, pixels)
-    }
-
     /// [`Self::resize`] with observer delivery left to the caller: the
     /// returned batch is delivered once the caller's tree lock drops, so an
     /// observer callback never runs under it. The batch returns even when
@@ -407,21 +395,6 @@ mod tests {
             !path.exists(),
             "the rendering client mirror deletes the temp file after its read"
         );
-    }
-
-    /// A terminal sized without its PTY, as a restored snapshot leaves it,
-    /// is not at the target: the re-fit must still reach the kernel.
-    #[test]
-    fn a_terminal_sized_without_its_pty_does_not_hold_the_size() {
-        let mut pane = ShellPaneFactory::default()
-            .create_pane(PaneId(3), 80, 24, None, &SpawnContext::default())
-            .expect("pane should spawn");
-        assert!(pane.holds_size(80, 24, None));
-        pane.terminal().write().resize(60, 10);
-        assert!(!pane.holds_size(60, 10, None));
-        pane.resize(60, 10).expect("resize");
-        assert!(pane.holds_size(60, 10, None));
-        assert!(!pane.holds_size(60, 10, Some((12, 24))));
     }
 
     #[test]
