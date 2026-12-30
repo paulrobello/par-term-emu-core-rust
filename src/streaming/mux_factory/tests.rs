@@ -5182,3 +5182,214 @@ fn two_dials_of_one_id_build_one_mirror() {
     assert_eq!(built, 1, "{results:?}");
     assert_eq!(factory.mirror_link_count(), 1);
 }
+
+/// A scripted daemon connection that ends in the middle of the stream once
+/// `lose` is set, as after an eviction. Returns every command it was sent.
+fn hangs_up_once(
+    lose: &Arc<AtomicBool>,
+    reconnected: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Arc<parking_lot::Mutex<Vec<String>>>,
+) {
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (seen, lose) = (Arc::clone(&log), Arc::clone(lose));
+    let lost = AtomicBool::new(false);
+    let (dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("pane-info")
+            && lose.load(Ordering::SeqCst)
+            && !lost.swap(true, Ordering::SeqCst)
+        {
+            return HANG_UP.to_string();
+        }
+        if lost.load(Ordering::SeqCst) {
+            if let Some(answer) = reconnected(line) {
+                return answer;
+            }
+        }
+        answer_for(line)
+    });
+    (dir, socket, log)
+}
+
+fn count(log: &parking_lot::Mutex<Vec<String>>, wanted: &str) -> usize {
+    log.lock().iter().filter(|line| *line == wanted).count()
+}
+
+#[test]
+fn a_lost_mirror_connection_is_replaced_and_the_viewers_stay() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let lose = Arc::new(AtomicBool::new(false));
+    let speak = Arc::new(AtomicBool::new(false));
+    let spoken = AtomicBool::new(false);
+    let later = Arc::clone(&speak);
+    let (_dir, socket, log) = hangs_up_once(&lose, move |line| {
+        if line.starts_with("refresh-client") && line.contains(" -G") {
+            Some(crate::mux::emit_block_flags(7, "replayed", true, "1 gen=5"))
+        } else if line.starts_with("pane-info")
+            && later.load(Ordering::SeqCst)
+            && !spoken.swap(true, Ordering::SeqCst)
+        {
+            Some(format!("{}%output %1  later gen=6\n", answer_for(line)))
+        } else {
+            None
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let (connect, mut updates, cut) = session.join_output("viewer", false, false);
+    let ServerMessage::Connected { initial_screen, .. } = connect else {
+        panic!("connect message");
+    };
+    let mut viewer = Terminal::new(80, 24);
+    viewer.process(initial_screen.unwrap_or_default().as_bytes());
+    let mut cut = cut;
+    let claim = "refresh-client -t %1 -C 70x20";
+    session.resize_tx.send((70, 20)).expect("resize");
+    wait("the first size claim", || {
+        (count(&log, claim) == 0).then(|| format!("{:?}", log.lock()))
+    });
+
+    lose.store(true, Ordering::SeqCst);
+    let mut screen_has = |wanted: &str| {
+        wait(wanted, || {
+            while let Ok(message) = updates.try_recv() {
+                match cut.apply(message) {
+                    Some(ServerMessage::Output { data, .. }) => viewer.process(data.as_bytes()),
+                    Some(ServerMessage::Resize { cols, rows }) => {
+                        viewer.resize(cols.into(), rows.into())
+                    }
+                    Some(ServerMessage::Shutdown { reason }) => panic!("shutdown: {reason}"),
+                    _ => {}
+                }
+            }
+            let text = viewer.export_text();
+            (!text.contains(wanted)).then_some(text)
+        });
+        viewer.export_text()
+    };
+    screen_has("replayed");
+    wait("the size claimed again", || {
+        (count(&log, claim) < 2).then(|| format!("{:?}", log.lock()))
+    });
+
+    speak.store(true, Ordering::SeqCst);
+    let text = screen_has("later");
+    assert_eq!(text.matches("replayed").count(), 1, "{text:?}");
+    assert!(!text.contains("seeded"), "{text:?}");
+
+    session.resize_tx.send((60, 18)).expect("resize");
+    let input = session.pty_writer.read().clone().expect("accepts input");
+    input.lock().write_all(b"a").expect("input");
+    wait("input and a resize", || {
+        (count(&log, "send-keys -t %1 -H 61") == 0
+            || count(&log, "refresh-client -t %1 -C 60x18") == 0)
+            .then(|| format!("{:?}", log.lock()))
+    });
+}
+
+#[test]
+fn a_pane_gone_at_the_reconnect_is_reported_as_closed() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let lose = Arc::new(AtomicBool::new(false));
+    let (_dir, socket, _log) = hangs_up_once(&lose, |line| {
+        line.starts_with("pane-info")
+            .then(|| crate::mux::emit_block(7, "no such pane", false))
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let mut updates = session.broadcast_tx.subscribe();
+    lose.store(true, Ordering::SeqCst);
+    assert_eq!(shutdown_reason(&mut updates), "mux pane closed");
+}
+
+/// Another daemon on the socket numbers its own panes: the mirror does not
+/// attach to it.
+#[cfg(unix)]
+#[test]
+fn a_mirror_does_not_reconnect_to_another_daemon() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let other: Arc<parking_lot::Mutex<Option<(tempfile::TempDir, PathBuf)>>> = Default::default();
+    let heard = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (other_log, keep) = (Arc::clone(&heard), Arc::clone(&other));
+    let listening = scripted(move |line| {
+        other_log.lock().push(line.to_string());
+        answer_for(line)
+    });
+    let other_socket = listening.1.clone();
+    *keep.lock() = Some(listening);
+    let lose = Arc::new(AtomicBool::new(false));
+    let lost = Arc::clone(&lose);
+    let own: Arc<std::sync::OnceLock<PathBuf>> = Default::default();
+    let path = Arc::clone(&own);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-info") && lost.load(Ordering::SeqCst) {
+            // The other daemon takes the socket path over.
+            let _ = std::fs::rename(&other_socket, path.get().expect("path"));
+            return HANG_UP.to_string();
+        }
+        answer_for(line)
+    });
+    own.set(socket.clone()).expect("set once");
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let mut updates = session.broadcast_tx.subscribe();
+    lose.store(true, Ordering::SeqCst);
+    assert_eq!(shutdown_reason(&mut updates), "mux connection lost");
+    assert_eq!(*heard.lock(), Vec::<String>::new());
+}
+
+#[test]
+fn a_teardown_during_the_reconnect_leaves_no_connection() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let lose = Arc::new(AtomicBool::new(false));
+    let (reached, redialing) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = parking_lot::Mutex::new(released);
+    let (_dir, socket, _log) = hangs_up_once(&lose, move |line| {
+        if line.starts_with("pane-info") {
+            let _ = reached.send(());
+            let _ = released.lock().recv_timeout(CEILING);
+        }
+        None
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory
+        .sessions
+        .read()
+        .get("pane-1")
+        .cloned()
+        .expect("link");
+    lose.store(true, Ordering::SeqCst);
+    redialing
+        .recv_timeout(CEILING)
+        .expect("a second connection");
+    factory.teardown_session("pane-1");
+    drop(release);
+    // The drain's hold on the link ends with its thread; the session's
+    // resize task and this test keep theirs.
+    wait("the drain to end", || {
+        let drained = !link.alive.load(Ordering::Relaxed) && link.writer.lock().is_none();
+        (!drained).then(|| "still running".to_string())
+    });
+}
+
+fn shutdown_reason(updates: &mut tokio::sync::broadcast::Receiver<ServerMessage>) -> String {
+    let mut reason = None;
+    wait("the shutdown", || {
+        while let Ok(message) = updates.try_recv() {
+            if let ServerMessage::Shutdown { reason: why } = message {
+                reason = Some(why);
+            }
+        }
+        reason.is_none().then(|| "open".to_string())
+    });
+    reason.expect("waited for it")
+}

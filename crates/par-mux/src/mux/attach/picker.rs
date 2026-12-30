@@ -11,8 +11,16 @@
 //! [`terminal_chooser`] reads the host's keys.
 
 use super::conn;
+#[cfg(unix)]
+use super::input::{InputParser, Token};
 use super::text_input::{display_width, truncate_to_width};
 use crate::mux::attach::chrome_safe;
+#[cfg(unix)]
+use nix::poll::{poll, PollFd, PollFlags};
+#[cfg(unix)]
+use par_term_emu_core::keyboard::{modifiers, TermKey};
+#[cfg(unix)]
+use std::collections::VecDeque;
 use std::io::Write;
 
 /// One session the picker lists.
@@ -258,6 +266,7 @@ pub(crate) fn run_picker(
 
 /// Map a host key event to the picker's input. Release events (kitty
 /// keyboard / Windows) are ignored so one press moves one row.
+#[cfg(any(not(unix), test))]
 fn picker_key(event: &crossterm::event::Event) -> PickerKey {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
     let key = match event {
@@ -319,13 +328,123 @@ impl Drop for PickerGuard {
     }
 }
 
-/// The picker on the host terminal: raw mode, keys from crossterm's
-/// event reader (a read error ends it as an abort), the frame on stdout.
+/// Host keys, read so that the picker never blocks: crossterm's reader waits
+/// inside `read` for the rest of a key, where a stop or a continue (the read
+/// is restarted) goes unseen.
+#[cfg(unix)]
+#[derive(Default)]
+struct HostKeys {
+    /// Stdin's terminal, non-blocking; `None` reads stdin itself.
+    tty: Option<std::fs::File>,
+    parser: InputParser,
+    typed: VecDeque<PickerKey>,
+}
+
+#[cfg(unix)]
+impl HostKeys {
+    /// The next key, `None` when there is none after one poll.
+    fn next(&mut self) -> std::io::Result<Option<PickerKey>> {
+        use std::io::Read as _;
+        use std::os::fd::AsFd as _;
+        if let Some(key) = self.typed.pop_front() {
+            return Ok(Some(key));
+        }
+        if super::lifecycle::take_resize() {
+            return Ok(Some(PickerKey::Resize));
+        }
+        let stdin = std::io::stdin();
+        let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, 100u16)? == 0 {
+            return Ok(None);
+        }
+        let mut buf = [0u8; 64];
+        let read = match &mut self.tty {
+            Some(tty) => tty.read(&mut buf),
+            None => nix::unistd::read(stdin.as_fd(), &mut buf).map_err(std::io::Error::from),
+        };
+        let read = match read {
+            Ok(read) => read,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        for token in self.parser.feed(&buf[..read]) {
+            token_keys(token, &mut self.typed);
+        }
+        Ok(self.typed.pop_front())
+    }
+}
+
+/// The picker's inputs in one parsed token.
+#[cfg(unix)]
+fn token_keys(token: Token, keys: &mut VecDeque<PickerKey>) {
+    let plain = |byte| match byte {
+        0x03 | 0x04 | b'q' => PickerKey::Abort,
+        b'\r' | b'\n' => PickerKey::Enter,
+        b'k' => PickerKey::Up,
+        b'j' => PickerKey::Down,
+        b'g' => PickerKey::First,
+        b'G' => PickerKey::Last,
+        _ => PickerKey::Other,
+    };
+    match token {
+        // An Alt chord the parser passes through as its bytes.
+        Token::Bytes(bytes) if bytes.first() == Some(&0x1b) => keys.push_back(PickerKey::Other),
+        Token::Bytes(bytes) => keys.extend(bytes.into_iter().map(plain)),
+        Token::Key(event) => keys.push_back(match event.key() {
+            TermKey::Char => match u8::try_from(event.codepoint) {
+                Ok(b'c' | b'd') if event.modifiers & modifiers::CTRL != 0 => PickerKey::Abort,
+                Ok(byte) if event.modifiers & modifiers::CTRL == 0 => plain(byte),
+                _ => PickerKey::Other,
+            },
+            _ if event.modifiers & modifiers::CTRL != 0 => PickerKey::Other,
+            TermKey::Up => PickerKey::Up,
+            TermKey::Down => PickerKey::Down,
+            TermKey::Home | TermKey::PageUp => PickerKey::First,
+            TermKey::End | TermKey::PageDown => PickerKey::Last,
+            TermKey::Enter => PickerKey::Enter,
+            TermKey::Escape => PickerKey::Abort,
+            _ => PickerKey::Other,
+        }),
+        _ => {}
+    }
+}
+
+/// The host's next key from crossterm, `None` when there is none after one
+/// poll.
+#[cfg(not(unix))]
+#[derive(Default)]
+struct HostKeys {}
+
+#[cfg(not(unix))]
+impl HostKeys {
+    fn next(&mut self) -> std::io::Result<Option<PickerKey>> {
+        if !crossterm::event::poll(std::time::Duration::from_millis(100))? {
+            return Ok(None);
+        }
+        crossterm::event::read().map(|event| Some(picker_key(&event)))
+    }
+}
+
+/// The picker on the host terminal: raw mode, keys from stdin (a read error
+/// ends it as an abort), the frame on stdout.
 pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
     let Ok(_guard) = PickerGuard::enter() else {
         return None;
     };
     let mut out = std::io::stdout();
+    #[cfg(unix)]
+    let mut keys = {
+        use std::os::fd::AsFd as _;
+        HostKeys {
+            tty: super::lifecycle::reopen_nonblocking(std::io::stdin().as_fd()).ok(),
+            ..Default::default()
+        }
+    };
+    #[cfg(not(unix))]
+    let mut keys = HostKeys::default();
     run_picker(rows, &mut out, &mut conn::terminal_grid, &mut || loop {
         if super::lifecycle::pending_signal().is_some() {
             break PickerKey::Abort;
@@ -342,19 +461,15 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
                 super::lifecycle::Stopped::End => break PickerKey::Abort,
             }
         }
-        match crossterm::event::poll(std::time::Duration::from_millis(100)) {
-            Ok(false) => continue,
-            Ok(true) => {}
+        match keys.next() {
+            Ok(Some(key)) => break key,
+            Ok(None) => continue,
             // A stop request interrupts the wait; the flag says what to do.
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             // Or the read failed because the shell has the terminal already.
             Err(_) if super::lifecycle::stopping() => continue,
             Err(_) => break PickerKey::Abort,
         }
-        break match crossterm::event::read() {
-            Ok(event) => picker_key(&event),
-            Err(_) => PickerKey::Abort,
-        };
     })
 }
 
@@ -574,6 +689,36 @@ mod tests {
 
     /// Host keys: arrows and j/k move, g/G and Home/End jump, Enter
     /// picks, Esc/q/Ctrl-C/Ctrl-D abort, a release does nothing.
+    #[cfg(unix)]
+    #[test]
+    fn stdin_bytes_map_to_picker_keys() {
+        let mut parser = InputParser::default();
+        let mut keys = VecDeque::new();
+        for bytes in [
+            &b"kjgGq\r\x03\x04x"[..],
+            b"\x1b[A\x1bOB\x1b[H\x1b[F\x1b[5~\x1b[6~",
+            b"\x1b[99;5u\x1b[13u\x1b[106;5u\x1bx",
+            // Half a key waits for the rest.
+            b"\x1b[",
+            b"A",
+            b"\x1b",
+        ] {
+            for token in parser.feed(bytes) {
+                token_keys(token, &mut keys);
+            }
+        }
+        use PickerKey::{Abort, Down, Enter, First, Last, Other, Up};
+        assert_eq!(
+            Vec::from(keys),
+            [
+                Up, Down, First, Last, Abort, Enter, Abort, Abort, Other, // bytes
+                Up, Down, First, Last, First, Last, // keys
+                Abort, Enter, Other, Other, // kitty and Alt
+                Up, Abort,
+            ]
+        );
+    }
+
     #[test]
     fn host_keys_map_to_picker_keys() {
         use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};

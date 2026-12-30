@@ -1132,11 +1132,11 @@ impl Agents {
 
     fn start(&mut self) {
         std::fs::write(self.path("argv"), "").unwrap();
-        let path = std::env::var("PATH").unwrap_or_default();
+        // Not the caller's PATH: with the stand-in gone it would find an
+        // installed agent.
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
         let mut command = foreground(&self.fixture, &[]);
-        command
-            .env("SHELL", &self.shell)
-            .env("PATH", format!("{}:{path}", self.path("bin").display()));
+        command.env("SHELL", &self.shell).env("PATH", path);
         self.daemon = Some(spawn(command));
         wait_listening(self.fixture.socket());
     }

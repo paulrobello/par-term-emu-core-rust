@@ -4,7 +4,7 @@
 
 use super::control::{
     closing_flag, command, command_with_closing, pane_title, parse_cell_token, parse_cwd_token,
-    parse_cwdhost_token, parse_label_token, parse_pane_info, MuxLines,
+    parse_cwdhost_token, parse_label_token, parse_pane_info, DaemonId, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
@@ -140,6 +140,11 @@ pub(super) struct MirrorLink {
     /// so version skew is diagnosable from the streamer log.
     pub(super) daemon_stamp: String,
     pub(super) terminal: Arc<RwLock<Terminal>>,
+    /// The daemon the pane was found on; a reconnect goes to no other.
+    pub(super) daemon: DaemonId,
+    /// The size a viewer last asked for. A new daemon connection has made no
+    /// size claim, so it is sent again.
+    pub(super) viewer_size: Mutex<Option<(u16, u16)>>,
     pub(super) writer: Arc<Mutex<Option<LocalStream>>>,
     /// False once the daemon connection closed or the pane went away.
     pub(super) alive: AtomicBool,
@@ -1106,7 +1111,7 @@ pub(super) fn follow_active_workspace(
 
 /// How long a re-resolution that the daemon refuses is retried, and the pause
 /// between two attempts.
-const RESOLVE_WINDOW: Duration = Duration::from_secs(2);
+pub(super) const RESOLVE_WINDOW: Duration = Duration::from_secs(2);
 const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
 
 /// Resolve the daemon's active workspace pane over its own short-lived
@@ -1690,32 +1695,7 @@ pub(super) fn reseed_after_respawn(
         let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
         let mut writer = stream.try_clone()?;
         let reader = MuxLines::spawn(stream)?;
-        let info = command(
-            &mut writer,
-            &reader,
-            &format!("pane-info -t %{pane} -M"),
-            timeout,
-        )?;
-        let (window, cols, rows) = info
-            .first()
-            .and_then(|l| parse_pane_info(l))
-            .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
-        let status_line = info.first().cloned().unwrap_or_default();
-        let title = pane_title(&mut writer, &reader, pane, timeout)?;
-        let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
-        Ok(WorkspaceTarget {
-            state: seed.pushed_state(),
-            title,
-            session: String::new(),
-            pane,
-            window,
-            cols,
-            rows,
-            status_line,
-            screen: seed.screen,
-            graphics: seed.graphics,
-            generation: seed.generation,
-        })
+        read_pane_target(&mut writer, &reader, link, pane, timeout)
     })();
     match result {
         Ok(target) => apply_workspace_target(link, session_id, server, target),
@@ -1725,6 +1705,148 @@ pub(super) fn reseed_after_respawn(
             crate::debug_error!("STREAMING", "respawn re-seed failed: {err}")
         }
     }
+}
+
+/// Read what a re-seed of `pane` needs over `writer`/`reader`. The
+/// `pane-info` goes first: it declares the pane, so the output behind the
+/// replay is sent on this connection.
+fn read_pane_target(
+    writer: &mut LocalStream,
+    reader: &MuxLines,
+    link: &MirrorLink,
+    pane: u32,
+    timeout: Duration,
+) -> io::Result<WorkspaceTarget> {
+    let info = command(writer, reader, &format!("pane-info -t %{pane} -M"), timeout)?;
+    let (window, cols, rows) = info
+        .first()
+        .and_then(|l| parse_pane_info(l))
+        .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
+    let status_line = info.first().cloned().unwrap_or_default();
+    let title = pane_title(writer, reader, pane, timeout)?;
+    let seed = seed_reply(writer, reader, pane, &link.history, timeout)?;
+    Ok(WorkspaceTarget {
+        state: seed.pushed_state(),
+        title,
+        session: String::new(),
+        pane,
+        window,
+        cols,
+        rows,
+        status_line,
+        screen: seed.screen,
+        graphics: seed.graphics,
+        generation: seed.generation,
+    })
+}
+
+/// A daemon connection that replaces the mirror's lost one.
+pub(super) struct Redialed {
+    writer: LocalStream,
+    pub(super) reader: MuxLines,
+    target: WorkspaceTarget,
+    /// The viewers' size as this connection last claimed it.
+    claimed: Option<(u16, u16)>,
+}
+
+/// Why no connection replaced the lost one.
+pub(super) enum RedialError {
+    /// The daemon did not answer; another attempt may.
+    Unreachable(io::Error),
+    /// Another daemon serves the socket now.
+    Replaced,
+    /// The daemon answers, and has no pane to show.
+    PaneGone(io::Error),
+}
+
+/// One attempt to reach the same daemon again and read the pane to show: the
+/// mirrored one, or for a `workspace-active` mirror the active one, since a
+/// switch may have gone unheard.
+pub(super) fn redial(
+    link: &MirrorLink,
+    socket: &std::path::Path,
+    deadline: Instant,
+    timeout: Duration,
+) -> Result<Redialed, RedialError> {
+    use RedialError::{PaneGone, Replaced, Unreachable};
+    let stream = connect_local_stream_bounded(socket, deadline).map_err(Unreachable)?;
+    if DaemonId::of(&stream, socket) != link.daemon {
+        return Err(Replaced);
+    }
+    let mut writer = stream.try_clone().map_err(Unreachable)?;
+    let reader = MuxLines::spawn(stream).map_err(Unreachable)?;
+    reader.pushed.replace(Some(Vec::new()));
+    // `Other` is the daemon's `%error`; `NotFound` is no active session.
+    let refused = |err: io::Error| match err.kind() {
+        io::ErrorKind::Other | io::ErrorKind::NotFound => PaneGone(err),
+        _ => Unreachable(err),
+    };
+    let (session, pane) = if link.follows_active {
+        query_active_workspace_pane(&mut writer, &reader, timeout).map_err(refused)?
+    } else {
+        (String::new(), link.pane())
+    };
+    let claimed = *link.viewer_size.lock();
+    if let Some((cols, rows)) = claimed {
+        // Claimed ahead of the replay, which then has the size.
+        command(
+            &mut writer,
+            &reader,
+            &format!("pane-info -t %{pane} -M"),
+            timeout,
+        )
+        .map_err(refused)?;
+        command(
+            &mut writer,
+            &reader,
+            &format!("refresh-client -t %{pane} -C {cols}x{rows}"),
+            timeout,
+        )
+        .map_err(refused)?;
+    }
+    let mut target =
+        read_pane_target(&mut writer, &reader, link, pane, timeout).map_err(refused)?;
+    target.session = session;
+    Ok(Redialed {
+        writer,
+        reader,
+        target,
+        claimed,
+    })
+}
+
+/// Put `redialed` in the lost connection's place: the mirror and its viewers
+/// are redrawn from the pane, and writes go out on the new connection. `false`
+/// when the mirror was closed meanwhile.
+pub(super) fn adopt_redialed(
+    link: &Arc<MirrorLink>,
+    session_id: &str,
+    server: &Option<std::sync::Weak<StreamingServer>>,
+    redialed: Redialed,
+) -> (MuxLines, bool) {
+    let Redialed {
+        writer,
+        reader,
+        target,
+        claimed,
+    } = redialed;
+    link.pending_utf8.lock().clear();
+    *link.cwd_polls.lock() = CwdPolls::default();
+    apply_workspace_target(link, session_id, server, target);
+    {
+        let mut slot = link.writer.lock();
+        let writer = slot.insert(writer);
+        // A resize asked for meanwhile found no connection to go out on.
+        let size = *link.viewer_size.lock();
+        if let Some((cols, rows)) = size.filter(|_| size != claimed) {
+            let pane = link.pane();
+            // A failed write shows at the next poll.
+            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
+        }
+    }
+    // Teardown marks the link closed and then wakes the writer it finds: one
+    // that ran before this writer was in place is seen here.
+    (reader, !link.closed.load(Ordering::SeqCst))
 }
 
 #[cfg(test)]

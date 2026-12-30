@@ -887,7 +887,23 @@ fn a_client_stopped_by_sigstop_sets_the_terminal_up_again() {
         let mut job = spawn_job(&fixture, &["-t", &pane], mode, DEFAULT_CLIENT_CONFIG);
         let mut seen = Vec::new();
         turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+        client
+            .send(&format!("send-keys -t {pane} -l \"PS1='RD''Y> '\""))
+            .expect("send-keys");
+        client
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("Enter");
+        let mut last = String::new();
         for (marker, back) in [("CONTONE", "STOPPEDJOB"), ("CONTTWO", "STEPDONE")] {
+            // A SIGSTOP that lands inside a write lets it finish after `bg`:
+            // wait for the pane's next prompt to have reached the host.
+            read_until(&job.host, &mut seen, "the prompt", |b| {
+                let screen = host_terminal(b).content();
+                let after = screen.find(&last).map(|at| &screen[at + last.len()..]);
+                after.is_some_and(|rest| rest.contains("RDY>"))
+            });
+            drain(&job.host, &mut seen);
+            last = marker.to_string();
             seen.clear();
             stop_uncaught(&mut job, &mut seen, back);
             if bg {
@@ -910,6 +926,33 @@ fn the_session_picker_takes_the_terminal_again_after_sigstop() {
     read_until(&job.host, &mut seen, "the picker", |b| {
         String::from_utf8_lossy(b).contains("other")
     });
+    drain(&job.host, &mut seen);
+    stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
+    let from = seen.len();
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "the picker again", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("other")
+    });
+    assert!(!cooked(&job.host));
+}
+
+/// The picker is continued like any other client while a key is only half
+/// read: its wait for the rest must not keep it from seeing the continue.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_session_picker_with_half_a_key_takes_the_terminal_again() {
+    let (fixture, _daemon, mut client) = fixture_with_session("pickhalf");
+    common::send(&mut client, "new-session -s other").expect("second session");
+    let config = "[client]\nsidebar-on-launch = false\nsession-picker = true\n";
+    let mut job = spawn_job(&fixture, &[], "passthrough", config);
+    let mut seen = Vec::new();
+    read_until(&job.host, &mut seen, "the picker", |b| {
+        String::from_utf8_lossy(b).contains("other")
+    });
+    drain(&job.host, &mut seen);
+    job.host.to_child.write_all(b"\x1b[").expect("half a key");
+    // Nothing shows that it was read. Silence can only let a slow run pass
+    // without testing this, never fail it.
     drain(&job.host, &mut seen);
     stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
     let from = seen.len();

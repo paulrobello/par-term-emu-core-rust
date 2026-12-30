@@ -33,7 +33,7 @@
 use super::protocol::{
     MuxTreePane, MuxTreeSession, MuxTreeWindow, MuxTreeWorkspace, ServerMessage,
 };
-use super::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
+use super::watcher_common::{connect_watcher, next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::mux::MuxClient;
 use crate::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
@@ -364,8 +364,7 @@ fn run(
 ) {
     let mut backoff = BACKOFF_INITIAL;
     while !stop.load(Ordering::Relaxed) {
-        let mut client = match MuxClient::connect_bounded(socket, Instant::now() + CONNECT_TIMEOUT)
-        {
+        let mut client = match connect_watcher(socket, Instant::now() + CONNECT_TIMEOUT) {
             Ok(client) => client,
             Err(_) => {
                 std::thread::sleep(backoff);
@@ -459,6 +458,12 @@ mod tests {
                 // four tree queries) and then drops: the watcher redials
                 // into the next accepted connection.
                 let mut answered = 0;
+                // The prelude comes first. The double refuses it, as a daemon
+                // too old to know it does.
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read the prelude");
+                assert_eq!(line.trim(), crate::mux::client::COMMAND_ONLY_PRELUDE);
+                write!(stream, "%begin 1 0 1\nrefused\n%error 1 0 1\n").expect("reply");
                 loop {
                     let mut line = String::new();
                     match reader.read_line(&mut line) {

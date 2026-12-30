@@ -37,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: command numbers in control mode start at an unpredictable value on
   each connection, not at a fixed one. Take the number from `%begin`.
   (`8c569f75`)
-- Streaming: a mux session whose daemon connection is lost ends with the
-  `shutdown` reason "mux connection lost", not "mux pane closed". (`377ea276`)
+- Streaming: a mux session whose daemon connection is lost and cannot be
+  replaced ends with the `shutdown` reason "mux connection lost", not "mux pane
+  closed". (`377ea276`, `e585b147`)
 - Streaming: `selection_changed` reports an unknown requested mode as `chars`
   instead of repeating the client's string. (`1ad2dc80`)
 - Rust, tmux control: the lines of a command's reply are returned as the new
@@ -100,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   macOS `attach &` followed by `fg` now sets the terminal up, and on Linux a
   `kill` of a client started in the background now ends it instead of leaving
   it stopped. (`ecf2f842`, `968f114a`)
+- par-mux: on macOS a suspended `attach` client takes the terminal again after
+  `fg` also when a read's SIGTTIN arrives with the continue. The session picker
+  no longer hangs when it is stopped with input waiting or half a key read, and
+  a render-mode client reconnects when a resize fails on a connection the daemon
+  has just closed. (`c9362f02`, `c2e3645e`)
 - par-mux: `attach`, its reconnect, the session picker and
   `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
   has stopped accepting connections. They report that the daemon is there, and
@@ -197,8 +203,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shown pane, window or workspace closes, and does not miss a change made while
   it connects. (`dded28d3`, `cc230421`, `99311c22`, `8e9b8e26`)
 - Streaming: heavy output in other panes no longer disconnects a viewer. The
-  daemon sends a mirror connection only its own pane's output. (`aae2fedb`,
-  `3dad421a`, `377ea276`, `59a8a1ee`)
+  daemon sends a mirror connection only its own pane's output, and the roster
+  and tree watchers ask for none. A mirror whose connection ends with no word
+  about the pane, as after an eviction, connects again to the same daemon and
+  redraws its viewers instead of ending the session. (`aae2fedb`, `3dad421a`,
+  `377ea276`, `59a8a1ee`, `e585b147`)
 - Streaming: viewers of a par-mux pane get the program's colors, keyboard mode,
   badge and pointer shape when they join and when the pane changes. The colors
   include every palette entry the program set, 0 to 255, also one equal to the

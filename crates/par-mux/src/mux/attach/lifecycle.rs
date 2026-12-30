@@ -226,14 +226,14 @@ pub(crate) fn take_stop() -> bool {
 /// back, or the client is in the background with raw mode still its own. The
 /// terminal is asked, because another thread can reach a write before the
 /// SIGCONT handler has run. Two exceptions, neither after a continue: a caught
-/// stop still hands the terminal back after a wrapper has given it to the
+/// SIGTSTP still hands the terminal back after a wrapper has given it to the
 /// shell, and a client the kernel lets set modes from the background was
 /// started that way on purpose.
 pub(crate) fn suspended() -> bool {
     SUSPENDED.load(Ordering::SeqCst)
         || (OWNED.load(Ordering::SeqCst)
             && (CONTINUED.load(Ordering::SeqCst)
-                || !(HOLDING.load(Ordering::SeqCst) || background_stop_waived()))
+                || !(ASKED.load(Ordering::SeqCst) || background_stop_waived()))
             && !in_foreground())
 }
 
@@ -247,6 +247,32 @@ pub(crate) enum Stopped {
     End,
 }
 
+/// Whether `stop` must give nothing back and write nothing until the client
+/// has the terminal, then set it up again. Asking takes the continue.
+fn take_continue() -> bool {
+    let continued = CONTINUED.swap(false, Ordering::SeqCst);
+    answers_a_continue(
+        continued,
+        ASKED.load(Ordering::SeqCst),
+        in_foreground(),
+        background_stop_waived(),
+    )
+}
+
+/// Only SIGTSTP asks for a stop. A SIGTTIN or SIGTTOU that comes with a
+/// continue does not: macOS delivers the one a read raised while the client
+/// was stopped after the continue. One taken out of the foreground with no
+/// SIGTSTP can also run ahead of the SIGCONT handler on another thread. Not
+/// for a client that may set modes from the background: it can have set them
+/// there, with no continue at all.
+fn answers_a_continue(continued: bool, asked: bool, foreground: bool, waived: bool) -> bool {
+    if continued {
+        !(asked && foreground)
+    } else {
+        !asked && !foreground && !waived
+    }
+}
+
 /// Give the terminal back with `leave`, stop, and return once the client is
 /// continued in the foreground or told to end. A client with no job-control
 /// shell above it keeps running, as the kernel would have it.
@@ -256,9 +282,7 @@ pub(crate) enum Stopped {
 /// client has the terminal again.
 pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     use std::io::IsTerminal as _;
-    // A hold in the foreground is a stop requested since the continue.
-    let continued = CONTINUED.swap(false, Ordering::SeqCst)
-        && !(HOLDING.load(Ordering::SeqCst) && in_foreground());
+    let mut continued = take_continue();
     if !continued && orphaned_group() {
         // The kernel's own answer may differ, and in the background a caught
         // signal would then be raised again and again.
@@ -286,6 +310,9 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     if terminal {
         if !continued {
             give_back();
+            // The SIGCONT handler can run on another thread, after the
+            // signal that came with it has brought us here.
+            continued = !ASKED.load(Ordering::SeqCst) && CONTINUED.swap(false, Ordering::SeqCst);
         }
         SUSPENDED.store(true, Ordering::SeqCst);
     }
@@ -317,12 +344,25 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
             return Stopped::End;
         }
     }
+    // A continue answered without stopping answers the SIGTTIN or SIGTTOU
+    // that came with it too, however late it was handled.
+    // ASKED is read after the clear, so that no SIGTSTP is lost.
+    if continued && !stopped {
+        STOP.store(false, Ordering::Relaxed);
+        if ASKED.load(Ordering::SeqCst) {
+            STOP.store(true, Ordering::Relaxed);
+        }
+    }
     if !terminal {
         release_background_stops();
         return Stopped::CarryOn;
     }
     // The terminal is ours again: a client continued with no stop gives back
     // only now, and what `leave` writes through the guarded sinks must go out.
+    // A SIGCONT handled ahead of the hold is answered too.
+    if continued {
+        CONTINUED.store(false, Ordering::SeqCst);
+    }
     SUSPENDED.store(false, Ordering::SeqCst);
     give_back();
     RESUMES.fetch_add(1, Ordering::SeqCst);
@@ -397,6 +437,18 @@ fn in_foreground() -> bool {
     true
 }
 
+/// The terminal on `fd` opened again, for a read after `poll` that cannot
+/// block: another reader can take the input in between, the shell while the
+/// client is stopped. The mode is this open's own, never the shared one's.
+#[cfg(unix)]
+pub(crate) fn reopen_nonblocking(fd: std::os::fd::BorrowedFd) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(nix::unistd::ttyname(fd)?)
+}
+
 /// The pending termination signal. The pumps and the picker poll this and
 /// leave through their normal teardown.
 pub(crate) fn pending_signal() -> Option<i32> {
@@ -463,8 +515,7 @@ fn install_signal_handlers() {
     // SAFETY: the handler only uses atomics.
     let _ = unsafe { sigaction(Signal::SIGCONT, &continued) };
 
-    // Not one-shot: every resize counts. A reader installed later (crossterm,
-    // for the picker) calls this handler too.
+    // Not one-shot: every resize counts.
     let resize = SigAction::new(
         SigHandler::Handler(record_resize),
         SaFlags::SA_RESTART,
@@ -567,6 +618,8 @@ mod tests {
     use super::*;
 
     const CHILD: &str = "PAR_MUX_PANIC_REPORT_CHILD";
+    #[cfg(unix)]
+    const SIGNALS_CHILD: &str = "PAR_MUX_CONTINUE_CHILD";
 
     /// Runs in a child test process: the panic hook is process-wide, so it
     /// never goes into the shared test binary.
@@ -600,5 +653,169 @@ mod tests {
         let reported = stderr.find("boom goes the client").expect("message");
         assert!(restored < reported, "{stderr}");
         assert_eq!(stderr.matches("boom goes the client").count(), 1);
+    }
+
+    /// A background read can raise SIGTTIN around the continue that brought
+    /// the client to the foreground, in either order: only a SIGTSTP asks
+    /// for a new stop. The signals are the process's own, so a child runs
+    /// this, its stdin no terminal, which reads as the foreground.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_sigtstp_cancels_a_continue() {
+        use nix::sys::signal::{raise, signal, SigHandler, Signal};
+        if std::env::var_os(SIGNALS_CHILD).is_some() {
+            for one in [Signal::SIGTSTP, Signal::SIGTTIN, Signal::SIGTTOU] {
+                // SAFETY: the default action is no handler of ours.
+                unsafe { signal(one, SigHandler::SigDfl) }.expect("default");
+            }
+            install_signal_handlers();
+            use Signal::{SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU};
+            let cases: [(&[Signal], bool); 7] = [
+                (&[SIGCONT], true),
+                (&[SIGCONT, SIGTTIN], true),
+                (&[SIGTTIN, SIGCONT], true),
+                (&[SIGCONT, SIGTTOU], true),
+                (&[SIGCONT, SIGTSTP], false),
+                (&[SIGCONT, SIGTTIN, SIGTSTP], false),
+                (&[SIGTTIN], false),
+            ];
+            for (signals, continued) in cases {
+                own_terminal();
+                for &one in signals {
+                    raise(one).expect("raise");
+                }
+                assert!(take_stop(), "{signals:?}");
+                assert_eq!(take_continue(), continued, "{signals:?}");
+                release_background_stops();
+                disown_terminal();
+            }
+            // One handled between the pump taking the continue and stop()
+            // must not stop the client on the next turn.
+            own_terminal();
+            raise(SIGCONT).expect("raise");
+            assert!(take_stop());
+            raise(SIGTTIN).expect("raise");
+            stop(|| {});
+            assert!(!take_stop(), "the read's signal outlived the continue");
+            disown_terminal();
+            std::process::exit(0);
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "mux::attach::lifecycle::tests::only_a_sigtstp_cancels_a_continue",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SIGNALS_CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("child test run");
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// The SIGCONT handler can run on another thread, after `stop` was
+    /// entered for the SIGTTIN that came with it: out of the foreground,
+    /// nothing may be given back before the continue is recorded either.
+    #[test]
+    fn only_a_sigtstp_gives_the_terminal_back_from_the_background() {
+        // (continued, asked, foreground, waived) -> answered as a continue
+        for (state, answered) in [
+            ((true, false, true, false), true),
+            ((true, false, false, false), true),
+            ((true, true, false, false), true),
+            ((true, true, true, false), false),
+            ((false, false, false, false), true),
+            ((false, false, false, true), false),
+            ((false, false, true, false), false),
+            ((false, true, false, false), false),
+            ((false, true, true, false), false),
+        ] {
+            let (continued, asked, foreground, waived) = state;
+            assert_eq!(
+                answers_a_continue(continued, asked, foreground, waived),
+                answered,
+                "{state:?}"
+            );
+        }
+    }
+
+    /// The other order: SIGTTIN is handled and `stop` entered before the
+    /// SIGCONT handler has run. One recorded while the terminal is being given
+    /// back must keep the client from stopping. The child's stdin is a
+    /// terminal it does not control, which reads as the foreground, and it
+    /// leads a group of its own, so that it is not orphaned.
+    #[cfg(unix)]
+    #[test]
+    // `waitpid` reaps the child: `Child::wait` cannot report a stop.
+    #[allow(clippy::zombie_processes)]
+    fn a_continue_recorded_while_giving_back_cancels_the_stop() {
+        use nix::sys::signal::{raise, signal, SigHandler, Signal};
+        use std::os::unix::process::CommandExt as _;
+        if std::env::var_os(SIGNALS_CHILD).is_some() {
+            // SAFETY: the default action is no handler of ours.
+            unsafe { signal(Signal::SIGTTIN, SigHandler::SigDfl) }.expect("default");
+            install_signal_handlers();
+            own_terminal();
+            raise(Signal::SIGTTIN).expect("raise");
+            assert!(take_stop());
+            let done = stop(|| raise(Signal::SIGCONT).expect("raise"));
+            assert!(matches!(done, Stopped::SetUp));
+            assert!(!take_stop(), "a continue was left over");
+            std::process::exit(0);
+        }
+        let pty = nix::pty::openpty(None, None).expect("openpty");
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "mux::attach::lifecycle::tests::a_continue_recorded_while_giving_back_cancels_the_stop",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SIGNALS_CHILD, "1")
+            .stdin(std::process::Stdio::from(pty.slave))
+            .process_group(0)
+            .spawn()
+            .expect("child test run");
+        let pid = child.id() as libc::pid_t;
+        let mut status = 0;
+        // SAFETY: waits for the child just spawned, or for it to stop.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+            pid
+        );
+        if libc::WIFSTOPPED(status) {
+            // SAFETY: ends and reaps that child.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &mut status, 0);
+            }
+            panic!("the client stopped itself after the continue");
+        }
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_after_another_reader_took_the_input_returns() {
+        use std::io::{Read as _, Write as _};
+        use std::os::fd::AsFd as _;
+        let pty = nix::pty::openpty(None, None).expect("openpty");
+        let mut own = reopen_nonblocking(pty.slave.as_fd()).expect("reopen");
+        let mut shell = std::fs::File::from(pty.slave);
+        let mut master = std::fs::File::from(pty.master);
+        master.write_all(b"fg\n").expect("type");
+        let mut buf = [0u8; 16];
+        // The other reader takes the line that a `poll` would have reported.
+        assert_eq!(shell.read(&mut buf).expect("read"), 3);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(own.read(&mut buf).map_err(|err| err.kind())));
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the read blocked");
+        assert_eq!(read, Err(std::io::ErrorKind::WouldBlock));
+        // SAFETY: reads the flags of a descriptor this test owns.
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&shell), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, 0, "the shared terminal");
     }
 }
