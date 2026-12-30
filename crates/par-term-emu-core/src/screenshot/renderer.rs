@@ -762,10 +762,55 @@ impl Renderer {
             return Ok(());
         }
 
-        let glyph = self.font_cache.get_glyph(c, bold, italic).clone();
+        let mut glyph = self.font_cache.get_glyph(c, bold, italic).clone();
+        // The diagonals reach the corners of their glyph, not a line's ends.
+        if matches!(c, '\u{2500}'..='\u{2570}' | '\u{2574}'..='\u{257F}') {
+            self.join_rows(&mut glyph, bold);
+        }
         self.blit_glyph(image, c, &glyph, draw);
 
         Ok(())
+    }
+
+    /// Stretch a box-drawing glyph to the top and bottom of its cell, where
+    /// it reaches as far as the vertical line U+2502 does: a cell is higher
+    /// than the font's box glyphs at some sizes. The row next to an edge row
+    /// is repeated, over the soft edge row too.
+    fn join_rows(&mut self, glyph: &mut CachedGlyph, bold: bool) {
+        let line = &self.font_cache.get_glyph('\u{2502}', bold, false).metrics;
+        let (line_top, line_bottom) = (line.ymin, line.ymin + line.height as i32);
+        let (width, height) = (glyph.metrics.width, glyph.metrics.height as i32);
+        let top = glyph.metrics.ymin;
+        if !matches!(glyph.format, BitmapFormat::Grayscale) || height < 3 {
+            return;
+        }
+        let (up, down) = (top <= line_top, top + height >= line_bottom);
+        if !up && !down {
+            return;
+        }
+        // Box glyphs hang from the cell's top at the font's ascent.
+        let cell_top = -self.font_cache.ascent();
+        let new_top = if up { top.min(cell_top) } else { top };
+        let new_bottom = if down {
+            (top + height).max(cell_top + self.cell_height as i32)
+        } else {
+            top + height
+        };
+        let mut bitmap = Vec::new();
+        for row in (new_top - top)..(new_bottom - top) {
+            let from = if up && row <= 0 {
+                1
+            } else if down && row >= height - 1 {
+                height - 2
+            } else {
+                row
+            };
+            let at = from as usize * width;
+            bitmap.extend_from_slice(&glyph.bitmap[at..at + width]);
+        }
+        glyph.metrics.ymin = new_top;
+        glyph.metrics.height = (new_bottom - new_top) as usize;
+        glyph.bitmap = bitmap.into();
     }
 
     /// Paint `glyph`, the glyph of `c`, with its pen at the [`GlyphDraw`]

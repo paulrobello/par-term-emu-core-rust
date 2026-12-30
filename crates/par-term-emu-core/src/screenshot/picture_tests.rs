@@ -1132,3 +1132,47 @@ fn a_cursor_covers_both_cells_of_a_wide_character() {
         }
     }
 }
+
+#[test]
+fn box_lines_join_between_rows() {
+    let mono = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+    let mut cases = vec![(None, 14.0), (None, 27.0), (None, 48.0)];
+    if std::path::Path::new(mono).exists() {
+        cases.extend([(Some(mono), 14.0), (Some(mono), 24.0)]);
+    }
+    // Each pair is a character above one below, both with a stroke between.
+    let pairs = [
+        "\u{2502}\u{2502}",
+        "\u{2502}\u{2514}",
+        "\u{250C}\u{2518}",
+        "\u{251C}\u{2524}",
+        "\u{253C}\u{253C}",
+        "\u{252C}\u{2534}",
+        "\u{2551}\u{255A}",
+        "\u{256D}\u{256F}",
+    ];
+    for (font, font_size) in cases {
+        for pair in pairs {
+            let mut chars = pair.chars();
+            let (above, below) = (chars.next().unwrap(), chars.next().unwrap());
+            let term = term_with(&format!("\x1b[?25l{above}\r\n{below}"));
+            let config = ScreenshotConfig {
+                font_path: font.map(std::path::PathBuf::from),
+                font_size,
+                ..exact_colours()
+            };
+            let shot = Shot::take(&term, config);
+            let brightest = |y: u32| {
+                (0..shot.cw)
+                    .map(|x| u32::from(shot.at(0, 0, x, y)[0]))
+                    .max()
+                    .unwrap()
+            };
+            // The stroke is unbroken around the boundary of the two rows.
+            let gaps: Vec<u32> = (shot.ch - 4..shot.ch + 4)
+                .filter(|&y| brightest(y) < 64)
+                .collect();
+            assert!(gaps.is_empty(), "{pair} {font:?} {font_size}: {gaps:?}");
+        }
+    }
+}
