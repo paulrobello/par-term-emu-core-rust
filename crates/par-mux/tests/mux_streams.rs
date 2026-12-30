@@ -13,7 +13,7 @@ compile_error!("this test drives the par-mux binary: build it with --features mu
 
 mod common;
 
-use common::{pane_ids, spawn_daemon, wait_listening, MuxFixture};
+use common::{pane_ids, spawn_daemon, wait_listening, wait_prompt, MuxFixture};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,22 +128,6 @@ impl Conn {
         }
         (lines, eof)
     }
-}
-
-/// Wait until `pane`'s shell has printed: keys written before a fresh
-/// shell reads can be lost. The reply's own `%` lines are not the screen.
-fn wait_prompt(socket: &std::path::Path, pane: &str) {
-    common::wait_daemon(
-        socket,
-        &format!("capture-pane -t {pane}"),
-        |reply: &str| {
-            reply
-                .lines()
-                .any(|l| !l.starts_with('%') && !l.trim().is_empty())
-        },
-        common::CEILING,
-        "the pane's first prompt",
-    );
 }
 
 /// `wait-output` for `marker`. The daemon gives up before the connection's
