@@ -28,6 +28,8 @@ interface Core {
     eraseInDisplay(params: unknown, selective: boolean): boolean;
     eraseInLine(params: unknown, selective: boolean): boolean;
     resetModePrivate(params: unknown): boolean;
+    setModePrivate(params: unknown): boolean;
+    _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
 }
@@ -49,6 +51,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       input.resetModePrivate,
       input.eraseInDisplay,
       input.eraseInLine,
+      input.setModePrivate,
     ].some((method) => typeof method !== 'function')
   ) {
     return;
@@ -131,9 +134,30 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   term.parser.registerCsiHandler({ final: 'u' }, restore);
   term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
     if (has(params, 7)) end();
+    if ((has(params, 47) || has(params, 1047)) && term.buffer.active.type === 'alternate') end();
     if (!has(params, 1048) && !has(params, 1049)) return false;
     input.resetModePrivate(raw(params));
     restored();
     return true;
   });
+
+  // A screen switch ends the wait. The built-in saves the cursor with it first.
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+    const alternate = term.buffer.active.type === 'alternate';
+    if (!has(params, 1049) && (alternate || (!has(params, 47) && !has(params, 1047)))) return false;
+    input.setModePrivate(raw(params));
+    end();
+    if (alternate) clearScreen();
+    return true;
+  });
+  // A second DECSET 1049 clears the alternate screen for the server, with the
+  // default background rather than the pen's.
+  const clearScreen = (): void => {
+    const pen = input._curAttrData;
+    if (!pen) return;
+    const bg = pen.bg;
+    pen.bg = 0;
+    input.eraseInDisplay({ params: [2], length: 1 }, false);
+    pen.bg = bg;
+  };
 }

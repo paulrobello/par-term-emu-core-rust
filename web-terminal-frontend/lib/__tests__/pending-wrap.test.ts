@@ -109,3 +109,25 @@ it('keeps protected cells through DECSED 1 in the last column', async () => {
   const term = await run('\x1b[1"qP\x1b[0"qab\x1b[2;10H\x1b[1"qQ\x1b[0"q\x1b[2;10H\x1b[?1J');
   expect(rows(term).slice(0, 2)).toEqual(['P', '         Q']);
 });
+
+describe('a pending wrap ends on a screen switch', () => {
+  it.each([
+    ['DECSET 1049', `${FULL}\x1b[?1049h`],
+    ['DECSET 47', `${FULL}\x1b[?47h`],
+    ['DECSET 1047', `${FULL}\x1b[?1047h`],
+    ['DECRST 47', `\x1b[?47h${FULL}\x1b[?47l`],
+    ['DECRST 1047', `\x1b[?1047h${FULL}\x1b[?1047l`],
+  ])('on %s', async (_name, data) => {
+    expect(await zAfter(data)).toEqual([0, 9]);
+  });
+
+  it('a second DECSET 1049 clears the alternate screen with the default background', async () => {
+    const term = await run('\x1b[?1049habc\x1b[41m\x1b[?1049h');
+    expect(rows(term)).toEqual(['', '', '', '']);
+    expect(term.buffer.active.getLine(0)?.getCell(0)?.isBgDefault()).toBeTruthy();
+  });
+
+  it('DECSET 47 on the alternate screen keeps it', async () => {
+    expect(rows(await run('\x1b[?47habc\x1b[?47h'))[0]).toBe('abc');
+  });
+});
