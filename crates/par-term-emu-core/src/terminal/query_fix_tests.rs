@@ -793,3 +793,58 @@ fn an_email_address_loses_the_marks_around_it() {
         assert_eq!(emails, [("me@host.example".to_string(), at)], "{row}");
     }
 }
+
+#[test]
+fn a_git_hash_is_exactly_forty_digits() {
+    let digits = "0123456789abcdef".repeat(4);
+    let hashes = |cols, len: usize| -> Vec<String> {
+        term(cols, 8, &format!("v {} z", &digits[..len]))
+            .detect_semantic_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::GitHash(h, _, _) => Some(h),
+                _ => None,
+            })
+            .collect()
+    };
+    for len in [39, 41, 64] {
+        assert!(hashes(80, len).is_empty(), "{len}");
+    }
+    assert_eq!(hashes(80, 40), [&digits[..40]]);
+    assert_eq!(hashes(16, 40), [&digits[..40]], "wrapped");
+    assert!(hashes(16, 41).is_empty(), "wrapped");
+}
+
+#[test]
+fn a_file_path_starts_a_word() {
+    let paths = |row: &str| -> Vec<(String, usize)> {
+        term(80, 2, row)
+            .detect_file_paths()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::FilePath(p, c, _, _) => Some((p, c)),
+                _ => None,
+            })
+            .collect()
+    };
+    let one = |p: &str, c| vec![(p.to_string(), c)];
+    assert_eq!(paths("in ../src/a.rs:12"), one("../src/a.rs", 3));
+    assert_eq!(paths("at ./x.rs"), one("./x.rs", 3));
+    for row in [
+        "at src/main.rs:3",
+        "~/x 1/2",
+        "see https://h.com/a",
+        "file:///a",
+    ] {
+        assert!(paths(row).is_empty(), "{row}: {:?}", paths(row));
+    }
+    let both = vec![("/a".to_string(), 5), ("/b".to_string(), 8)];
+    assert_eq!(paths("PATH=/a:/b"), both);
+    for row in [
+        "\"/a\"", "'/a'", "`/a`", "</a>", "(/a)", "[/a", "{/a", "x;/a", "x|/a", "x&/a",
+    ] {
+        assert_eq!(paths(row), one("/a", row.find('/').unwrap()), "{row}");
+    }
+    // Nothing inside a URL is a path; a path behind one still is.
+    assert_eq!(paths("http://h/?next=/b,/c /d"), one("/d", 21));
+}

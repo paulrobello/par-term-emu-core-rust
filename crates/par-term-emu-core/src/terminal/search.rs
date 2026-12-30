@@ -256,6 +256,9 @@ fn logical_lines(
     })
 }
 
+/// The schemes a URL is detected by.
+const URL_PREFIXES: [&str; 4] = ["http://", "https://", "ftp://", "ftps://"];
+
 /// Where the URL that starts at byte `start` of `text` ends. It stops at
 /// white space, `<`, `>`, `"`, a backtick, the quote it opened behind, or a
 /// bracket it did not open, and leaves sentence punctuation behind it.
@@ -290,6 +293,16 @@ fn url_end(text: &str, start: usize) -> usize {
         + url
             .trim_end_matches(['.', ',', ';', ':', '!', '?', '\''])
             .len()
+}
+
+/// Whether a file path may start at byte `col` of `text`: at the start of a
+/// word, and not at the `//` behind a scheme.
+fn starts_path(text: &str, col: usize) -> bool {
+    match text[..col].chars().next_back() {
+        None => true,
+        Some(':') => !text[col..].starts_with("//"),
+        Some(c) => c.is_whitespace() || "([{<>\"'`=,;|&".contains(c),
+    }
 }
 
 /// The marks that surround an e-mail address in text.
@@ -535,14 +548,11 @@ impl Terminal {
     fn url_spans(&self) -> Vec<UrlSpan> {
         let mut spans = Vec::new();
 
-        // Simple URL pattern: looks for http://, https://, ftp://, etc.
-        let url_prefixes = ["http://", "https://", "ftp://", "ftps://"];
-
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             // ASCII folding keeps every byte offset of the original.
             let lower = line.text.to_ascii_lowercase();
 
-            for prefix in &url_prefixes {
+            for prefix in URL_PREFIXES {
                 let mut from = 0;
                 while let Some(pos) = lower[from..].find(prefix) {
                     let start = from + pos;
@@ -566,6 +576,8 @@ impl Terminal {
 
     /// Detect file paths in the visible screen
     ///
+    /// A path starts with `/`, `./` or `../` at the start of a word, outside
+    /// any URL.
     /// Returns a vector of detected file paths with their positions.
     /// Optionally includes line numbers if detected (e.g., "file.txt:123").
     pub fn detect_file_paths(&self) -> Vec<DetectedItem> {
@@ -574,6 +586,19 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
+            let lower = line_text.to_ascii_lowercase();
+            let mut urls = Vec::new();
+            for prefix in URL_PREFIXES {
+                let mut from = 0;
+                for (start, _) in lower.match_indices(prefix) {
+                    // Scanning each occurrence inside a URL is quadratic.
+                    if start >= from {
+                        from = url_end(line_text, start);
+                        urls.push(start..from);
+                    }
+                }
+            }
+
             // Simple detection: paths starting with / or ./ or ../
             let path_patterns = ["/", "./", "../"];
 
@@ -581,9 +606,13 @@ impl Terminal {
                 let mut start_col = 0;
                 while let Some(pos) = line_text[start_col..].find(pattern) {
                     let col = start_col + pos;
+                    if !starts_path(line_text, col) || urls.iter().any(|u| u.contains(&col)) {
+                        start_col = col + 1;
+                        continue;
+                    }
                     // Find end of path (whitespace or common delimiters)
                     let end = line_text[col..]
-                        .find(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                        .find(|c: char| c.is_whitespace() || ":,)\"'`<>".contains(c))
                         .map(|p| col + p)
                         .unwrap_or(line_text.len());
 
