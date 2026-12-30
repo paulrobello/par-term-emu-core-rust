@@ -293,7 +293,7 @@ make test-pty
 ```
 
 **Test configuration:**
-- Default timeout: 5 seconds per test (configured in `pyproject.toml` with `timeout = 5`)
+- Default timeout: 90 seconds per test, a guard against hangs (configured in `pyproject.toml` with `timeout = 90`)
 - Pytest warning filters suppress expected PyPtyTerminal unsendable warnings
 - Some PTY tests may need special handling in CI environments due to signal handling
 

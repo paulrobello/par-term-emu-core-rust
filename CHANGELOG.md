@@ -117,8 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: on macOS a suspended `attach` client takes the terminal again after
   `fg` also when a read's SIGTTIN arrives with the continue. The session picker
   no longer hangs when it is stopped with input waiting or half a key read, and
-  a render-mode client reconnects when a resize fails on a connection the daemon
-  has just closed. (`c9362f02`, `c2e3645e`)
+  a render-mode client reconnects, instead of exiting with `resize report
+  failed`, when a resize fails on a connection the daemon has just closed.
+  (`c9362f02`, `c2e3645e`, `0e5907db`, `52424a17`)
 - par-mux: `attach`, its reconnect, the session picker and
   `MuxClient::connect_or_spawn*` no longer wait without limit on a daemon that
   has stopped accepting connections. They report that the daemon is there, and
@@ -446,9 +447,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments survive the logout or reboot race; and a pane that cannot be
   restored keeps one notice. (`b829d73a`, `890a79a5`, `770361f3`, `2481aa28`,
   `5e323d5a`)
-- par-mux attach: a render client no longer exits with `resize report failed`
-  when the daemon closes its connection during a resize. It reconnects.
-  (`0e5907db`, `52424a17`)
 - par-mux attach: continuing a client stopped by SIGSTOP with `bg` no longer
   clears the shell's screen. (`e77b8747`)
 - Web terminal: after a workspace switch the page no longer turns the old pane's
