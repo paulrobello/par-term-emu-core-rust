@@ -312,8 +312,12 @@ impl Terminal {
         {
             return None;
         }
-        let fg = theme.configured_fg.unwrap_or(Color::Named(NamedColor::White));
-        let bg = theme.configured_bg.unwrap_or(Color::Named(NamedColor::Black));
+        let fg = theme
+            .configured_fg
+            .unwrap_or(Color::Named(NamedColor::White));
+        let bg = theme
+            .configured_bg
+            .unwrap_or(Color::Named(NamedColor::Black));
         Some((
             fg.to_rgb(),
             bg.to_rgb(),
