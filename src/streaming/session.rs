@@ -106,7 +106,7 @@ const MAX_CONNECT_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 /// What the screen, images and borders of one server frame may add up to:
 /// under the decoder's limit, with room for the rest of the message and for
 /// output batched into the same frame.
-const FRAME_BUDGET: usize = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 512 * 1024;
+pub(crate) const FRAME_BUDGET: usize = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 512 * 1024;
 
 /// Where the history lines of a screen restore `sequence` stop when the
 /// oldest are dropped until it is `limit` bytes. The sequence opens with

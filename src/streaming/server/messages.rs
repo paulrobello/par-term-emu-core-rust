@@ -4,14 +4,68 @@
 use super::*;
 use crate::streaming::client::encode_frame;
 use crate::streaming::session::{
-    default_tab_stops, trim_history, OutputCut, OutputPosition, UploadClaimed, RESET_PROGRAM_COLORS,
+    default_tab_stops, trim_history, OutputCut, OutputPosition, UploadClaimed, FRAME_BUDGET,
+    RESET_PROGRAM_COLORS,
 };
+use crate::terminal::semantic_snapshot::SemanticSnapshot;
 
 /// The admission outcome shared by the four upload verbs: the session's
 /// pipe, or the refusal reply (read-only connection, or no mux backing).
 enum UploadAdmission {
     Pipe(std::sync::Arc<dyn UploadForwarder>),
     Refused(Box<ServerMessage>),
+}
+
+/// Bytes `text` takes as a JSON string, quotes included.
+fn json_len(text: &str) -> usize {
+    serde_json::to_string(text).map_or(0, |json| json.len())
+}
+
+/// The reply carrying `snapshot` in at most `limit` bytes of JSON. One that
+/// is larger loses its oldest text first: the zones' text, then the commands'
+/// output, then whole leading lines of the scrollback. The frame has to stay
+/// within what a decoder accepts.
+fn snapshot_reply(mut snapshot: SemanticSnapshot, limit: usize) -> ServerMessage {
+    let json = serde_json::to_string(&snapshot).unwrap_or_default();
+    if json.len() <= limit {
+        return ServerMessage::semantic_snapshot(json);
+    }
+    let mut excess = json.len() - limit;
+    drop(json);
+    for zone in &mut snapshot.zones {
+        if excess == 0 {
+            break;
+        }
+        excess = excess.saturating_sub(json_len(&zone.text) - json_len(""));
+        zone.text.clear();
+    }
+    for command in &mut snapshot.commands {
+        if excess == 0 {
+            break;
+        }
+        if let Some(output) = command.output.take() {
+            excess = excess.saturating_sub(r#","output":"#.len() + json_len(&output));
+        }
+    }
+    if let Some(history) = &mut snapshot.scrollback_text {
+        let mut cut = 0;
+        for line in history.split_inclusive('\n') {
+            if excess == 0 {
+                break;
+            }
+            excess = excess.saturating_sub(json_len(line) - json_len(""));
+            cut += line.len();
+        }
+        history.drain(..cut);
+    }
+    let json = serde_json::to_string(&snapshot).unwrap_or_default();
+    if json.len() <= limit {
+        ServerMessage::semantic_snapshot(json)
+    } else {
+        ServerMessage::error(format!(
+            "Snapshot too large: more than {limit} bytes of JSON without its history text"
+        ))
+    }
 }
 
 /// The bundled frontend rejects a snapshot above 1 MiB.
@@ -157,31 +211,21 @@ impl StreamingServer {
         max_commands: Option<u32>,
     ) -> ServerMessage {
         use crate::terminal::semantic_snapshot::SnapshotScope;
-        match scope {
-            "visible" => {
-                let terminal = terminal_for_refresh.read();
-                ServerMessage::semantic_snapshot(
-                    terminal.get_semantic_snapshot_json(SnapshotScope::Visible),
-                )
+        let scope = match scope {
+            "visible" => SnapshotScope::Visible,
+            "recent" => SnapshotScope::Recent(max_commands.unwrap_or(10) as usize),
+            "full" => SnapshotScope::Full,
+            other => {
+                return ServerMessage::error(format!(
+                    "Invalid snapshot scope '{}': must be 'visible', 'recent', or 'full'",
+                    other
+                ))
             }
-            "recent" => {
-                let n = max_commands.unwrap_or(10) as usize;
-                let terminal = terminal_for_refresh.read();
-                ServerMessage::semantic_snapshot(
-                    terminal.get_semantic_snapshot_json(SnapshotScope::Recent(n)),
-                )
-            }
-            "full" => {
-                let terminal = terminal_for_refresh.read();
-                ServerMessage::semantic_snapshot(
-                    terminal.get_semantic_snapshot_json(SnapshotScope::Full),
-                )
-            }
-            other => ServerMessage::error(format!(
-                "Invalid snapshot scope '{}': must be 'visible', 'recent', or 'full'",
-                other
-            )),
-        }
+        };
+        // The lock ends with this statement: serializing and cutting a large
+        // history must not hold the pane up.
+        let snapshot = terminal_for_refresh.read().get_semantic_snapshot(scope);
+        snapshot_reply(snapshot, FRAME_BUDGET)
     }
 
     /// Handle one decoded `ClientMessage` from a connected client.
@@ -1687,5 +1731,107 @@ mod slot_tests {
             got.push(order.recv().await.expect("served"));
         }
         assert_eq!(got, ["b1", "a2", "a3"]);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_size_tests {
+    use super::*;
+    use crate::streaming::proto::decode_server_message;
+
+    fn text_of(reply: &ServerMessage) -> &str {
+        match reply {
+            ServerMessage::SemanticSnapshot { snapshot_json, .. } => snapshot_json,
+            other => panic!("not a snapshot: {other:?}"),
+        }
+    }
+
+    /// The zones' text goes first, then the command output, then history
+    /// lines, each no further than the limit asks, by escaped length.
+    #[test]
+    fn a_snapshot_over_the_limit_drops_text_in_order() {
+        let mut terminal = Terminal::new(80, 4);
+        for i in 0..6 {
+            let run = format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07c{i}\r\n\x1b]133;C\x07\"{i}\"\\\r\n\x1b]133;D;0\x07"
+            );
+            terminal.process(run.as_bytes());
+        }
+        let snapshot =
+            terminal.get_semantic_snapshot(crate::terminal::semantic_snapshot::SnapshotScope::Full);
+        let full = serde_json::to_string(&snapshot).expect("JSON");
+        assert_eq!(
+            text_of(&snapshot_reply(snapshot.clone(), full.len())),
+            full,
+            "a snapshot that fits is unchanged"
+        );
+
+        // One byte over: only the oldest zone with text loses it.
+        let reply = snapshot_reply(snapshot.clone(), full.len() - 1);
+        let cut: SemanticSnapshot = serde_json::from_str(text_of(&reply)).expect("JSON");
+        let emptied = cut
+            .zones
+            .iter()
+            .zip(&snapshot.zones)
+            .filter(|(after, before)| after.text != before.text)
+            .count();
+        assert_eq!(emptied, 1);
+        assert_eq!(cut.scrollback_text, snapshot.scrollback_text);
+
+        // Every limit is kept, and history goes only once the rest has.
+        let mut bare = snapshot.clone();
+        bare.zones.iter_mut().for_each(|zone| zone.text.clear());
+        bare.commands
+            .iter_mut()
+            .for_each(|command| command.output = None);
+        let bare = serde_json::to_string(&bare).expect("JSON").len();
+        for limit in (bare - 20..full.len()).step_by(3) {
+            match snapshot_reply(snapshot.clone(), limit) {
+                ServerMessage::SemanticSnapshot { snapshot_json, .. } => {
+                    assert!(snapshot_json.len() <= limit);
+                    let cut: SemanticSnapshot = serde_json::from_str(&snapshot_json).expect("JSON");
+                    if cut.scrollback_text != snapshot.scrollback_text {
+                        assert!(cut.zones.iter().all(|zone| zone.text.is_empty()));
+                        assert!(cut.commands.iter().all(|c| c.output.is_none()));
+                    }
+                }
+                ServerMessage::Error { message, .. } => {
+                    assert!(message.contains(&limit.to_string()), "{message}")
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            snapshot_reply(snapshot, 10),
+            ServerMessage::Error { .. }
+        ));
+    }
+
+    /// A history that fits a frame as text but not as JSON, which escapes
+    /// each quote, is cut to fit, oldest first.
+    #[test]
+    fn a_full_snapshot_larger_than_a_frame_loses_its_oldest_lines() {
+        let mut terminal = Terminal::with_scrollback(80, 24, 100_000);
+        let filler = "\"".repeat(70);
+        for line in 0..80_000 {
+            terminal.process(format!("{line:06} {filler}\r\n").as_bytes());
+        }
+        let total = terminal.grid().scrollback_len();
+        let terminal = Arc::new(RwLock::new(terminal));
+
+        let reply = StreamingServer::build_snapshot_message(&terminal, "full", None);
+        let bytes = encode_frame(&reply).expect("encodes");
+        let ServerMessage::SemanticSnapshot { snapshot_json, .. } =
+            decode_server_message(&bytes).expect("the project's decoder takes it")
+        else {
+            panic!("not a snapshot");
+        };
+        let snapshot: SemanticSnapshot = serde_json::from_str(&snapshot_json).expect("JSON");
+        let history = snapshot.scrollback_text.expect("history");
+        assert!(!history.starts_with("000000 "), "the oldest line stayed");
+        let first: usize = history[..6].parse().expect("a whole line comes first");
+        assert!(first > 0 && history.contains(&format!("{:06} ", total - 1)));
+        assert_eq!(snapshot.scrollback_lines, total);
+        assert!(snapshot.visible_text.contains("079999 "));
     }
 }
