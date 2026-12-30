@@ -1420,8 +1420,8 @@ Unified image placement metadata across graphics protocols. Abstracts placement 
 - `columns: int | None`: Number of columns to display (Kitty `c=` parameter)
 - `rows: int | None`: Number of rows to display (Kitty `r=` parameter)
 - `z_index: int`: Z-index for layering (Kitty `z=` parameter, 0 = default)
-- `x_offset: int`: X offset within the cell in pixels (Kitty `x=` parameter)
-- `y_offset: int`: Y offset within the cell in pixels (Kitty `y=` parameter)
+- `x_offset: int`: X offset within the cell in pixels (Kitty `X=` parameter)
+- `y_offset: int`: Y offset within the cell in pixels (Kitty `Y=` parameter)
 
 ### ImageDimension
 
