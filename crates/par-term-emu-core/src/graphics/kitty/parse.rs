@@ -67,7 +67,7 @@ impl KittyParser {
                         action = Some(KittyAction::from_char(c).unwrap_or_default());
                     }
                 }
-                "i" => image_id = Some(value.parse::<u32>().ok()),
+                "i" => image_id = Some(value.parse::<u32>().ok().filter(|&id| id != 0)),
                 _ => {}
             }
         }
@@ -171,7 +171,9 @@ impl KittyParser {
     /// applies `a=` before them.
     fn apply_param(&mut self, key: &str, value: &str) {
         if let Some((_, slot)) = UNSIGNED_PARAMS.iter().find(|(k, _)| *k == key) {
-            *slot(self) = value.parse().ok();
+            // In kitty an id of 0 is no id, for the image and for the parent.
+            let zero_is_none = matches!(key, "i" | "P");
+            *slot(self) = value.parse().ok().filter(|&v| v != 0 || !zero_is_none);
             return;
         }
         if let Some((_, slot)) = SIGNED_PARAMS.iter().find(|(k, _)| *k == key) {
