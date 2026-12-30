@@ -251,3 +251,76 @@ fn an_unrecorded_plugin_directory_can_be_removed_and_installed_again() {
     let out = plugin(&fixture, &install);
     assert!(out.status.success(), "{out:?}");
 }
+
+/// r4-daemon-11: a hook on `layout-change` or `session-changed` runs once
+/// for each change the daemon tells clients about, and not for the replay a
+/// size report that changes nothing sends to its own client.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn hooks_run_for_layout_change_and_session_changed() {
+    use interprocess::TryClone;
+    use std::io::BufReader;
+
+    let fixture = MuxFixture::new("hooks");
+    let ran = fixture.dir().join("ran");
+    let src = fixture.dir().join("src-z");
+    std::fs::create_dir_all(&src).expect("source dir");
+    let hooks: String = ["layout-change", "session-changed"]
+        .iter()
+        .map(|event| {
+            format!(
+                "[[hook]]\nevent = \"{event}\"\ncommand = \"echo $PAR_MUX_EVENT >> '{}'\"\n",
+                ran.display()
+            )
+        })
+        .collect();
+    std::fs::write(
+        src.join("par-mux-plugin.toml"),
+        format!("name = \"z\"\nversion = \"1\"\n{hooks}"),
+    )
+    .expect("manifest");
+    let out = plugin(&fixture, &["install", "--trust", src.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+
+    let _daemon = common::spawn_daemon_auto_remove(&fixture);
+    common::wait_listening(fixture.socket());
+    let mut stream = par_mux::mux::connect_local_stream(fixture.socket()).expect("connect");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+    let mut send = |line: &str| {
+        let reply = common::command(&mut stream, &mut reader, line);
+        assert!(
+            reply.last().unwrap().starts_with("%end"),
+            "{line}: {reply:?}"
+        );
+    };
+    let count = |event: &str| {
+        let text = std::fs::read_to_string(&ran).unwrap_or_default();
+        text.lines().filter(|line| *line == event).count()
+    };
+    // Each step waits for its own hooks, so no run is dropped for want of
+    // a slot and a run too many shows up in a later step's count.
+    let mut step = |line: &str, layouts: usize, sessions: usize| {
+        send(line);
+        common::wait_until_true(&format!("{line}: hook runs"), || {
+            count("layout-change") >= layouts && count("session-changed") >= sessions
+        });
+        assert_eq!(
+            (count("layout-change"), count("session-changed")),
+            (layouts, sessions),
+            "{line}"
+        );
+    };
+
+    step("new-session -s a -- sleep 300", 0, 1);
+    step("new-session -d -s b -- sleep 300", 0, 1);
+    step("split-window -t %0 -- sleep 300", 1, 1);
+    step("resize-pane -t %0 -y 5", 2, 1);
+    step("kill-pane -t %2", 3, 1);
+    step("split-window -t %0 -- /bin/sh -c 'read x'", 4, 1);
+    // The reaper removes the pane that ends.
+    step("send-keys -t %3 Enter", 5, 1);
+    step("refresh-client -t %0 -C 70x20 -T", 6, 1);
+    step("refresh-client -t %0 -C 70x20 -T", 6, 1);
+    step("resize-pane -t %0 -Z", 7, 1);
+}

@@ -599,10 +599,10 @@ fn replay_reply_flags_carry_reflow_only_for_an_xterm_reflow_pane() {
     }
 }
 
-/// Spawns the first pane as a shell; every later spawn fails.
-struct FirstSpawnOnly(AtomicBool);
+/// Spawns shells, except that the second spawn fails.
+struct SecondSpawnFails(AtomicUsize);
 
-impl PaneFactory for FirstSpawnOnly {
+impl PaneFactory for SecondSpawnFails {
     fn create_pane(
         &self,
         id: PaneId,
@@ -611,7 +611,7 @@ impl PaneFactory for FirstSpawnOnly {
         _command: Option<&str>,
         context: &SpawnContext<'_>,
     ) -> Result<MuxPane, MuxError> {
-        if self.0.swap(true, Ordering::SeqCst) {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
             return Err(MuxError::NoSuchPane(id));
         }
         ShellPaneFactory::default().create_pane(id, cols, rows, None, context)
@@ -629,13 +629,13 @@ impl PaneFactory for FirstSpawnOnly {
     }
 }
 
-/// ARC-089: `respawn-pane -k` stops forwarding the old process before
-/// the off-lock spawn; when that spawn fails the old pane is still
-/// the live pane, so its output must forward again.
+/// `respawn-pane -k` has ended the old process when the replacement fails
+/// to start: the pane is held dead with its screen, clients are told, and a
+/// plain `respawn-pane` retries. The replacement's output forwards (ARC-089).
 #[test]
-fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
-    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(FirstSpawnOnly(
-        AtomicBool::new(false),
+fn a_failed_respawn_holds_the_pane_dead_for_a_retry() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(SecondSpawnFails(
+        AtomicUsize::new(0),
     )))));
     let clients = Arc::new(Mutex::new(Vec::new()));
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
@@ -669,9 +669,26 @@ fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
         true,
     ));
 
+    tree.lock()
+        .pane_mut(pane)
+        .unwrap()
+        .write_note(b"OLD-SCREEN");
     let reply = run(&format!("respawn-pane -k -t {pane}"));
     assert!(reply.contains("%error"), "the spawn failed: {reply}");
+    {
+        let guard = tree.lock();
+        let held = guard.pane(pane).expect("the pane stays");
+        assert!(held.dead(), "no process runs in it");
+        assert!(held.terminal().read().export_text().contains("OLD-SCREEN"));
+    }
+    let exited = format!("%pane-exited {pane}");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|line| line.starts_with(&exited)),
+        "no {exited}"
+    );
 
+    let reply = run(&format!("respawn-pane -t {pane}"));
+    assert!(!reply.contains("%error"), "the retry: {reply}");
     tree.lock()
         .pane_mut(pane)
         .unwrap()
@@ -690,10 +707,152 @@ fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
                     seen.push_str(data.trim_end_matches('\n'));
                 }
             }
-            Err(_) => panic!("the live pane's output stopped forwarding: {seen:?}"),
+            Err(_) => panic!("the replacement's output is not forwarded: {seen:?}"),
         }
     }
     let _ = tree.lock().pane_mut(pane).unwrap().kill();
+}
+
+/// A `respawn-pane` harness over real shells: the dispatch of one line.
+#[cfg(unix)]
+fn run_on(tree: &Arc<Mutex<MuxTree>>, line: &str) -> String {
+    let clients: crate::mux::server::Clients = Arc::new(Mutex::new(Vec::new()));
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
+}
+
+/// A tree whose pane `%0` runs `script` under `/bin/sh`, once `log` holds a
+/// line from it.
+#[cfg(unix)]
+fn tree_running(script: &std::path::Path, log: &std::path::Path) -> Arc<Mutex<MuxTree>> {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        ShellPaneFactory::default(),
+    ))));
+    run_on(
+        &tree,
+        &format!("new-session -s a -- exec /bin/sh {}", script.display()),
+    );
+    wait_for_lines(log, 1);
+    tree
+}
+
+#[cfg(unix)]
+fn wait_for_lines(log: &std::path::Path, count: usize) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.lines().count() >= count {
+            return text.lines().map(str::to_string).collect();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{count} lines: {text:?}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// r4-daemon-05: `respawn-pane -k` ends the old process before it starts the
+/// new one.
+#[cfg(unix)]
+#[test]
+fn respawn_k_hangs_up_the_old_program_before_it_starts_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, log) = (dir.path().join("p.sh"), dir.path().join("log"));
+    std::fs::write(
+        &script,
+        format!(
+            "trap 'echo old-hangup >> {log}; exit' HUP\necho start >> {log}\n\
+             while :; do sleep 0.02; done\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    let tree = tree_running(&script, &log);
+    let reply = run_on(&tree, "respawn-pane -k -t %0");
+    assert!(!reply.contains("%error"), "{reply}");
+    assert_eq!(wait_for_lines(&log, 3), ["start", "old-hangup", "start"]);
+    let _ = tree.lock().pane_mut(PaneId(0)).unwrap().kill();
+}
+
+/// r4-daemon-05: what the old program held is free for the new one, also when
+/// the old one ignores the hangup.
+#[cfg(target_os = "linux")]
+#[test]
+fn respawn_k_frees_a_lock_for_the_new_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, log) = (dir.path().join("p.sh"), dir.path().join("log"));
+    std::fs::write(
+        &script,
+        format!(
+            "trap '' HUP\nexec 9>>{lock}\n\
+             if flock -n 9; then echo locked >> {log}; else echo in-use >> {log}; fi\n\
+             exec sleep 600\n",
+            lock = dir.path().join("lock").display(),
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    let tree = tree_running(&script, &log);
+    let reply = run_on(&tree, "respawn-pane -k -t %0");
+    assert!(!reply.contains("%error"), "{reply}");
+    assert_eq!(wait_for_lines(&log, 2), ["locked", "locked"]);
+    let _ = tree.lock().pane_mut(PaneId(0)).unwrap().kill();
+}
+
+/// r4-daemon-05: a `kill-pane` that lands while the old process is ending
+/// leaves neither program behind.
+#[cfg(unix)]
+#[test]
+fn a_pane_killed_during_respawn_k_leaves_no_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, log) = (dir.path().join("p.sh"), dir.path().join("log"));
+    std::fs::write(
+        &script,
+        format!(
+            "trap '' HUP\necho $$ >> {}\nexec sleep 600\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    let tree = tree_running(&script, &log);
+    // A second window, so the session outlives the pane.
+    run_on(&tree, "new-window -t a -- sleep 600");
+    let reply = std::thread::scope(|scope| {
+        let respawn = scope.spawn(|| run_on(&tree, "respawn-pane -k -t %0"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !tree.lock().pane(PaneId(0)).is_some_and(MuxPane::dead) {
+            assert!(!respawn.is_finished(), "the pane was never held");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane was never held"
+            );
+            std::thread::yield_now();
+        }
+        run_on(&tree, "kill-pane -t %0");
+        respawn.join().unwrap()
+    });
+    assert!(reply.contains("%error"), "the pane is gone: {reply}");
+    assert!(tree.lock().pane(PaneId(0)).is_none());
+    let kills = Arc::clone(&tree.lock().kills);
+    kills.wait(std::time::Duration::from_secs(10));
+    let text = std::fs::read_to_string(&log).unwrap();
+    for pid in text.lines().map(|line| line.parse::<i32>().unwrap()) {
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "{pid} still runs");
+    }
 }
 
 /// The `-c` degrade rule (card 01a0d9b2fb02): an existing directory
@@ -5120,4 +5279,60 @@ fn pane_info_marks_a_user_title_with_label_1() {
     assert!(parsed.to_string().ends_with(" label=1"), "{parsed}");
     assert_ok(&h.run(&format!("select-pane -t {pane} -T ''")));
     assert!(!has_label(&row(&h)), "user title cleared: {}", row(&h));
+}
+
+/// r4-daemon-02: `load-layout` asks for the stored panes, so a workspace
+/// with restore policy `none` gets them too. The policy stays, and a later
+/// restart still skips them.
+#[test]
+fn load_layout_brings_the_panes_of_a_none_workspace() {
+    for beside_a_normal_workspace in [false, true] {
+        let store = tempfile::tempdir().expect("tempdir");
+        let dir = store.path().to_path_buf();
+        let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+            crate::mux::pane::ShellPaneFactory::default(),
+        ))));
+        let clients = Arc::new(Mutex::new(Vec::new()));
+        let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+        let ctx = Ctx {
+            layouts_dir: Some(&dir),
+            output_epoch: &output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let run = |line: &str| {
+            let reply = dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+            assert!(!reply.contains("%error"), "{line}: {reply}");
+            body_lines_of(&reply)
+        };
+        let panes = || tree.lock().panes.len();
+
+        run("new-session -s quiet");
+        run("split-window -t %0");
+        run("set-workspace-restore-policy -t +0 none");
+        if beside_a_normal_workspace {
+            run("new-workspace -n other");
+            run("new-session -s loud -t +1");
+        }
+        let stored = panes();
+        assert!(stored >= 2, "{stored}");
+        run("save-layout l");
+        run("load-layout -f l");
+
+        assert_eq!(panes(), stored, "every stored pane");
+        assert_eq!(run("set-workspace-restore-policy -t +0"), ["none"]);
+        let state = tree.lock().to_persist_state();
+        let restarted = MuxTree::from_persist_state(
+            &state,
+            Box::new(crate::mux::pane::ShellPaneFactory::default()),
+        )
+        .expect("restart");
+        assert_eq!(restarted.panes.len(), stored - 2, "a restart drops them");
+    }
 }

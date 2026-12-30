@@ -1148,12 +1148,7 @@ impl MuxTree {
         let bg = self.client_bg;
         for pane in self.panes.values_mut() {
             pane.with_terminal_mut(|term| {
-                if let Some(fg) = fg {
-                    term.set_default_fg(fg);
-                }
-                if let Some(bg) = bg {
-                    term.set_default_bg(bg);
-                }
+                term.set_host_default_colors(fg, bg);
             });
         }
     }
@@ -1236,12 +1231,7 @@ impl MuxTree {
         if fg.is_some() || bg.is_some() {
             if let Some(pane) = self.panes.get(&pane_id) {
                 pane.with_terminal_mut(|term| {
-                    if let Some(fg) = fg {
-                        term.set_default_fg(fg);
-                    }
-                    if let Some(bg) = bg {
-                        term.set_default_bg(bg);
-                    }
+                    term.set_host_default_colors(fg, bg);
                 });
             }
         }
@@ -1345,6 +1335,16 @@ impl MuxTree {
                     u16::try_from(rect_width).unwrap_or(u16::MAX),
                     u16::try_from(rect_height).unwrap_or(u16::MAX),
                 );
+                // A resize signals the program even when nothing changes, so
+                // the PTY is left alone. The terminal half still runs: it
+                // hands over observer events the terminal has queued.
+                if pane.holds_size(width, height, self.client_cell_pixels) {
+                    let batch = pane.with_terminal_mut(|term| {
+                        term.resize_deferred(usize::from(width), usize::from(height))
+                    });
+                    self.defer_observer_batch(batch);
+                    continue;
+                }
                 let (resized, batch) = match self.client_cell_pixels {
                     Some((cell_w, cell_h)) => {
                         pane.resize_with_cell_pixels_deferred(width, height, cell_w, cell_h)

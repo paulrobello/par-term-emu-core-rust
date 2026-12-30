@@ -6154,3 +6154,55 @@ fn refresh_client_history_limit_keeps_the_newest_lines() {
         "{limited}"
     );
 }
+
+/// A tree whose one pane runs a program that ignores SIGHUP, and its pid.
+#[cfg(unix)]
+fn tree_with_a_stubborn_pane(dir: &std::path::Path) -> (MuxTree, i32) {
+    let ready = dir.join("ready");
+    let mut tree = MuxTree::new(Box::new(crate::mux::pane::ShellPaneFactory::default()));
+    tree.new_session("s", 80, 24).expect("session");
+    let pane = tree.panes.values_mut().next().expect("pane");
+    let pid = pane.child_pid().expect("pid") as i32;
+    let line = format!("trap '' HUP; : > {}; exec sleep 300\n", ready.display());
+    pane.write(line.as_bytes()).expect("write");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !ready.exists() {
+        assert!(std::time::Instant::now() < deadline, "the trap is not set");
+        std::thread::yield_now();
+    }
+    (tree, pid)
+}
+
+/// r4-daemon-13: a start that fails after the restore takes the restored
+/// panes' programs with it, or the next start runs each of them twice.
+#[cfg(unix)]
+#[test]
+fn a_start_that_fails_after_the_restore_kills_the_restored_panes() {
+    for failure in ["persist worker", "cadence worker", "bind"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (tree, pid) = tree_with_a_stubborn_pane(dir.path());
+        let name = if failure == "bind" {
+            "x".repeat(200)
+        } else {
+            "s.sock".to_string()
+        };
+        // Kept to the end: a drop only hangs up, which this pane ignores.
+        let server = MuxServer::bind_with_tree(&dir.path().join(name), tree).map(|mut server| {
+            server.fail_worker_spawn = failure == "persist worker";
+            server.fail_cadence_spawn = failure == "cadence worker";
+            let err = server
+                .try_run_persisting_in_place(dir.path().join("s.state.json"))
+                .expect_err("the server cannot start");
+            assert!(err.to_string().contains(failure), "{err}");
+            server
+        });
+        assert_eq!(server.is_err(), failure == "bind", "{failure}");
+        // SAFETY: signal 0 only asks whether the process exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        if !gone {
+            // SAFETY: the pid is the pane's own child, still running.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "{failure}: the pane's program still runs");
+    }
+}

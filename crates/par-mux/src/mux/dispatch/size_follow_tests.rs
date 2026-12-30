@@ -97,3 +97,62 @@ fn every_switch_resizes_the_target_only_on_the_next_report() {
     daemon.run("refresh-client -t %2 -C 70x22 -T");
     daemon.switch_then_report("select-workspace -t +1", far.0, &format!("%{}", far.1));
 }
+
+/// r4-attach-12: a re-fit that changes nothing signals no program. A second
+/// report of the same size and a zoom of a one-pane window leave the PTY
+/// alone; a new cell size at the same grid still reaches it.
+#[cfg(unix)]
+#[test]
+fn a_refit_to_the_held_size_sends_no_sigwinch() {
+    let daemon = Daemon::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    std::fs::write(
+        dir.path().join("w.sh"),
+        format!(
+            "trap 'stty size >> {log}' WINCH\n: > {ready}\n\
+             while :; do\n  [ -e {go} ] && {{ rm {go}; echo mark >> {log}; }}\n  sleep 0.02\ndone\n",
+            log = path("log"),
+            ready = path("ready"),
+            go = path("go"),
+        ),
+    )
+    .unwrap();
+    let log = || std::fs::read_to_string(dir.path().join("log")).unwrap_or_default();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "{what}: {:?}", log());
+            std::thread::yield_now();
+        }
+    };
+    // The shell runs a pending trap before its next command, so every
+    // signal sent before `go` appeared is logged ahead of the mark.
+    let mark = |n: usize| {
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        wait("mark", &|| log().matches("mark").count() == n);
+    };
+
+    daemon.run(&format!("new-session -s a -- /bin/sh {}", path("w.sh")));
+    wait("trap installed", &|| dir.path().join("ready").exists());
+    daemon.run("refresh-client -t %0 -C 70x22 -T");
+    wait("first report", &|| log().contains("22 70"));
+    mark(1);
+    let before = log();
+
+    daemon.run("refresh-client -t %0 -C 70x22 -T");
+    daemon.run("resize-pane -Z -t %0");
+    daemon.run("resize-pane -Z -t %0");
+    mark(2);
+    assert_eq!(
+        log(),
+        format!("{before}mark\n"),
+        "no signal at the held size"
+    );
+
+    daemon.run("refresh-client -p 12x24");
+    wait("new cell size", &|| log().matches("22 70").count() == 2);
+    let guard = daemon.tree.lock();
+    let pane = guard.pane(crate::mux::ids::PaneId(0)).expect("pane");
+    assert_eq!(pane.terminal().read().pixel_size(), (840, 528));
+}

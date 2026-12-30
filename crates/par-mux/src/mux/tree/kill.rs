@@ -73,6 +73,15 @@ impl Kills {
         }
     }
 
+    /// Kill a pane the caller holds outside the tree, on this thread and
+    /// with no tree lock held. Counted, so a stop waits for it. The caller
+    /// still owns the pane and hands it to [`Self::kill`] to drop it.
+    pub(crate) fn kill_held(self: &Arc<Self>, pane: &mut MuxPane) {
+        *self.running.lock() += 1;
+        let _running = Running(Arc::clone(self));
+        let _ = pane.kill();
+    }
+
     /// Wait, at most `limit`, for every kill handed over to end.
     pub(crate) fn wait(&self, limit: Duration) {
         let mut running = self.running.lock();

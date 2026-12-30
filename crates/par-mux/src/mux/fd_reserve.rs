@@ -33,8 +33,9 @@ static POOL: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// `None` when the table is exhausted.
 fn take_dummy() -> Option<i32> {
     let base = std::fs::File::open("/dev/null").ok()?;
-    // SAFETY: dup(2) of a live descriptor; the duplicate outlives `base`.
-    let copy = unsafe { libc::dup(base.as_raw_fd()) };
+    // SAFETY: duplicating a live descriptor; the duplicate outlives `base`.
+    // Close-on-exec, which dup(2) would clear: a child must not inherit it.
+    let copy = unsafe { libc::fcntl(base.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if copy < 0 {
         None
     } else {
@@ -149,6 +150,20 @@ pub(crate) fn admit_pane() -> Result<(), crate::mux::pane::MuxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// r4-daemon-09: no hook or helper process inherits the reserve.
+    #[test]
+    fn every_pool_descriptor_closes_on_exec() {
+        arm();
+        let pool = POOL.lock();
+        assert!(!pool.is_empty());
+        for &fd in pool.iter() {
+            // SAFETY: F_GETFD only reads the flags of a descriptor the pool
+            // holds under this lock.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "{fd}: {flags}");
+        }
+    }
 
     /// One test because the pool is process-global: arming is a no-op the
     /// second time, the reserve holds its target on a roomy table, and

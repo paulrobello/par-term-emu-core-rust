@@ -774,6 +774,29 @@ impl PtySession {
         (result, ObserverDispatchBatch::default())
     }
 
+    /// Whether the terminal and the kernel winsize both already hold
+    /// `cols`x`rows` and, when `pixels` is given, that text-area size, so a
+    /// resize to it would change nothing and only signal the child. The two
+    /// are compared separately: a restored snapshot sizes the terminal
+    /// without the PTY, and a failed resize leaves the terminal behind.
+    #[cfg(feature = "mux")]
+    #[doc(hidden)]
+    pub fn holds_size(&self, cols: u16, rows: u16, pixels: Option<(u16, u16)>) -> bool {
+        let Some(master) = self.pty_master.as_ref() else {
+            return false;
+        };
+        let Ok(pty) = master.get_size() else {
+            return false;
+        };
+        let term = self.terminal.read();
+        term.size() == (cols as usize, rows as usize)
+            && (pty.cols, pty.rows) == (cols, rows)
+            && pixels.is_none_or(|(width, height)| {
+                term.pixel_size() == (width as usize, height as usize)
+                    && (cfg!(windows) || (pty.pixel_width, pty.pixel_height) == (width, height))
+            })
+    }
+
     /// The terminal half of a resize: grid and geometry, with observer
     /// events returned undelivered so delivery waits for the guard to drop
     /// (ARC-001).

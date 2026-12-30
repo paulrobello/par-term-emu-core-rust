@@ -885,6 +885,11 @@ pub(super) fn cmd_join_pane(
 /// terminal. Two-phase (ARC-022): resolve and refuse a live pane without
 /// `-k` under the lock, spawn off it, re-lock to swap. `%pane-respawned`
 /// is the cue clients clear their exited-state chrome on.
+///
+/// With `-k` the old process of a live pane ends before the new one starts,
+/// so a port or a lock it held is free. A dead placeholder stands in the
+/// tree meanwhile. When the spawn fails, the old pane returns, held dead
+/// with its screen, for a plain `respawn-pane` to retry.
 pub(super) fn cmd_respawn_pane(
     ctx: &Ctx<'_>,
     pane: Target<PaneId>,
@@ -894,38 +899,85 @@ pub(super) fn cmd_respawn_pane(
 ) -> Outcome {
     let (cwd, note) = resolve_start_dir(start_dir);
     // Phase 1: resolve, refuse a live pane, snapshot the restart plan.
-    let (plan, factory) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
-        let pane = match guard.resolve_pane_target(pane) {
-            Ok(id) => id,
-            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
-        };
-        match guard.begin_respawn(pane, kill, command, cwd.as_deref()) {
-            Ok(plan) => {
-                // `-k` of a live pane: the old process keeps running and
-                // emitting under this id until phase 3 kills it, so stop
-                // forwarding it now — its output must not interleave with
-                // the replacement's (ARC-089). A failed respawn re-attaches.
-                if let Some(old) = guard.pane_mut(plan.pane_id) {
-                    old.detach_output();
-                    ctx.output_epoch.cut_output(plan.pane_id);
-                }
-                Ok((plan, guard.factory()))
+    let (plan, factory, mut old, stand_in, kills) =
+        match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+            let pane = match guard.resolve_pane_target(pane) {
+                Ok(id) => id,
+                Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
+            };
+            let plan = guard
+                .begin_respawn(pane, kill, command, cwd.as_deref())
+                .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
+            let factory = guard.factory();
+            let live = kill && guard.pane(plan.pane_id).is_some_and(|old| !old.dead());
+            let placeholder = live
+                .then(|| {
+                    factory.create_dead_pane(
+                        plan.pane_id,
+                        plan.cols,
+                        plan.rows,
+                        plan.command.as_deref(),
+                        None,
+                    )
+                })
+                .transpose()
+                .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
+            // Nothing the old process still says may mix with the replacement's
+            // output (ARC-089). A failed respawn re-attaches.
+            if let Some(old) = guard.pane_mut(plan.pane_id) {
+                old.detach_output();
+                ctx.output_epoch.cut_output(plan.pane_id);
             }
-            Err(err) => Err(Outcome::err(ctx, &err.to_string())),
-        }
-    }) {
-        Ok(v) => v,
-        Err(outcome) => return outcome,
-    };
+            // The placeholder's terminal says later whether it is still there.
+            let stand_in = placeholder.as_ref().map(|held| held.terminal());
+            let old = placeholder.and_then(|held| guard.panes.insert(plan.pane_id, held));
+            Ok((plan, factory, old, stand_in, Arc::clone(&guard.kills)))
+        }) {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
+        };
     let pane_id = plan.pane_id;
     let command = plan.command.clone();
+    // Off the tree lock: the kill waits for the process to end.
+    if let Some(old) = old.as_mut() {
+        kills.kill_held(old);
+    }
     // Phases 2 and 3: spawn the replacement off the tree lock with its sink
     // live, then swap it in.
     let outcome = spawn_and_wire(ctx, &*factory, plan, command.as_deref(), note.as_deref());
+    // The old pane held dead again, when it was ended and nothing replaced it.
+    let mut held_exit = None;
+    if let Some(mut old) = old {
+        if outcome.is_ok() {
+            // Drops it off this thread: that can wait for its reader.
+            kills.kill(old);
+        } else {
+            old.mark_dead();
+            let exit_code = old.exit_code();
+            crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                // Killed, respawned or replaced by a layout meanwhile.
+                let untouched = tree.pane(pane_id).is_some_and(|held| {
+                    stand_in
+                        .as_ref()
+                        .is_some_and(|stand_in| Arc::ptr_eq(stand_in, &held.terminal()))
+                });
+                if !untouched {
+                    kills.kill(old);
+                    return;
+                }
+                if let Some(placeholder) = tree.panes.insert(pane_id, old) {
+                    kills.kill(placeholder);
+                }
+                if let Some(window) = tree.window_of_pane(pane_id) {
+                    tree.sync_pane_sizes(window);
+                }
+                held_exit = Some(exit_code);
+            });
+        }
+    }
     if outcome.is_err() {
-        // The spawn or the swap failed: the old pane (if it still exists)
-        // is the live pane again, so it resumes forwarding as before the
-        // command.
+        // The spawn or the swap failed: the pane under this id (if it still
+        // exists) resumes forwarding as before the command.
         crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
             if let Some(pane) = tree.pane_mut(pane_id) {
                 pane.on_output_sink(OutputSink(Arc::new(pane_output_sink(
@@ -941,6 +993,15 @@ pub(super) fn cmd_respawn_pane(
         Ok(pane_id) => Outcome::ok(ctx, "").notifying(TmuxNotification::PaneRespawned {
             pane_id: pane_id.to_string(),
         }),
-        Err(err) => Outcome::err(ctx, &err.to_string()),
+        Err(err) => {
+            let failed = Outcome::err(ctx, &err.to_string());
+            match held_exit {
+                Some(exit_code) => failed.notifying(TmuxNotification::PaneExited {
+                    pane_id: pane_id.to_string(),
+                    exit_code,
+                }),
+                None => failed,
+            }
+        }
     }
 }
