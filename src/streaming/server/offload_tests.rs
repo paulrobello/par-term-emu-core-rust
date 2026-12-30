@@ -157,12 +157,16 @@ async fn a_join_is_built_off_the_runtime() {
     let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
     // The join follows the viewer's registration without yielding unless it
     // is built elsewhere.
-    while !matches!(
-        session.viewer_presence(),
-        ServerMessage::ViewerPresence { viewers, .. } if !viewers.is_empty()
-    ) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    tokio::time::timeout(CEILING, async {
+        while !matches!(
+            session.viewer_presence(),
+            ServerMessage::ViewerPresence { viewers, .. } if !viewers.is_empty()
+        ) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the connection never registered its viewer");
     let _ = release.send(());
     holder.join().expect("holder");
     assert!(
