@@ -361,3 +361,35 @@ fn placing_again_beside_a_chain_settles_at_most_once() {
     let expected: Vec<_> = (1..=9).map(|p| (p, 38 - p as usize, 11)).collect();
     assert_eq!(cols, expected);
 }
+
+/// At the placement limit every new image evicts one. Only an eviction that
+/// takes a parent, or a retransmission of one, has children to look for.
+#[test]
+fn evicting_a_childless_placement_settles_nothing() {
+    let mut term = with_parent();
+    term.graphics_store_mut().set_max_graphics(20);
+    command(&mut term, "a=p,i=1,p=2,q=2,C=1");
+    for p in 3..=20 {
+        command(&mut term, &format!("a=p,i=1,p={p},q=2,C=1"));
+    }
+    // p=20 hangs from p=19: neither is the next to leave.
+    command(&mut term, "a=p,i=1,p=20,P=1,Q=19,H=1,q=2");
+    let settled = term.graphics_store().relative_passes();
+    term.process(&b"\x1b[H\x1bPq#0;2;100;0;0#0~\x1b\\".repeat(10));
+    for _ in 0..10 {
+        command(&mut term, "a=t,f=32,s=1,v=1,i=2,q=2;/wAA/w==");
+    }
+    assert_eq!(term.graphics_count(), 20);
+    assert_eq!(term.graphics_store().relative_passes(), settled);
+}
+
+#[test]
+fn evicting_a_parent_as_the_oldest_left_takes_its_children() {
+    let mut term = with_parent();
+    term.graphics_store_mut().set_max_graphics(2);
+    command(&mut term, "a=p,i=2,p=1,P=1,Q=1,H=1,q=2");
+    command(&mut term, "a=p,i=2,p=2,P=2,Q=1,H=1,q=2");
+    // Both are named, one by the incoming child, so the oldest left with its
+    // whole family, the incoming one included.
+    assert_eq!(placed(&term), []);
+}

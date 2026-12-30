@@ -390,6 +390,13 @@ impl Terminal {
             .unwrap_or_default()
     }
 
+    fn report_graphics_disabled(&mut self) {
+        self.events
+            .push(crate::terminal::TerminalEvent::InlineImageDropped {
+                reason: "inline graphics are disabled".to_string(),
+            });
+    }
+
     /// Handle MultipartFile command (start of chunked transfer)
     fn handle_multipart_file_start(&mut self, params_str: &str) {
         use std::collections::HashMap;
@@ -406,6 +413,12 @@ impl Terminal {
         let total_size = params.get("size").and_then(|s| s.parse::<usize>().ok());
 
         if is_inline {
+            if !self.security_state.graphics_enabled {
+                // Its parts must not reach a download that was open.
+                self.fail_multipart_transfer("superseded by MultipartFile restart".to_string());
+                self.report_graphics_disabled();
+                return;
+            }
             // Inline image path: check graphics limits
             if let Some(size) = total_size {
                 let limits = self.graphics.graphics_store.limits();
@@ -533,6 +546,8 @@ impl Terminal {
         // Check if we have an active multipart transfer
         let state = match self.graphics.iterm_multipart_buffer.as_mut() {
             Some(s) => s,
+            // The parts of an inline image already reported as dropped.
+            None if !self.security_state.graphics_enabled => return,
             None => {
                 debug::log(
                     debug::DebugLevel::Debug,
@@ -847,7 +862,9 @@ impl Terminal {
             return;
         }
 
-        if parser.is_inline() {
+        if parser.is_inline() && !self.security_state.graphics_enabled {
+            self.report_graphics_disabled();
+        } else if parser.is_inline() {
             // ===== Inline image path (UNCHANGED from original) =====
             // Set the base64 image data
             parser.set_data(image_data.as_bytes());
@@ -2125,5 +2142,38 @@ mod tests {
         term.process(format!("\x1b]1337;FilePart={chunk}\x07").as_bytes());
         assert_eq!(budget.multipart_bytes(), 0);
         assert!(term.graphics.iterm_multipart_buffer.is_none());
+    }
+
+    #[test]
+    fn disabled_graphics_drop_inline_images_and_keep_downloads() {
+        let mut term = Terminal::new(20, 8);
+        term.set_graphics_enabled(false);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpRsQAAAABJRU5ErkJggg==";
+        let dropped = |term: &mut Terminal| {
+            term.poll_events()
+                .iter()
+                .filter(|e| matches!(e, TerminalEvent::InlineImageDropped { .. }))
+                .count()
+        };
+
+        term.handle_iterm_image(&format!("File=inline=1:{png}"));
+        assert_eq!((term.graphics_count(), dropped(&mut term)), (0, 1));
+
+        term.handle_iterm_image("MultipartFile=inline=1");
+        term.handle_iterm_image(&format!("FilePart={png}"));
+        term.handle_iterm_image("FileEnd");
+        assert_eq!((term.graphics_count(), dropped(&mut term)), (0, 1));
+
+        term.handle_iterm_image("MultipartFile=size=4;name=aGV5LnR4dA==");
+        term.handle_iterm_image("FilePart=aGV5IQ==");
+        assert!(term
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
+        term.handle_iterm_image("File=name=aGV5LnR4dA==;size=4:aGV5IQ==");
+        assert!(term
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
     }
 }
