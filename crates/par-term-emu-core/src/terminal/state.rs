@@ -300,7 +300,7 @@ impl Default for RecordingState {
 pub(crate) const MAX_KEYBOARD_STACK: usize = 4096;
 
 /// cap: Titles held by the window title stack; a push past it drops the oldest.
-const MAX_TITLE_STACK: usize = 10;
+pub(crate) const MAX_TITLE_STACK: usize = 10;
 
 /// Keyboard protocol state: Kitty flags and stack per screen, and modifyOtherKeys mode.
 ///
@@ -990,11 +990,12 @@ impl Default for ColorThemeState {
 ///
 /// The terminal starts in `Rectangle` to preserve the pre-DECSACE behavior;
 /// VT420 powers on in stream mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AttributeChangeExtent {
     /// Stream: everything in reading order from (top,left) to (bottom,right)
     Stream,
     /// Rectangle: strictly the addressed rectangle
+    #[default]
     Rectangle,
 }
 
