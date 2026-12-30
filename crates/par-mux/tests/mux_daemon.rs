@@ -543,6 +543,63 @@ fn a_restored_tree_serves_its_prior_ids_and_content() {
     );
 }
 
+/// A client can connect as soon as the socket is bound, so SIGTERM takes the
+/// clean path from then on. The registry entry is a FIFO here, which holds the
+/// daemon between the bind and its accept loop.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn sigterm_before_the_accept_loop_still_exits_cleanly() {
+    use nix::sys::signal::{self, Signal};
+    use nix::unistd::Pid;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
+    let fixture = MuxFixture::new("sigearly");
+    let path = fixture.socket();
+    let servers = fixture.state_dir().join("servers");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&servers)
+        .expect("registry dir");
+    let entry = servers
+        .join(path.file_name().expect("socket name"))
+        .with_extension("json");
+    let name = std::ffi::CString::new(entry.as_os_str().as_bytes()).expect("path");
+    // SAFETY: `name` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+
+    let mut child = common::spawn_daemon(&fixture);
+    wait_listening(path);
+    // Opens for writing only once the daemon has it open for reading.
+    let deadline = Instant::now() + common::CEILING;
+    let held = loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&entry)
+        {
+            Ok(file) => break file,
+            Err(err) => assert!(
+                Instant::now() < deadline,
+                "daemon never read its registry entry: {err}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    signal::kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).expect("SIGTERM delivered");
+    drop(held);
+    let status = child.wait().expect("daemon exits");
+    assert!(
+        status.success(),
+        "a SIGTERM before the accept loop exits 0, got {status:?}"
+    );
+    assert!(!path.exists(), "the socket is removed");
+    assert!(!entry.exists(), "the registry entry is removed");
+    assert!(fixture.state_path().exists(), "the final save ran");
+}
+
 /// Task 3.5: a clean SIGTERM stops the daemon with a final save — the state
 /// file reflects every completed mutation, so the next start restores from
 /// it rather than starting empty.

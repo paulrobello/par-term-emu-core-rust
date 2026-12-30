@@ -7,6 +7,8 @@
 
 use par_mux::mux::config::{self, EffectiveConfig};
 use std::io::IsTerminal;
+#[cfg(unix)]
+use std::sync::atomic::{fence, AtomicBool, Ordering};
 
 use super::{effective, update_cli, Cli};
 
@@ -1875,6 +1877,12 @@ impl DaemonLaunch {
         if swept > 0 {
             log::info!("par-mux: startup sweep deleted {swept} stale upload spool file(s)");
         }
+        // In place before the socket accepts, so no client sees a daemon that
+        // SIGTERM would end without its final save. Not before the restore: a
+        // hung one must still die by SIGTERM, and the panes it spawns inherit
+        // the dispositions this process started with.
+        #[cfg(unix)]
+        install_signal_handlers()?;
         let mut server = match pane_endpoint_rx {
             Some(rx) => {
                 par_mux::mux::MuxServer::bind_with_tree_and_pane_endpoints(&path, tree, rx)?
@@ -1919,21 +1927,16 @@ impl Serving {
             registry_base,
             otel_guard,
         } = self;
-        // A clean SIGTERM saves on the way out (Task 3.5): the handler requests
-        // shutdown with one atomic store (async-signal-safe), the accept loop
-        // notices, and run_persisting's final save captures every completed
-        // mutation. Terminal-generated signals that would stop a daemon whose
+        // A clean SIGTERM saves on the way out (Task 3.5): the handler, in place
+        // since before the bind, requests shutdown (async-signal-safe), the
+        // accept loop notices, and run_persisting's final save captures every
+        // completed mutation. Terminal-generated signals that would stop a daemon whose
         // panes outlive any one terminal are ignored instead (tmux does the
         // same on its server). kill -9 skips all of this and simply loses the
         // last window (D3.3 covers why that is acceptable). The handle is
         // per-instance (ARC-016) and published to the handler via OnceLock.
         #[cfg(unix)]
-        {
-            // Before the handlers go in: a SIGTERM that lands first would
-            // find no signal to request through.
-            SHUTDOWN_SIGNAL.set(server.shutdown_signal()).ok();
-            install_signal_handlers()?;
-        }
+        publish_shutdown_signal(server.shutdown_signal());
 
         // Die-with-parent for programmatic spawners that ask for it (the
         // test harness sets PAR_MUX_DIE_WITH_PARENT at its single spawn
@@ -2629,11 +2632,27 @@ fn daemon_log_path(state_path: &std::path::Path, state_dir_pinned: bool) -> std:
 }
 
 /// The running server's per-instance shutdown request (ARC-016), published
-/// for the signal handler. `OnceLock::get` is async-signal-safe enough for
-/// this use: it is only read after `main` set it.
+/// for the signal handler. `OnceLock::get` is async-signal-safe: it loads one
+/// atomic and never waits.
 #[cfg(unix)]
 static SHUTDOWN_SIGNAL: std::sync::OnceLock<par_mux::mux::server::ShutdownSignal> =
     std::sync::OnceLock::new();
+
+/// A SIGTERM arrived, perhaps before there was a server to tell.
+#[cfg(unix)]
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Give the handler the server's shutdown request, and make one that arrived
+/// before this. The fences pair with the handler's, which may run on another
+/// thread: at least one side sees the other's store.
+#[cfg(unix)]
+fn publish_shutdown_signal(signal: par_mux::mux::server::ShutdownSignal) {
+    let signal = SHUTDOWN_SIGNAL.get_or_init(|| signal);
+    fence(Ordering::SeqCst);
+    if SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+        signal.request();
+    }
+}
 
 /// Minimal async-signal-safe handler: request shutdown and return. The
 /// request stores the flag and writes one byte to the accept loop's wake
@@ -2641,6 +2660,8 @@ static SHUTDOWN_SIGNAL: std::sync::OnceLock<par_mux::mux::server::ShutdownSignal
 /// only at the loop's next look.
 #[cfg(unix)]
 extern "C" fn on_sigterm(_signum: i32) {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+    fence(Ordering::SeqCst);
     if let Some(signal) = SHUTDOWN_SIGNAL.get() {
         signal.request_from_signal_handler();
     }
@@ -2685,8 +2706,8 @@ fn install_signal_handlers() -> std::io::Result<()> {
         SaFlags::empty(),
         signal::SigSet::empty(),
     );
-    // SAFETY: `on_sigterm` is async-signal-safe: it only reads an
-    // initialized `OnceLock`, stores one atomic and makes one `write(2)`.
+    // SAFETY: `on_sigterm` is async-signal-safe: atomic stores and loads and
+    // one `write(2)`.
     unsafe { signal::sigaction(signal::SIGTERM, &shutdown) }.map_err(std::io::Error::other)?;
     let ignore = SigAction::new(
         SigHandler::SigIgn,
@@ -2969,7 +2990,7 @@ mod signal_tests {
     /// after [`install_signal_handlers`] every terminal-generated signal
     /// is discarded (ignored or caught) — execution simply continues past the
     /// raise — while SIGTERM reaches the clean-shutdown handler (which,
-    /// with the shutdown handle unset in tests, stores nothing and
+    /// with the shutdown handle unset in tests, only notes the request and
     /// returns). This is the SIGHUP half of the detached-start contract:
     /// closing the ssh session that started the daemon must not kill it.
     /// The user and alarm signals are discarded too: each used to
