@@ -4,6 +4,7 @@
 use super::super::popup::PopupView;
 use super::*;
 use crate::mux::popup::CellRect;
+use ratatui::buffer::CellDiffOption;
 use ratatui::style::Color as RtColor;
 
 const TEXT: RtColor = RtColor::Rgb(200, 200, 200);
@@ -383,5 +384,44 @@ fn a_c_space_prefix_arrives_as_a_key_sequence() {
         assert!(!session.route_stdin_bytes(&mut conn, prefix));
         assert!(session.chords.input_route.prefix_pending, "{prefix:?}");
         assert!(session.route_stdin_bytes(&mut conn, b"d"), "{prefix:?}");
+    }
+}
+
+/// Chrome that takes the right half of a wide character blanks the left
+/// half, which would otherwise be drawn over it; a wide title over wide
+/// pane text keeps both of its own halves. Both parities of the text.
+#[test]
+fn chrome_over_wide_pane_text_is_drawn_whole() {
+    for lead in ["", "x"] {
+        let mut renderer = one_pane();
+        let row = format!("{lead}{}", "漢".repeat(9));
+        let text = [row.as_str(); 6].join("\r\n");
+        renderer.feed_output(1, text.as_bytes());
+        renderer.set_popup(Some(PopupView {
+            outer: CellRect {
+                x: 2,
+                y: 1,
+                width: 10,
+                height: 4,
+            },
+            title: "字字".to_string(),
+            emulator: None,
+            pane: None,
+        }));
+        renderer.render_frame();
+        let buffer = &renderer.frames.buffer;
+        for y in 1..5 {
+            assert_ne!(buffer[(1, y)].symbol(), "漢", "lead {lead:?} row {y}");
+            assert_ne!(
+                buffer[(2, y)].diff_option,
+                CellDiffOption::Skip,
+                "lead {lead:?} row {y}: the left edge is emitted"
+            );
+        }
+        // The title " 字字 " starts two columns into the box.
+        for x in [5, 7] {
+            assert_eq!(buffer[(x, 1)].symbol(), "字", "lead {lead:?} column {x}");
+            assert_eq!(buffer[(x + 1, 1)].diff_option, CellDiffOption::Skip);
+        }
     }
 }
