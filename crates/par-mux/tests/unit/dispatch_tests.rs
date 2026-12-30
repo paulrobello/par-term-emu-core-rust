@@ -5337,6 +5337,50 @@ fn load_layout_brings_the_panes_of_a_none_workspace() {
     }
 }
 
+/// Holds the second spawn of pane `%0`, its respawn, until the test lets it go.
+#[cfg(unix)]
+struct HeldRespawn {
+    spawns: std::sync::atomic::AtomicUsize,
+    reached: crossbeam_channel::Sender<()>,
+    go: crossbeam_channel::Receiver<()>,
+}
+
+#[cfg(unix)]
+impl PaneFactory for HeldRespawn {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        context: &crate::mux::pane::SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        if id == PaneId(0)
+            && self
+                .spawns
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 1
+        {
+            self.reached.send(()).expect("the test waits");
+            self.go
+                .recv_timeout(crate::mux::test_wait::CEILING)
+                .expect("the test lets the respawn go");
+        }
+        ShellPaneFactory::default().create_pane(id, cols, rows, command, context)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
 /// r5-new-code-07: a pane moved to another window while the old program is
 /// ending still gets its new one, fitted to where it is now.
 #[cfg(unix)]
@@ -5352,7 +5396,18 @@ fn a_pane_moved_during_respawn_k_gets_its_new_program() {
         ),
     )
     .unwrap();
-    let tree = tree_running(&script, &log);
+    let (reached, held) = crossbeam_channel::unbounded();
+    let (release, go) = crossbeam_channel::unbounded();
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(HeldRespawn {
+        spawns: Default::default(),
+        reached,
+        go,
+    }))));
+    run_on(
+        &tree,
+        &format!("new-session -s a -- exec /bin/sh {}", script.display()),
+    );
+    wait_for_lines(&log, 1);
     run_on(&tree, "split-window -t %0 -h -- sleep 600");
     let features = par_term_emu_core::cell_borders::CellBorderFeatures::REQUIRED;
     {
@@ -5363,17 +5418,11 @@ fn a_pane_moved_during_respawn_k_gets_its_new_program() {
     }
     let reply = std::thread::scope(|scope| {
         let respawn = scope.spawn(|| run_on(&tree, "respawn-pane -k -t %0"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !tree.lock().pane(PaneId(0)).is_some_and(MuxPane::dead) {
-            assert!(!respawn.is_finished(), "the pane was never held");
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the pane was never held"
-            );
-            std::thread::yield_now();
-        }
+        held.recv_timeout(crate::mux::test_wait::CEILING)
+            .expect("the respawn reached its spawn");
         let broke = run_on(&tree, "break-pane -s %0");
         assert!(!broke.contains("%error"), "{broke}");
+        release.send(()).expect("the respawn waits");
         respawn.join().unwrap()
     });
     assert!(!reply.contains("%error"), "{reply}");

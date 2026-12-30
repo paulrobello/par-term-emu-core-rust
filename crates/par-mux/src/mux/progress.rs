@@ -613,27 +613,6 @@ mod tests {
 
     /// The transcript stamp carries the modification time and the length,
     /// and an unreadable path is no stamp at all.
-    /// r5-daemon-01: nothing ever writes to this FIFO, so a blocking open
-    /// of it never returns.
-    #[cfg(unix)]
-    #[test]
-    fn a_fifo_transcript_neither_blocks_nor_counts() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fifo");
-        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-        // SAFETY: `name` is a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let read = (transcript_request_in_flight(&path), transcript_stamp(&path));
-            let _ = tx.send((read.0, read.1.is_some()));
-        });
-        let read = rx
-            .recv_timeout(crate::mux::test_wait::CEILING)
-            .expect("the FIFO was opened without blocking");
-        assert_eq!(read, (false, false));
-    }
-
     #[test]
     fn the_transcript_stamp_reads_mtime_and_length() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -653,5 +632,26 @@ mod tests {
             Some(first),
             "growth changes the stamp"
         );
+    }
+
+    /// r5-daemon-01: nothing ever writes to this FIFO, so a blocking open
+    /// of it never returns.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_transcript_neither_blocks_nor_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = (transcript_request_in_flight(&path), transcript_stamp(&path));
+            let _ = tx.send((read.0, read.1.is_some()));
+        });
+        let read = rx
+            .recv_timeout(crate::mux::test_wait::CEILING)
+            .expect("the FIFO was opened without blocking");
+        assert_eq!(read, (false, false));
     }
 }

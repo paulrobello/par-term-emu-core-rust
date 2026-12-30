@@ -1409,6 +1409,13 @@ fn a_session_report_is_saved_without_a_later_command() {
     wait_until_true("the new session is saved", || {
         state_holds(&fixture, "claude 600")
     });
+    // The command line is saved before the shell has run the stand-in, and a
+    // save made then drops the claim. `Y2xhdWRl` is `claude` in base64.
+    wait_until_true("the stand-in runs in the pane", || {
+        ok(&mut client, "pane-info -t %0")
+            .iter()
+            .any(|line| line.contains("cmd=Y2xhdWRl"))
+    });
     let mut stream =
         std::os::unix::net::UnixStream::connect(fixture.socket()).expect("connect to report");
     writeln!(

@@ -240,28 +240,41 @@ fn an_add_for_a_window_already_gone_ends_with_its_close() {
     assert!(last.starts_with("%window-close @9"), "{lines:?}");
 }
 
+/// Creates the gate file when dropped, so a failing test leaves no program
+/// polling for it.
+struct OpenOnExit(PathBuf);
+
+impl Drop for OpenOnExit {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, "");
+    }
+}
+
 /// A stored program takes what the running one holds, so the running one has
 /// ended before it runs.
 #[test]
 fn a_load_ends_the_old_programs_before_the_new_ones_run() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (pid, log) = (dir.path().join("pid"), dir.path().join("log"));
-    let script = dir.path().join("serve.sh");
-    // The pause covers a program that runs a moment before it is stopped. It
-    // is shorter than the kill's grace, so an overlap still shows.
+    let (go, script) = (dir.path().join("go"), dir.path().join("serve.sh"));
+    // The program checks for its predecessor only once the gate file exists,
+    // and the test makes it for the replacement after the tree shows it.
     std::fs::write(
         &script,
         format!(
-            "sleep 0.1\n\
+            "while [ ! -e {g} ]; do sleep 0.01; done\n\
              if [ -s {p} ] && kill -0 \"$(cat {p})\" 2>/dev/null; then r=OVERLAP; else r=CLEAR; fi\n\
              trap '' HUP\necho $$ > {p}\necho $r >> {l}\nexec sleep 120\n",
+            g = go.display(),
             p = pid.display(),
             l = log.display()
         ),
     )
     .expect("script");
     let fixture = Fixture::new();
-    fixture.ok(&format!("new-window -t s -- sh {}", script.display()));
+    let _open = OpenOnExit(go.clone());
+    std::fs::write(&go, "").expect("open the gate");
+    fixture.ok(&format!("new-window -t s -- exec sh {}", script.display()));
     let lines = |count: usize| {
         until(
             "the program has started",
@@ -274,8 +287,34 @@ fn a_load_ends_the_old_programs_before_the_new_ones_run() {
         )
     };
     lines(1);
+    let old: u32 = std::fs::read_to_string(&pid)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let served = {
+        let tree = fixture.tree.lock();
+        let found = tree.panes.iter().find(|(_, p)| p.child_pid() == Some(old));
+        *found.expect("the program is the pane's child").0
+    };
     fixture.ok("save-layout served");
-    fixture.ok("load-layout -f served");
+    std::fs::remove_file(&go).expect("close the gate");
+    std::thread::scope(|scope| {
+        let load = scope.spawn(|| fixture.ok("load-layout -f served"));
+        let replaced = || {
+            let tree = fixture.tree.lock();
+            let now = tree.pane(served).and_then(MuxPane::child_pid);
+            now.is_some_and(|now| now != old).then_some(())
+        };
+        until(
+            "the replacement is in the tree",
+            CEILING,
+            replaced,
+            String::new,
+        );
+        std::fs::write(&go, "").expect("open the gate");
+        load.join().expect("the load ran");
+    });
     assert_eq!(lines(2), "CLEAR\nCLEAR\n");
     // The live tree's factory is back: a later pane is not held stopped.
     let ran = dir.path().join("ran");

@@ -195,31 +195,41 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         }
         std::mem::replace(&mut *guard, fresh)
     };
-    let notifications =
-        crate::mux::tree::with_tree(ctx.tree, |new| replacement_notifications(&old, new));
+    let old_panes: Vec<PaneId> = old.panes.keys().copied().collect();
+    let old_windows: Vec<WindowId> = old.windows.keys().copied().collect();
     let kills = Arc::clone(&old.kills);
     kill_replaced(&kills, old);
     // Windows cannot hold a program, so there the two overlap.
     #[cfg(unix)]
     kills.wait(REPLACED_EXIT_WAIT);
     drop(held);
+    // Read after the wait: another client's change has gone out by now, and
+    // an older layout must not follow it.
+    let notifications = crate::mux::tree::with_tree(ctx.tree, |new| {
+        replacement_notifications(&old_panes, old_windows, new)
+    });
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
     let reply = Outcome::ok(ctx, &format!("layout loaded: {name}"));
     notifications.into_iter().fold(reply, Outcome::notifying)
 }
 
-/// What clients are told after `new` replaced `old`, in an order a viewer can
+/// What clients are told after `new` replaced a tree holding `old_panes` and
+/// `old_windows`, in an order a viewer can
 /// follow. A pane id in both runs a new program, and its respawn line gives a
 /// mirror its new window before the old window's line arrives. The exits
 /// follow, since a respawn line clears a client's exit cue. A layout change
 /// queues here, not through `with_layout`, which would send it first.
-fn replacement_notifications(old: &MuxTree, new: &MuxTree) -> Vec<TmuxNotification> {
+fn replacement_notifications(
+    old_panes: &[PaneId],
+    mut old_windows: Vec<WindowId>,
+    new: &MuxTree,
+) -> Vec<TmuxNotification> {
     let mut panes: Vec<PaneId> = new.panes.keys().copied().collect();
     panes.sort_unstable();
     let mut notifications: Vec<_> = panes
         .iter()
-        .filter(|id| old.panes.contains_key(id))
+        .filter(|id| old_panes.contains(id))
         .map(|id| TmuxNotification::PaneRespawned {
             pane_id: id.to_string(),
         })
@@ -231,9 +241,8 @@ fn replacement_notifications(old: &MuxTree, new: &MuxTree) -> Vec<TmuxNotificati
             exit_code: pane.exit_code(),
         })
     }));
-    let mut windows: Vec<WindowId> = old.windows.keys().copied().collect();
-    windows.sort_unstable();
-    notifications.extend(windows.into_iter().map(|id| {
+    old_windows.sort_unstable();
+    notifications.extend(old_windows.into_iter().map(|id| {
         layout_change_notification(new, id).unwrap_or_else(|| TmuxNotification::WindowClose {
             window_id: id.to_string(),
         })
