@@ -2471,8 +2471,14 @@ fn help_keys_scroll_filter_and_close() {
     );
     assert_eq!(session.help().filter, "zoom", "the filter is kept");
     assert!(session.is_help());
-    session.help_key(&TermKeyEvent::functional(TermKey::Tab, 0));
-    assert!(!session.is_help(), "an unbound key closes");
+    for key in [TermKey::Tab, TermKey::End, TermKey::Left, TermKey::Insert] {
+        session.help_key(&TermKeyEvent::functional(key, 0));
+        assert!(session.is_help(), "{key:?} is ignored");
+    }
+    session.help_key(&TermKeyEvent::char_('x', 0));
+    assert!(session.is_help(), "an unbound character is ignored");
+    session.help_key(&TermKeyEvent::char_('q', 0));
+    assert!(!session.is_help(), "q closes");
     assert_eq!(session.renderer.overlay, None);
 
     session.enter_help();
@@ -4451,4 +4457,43 @@ fn a_late_or_empty_picker_reply_opens_nothing() {
             assert_eq!(session.renderer.overlay, None);
         }
     }
+}
+
+/// Page Up/Down and Home/End move a picker's selection and stop at the
+/// ends; a key the picker does not bind leaves it, and its filter, alone.
+#[test]
+fn picker_paging_keys_stop_at_the_ends_and_unbound_keys_are_ignored() {
+    let (_rx, mut conn, mut session) = two_pane_session("pickerpage", FakeScript::default());
+    session.enter_palette();
+    let last = session.picker().refs.len() - 1;
+    assert!(last > 20, "the palette is long enough to page");
+    for filtering in [true, false] {
+        if !filtering {
+            session.picker_byte(&mut conn, b'\t');
+        }
+        assert_eq!(session.picker().filtering, filtering);
+        for (key, at) in [
+            (TermKey::PageDown, 10),
+            (TermKey::PageDown, 20),
+            (TermKey::PageUp, 10),
+            (TermKey::PageUp, 0),
+            (TermKey::PageUp, 0),
+            (TermKey::End, last),
+            (TermKey::PageDown, last),
+            (TermKey::Home, 0),
+        ] {
+            session.picker_key(&mut conn, &TermKeyEvent::functional(key, 0));
+            assert!(session.is_picker(), "{key:?} keeps the picker");
+            assert_eq!(session.picker().selected, at, "{key:?}");
+        }
+        for key in [TermKey::Left, TermKey::Insert, TermKey::Delete] {
+            session.picker_key(&mut conn, &TermKeyEvent::functional(key, 0));
+            assert!(session.is_picker(), "{key:?} is ignored");
+            assert_eq!(session.picker().filtering, filtering, "{key:?}");
+        }
+    }
+    session.picker_key(&mut conn, &TermKeyEvent::char_('x', 0));
+    assert!(session.is_picker(), "an unbound character is ignored");
+    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
+    assert!(!session.is_picker(), "Escape closes");
 }

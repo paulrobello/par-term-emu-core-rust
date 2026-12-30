@@ -376,6 +376,16 @@ impl WindowSession {
         picker.selected = (picker.selected as isize + delta).rem_euclid(count as isize) as usize;
         self.refresh_picker();
     }
+    /// Move the selection by `delta` rows, stopping at the ends (the
+    /// paging keys).
+    fn picker_page(&mut self, delta: isize) {
+        let Modal::Picker(picker) = &mut self.modals.current else {
+            return;
+        };
+        let last = picker.refs.len().saturating_sub(1);
+        picker.selected = picker.selected.saturating_add_signed(delta).min(last);
+        self.refresh_picker();
+    }
     /// Activate the selected picker row: a window row lands on that
     /// window — daemon-side `select-window`, then the select+resync
     /// re-seed every switch follows.
@@ -508,6 +518,10 @@ impl WindowSession {
                     self.picker_byte(conn, 0x7f);
                     return;
                 }
+                TermKey::PageUp => return self.picker_page(-10),
+                TermKey::PageDown => return self.picker_page(10),
+                TermKey::Home => return self.picker_page(isize::MIN),
+                TermKey::End => return self.picker_page(isize::MAX),
                 _ => {}
             }
         }
@@ -537,7 +551,8 @@ impl WindowSession {
                     self.leave_picker();
                     return;
                 }
-                _ => picker.filtering = false,
+                TermKey::Tab => picker.filtering = false,
+                _ => return,
             }
             self.refresh_picker();
             return;
@@ -551,7 +566,9 @@ impl WindowSession {
             (TermKey::Char, 0) if ev.codepoint == u32::from(b'k') => self.picker_move(-1),
             (TermKey::Up, 0) => self.picker_move(-1),
             (TermKey::Down, 0) => self.picker_move(1),
-            _ => self.leave_picker(),
+            (TermKey::Char, 0) if ev.codepoint == u32::from(b'q') => self.leave_picker(),
+            (TermKey::Escape, _) => self.leave_picker(),
+            _ => {}
         }
     }
     /// One plain byte while the picker is up — the byte spellings of the
