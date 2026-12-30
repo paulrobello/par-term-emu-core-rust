@@ -242,8 +242,6 @@ impl ImageStore {
     }
 }
 
-/// How often an idle input drain thread wakes to notice a dropped session.
-const DRAIN_IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How long the input drain waits for the PTY writer mutex before logging
 /// that input is waiting; it keeps waiting after the log.
 const WRITER_LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -628,8 +626,17 @@ fn pending_input(terminal: &Terminal) -> String {
 /// number of queued resizes above the text bytes so one atomic read sees both.
 pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
 
-/// One queued input chunk: the pane shown when it was accepted, and its bytes.
-pub(crate) type QueuedInput = (Option<u32>, Vec<u8>);
+/// One accepted input chunk, with what writing it takes once the session is
+/// torn down.
+pub(crate) struct QueuedInput {
+    bytes: Vec<u8>,
+    /// The writer attached when the chunk was accepted.
+    writer: Option<PtyWriterHandle>,
+    /// The pane a workspace-following mirror showed then, and the handle that
+    /// names the pane it shows now.
+    pane: Option<u32>,
+    shown: Option<Arc<Mutex<u32>>>,
+}
 
 /// What opens a full-screen push to a client that may stand inside an
 /// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
@@ -804,6 +811,9 @@ pub struct StreamSessionState {
     /// drops are logged at most once per second so a sustained overflow
     /// cannot flood the log.
     last_input_drop_log_ms: AtomicU64,
+    /// [`Self::shutdown`] has run: a write that fails from here on is input
+    /// that the teardown dropped.
+    shut_down: AtomicBool,
     /// Channel for sending resize requests
     pub(crate) resize_tx: mpsc::UnboundedSender<(u16, u16)>,
     /// Receiver for resize requests
@@ -962,6 +972,7 @@ impl StreamSessionState {
             pty_input_tx: RwLock::new(None),
             queued_input_bytes: AtomicUsize::new(0),
             last_input_drop_log_ms: AtomicU64::new(0),
+            shut_down: AtomicBool::new(false),
             resize_tx,
             resize_rx: Arc::new(tokio::sync::Mutex::new(resize_rx)),
             client_count: AtomicUsize::new(0),
@@ -1831,8 +1842,9 @@ impl StreamSessionState {
     ///
     /// The drain task holds only a [`Weak`](std::sync::Weak) reference to
     /// this state: when the session is dropped its sender drops too, the
-    /// channel closes, and the task exits instead of leaking a blocking
-    /// thread per session.
+    /// channel closes, and the task exits once it has written what was
+    /// already queued. Each chunk carries the writer it was accepted for, so
+    /// a shutdown does not lose it.
     ///
     /// Bounded (QA-131): the queued chunks total at most
     /// [`MAX_QUEUED_INPUT_BYTES`]. A child that never reads stdin
@@ -1861,12 +1873,13 @@ impl StreamSessionState {
         if guard.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<QueuedInput>();
             let weak = Arc::downgrade(self);
+            let id = self.id.clone();
             // A detached std thread: it owns one blocking job for the
-            // session's lifetime and exits when the channel closes (the
-            // sender dies with the session) or the session is dropped.
+            // session's lifetime and exits once the channel is empty and
+            // closed (the sender dies with the session).
             let spawned = std::thread::Builder::new()
                 .name("pty-input-drain".to_string())
-                .spawn(move || Self::drain_pty_input(&weak, &rx));
+                .spawn(move || Self::drain_pty_input(&weak, &id, &rx));
             match spawned {
                 Ok(_joined) => *guard = Some(tx),
                 Err(spawn_err) => {
@@ -1890,45 +1903,45 @@ impl StreamSessionState {
         self.try_enqueue_pty_input(tx, bytes)
     }
 
-    /// Body of the per-session drain thread: write each queued chunk to the
-    /// session's PTY writer, in queue order, until the channel closes or the
-    /// session is dropped.
-    fn drain_pty_input(weak: &std::sync::Weak<Self>, rx: &std::sync::mpsc::Receiver<QueuedInput>) {
+    /// Body of the per-session drain thread: write each queued chunk to its
+    /// PTY writer, in queue order, until the channel closes. It holds no
+    /// strong reference to the session while it waits.
+    fn drain_pty_input(
+        weak: &std::sync::Weak<Self>,
+        id: &str,
+        rx: &std::sync::mpsc::Receiver<QueuedInput>,
+    ) {
         use std::io::Write;
-        use std::sync::mpsc::RecvTimeoutError;
-        loop {
-            let (pane, bytes) = match rx.recv_timeout(DRAIN_IDLE_WAKE) {
-                Ok(queued) => queued,
-                // An idle wake only checks for a dropped session; the
-                // strong count avoids keeping the session alive to check.
-                Err(RecvTimeoutError::Timeout) => {
-                    if weak.strong_count() == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            let Some(session) = weak.upgrade() else {
-                break;
-            };
+        while let Ok(QueuedInput {
+            bytes,
+            writer,
+            pane,
+            shown,
+        }) = rx.recv()
+        {
             // Off the queue: release the budget whether this chunk is
             // written or not.
-            session
-                .queued_input_bytes
-                .fetch_sub(bytes.len() + INPUT_CHUNK_OVERHEAD, Ordering::Relaxed);
-            let writer = session.pty_writer.read().as_ref().cloned();
-            let Some(writer) = writer else {
-                session
-                    .metrics
-                    .dropped_messages
-                    .fetch_add(1, Ordering::Relaxed);
-                crate::debug_error!(
+            let writer = match weak.upgrade() {
+                Some(session) => {
+                    session
+                        .queued_input_bytes
+                        .fetch_sub(bytes.len() + INPUT_CHUNK_OVERHEAD, Ordering::Relaxed);
+                    writer.or_else(|| session.pty_writer.read().as_ref().cloned())
+                }
+                None => writer,
+            };
+            let dropped = |why: &str| match weak.upgrade() {
+                Some(session) => session.note_dropped_input(bytes.len(), why),
+                None => crate::debug_error!(
                     "STREAMING",
-                    "PTY input dropped (no PTY writer) for session {}: {} bytes",
-                    session.id,
+                    "PTY input for session {} dropped ({}): {} bytes",
+                    id,
+                    why,
                     bytes.len()
-                );
+                ),
+            };
+            let Some(writer) = writer else {
+                dropped("no PTY writer");
                 continue;
             };
             // Bounded lock wait: a writer held elsewhere must not strand
@@ -1944,25 +1957,30 @@ impl StreamSessionState {
                     crate::debug_error!(
                         "STREAMING",
                         "PTY writer for session {} held > {:?}; input waiting",
-                        session.id,
+                        id,
                         WRITER_LOCK_WAIT
                     );
                 }
             };
             // Read after the lock wait, which a pane switch can end: what
             // was typed at the old pane's program is not for the new one.
-            if pane != session.shown_pane() {
-                session.note_dropped_input(bytes.len(), "the shown pane changed");
+            if pane != shown.as_ref().map(|shown| *shown.lock()) {
+                dropped("the shown pane changed");
                 continue;
             }
             if let Err(e) = w.write_all(&bytes).and_then(|_| w.flush()) {
-                crate::debug_error!(
-                    "STREAMING",
-                    "PTY input write error for session {}: {}",
-                    session.id,
-                    e
-                );
-                session.metrics.errors.fetch_add(1, Ordering::Relaxed);
+                match weak.upgrade() {
+                    Some(session) if !session.shut_down.load(Ordering::Acquire) => {
+                        crate::debug_error!(
+                            "STREAMING",
+                            "PTY input write error for session {}: {}",
+                            id,
+                            e
+                        );
+                        session.metrics.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => dropped("the writer gave up after teardown"),
+                }
             }
         }
     }
@@ -1994,7 +2012,14 @@ impl StreamSessionState {
             self.note_dropped_input(len, "over the byte budget");
             return false;
         }
-        if tx.send((self.shown_pane(), bytes)).is_err() {
+        let shown = self.connected_pane.read().clone();
+        let queued = QueuedInput {
+            bytes,
+            writer: self.pty_writer.read().as_ref().cloned(),
+            pane: shown.as_ref().map(|shown| *shown.lock()),
+            shown,
+        };
+        if tx.send(queued).is_err() {
             self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);
             // The drain task is gone (session dropped): the write side
             // closing is an error condition, not backpressure.
@@ -2008,12 +2033,6 @@ impl StreamSessionState {
             return false;
         }
         true
-    }
-
-    /// The pane a workspace-following mirror shows; `None` for every other
-    /// session.
-    fn shown_pane(&self) -> Option<u32> {
-        self.connected_pane.read().as_ref().map(|pane| *pane.lock())
     }
 
     /// Count a dropped input chunk in metrics and log it, at most once per
@@ -2356,6 +2375,7 @@ impl StreamSessionState {
             .as_ref()
             .map(|applied| applied.load(Ordering::Acquire));
         *self.pending_shutdown.lock() = Some((reason, applied));
+        self.shut_down.store(true, Ordering::Release);
         // Detach the PTY writer so input arriving after shutdown hits the
         // server's writer-detached guard (dropped, logged, counted) instead
         // of queueing bytes for a process that is gone.
@@ -4549,10 +4569,10 @@ mod tests {
         let sink = SharedSink::default();
         session.set_pty_writer(Arc::new(Mutex::new(Box::new(sink.clone()))));
 
-        // Start the drain, then leave it idle past two DRAIN_IDLE_WAKEs.
+        // Start the drain, then leave it idle.
         session.send_input(b"a".to_vec());
         wait_for_bytes(&sink, b"a");
-        std::thread::sleep(DRAIN_IDLE_WAKE * 2 + Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(600));
         assert_eq!(session.metrics.errors.load(Ordering::Relaxed), 0);
 
         let sent = std::time::Instant::now();
@@ -4647,6 +4667,84 @@ mod tests {
 
         wait_for_bytes(&sink, &want);
         assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
+    }
+
+    /// Input accepted before teardown is written although the session is
+    /// shut down and dropped first, and the drain does not keep it alive.
+    #[test]
+    fn input_queued_before_teardown_is_written_after_the_session_is_gone() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "gone".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let sink = SharedSink::default();
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(sink.clone())));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        session.send_input(b"1".to_vec());
+        session.send_input(b"2".to_vec());
+        session.shutdown("pane closed".to_string());
+        let weak = Arc::downgrade(&session);
+        drop(session);
+        // The drain may hold the session for an instant while it takes a
+        // chunk, never while it waits for the writer.
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while weak.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the drain keeps the session alive"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+
+        wait_for_bytes(&sink, b"12");
+    }
+
+    /// A chunk the writer gives up on after shutdown is dropped input, not a
+    /// session error; input that arrives after shutdown is refused.
+    #[test]
+    fn input_the_writer_gives_up_after_teardown_is_counted_as_dropped() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "gave-up".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(Closed)));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        session.send_input(b"queued".to_vec());
+        session.shutdown("pane closed".to_string());
+        session.send_input(b"late".to_vec());
+        drop(held);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while session.metrics.dropped_messages.load(Ordering::Relaxed) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dropped {} errors {}",
+                session.metrics.dropped_messages.load(Ordering::Relaxed),
+                session.metrics.errors.load(Ordering::Relaxed)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.metrics.errors.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
