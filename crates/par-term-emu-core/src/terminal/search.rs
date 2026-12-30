@@ -295,6 +295,30 @@ fn url_end(text: &str, start: usize) -> usize {
             .len()
 }
 
+/// The URLs of `text` as byte ranges, in order. One scan from the left that
+/// goes on behind each, so an address inside a URL is part of it.
+fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    // ASCII folding keeps every byte offset of the original.
+    let lower = text.to_ascii_lowercase();
+    let mut urls = Vec::new();
+    let mut from = 0;
+    for (colon, _) in lower.match_indices("://") {
+        let head = &lower[..colon + 3];
+        let Some(prefix) = URL_PREFIXES.iter().find(|p| head.ends_with(*p)) else {
+            continue;
+        };
+        let start = head.len() - prefix.len();
+        // `sftp://` is another scheme. Text without spaces may touch http.
+        let inside_word = prefix.starts_with("ftp")
+            && lower[..start].ends_with(|c: char| c.is_ascii_alphanumeric());
+        if start >= from && !inside_word {
+            from = url_end(text, start);
+            urls.push(start..from);
+        }
+    }
+    urls
+}
+
 /// Whether a file path may start at byte `col` of `text`: at the start of a
 /// word, and not at the `//` behind a scheme.
 fn starts_path(text: &str, col: usize) -> bool {
@@ -549,24 +573,14 @@ impl Terminal {
         let mut spans = Vec::new();
 
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
-            // ASCII folding keeps every byte offset of the original.
-            let lower = line.text.to_ascii_lowercase();
-
-            for prefix in URL_PREFIXES {
-                let mut from = 0;
-                while let Some(pos) = lower[from..].find(prefix) {
-                    let start = from + pos;
-                    let end = url_end(&line.text, start);
-
-                    if let Some(at) = line.on_screen(start, end) {
-                        spans.push(UrlSpan {
-                            url: line.text[start..end].to_string(),
-                            at,
-                            start: line.start_of(start),
-                            end: line.end_of(end),
-                        });
-                    }
-                    from = end;
+            for url in url_ranges(&line.text) {
+                if let Some(at) = line.on_screen(url.start, url.end) {
+                    spans.push(UrlSpan {
+                        url: line.text[url.clone()].to_string(),
+                        at,
+                        start: line.start_of(url.start),
+                        end: line.end_of(url.end),
+                    });
                 }
             }
         }
@@ -586,18 +600,7 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
-            let lower = line_text.to_ascii_lowercase();
-            let mut urls = Vec::new();
-            for prefix in URL_PREFIXES {
-                let mut from = 0;
-                for (start, _) in lower.match_indices(prefix) {
-                    // Scanning each occurrence inside a URL is quadratic.
-                    if start >= from {
-                        from = url_end(line_text, start);
-                        urls.push(start..from);
-                    }
-                }
-            }
+            let urls = url_ranges(line_text);
 
             // Simple detection: paths starting with / or ./ or ../
             let path_patterns = ["/", "./", "../"];

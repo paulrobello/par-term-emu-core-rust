@@ -12,3 +12,48 @@ fn test_detect_urls() {
         .any(|item| matches!(item, DetectedItem::Url(url, _, _) if url.contains("example.com")));
     assert!(has_url);
 }
+
+/// The paths, URLs, addresses and hashes found on a screen showing `line`.
+fn detected(line: &str) -> Vec<String> {
+    let mut term = Terminal::new(100, 4);
+    term.process(line.as_bytes());
+    term.detect_semantic_items()
+        .into_iter()
+        .map(|item| match item {
+            DetectedItem::Url(s, ..) => format!("url {s}"),
+            DetectedItem::FilePath(s, _, _, Some(n)) => format!("path {s} line {n}"),
+            DetectedItem::FilePath(s, ..) => format!("path {s}"),
+            DetectedItem::GitHash(s, ..) => format!("hash {s}"),
+            DetectedItem::IpAddress(s, ..) => format!("ip {s}"),
+            DetectedItem::Email(s, ..) => format!("email {s}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_url_holding_another_one_is_one_url() {
+    for url in [
+        "https://web.archive.org/web/2020/http://example.com/page",
+        "http://login.example/?next=https://b.example/x",
+        "https://a.example/?u=ftp://b.example/x",
+    ] {
+        let mut term = Terminal::new(100, 4);
+        term.process(format!("see {url} end").as_bytes());
+        assert_eq!(detected(&format!("see {url} end")), [format!("url {url}")]);
+        let inner = 4 + url.rfind("://").unwrap();
+        assert_eq!(term.get_url_at(inner, 0).as_deref(), Some(url));
+    }
+    for between in [" ", ", ", ") ("] {
+        assert_eq!(
+            detected(&format!("http://a.example{between}FTP://b.example")),
+            ["url http://a.example", "url FTP://b.example"]
+        );
+    }
+    for no_url in ["sftp://host/file", "tftp://host", "xftps://host"] {
+        assert_eq!(detected(no_url), Vec::<String>::new());
+    }
+    // Text without a space before http and https stays a link.
+    for line in ["請看https://a.example/x", r"log\nhttps://a.example/x"] {
+        assert_eq!(detected(line), ["url https://a.example/x"]);
+    }
+}
