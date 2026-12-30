@@ -1342,14 +1342,14 @@ mod tests {
         );
 
         // After clamping to position 0, graphic still has height 225 rows
-        // So it spans rows 0-224, meaning ALL visible terminal rows (0-39) show the graphic
+        // 186 of those rows are cut off the top, so it shows on rows 0-38
         assert!(
             !term.graphics_at_row(0).is_empty(),
             "Graphic should be visible at row 0"
         );
         assert!(
-            !term.graphics_at_row(39).is_empty(),
-            "Graphic should be visible at row 39"
+            !term.graphics_at_row(38).is_empty() && term.graphics_at_row(39).is_empty(),
+            "Graphic should end at row 38"
         );
 
         // The graphic spans to row 224, so any row >= 225 would not show it
@@ -2176,4 +2176,5 @@ mod tests {
             .iter()
             .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
     }
+
 }

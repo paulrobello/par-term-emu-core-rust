@@ -1585,7 +1585,8 @@ impl GraphicsStore {
             .iter()
             .filter(|g| {
                 let start_row = g.position.1;
-                let end_row = start_row + g.height_in_rows(1, 2);
+                let end_row =
+                    start_row + g.height_in_rows(1, 2).saturating_sub(g.scroll_offset_rows);
                 row >= start_row && row < end_row
             })
             .collect()
