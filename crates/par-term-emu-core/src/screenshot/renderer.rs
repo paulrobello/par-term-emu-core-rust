@@ -15,7 +15,7 @@ use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, CachedGlyph, FontCache};
 use super::placeholders::Tiles;
-use super::shaper::{ShapedGlyphWithFont, TextShaper};
+use super::shaper::{ShapedGlyph, ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel, is_emoji};
 use super::{cell_colors, themed_fg, DefaultColors};
 
@@ -41,6 +41,35 @@ fn has_regional_indicator(cell: &Cell) -> bool {
     std::iter::once(cell.c)
         .chain(cell.combining().iter().copied())
         .any(|c| matches!(c as u32, 0x1F1E6..=0x1F1FF))
+}
+
+/// Which of one cell's shaped glyphs to draw, by index, each with its offset
+/// from the cell's origin in pixels, x rightwards and y downwards.
+///
+/// A sequence the font lacks shapes to its parts, which would be drawn on top
+/// of each other: the first stands for the cell, with the glyphs the font
+/// attaches to it (a couple is two halves). A flag the font lacks keeps both
+/// letters.
+fn cell_glyphs<'a>(
+    glyphs: impl Iterator<Item = &'a ShapedGlyph>,
+    flag: bool,
+) -> Vec<(usize, (i32, i32))> {
+    let mut drawn = Vec::new();
+    // Where the position stands after the drawn glyphs.
+    let mut pen = 0.0;
+    let mut previous_drawn = false;
+    for (at, glyph) in glyphs.enumerate() {
+        // An attached glyph counts from the position after what it is on.
+        let attached = glyph.attached && previous_drawn;
+        previous_drawn = at == 0 || attached || (flag && !glyph.attached);
+        if !previous_drawn {
+            continue;
+        }
+        let x = if attached { pen } else { 0.0 } + glyph.x_offset;
+        drawn.push((at, (x.round() as i32, -glyph.y_offset.round() as i32)));
+        pen += glyph.advance;
+    }
+    drawn
 }
 
 /// Largest canvas rendered: 400 MB of RGBA.
@@ -128,8 +157,10 @@ impl Renderer {
 
     /// A shaper over the emoji font, the only one that is shaped: the main
     /// font, which the caller chooses, is only rasterized by character.
-    fn create_text_shaper(font_cache: &mut FontCache) -> Option<TextShaper> {
-        font_cache.emoji_font_data().map(TextShaper::new)
+    fn create_text_shaper(font_cache: &mut FontCache, font_size: f32) -> Option<TextShaper> {
+        font_cache
+            .emoji_font_data()
+            .map(|data| TextShaper::new(data, font_size))
     }
 
     /// [`Renderer::render_placed`] with each graphic at its own row, without
@@ -225,7 +256,7 @@ impl Renderer {
         // The shaper reads the large system fonts, so only a screen with a
         // row to shape creates it.
         if self.shaper.is_none() && (0..grid.rows()).any(|row| Self::row_needs_shaping(grid, row)) {
-            self.shaper = Self::create_text_shaper(&mut self.font_cache);
+            self.shaper = Self::create_text_shaper(&mut self.font_cache, self.config.font_size);
         }
 
         let layered = bordered || !under.is_empty();
@@ -275,8 +306,8 @@ impl Renderer {
             );
         } else {
             for row in 0..grid.rows() {
-                // Use shaped rendering if the line contains Regional Indicators (flags)
-                // and we have a shaper available
+                // Shape a row with a flag, a skin tone or a joined emoji, if
+                // there is a shaper
                 if self.shaper.is_some() && Self::row_needs_shaping(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
                     self.render_flag_row(&mut image, row, grid, self.canvas_height)?;
@@ -1042,31 +1073,27 @@ impl Renderer {
             return Ok(());
         };
 
-        // A sequence the font lacks shapes to its parts, which would be
-        // drawn on top of each other: the first stands for the cell. A flag
-        // the font lacks keeps both letters.
-        let mut drawn = None;
-        for shaped in shaper.shape_line(&text) {
-            let Some(&col) = byte_to_col.get(shaped.glyph.cluster as usize) else {
+        let shaped = shaper.shape_line(&text);
+        let col_of = |g: &ShapedGlyphWithFont| byte_to_col.get(g.glyph.cluster as usize).copied();
+        for glyphs in shaped.chunk_by(|a, b| col_of(a) == col_of(b)) {
+            let Some(col) = col_of(&glyphs[0]) else {
                 continue;
             };
-            if let Some(cell) = grid.get(col, row) {
-                if drawn.replace(col) == Some(col) && !has_regional_indicator(cell) {
-                    continue;
-                }
-                let (fg, _) = self.resolve_colors(cell);
-                self.render_shaped_glyph(
-                    image,
-                    &shaped,
-                    GlyphDraw {
-                        x: col as u32 * self.cell_width + self.config.padding_px,
-                        y,
-                        fg,
-                        bold: cell.flags.bold(),
-                        clip_right: self.canvas_width,
-                        clip_bottom,
-                    },
-                )?;
+            let Some(cell) = grid.get(col, row) else {
+                continue;
+            };
+            let (fg, _) = self.resolve_colors(cell);
+            let draw = GlyphDraw {
+                x: col as u32 * self.cell_width + self.config.padding_px,
+                y,
+                fg,
+                bold: cell.flags.bold(),
+                clip_right: self.canvas_width,
+                clip_bottom,
+            };
+            let parts = glyphs.iter().map(|g| &g.glyph);
+            for (at, offset) in cell_glyphs(parts, has_regional_indicator(cell)) {
+                self.render_shaped_glyph(image, &glyphs[at], offset, draw)?;
             }
         }
 
@@ -1078,6 +1105,7 @@ impl Renderer {
         &mut self,
         image: &mut RgbaImage,
         shaped: &ShapedGlyphWithFont,
+        (glyph_x_offset, glyph_y_offset): (i32, i32),
         draw: GlyphDraw,
     ) -> ScreenshotResult<()> {
         let GlyphDraw {
@@ -1111,10 +1139,6 @@ impl Renderer {
 
         let vertical_padding = (self.cell_height as i32 - font_line_height) / 2;
         let baseline_y = y as i32 + vertical_padding + ascent;
-
-        // Apply HarfBuzz positioning (convert from 26.6 fixed point to pixels)
-        let glyph_x_offset = shaped.glyph.x_offset / 64;
-        let glyph_y_offset = shaped.glyph.y_offset / 64;
 
         // Calculate final glyph position
         let glyph_left_x = x as i32 + glyph.metrics.xmin + glyph_x_offset;
@@ -1748,8 +1772,6 @@ fn neighbor_set(borders: &BorderStore, cell: Option<&Cell>) -> Option<BorderSet>
     (!set.is_empty()).then_some(set)
 }
 
-/// Whether a cursor shape fills its cell: the two block shapes, the only
-/// ones that draw under above-text strokes.
 /// The width in cells of the character under `cursor`: two on a wide
 /// character, one elsewhere, its spacer included.
 fn cursor_cells(grid: &Grid, cursor: &Cursor) -> u32 {
@@ -1761,6 +1783,8 @@ fn cursor_cells(grid: &Grid, cursor: &Cursor) -> u32 {
     }
 }
 
+/// Whether a cursor shape fills its cell: the two block shapes, the only
+/// ones that draw under above-text strokes.
 fn is_block(style: CursorStyle) -> bool {
     matches!(style, CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock)
 }
@@ -1811,6 +1835,38 @@ mod tests {
             quality: 90,
             format: crate::screenshot::config::ImageFormat::Png,
         }
+    }
+
+    fn part(x_offset: f32, advance: f32, attached: bool) -> ShapedGlyph {
+        ShapedGlyph {
+            glyph_id: 1,
+            cluster: 0,
+            x_offset,
+            y_offset: 0.0,
+            advance,
+            attached,
+        }
+    }
+
+    #[test]
+    fn a_cell_draws_its_first_glyph_and_what_is_attached_to_it() {
+        let whole = part(0.0, 800.0, false);
+        let unknown = [whole.clone(), part(0.0, 800.0, false)];
+        assert_eq!(cell_glyphs(unknown.iter(), false), [(0, (0, 0))]);
+        // A couple: the right half is attached to the left one.
+        let couple = [whole.clone(), part(-800.0, 0.0, true)];
+        assert_eq!(
+            cell_glyphs(couple.iter(), false),
+            [(0, (0, 0)), (1, (0, 0))]
+        );
+        // Both letters of a flag the font lacks.
+        assert_eq!(
+            cell_glyphs(unknown.iter(), true),
+            [(0, (0, 0)), (1, (0, 0))]
+        );
+        // What is attached to a glyph that is left out is left out too.
+        let orphan = [whole, part(0.0, 800.0, false), part(-800.0, 0.0, true)];
+        assert_eq!(cell_glyphs(orphan.iter(), false), [(0, (0, 0))]);
     }
 
     #[test]

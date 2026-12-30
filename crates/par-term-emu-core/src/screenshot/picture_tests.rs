@@ -1265,3 +1265,12 @@ fn placeholder_cells_in_the_scrollback_show_their_image() {
     let shot = Shot::take(&term, config);
     assert_eq!(shot.top(0, 0), RED);
 }
+
+#[test]
+fn a_couple_of_two_glyphs_keeps_both_halves() {
+    if !std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+        return;
+    }
+    let couple = "\u{1F469}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F468}";
+    assert_ne!(emoji_cells(couple)[1], emoji_cells("")[1]);
+}

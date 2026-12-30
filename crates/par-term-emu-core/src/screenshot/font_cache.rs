@@ -1093,6 +1093,8 @@ impl FontCache {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_mark_loads_no_font() {
         let mut cache = FontCache::new(None, 14.0).unwrap();
@@ -1109,8 +1111,6 @@ mod tests {
             );
         }
     }
-
-    use super::*;
 
     #[test]
     fn test_font_cache_creation() {

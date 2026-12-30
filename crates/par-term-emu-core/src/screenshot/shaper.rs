@@ -10,10 +10,14 @@ pub struct ShapedGlyph {
     pub glyph_id: u32,
     /// Character cluster this glyph belongs to (maps back to character index)
     pub cluster: u32,
-    /// Horizontal offset from the current position
-    pub x_offset: i32,
-    /// Vertical offset from the current position
-    pub y_offset: i32,
+    /// Horizontal offset from the current position, in pixels
+    pub x_offset: f32,
+    /// Vertical offset from the current position, in pixels, upwards
+    pub y_offset: f32,
+    /// How far the position moves past this glyph, in pixels
+    pub advance: f32,
+    /// The font placed it on the glyph before it
+    pub attached: bool,
 }
 
 /// Font type indicator for shaped text
@@ -38,15 +42,18 @@ pub struct ShapedGlyphWithFont {
 pub struct TextShaper {
     /// Font data for emoji (must be kept alive)
     emoji_data: Arc<Vec<u8>>,
+    /// Font size in pixels: offsets and advances come out in pixels
+    font_size: f32,
     /// Shape context for efficient shaping (reused across calls)
     shape_context: ShapeContext,
 }
 
 impl TextShaper {
     /// Create a shaper over the emoji font
-    pub fn new(emoji_data: Arc<Vec<u8>>) -> Self {
+    pub fn new(emoji_data: Arc<Vec<u8>>, font_size: f32) -> Self {
         Self {
             emoji_data,
+            font_size,
             shape_context: ShapeContext::new(),
         }
     }
@@ -62,6 +69,7 @@ impl TextShaper {
             .shape_context
             .builder(font_ref)
             .script(Script::Latin) // Default script, swash auto-detects
+            .size(self.font_size)
             .build();
 
         // Add text to the shaper
@@ -76,8 +84,10 @@ impl TextShaper {
                     glyph: ShapedGlyph {
                         glyph_id: glyph.id as u32,
                         cluster: cluster.source.start,
-                        x_offset: glyph.x as i32,
-                        y_offset: glyph.y as i32,
+                        x_offset: glyph.x,
+                        y_offset: glyph.y,
+                        advance: glyph.advance,
+                        attached: glyph.info.is_mark(),
                     },
                     font_type: FontType::Emoji,
                 });
@@ -96,7 +106,7 @@ mod tests {
     #[test]
     fn test_emoji_shaping() {
         const EMOJI_FONT: &[u8] = include_bytes!("NotoEmoji-Regular.ttf");
-        let mut shaper = TextShaper::new(Arc::new(EMOJI_FONT.to_vec()));
+        let mut shaper = TextShaper::new(Arc::new(EMOJI_FONT.to_vec()), 14.0);
         let shaped = shaper.shape_line("\u{1F680}\u{1F680}");
         assert_eq!(shaped.len(), 2);
         assert_eq!(shaped[1].glyph.cluster, 4);
