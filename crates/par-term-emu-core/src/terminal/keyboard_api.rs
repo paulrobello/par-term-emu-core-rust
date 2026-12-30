@@ -45,9 +45,9 @@ impl Terminal {
     /// Pop keyboard flags from stack
     pub fn pop_keyboard_flags(&mut self, count: usize) {
         for _ in 0..count {
-            if let Some(flags) = self.keyboard_state.keyboard_stack.pop() {
-                self.keyboard_state.keyboard_flags = flags;
-            }
+            // A pop that finds no entry resets all flags.
+            self.keyboard_state.keyboard_flags =
+                self.keyboard_state.keyboard_stack.pop().unwrap_or(0);
         }
     }
 

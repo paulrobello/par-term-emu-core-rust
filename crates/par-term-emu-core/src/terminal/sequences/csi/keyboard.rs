@@ -39,9 +39,8 @@ pub(crate) fn handle_csi_keyboard(
                 .filter(|n| *n > 0)
                 .unwrap_or(1) as usize;
             for _ in 0..n {
-                if let Some(flags) = keyboard.keyboard_stack.pop() {
-                    keyboard.keyboard_flags = flags;
-                }
+                // A pop that finds no entry resets all flags.
+                keyboard.keyboard_flags = keyboard.keyboard_stack.pop().unwrap_or(0);
             }
         } else {
             // Set/Unset flags: CSI [=] flags ; mode u

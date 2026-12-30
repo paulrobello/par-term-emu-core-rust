@@ -192,9 +192,9 @@ fn test_kitty_keyboard_push_pop() {
     term.process(b"\x1b[<1u");
     assert_eq!(term.keyboard_flags(), 1);
 
-    // Popping empty stack should not change flags
+    // A pop that finds the stack empty resets all flags, as kitty does
     term.process(b"\x1b[<1u");
-    assert_eq!(term.keyboard_flags(), 1);
+    assert_eq!(term.keyboard_flags(), 0);
 }
 
 /// `CSI < u` without a count pops one entry: a program that pushes `CSI > 11 u`
@@ -396,5 +396,28 @@ fn keyboard_protocol_and_modify_other_keys_raise_mode_changed() {
         ("\x1b[1m", vec![]),
     ] {
         assert_eq!(mode_events(&mut term, input), expected, "{input:?}");
+    }
+}
+
+/// The Kitty specification: a pop that empties the stack resets all flags,
+/// also flags set with `CSI = u`. It raises one `off` event.
+#[test]
+fn a_pop_past_the_keyboard_stack_resets_the_flags() {
+    for screen in ["", "\x1b[?1049h"] {
+        for (set, pop) in [("\x1b[=3u", "\x1b[<u"), ("\x1b[=5u\x1b[>3u", "\x1b[<9u")] {
+            let mut term = Terminal::new(80, 24);
+            term.process(format!("{screen}{set}").as_bytes());
+            term.poll_events();
+            assert_eq!(
+                mode_events(&mut term, pop),
+                [("keyboard_protocol".to_string(), false)],
+                "{screen:?} {set:?}"
+            );
+            assert_eq!(term.keyboard_flags(), 0, "{screen:?} {set:?}");
+        }
+        let mut term = Terminal::new(80, 24);
+        term.process(format!("{screen}\x1b[=3u").as_bytes());
+        term.pop_keyboard_flags(1);
+        assert_eq!(term.keyboard_flags(), 0, "{screen:?}");
     }
 }
