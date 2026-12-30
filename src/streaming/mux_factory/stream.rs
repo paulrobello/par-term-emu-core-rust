@@ -172,6 +172,7 @@ pub(super) fn spawn_drain(
         reseed: Reseed::default(),
         hold: Hold::default(),
         pane_closed: false,
+        follow_due: false,
         backoff: BACKOFF_INITIAL,
         connected_at: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
@@ -360,6 +361,10 @@ struct Drain {
     /// The daemon reported the pane gone, or said goodbye: the end of the
     /// stream is not a lost connection.
     pane_closed: bool,
+    /// A notification says the active pane may have moved: a
+    /// `workspace-active` mirror resolves again once the batch is handled, so
+    /// a burst costs one connection.
+    follow_due: bool,
     /// The wait before the next reconnect, and when the connection in use
     /// was opened.
     backoff: Duration,
@@ -412,6 +417,10 @@ impl Drain {
             }
             while let Some(line) = queue.pop_front() {
                 self.handle_line(&pane_prefix, line, &mut queue);
+            }
+            // Not `follow_or_end`: a failed resolution leaves the shown pane.
+            if self.follow_due && self.link.alive.load(Ordering::Relaxed) {
+                self.follow();
             }
             if !self.link.alive.load(Ordering::Relaxed) {
                 break;
@@ -726,7 +735,11 @@ impl Drain {
                 window_id,
                 window_layout,
                 ..
-            } if window_id == self.link.window() => self.on_layout_change(&window_layout),
+            } if window_id == self.link.window() => {
+                // All that `join-pane` sends.
+                self.follow_due = self.link.follows_active;
+                self.on_layout_change(&window_layout);
+            }
             TmuxNotification::ClientAttached { .. } | TmuxNotification::ClientLeft { .. } => {
                 self.next_status = Instant::now();
             }
@@ -740,6 +753,17 @@ impl Drain {
             }
             TmuxNotification::WindowClose { window_id } if window_id == self.link.window() => {
                 self.follow_or_end();
+            }
+            // The active pane also moves inside a workspace.
+            TmuxNotification::SessionWindowChanged { .. }
+            | TmuxNotification::WindowPaneChanged { .. }
+            | TmuxNotification::ClientSessionChanged { .. }
+            | TmuxNotification::SessionsChanged
+            | TmuxNotification::WindowAdd { .. }
+            | TmuxNotification::WindowClose { .. }
+                if self.link.follows_active =>
+            {
+                self.follow_due = true;
             }
             // Held-pane process lifecycle: the daemon names the
             // pane (and the status when it read one) as the
@@ -779,6 +803,7 @@ impl Drain {
 
     /// Move a `workspace-active` mirror to the active pane.
     fn follow(&mut self) -> Follow {
+        self.follow_due = false;
         let moved = follow_active_workspace(
             &self.link,
             &self.session_id,
@@ -2255,6 +2280,7 @@ pub(super) mod tests {
             reseed: Reseed::default(),
             hold: Hold::default(),
             pane_closed: false,
+            follow_due: false,
             backoff: BACKOFF_INITIAL,
             connected_at: Instant::now(),
             pane_guard_buf: String::new(),

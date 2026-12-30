@@ -63,9 +63,9 @@ const MUX_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const MUX_CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The session id that makes a [`MuxPaneSelector::FromSessionId`] mirror
-/// follow the daemon's active workspace: each `%workspaces-changed` the
-/// daemon broadcasts re-resolves the mirror to the active workspace's
-/// active pane and re-seeds the viewers in place, no reconnect.
+/// follow the daemon's active workspace: every change of the active pane,
+/// window, session or workspace re-resolves the mirror to the active
+/// workspace's active pane and re-seeds the viewers in place, no reconnect.
 pub const ACTIVE_WORKSPACE_SESSION_ID: &str = "workspace-active";
 
 /// Which daemon pane a streaming session mirrors.

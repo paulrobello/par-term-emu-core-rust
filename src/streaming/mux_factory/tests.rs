@@ -5391,3 +5391,89 @@ fn shutdown_reason(updates: &mut tokio::sync::broadcast::Receiver<ServerMessage>
     });
     reason.expect("waited for it")
 }
+
+/// The `%N` of the active pane of the daemon's active session.
+fn active_pane(control: &mut MuxClient) -> u32 {
+    let session = control
+        .send("switch-client")
+        .expect("switch-client")
+        .join("");
+    control
+        .send(&format!("list-panes -t {}", session.trim()))
+        .expect("list-panes")
+        .iter()
+        .find(|row| row.trim_end().ends_with('*'))
+        .and_then(|row| {
+            row.split_whitespace()
+                .next()?
+                .strip_prefix('%')?
+                .parse()
+                .ok()
+        })
+        .expect("an active pane")
+}
+
+/// r5-mirror-01: a `workspace-active` mirror follows the active pane inside
+/// the workspace too, and a `pane-N` mirror stays.
+#[test]
+fn a_workspace_mirror_follows_every_change_of_the_active_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, first) = daemon();
+    let first: u32 = first
+        .split_whitespace()
+        .next()
+        .and_then(|p| p.strip_prefix('%')?.parse().ok())
+        .expect("a pane id");
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    let pinned_id = format!("pane-{first}");
+    let _pinned = mirror_session(&server, &pinned_id);
+    let pinned = factory.sessions.read()[pinned_id.as_str()].clone();
+
+    let mut step = |control: &mut MuxClient, command: &str| {
+        control.send(command).expect(command);
+        let want = active_pane(control);
+        wait(command, || {
+            (link.pane() != want).then(|| format!("shows %{}, active %{want}", link.pane()))
+        });
+        want
+    };
+    let home = control.send("switch-client").expect("session").join("");
+    let home = home.trim().to_string();
+    control.send("new-window -t stream").expect("new-window");
+    let windows = control.send("list-windows -t stream").expect("windows");
+    let id = |row: &String| row.split_whitespace().next().expect("id").to_string();
+    let (w0, w1) = (id(&windows[0]), id(&windows[1]));
+
+    let other = step(&mut control, &format!("select-window -t {w1}"));
+    assert_ne!(other, first, "select-window changed nothing");
+    step(&mut control, &format!("select-window -t {w0}"));
+    let split = step(&mut control, &format!("split-window -t %{first}"));
+    assert_ne!(split, first, "split-window changed nothing");
+    step(&mut control, &format!("select-pane -t %{first}"));
+    let second = step(&mut control, "new-session -s b");
+    step(&mut control, &format!("switch-client -t {home}"));
+    step(&mut control, "switch-client -t b");
+    step(&mut control, &format!("switch-client -t {home}"));
+    step(&mut control, &format!("break-pane -s %{split}"));
+    step(&mut control, &format!("join-pane -s %{split} -t %{first}"));
+    step(&mut control, &format!("select-pane -t %{split}"));
+    step(&mut control, &format!("break-pane -s %{first}"));
+
+    // A tab of a session that is not shown moves nothing: the next command's
+    // change arrives, and the mirror was on the shown pane until then.
+    control.send("new-window -t b").expect("background window");
+    let background = control.send("list-windows -t b").expect("windows");
+    let shown = link.pane();
+    control
+        .send(&format!("select-window -t {}", id(&background[1])))
+        .expect("select in the background");
+    assert_eq!(active_pane(&mut control), shown);
+    step(&mut control, &format!("select-window -t {w1}"));
+
+    assert_ne!(second, first);
+    assert_eq!(pinned.pane(), first, "a pane-{first} mirror moved");
+    assert!(link.alive.load(Ordering::Relaxed));
+}

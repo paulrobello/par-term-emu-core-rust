@@ -133,7 +133,8 @@ pub(super) struct MirrorLink {
     /// ([`history_flag`]).
     pub(super) history: String,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
-    /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
+    /// follow every change of the active pane, window, session or workspace;
+    /// `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,
     /// The daemon's build stamp from the connect-time version exchange, or
     /// `unknown` for a legacy daemon: carried on this session's log lines
