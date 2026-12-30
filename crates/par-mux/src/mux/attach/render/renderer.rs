@@ -12,6 +12,9 @@ use std::collections::HashMap;
 
 pub(super) use super::{pane_chrome::*, sink::*};
 // Reached only by the render tests (`map_color`).
+#[cfg(test)]
+pub(super) use super::paint::*;
+
 /// Whether `rect` has a neighbour to its right and one below: the panes of a
 /// layout tile the window, so any edge short of the layout's extent does.
 fn neighbours(rect: &PaneRect, layout: &[PaneRect]) -> (bool, bool) {
@@ -20,9 +23,6 @@ fn neighbours(rect: &PaneRect, layout: &[PaneRect]) -> (bool, bool) {
         layout.iter().any(|r| r.y + r.height > rect.y + rect.height),
     )
 }
-
-#[cfg(test)]
-pub(super) use super::paint::*;
 
 /// Every display option a [`PaneRenderer`] paints with, as one value.
 /// The session owns the configured value and [`PaneRenderer::with_options`]
@@ -586,9 +586,11 @@ impl PaneRenderer {
     /// interior inside the one-cell border ring when the per-pane-border
     /// option is on (a pane too small to carry a ring keeps its full
     /// rect), narrowed by one more column when the scrollbar gutter is
-    /// reserved. The same [`PaneChrome::interior`] the daemon's division
-    /// sizes each pane's PTY with, so paint, mouse, cursor, and the PTY
-    /// grid agree on one interior.
+    /// reserved. A reserved shared divider takes the last column or row of
+    /// a pane with a neighbour there. The same
+    /// [`PaneChrome::interior_beside`] the daemon's division sizes each
+    /// pane's PTY with, so paint, mouse, cursor, and the PTY grid agree on
+    /// one interior.
     pub(super) fn content_view(&self, rect: &PaneRect) -> (u16, u16, u16, u16) {
         let (right, below) = neighbours(rect, &self.layout);
         self.chrome()

@@ -76,12 +76,13 @@ pub struct PaneGeometry {
 /// The per-pane chrome a render client paints inside every pane rect, as
 /// declared on its size report (`refresh-client -C WxH -I …`): the gap
 /// band per side (`pane-gaps`), the one-cell border ring (`pane-borders`),
-/// and the reserved scrollbar-gutter column (`scrollbar-gutter`).
+/// the reserved scrollbar-gutter column (`scrollbar-gutter`), and the shared
+/// divider line.
 ///
 /// The daemon's division reserves it (tmux's reserve-border-lines model):
 /// pane RECTS keep their full geometry — layout strings stay
 /// tmux-compatible — while each pane's PTY is sized to
-/// [`Self::interior`]. The attach client's paint/mouse/cursor inset runs
+/// [`Self::interior_beside`]. The attach client's paint/mouse/cursor inset runs
 /// through the same function, so the painted interior and the PTY grid
 /// are one computation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
