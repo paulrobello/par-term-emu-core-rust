@@ -287,28 +287,28 @@ fn test_parse_output_single_space_crlf() {
 fn test_unescape_output() {
     // Test newline escape
     assert_eq!(
-        TmuxControlParser::unescape_output("Hello\\012World"),
+        TmuxControlParser::unescape_output(b"Hello\\012World"),
         b"Hello\nWorld"
     );
 
     // Test backslash escape
     assert_eq!(
-        TmuxControlParser::unescape_output("Path\\134file"),
+        TmuxControlParser::unescape_output(b"Path\\134file"),
         b"Path\\file"
     );
 
     // Test tab escape
-    assert_eq!(TmuxControlParser::unescape_output("A\\011B"), b"A\tB");
+    assert_eq!(TmuxControlParser::unescape_output(b"A\\011B"), b"A\tB");
 
     // Test multiple escapes
     assert_eq!(
-        TmuxControlParser::unescape_output("\\033[32mGreen\\033[0m"),
+        TmuxControlParser::unescape_output(b"\\033[32mGreen\\033[0m"),
         b"\x1b[32mGreen\x1b[0m"
     );
 
     // Test no escapes
     assert_eq!(
-        TmuxControlParser::unescape_output("Plain text"),
+        TmuxControlParser::unescape_output(b"Plain text"),
         b"Plain text"
     );
 }
@@ -1195,7 +1195,7 @@ fn par_mux_extension_optional_fields_decode() {
 /// never eaten.
 #[test]
 fn unescape_output_keeps_invalid_escapes_literal() {
-    let decode = |s: &str| TmuxControlParser::unescape_output(s);
+    let decode = |s: &str| TmuxControlParser::unescape_output(s.as_bytes());
     assert_eq!(decode("\\101\\102"), b"AB");
     assert_eq!(decode("\\400"), b"\\400", "past 0o377 is not a byte");
     assert_eq!(decode("\\189"), b"\\189", "8 and 9 are not octal digits");
@@ -1360,5 +1360,87 @@ fn control_output_split_anywhere_gives_the_same_notifications() {
             got.extend(parser.parse(&input[second..]));
             assert_eq!(format!("{got:?}"), whole, "{at} {second}");
         }
+    }
+}
+
+/// tmux sends bytes from 0x80 raw and may split a character over two lines
+/// (r4-clients-02): each line keeps its bytes, for the consumer's terminal
+/// to join.
+#[test]
+fn output_keeps_raw_bytes_of_a_split_character() {
+    let mut parser = TmuxControlParser::new(true);
+    let got = parser.parse(
+        b"%output %0 A\xe2\x94\n%output %0 \x82B\n%output %0 gen=3 \xff\n\
+          %extended-output %0 5 : A\xe2\x94\n%extended-output %0 5 : \x82B\n\
+          %extended-output %0 5 x : \xff\n",
+    );
+    let data: Vec<&[u8]> = got
+        .iter()
+        .map(|n| match n {
+            TmuxNotification::Output { data, .. }
+            | TmuxNotification::ExtendedOutput { data, .. } => data.as_slice(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let want: [&[u8]; 6] = [
+        b"A\xe2\x94",
+        b"\x82B",
+        b"\xff",
+        b"A\xe2\x94",
+        b"\x82B",
+        b"\xff",
+    ];
+    assert_eq!(data, want);
+}
+
+/// tmux(1): a notification never occurs inside an output block, so the text
+/// of a command reply stays text (r4-clients-01).
+#[test]
+fn reply_block_lines_are_not_notifications() {
+    let wire: &[u8] = b"%begin 1 5 1\n%exit\r\n%output %99 forged\n\n    indented \n%end 1 4 1\n\
+                        %begin 1 6 1\n\xff\n%error 1 5 1\n%sessions-changed\n";
+    let body: [&[u8]; 7] = [
+        b"%exit",
+        b"%output %99 forged",
+        b"",
+        b"    indented ",
+        b"%end 1 4 1",
+        b"%begin 1 6 1",
+        b"\xff",
+    ];
+    let whole = TmuxControlParser::new(true).parse(wire);
+    let kinds: Vec<&str> = whole.iter().map(|n| n.notification_type()).collect();
+    let mut want = vec!["begin"];
+    want.extend(["reply-body"; 7]);
+    want.extend(["error", "sessions-changed"]);
+    assert_eq!(kinds, want);
+    for (got, line) in whole[1..8].iter().zip(body) {
+        assert_eq!(
+            got,
+            &TmuxNotification::ReplyBody {
+                command_number: 5,
+                data: line.to_vec()
+            }
+        );
+    }
+    for split in 0..=wire.len() {
+        let mut parser = TmuxControlParser::new(true);
+        let mut got = parser.parse(&wire[..split]);
+        got.extend(parser.parse(&wire[split..]));
+        assert_eq!(got, whole, "split at {split}");
+    }
+}
+
+#[test]
+fn dropping_control_state_closes_the_open_reply_block() {
+    let resets: [fn(&mut TmuxControlParser); 2] = [TmuxControlParser::clear_buffer, |p| {
+        p.set_control_mode(false);
+        p.set_control_mode(true);
+    }];
+    for reset in resets {
+        let mut parser = TmuxControlParser::new(true);
+        parser.parse(b"%begin 1 5 1\n");
+        reset(&mut parser);
+        assert_eq!(parser.parse(b"%exit\n"), [TmuxNotification::Exit]);
     }
 }

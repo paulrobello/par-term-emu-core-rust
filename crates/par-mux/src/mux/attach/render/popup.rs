@@ -15,13 +15,13 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
-use super::paint::{map_color, map_flags, pane_fg};
+use super::paint::{map_flags, pane_bg, pane_fg};
+use super::underline::Underline;
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::settings_write::{edit_popups, PopupEdit, PopupError};
 use crate::mux::pane_stream::{ReplayFlags, StreamEvent};
 use crate::mux::popup::{resolve_geometry, CellRect, Popup};
-use par_term_emu_core::color::{Color as CoreColor, NamedColor};
 use ratatui::buffer::CellDiffOption;
 use ratatui::style::Style as RtStyle;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -89,14 +89,18 @@ pub(super) fn open_stream(
     let (tx, events) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(Some(mut event)) = reader.next_event() {
-            // The popup's mirror encodes its keys, and the seed bytes do not
-            // say which keyboard reporting the pane asked for.
-            if let (StreamEvent::Seed { seed, .. }, Some((flags, level))) =
-                (&mut event, reader.keyboard())
-            {
-                seed.extend(crate::mux::attach::reporting::pushed_flags(flags));
-                if level != 0 {
-                    seed.extend(format!("\x1b[>4;{level}m").into_bytes());
+            // The popup's mirror encodes its keys and paints its colours,
+            // and the seed bytes carry neither the keyboard reporting the
+            // pane asked for nor the colours its program set.
+            if let StreamEvent::Seed { seed, .. } = &mut event {
+                if let Some((flags, level)) = reader.keyboard() {
+                    seed.extend(crate::mux::attach::reporting::pushed_flags(flags));
+                    if level != 0 {
+                        seed.extend(format!("\x1b[>4;{level}m").into_bytes());
+                    }
+                }
+                if let Some(colors) = reader.colors() {
+                    seed.extend_from_slice(colors.as_bytes());
                 }
             }
             let replay = match event {
@@ -289,9 +293,11 @@ impl PaneRenderer {
                     symbol.push(*comb);
                 }
                 cell.set_symbol(&symbol);
-                cell.set_fg(pane_fg(core.fg(), self.text));
-                if !matches!(core.bg(), CoreColor::Named(NamedColor::Black)) {
-                    cell.set_bg(map_color(core.bg()));
+                let term = emulator.terminal();
+                cell.set_fg(pane_fg(core.fg(), term, self.text));
+                // The box fill under it already carries the theme.
+                if let Some(bg) = pane_bg(core.bg(), term, None) {
+                    cell.set_bg(bg);
                 }
                 cell.set_style(map_flags(core.flags()));
                 // After the paint, which drops the cell's border: the
@@ -306,6 +312,8 @@ impl PaneRenderer {
                         },
                     );
                 }
+                self.frames
+                    .set_underline(x, y, Underline::of(core, emulator.terminal()));
                 if let (Some(pane), Some(id)) = (popup_pane, core.flags().hyperlink_id) {
                     self.frames.set_link(x, y, LinkRef { pane, id: id.get() });
                 }
@@ -370,8 +378,15 @@ impl WindowSession {
             pane: None,
             link: None,
         });
+        // A transient window is left out of the daemon's saved state; an
+        // older daemon refuses the flag it does not know.
+        let transient = if conn.has_command_feature("new-window", "transient") {
+            " --transient"
+        } else {
+            ""
+        };
         let command = format!(
-            "new-window -t {} -n {POPUP_WINDOW_NAME} -- {start}",
+            "new-window -t {} -n {POPUP_WINDOW_NAME}{transient} -- {start}",
             self.window
         );
         self.send_then(conn, &command, |s, c, reply| {
@@ -489,6 +504,7 @@ impl WindowSession {
                     if let (Some(emulator), Some(flags)) = (emulator, replay) {
                         emulator.set_xterm_resize(flags.reflow);
                         emulator.set_replay_keyboard(flags.keyboard);
+                        emulator.set_replay_colors(flags.colors);
                         // The lines join back exactly, as for a tiled pane.
                         emulator.replay(body.join("\n").as_bytes());
                     }

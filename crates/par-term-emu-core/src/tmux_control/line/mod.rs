@@ -14,10 +14,22 @@ mod window;
 pub(in crate::tmux_control) use output::unescape_output;
 
 /// Parse a single line into a notification
-pub(super) fn parse_line(line: &str) -> Option<TmuxNotification> {
+///
+/// Pane output is read from the raw bytes: tmux sends bytes from 0x80 as they
+/// are, and may split one character over two lines.
+pub(super) fn parse_line(raw: &[u8]) -> Option<TmuxNotification> {
     // Only trim leading whitespace - trailing whitespace may be significant
     // for %output notifications where space is the actual output data.
-    let line = line.trim_start();
+    let text = String::from_utf8_lossy(raw);
+    let line = text.trim_start();
+    // What was trimmed is valid UTF-8, so it has the same length in `raw`.
+    let raw = &raw[text.len() - line.len()..];
+    if let Some(args) = raw.strip_prefix(b"%output ") {
+        return output::parse_output(args);
+    }
+    if let Some(args) = raw.strip_prefix(b"%extended-output ") {
+        return output::parse_extended_output(args);
+    }
 
     // Empty lines are ignored
     if line.is_empty() {
@@ -41,7 +53,7 @@ pub(super) fn parse_line(line: &str) -> Option<TmuxNotification> {
         "begin" => command::parse_begin(args),
         "end" => command::parse_end(args),
         "error" => command::parse_error(args),
-        "output" => output::parse_output(args),
+        "output" => output::parse_output(args.as_bytes()),
         "pane-damage" => output::parse_output_damage(args),
         "pane-mode-changed" => window::parse_pane_mode_changed(args),
         "window-pane-changed" => window::parse_window_pane_changed(args),
@@ -63,7 +75,7 @@ pub(super) fn parse_line(line: &str) -> Option<TmuxNotification> {
         "client-left" => session::parse_client_left(args),
         "exit" => Some(TmuxNotification::Exit),
         "pause" => output::parse_pause(args),
-        "extended-output" => output::parse_extended_output(args),
+        "extended-output" => output::parse_extended_output(args.as_bytes()),
         "continue" => output::parse_continue(args),
         "subscription-changed" => misc::parse_subscription_changed(args),
         "layout-change" => window::parse_layout_change(args),
@@ -89,7 +101,7 @@ mod tests {
     use super::*;
 
     fn line(s: &str) -> Option<TmuxNotification> {
-        parse_line(s)
+        parse_line(s.as_bytes())
     }
 
     #[test]

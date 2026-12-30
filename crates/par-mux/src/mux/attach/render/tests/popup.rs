@@ -82,7 +82,19 @@ fn popup_session(
     crate::mux::attach::conn::AttachConn,
     WindowSession,
 ) {
-    let mut replies = std::collections::HashMap::new();
+    popup_session_with(tag, std::collections::HashMap::new())
+}
+
+/// [`popup_session`] with more canned replies for the fake daemon.
+#[cfg(unix)]
+fn popup_session_with(
+    tag: &str,
+    mut replies: std::collections::HashMap<String, String>,
+) -> (
+    std::sync::mpsc::Receiver<(String, String)>,
+    crate::mux::attach::conn::AttachConn,
+    WindowSession,
+) {
     replies.insert("new-window *".to_string(), "@7".to_string());
     replies.insert("list-panes -t @7".to_string(), "%9 0 *".to_string());
     let (rx, conn, mut session) = two_pane_session(
@@ -170,6 +182,23 @@ fn popup_key_opens_a_scratch_window_and_mirrors_its_stream() {
     assert!(
         title.contains("git"),
         "the border carries the title: {title:?}"
+    );
+}
+
+/// A daemon that announces `new-window transient` gets the scratch
+/// window marked; the line for one that does not is pinned above.
+#[cfg(unix)]
+#[test]
+fn a_popup_window_is_transient_where_the_daemon_knows_the_flag() {
+    let replies = std::collections::HashMap::from([(
+        "list-commands".to_string(),
+        "new-window detached transient\nfeatures replay-held-state".to_string(),
+    )]);
+    let (rx, mut conn, mut session) = popup_session_with("popuptransient", replies);
+    chord(&mut session, &mut conn, b't');
+    assert_eq!(
+        wait_recorded(&rx, "new-window"),
+        "new-window -t @0 -n popup --transient -- lazygit"
     );
 }
 

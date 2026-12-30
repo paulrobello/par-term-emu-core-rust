@@ -2,9 +2,11 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
+use super::underline::Underline;
 use super::{PaneRect, PaneRenderer};
 use par_term_emu_core::cell::{Cell, CellFlags};
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
+use par_term_emu_core::terminal::Terminal;
 use ratatui::buffer::CellDiffOption;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 
@@ -33,11 +35,49 @@ pub(super) fn map_color(color: CoreColor) -> RtColor {
     }
 }
 
-/// A pane cell's foreground: the default takes `text` when one is in force.
-pub(super) fn pane_fg(color: CoreColor, text: Option<RtColor>) -> RtColor {
-    match (color, text) {
-        (CoreColor::Named(NamedColor::White), Some(text)) => text,
-        _ => map_color(color),
+/// A colour a pane names, with the palette entry its program set (OSC 4)
+/// written out: the host's palette does not hold it.
+pub(super) fn program_color(color: CoreColor, term: &Terminal) -> RtColor {
+    let mapped = map_color(color);
+    let RtColor::Indexed(index) = mapped else {
+        return mapped;
+    };
+    term.program_palette()
+        .get(&index)
+        .map_or(mapped, |&(r, g, b)| RtColor::Rgb(r, g, b))
+}
+
+/// A pane cell's foreground: the default takes the program's (OSC 10),
+/// else `text` when one is in force. The default marker follows no palette
+/// entry.
+pub(super) fn pane_fg(color: CoreColor, term: &Terminal, text: Option<RtColor>) -> RtColor {
+    let marker = CoreColor::Named(NamedColor::White);
+    if color != marker {
+        return program_color(color, term);
+    }
+    match (term.default_fg(), text) {
+        (set, _) if set != marker => map_color(set),
+        (_, Some(text)) => text,
+        _ => map_color(marker),
+    }
+}
+
+/// A pane cell's background, `None` for the fill under it: the default
+/// takes the program's (OSC 11), else `theme`.
+pub(super) fn pane_bg(
+    color: CoreColor,
+    term: &Terminal,
+    theme: Option<RtColor>,
+) -> Option<RtColor> {
+    let marker = CoreColor::Named(NamedColor::Black);
+    if color != marker {
+        return Some(program_color(color, term));
+    }
+    let set = term.default_bg();
+    if set == marker {
+        theme
+    } else {
+        Some(map_color(set))
     }
 }
 
@@ -148,6 +188,8 @@ impl PaneRenderer {
                         },
                     );
                 }
+                self.frames
+                    .set_underline(x, y, Underline::of(core_cell, emulator.terminal()));
                 let cell = &mut self.frames.buffer[(x, y)];
                 cell.reset();
                 if let Some(bg) = self.bg {
@@ -160,25 +202,28 @@ impl PaneRenderer {
                 } else {
                     cell.set_char(core_cell.base_char());
                 }
-                cell.set_fg(pane_fg(core_cell.fg(), self.text));
+                cell.set_fg(pane_fg(core_cell.fg(), emulator.terminal(), self.text));
                 // Blank-cell background semantics: the core grid marks
-                // unwritten cells bg-black. A blank carries the probed
-                // theme bg when the probe succeeded (the frame fill rule)
-                // and terminal-default when it failed — palette black is
-                // never painted for blank cells.
-                if matches!(core_cell.bg(), CoreColor::Named(NamedColor::Black)) {
-                    if let Some(bg) = self.bg {
-                        cell.set_bg(bg);
-                    }
-                } else {
-                    cell.set_bg(map_color(core_cell.bg()));
+                // unwritten cells bg-black. A blank carries the program's
+                // or the probed theme bg, and terminal-default when there
+                // is neither — palette black is never painted for blank
+                // cells.
+                if let Some(bg) = pane_bg(core_cell.bg(), emulator.terminal(), self.bg) {
+                    cell.set_bg(bg);
                 }
                 cell.set_style(map_flags(core_cell.flags()));
                 // The selection reverses its cells — whole lines in
                 // scroll mode, the drag's span for a mouse selection,
                 // the column slice for copy mode's block.
+                // A wide character is one cell here: either of its
+                // columns takes it.
+                let at = usize::from(col);
+                let right = (core_cell.width() == 2).then_some(at + 1);
                 if let Some(selection) = self.selection {
-                    if selection.covers(rect.pane, abs_line, usize::from(col)) {
+                    if std::iter::once(at)
+                        .chain(right)
+                        .any(|c| selection.covers(rect.pane, abs_line, c))
+                    {
                         let style = cell.style().add_modifier(RtModifier::REVERSED);
                         cell.set_style(style);
                     }
@@ -186,7 +231,10 @@ impl PaneRenderer {
                 // Copy mode's cursor cell paints reversed (the mode's
                 // own cursor; the host cursor is hidden while it is up).
                 if let Some((pane, line, cursor_col)) = self.copy_cursor {
-                    if pane == rect.pane && line == abs_line && cursor_col == usize::from(col) {
+                    if pane == rect.pane
+                        && line == abs_line
+                        && (cursor_col == at || Some(cursor_col) == right)
+                    {
                         let style = cell.style().add_modifier(RtModifier::REVERSED);
                         cell.set_style(style);
                     }

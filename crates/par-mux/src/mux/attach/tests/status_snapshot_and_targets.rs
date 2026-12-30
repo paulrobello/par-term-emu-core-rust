@@ -221,6 +221,7 @@ fn two_session_query(
             generation: None,
             reflow: false,
             keyboard: None,
+            colors: None,
         })
     }
 }
@@ -315,6 +316,7 @@ fn picked_target_stays_out_of_the_way() {
             generation: None,
             reflow: false,
             keyboard: None,
+            colors: None,
         })
     };
     assert_eq!(
@@ -342,6 +344,7 @@ fn prefer_default_workspace_picks_the_default_workspaces_session() {
                 generation: None,
                 reflow: false,
                 keyboard: None,
+                colors: None,
             })
         },
         None,
@@ -374,6 +377,7 @@ fn prefer_default_workspace_falls_back_to_the_first_workspace() {
                 generation: None,
                 reflow: false,
                 keyboard: None,
+                colors: None,
             })
         },
         None,
@@ -404,6 +408,7 @@ fn prefer_default_workspace_keeps_the_single_workspace_rule() {
                     generation: None,
                     reflow: false,
                     keyboard: None,
+                    colors: None,
                 })
             },
             None,
@@ -511,4 +516,32 @@ fn serve_legacy(stream: crate::mux::LocalStream, tx: std::sync::mpsc::Sender<(St
             .ok();
         writer.flush().ok();
     }
+}
+
+/// With no `-t`, the session's ACTIVE window is attached, not the first
+/// listed one (r4-new-code-06).
+#[test]
+fn default_target_is_the_active_window_not_the_first() {
+    let script = [
+        ("list-sessions", "+0: default: $0: att"),
+        ("list-windows -t $0", "@0 - a\n@1 * 0"),
+        ("list-panes -t @0", "%0 0 *"),
+        ("list-panes -t @1", "%1 0 *"),
+    ]
+    .map(|(command, reply)| (command.to_string(), reply.to_string()));
+    let (_daemon, path) = scripted_daemon("active", script.into());
+    let mut conn = conn::AttachConn::connect(&path).expect("connect");
+    assert_eq!(resolve_target(&mut conn, None).expect("resolve"), "%1");
+}
+
+#[test]
+fn default_target_names_a_session_with_no_windows() {
+    let script = std::collections::HashMap::from([(
+        "list-sessions".to_string(),
+        "+0: default: $3: att".to_string(),
+    )]);
+    let (_daemon, path) = scripted_daemon("nowin", script);
+    let mut conn = conn::AttachConn::connect(&path).expect("connect");
+    let err = resolve_target(&mut conn, None).expect_err("no windows");
+    assert!(err.contains("$3"), "{err}");
 }

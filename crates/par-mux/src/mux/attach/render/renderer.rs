@@ -750,6 +750,13 @@ impl PaneRenderer {
         }
     }
 
+    /// The program colours `pane`'s replay reply named.
+    pub(crate) fn set_pane_replay_colors(&mut self, pane: u32, colors: Option<String>) {
+        if let Some(emulator) = self.emulators.get_mut(&pane) {
+            emulator.set_replay_colors(colors);
+        }
+    }
+
     /// Put `pane`'s emulator on the daemon pane's resize reflow mode
     /// (ENH-045): `on` when the pane's replay reply carried `reflow=1`.
     /// From then on an in-place re-fit moves the emulator's lines the way

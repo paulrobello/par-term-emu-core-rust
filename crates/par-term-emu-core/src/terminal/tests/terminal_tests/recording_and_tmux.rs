@@ -224,8 +224,8 @@ fn test_tmux_control_mode_suppresses_raw_protocol() {
 
     // Send tmux control protocol data
     term.process(b"%begin 1234567890 1\n");
-    term.process(b"%output %1 Hello World\n");
     term.process(b"%end 1234567890 1\n");
+    term.process(b"%output %1 Hello World\n");
 
     // The terminal should NOT display the raw protocol
     let content = term.content();
@@ -283,7 +283,7 @@ fn test_tmux_auto_detect_handles_race_condition() {
     // Note: control_mode is still false here
 
     // Data arrives with shell prompt followed by tmux protocol
-    term.process(b"$ tmux -CC\n%begin 1234567890 1\n%output %1 Test\n");
+    term.process(b"$ tmux -CC\n%begin 1234567890 1\n%end 1234567890 1\n%output %1 Test\n");
 
     // The shell prompt should be displayed
     let content = term.content();

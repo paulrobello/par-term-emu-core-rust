@@ -857,3 +857,48 @@ fn a_missed_or_cancelled_search_keeps_no_other_searchs_matches() {
     }
     assert_eq!(after_search(b"/x\x1bn").1, "no search");
 }
+
+/// The status row as the host holds it, after the diffs so far.
+fn status_after(row: &mut [String], session: &mut WindowSession) -> String {
+    for (x, _, cell) in session.chrome.status_row.diff() {
+        row[usize::from(x)] = cell.symbol().to_string();
+    }
+    row.concat()
+}
+
+/// r4-new-code-05: the COPY badge goes with copy mode, however it is left.
+#[test]
+fn leaving_copy_mode_redraws_the_status_row() {
+    for leave in ["q", "esc", "modal"] {
+        let (_rx, mut conn, mut session) = two_pane_session("cm-badge", FakeScript::default());
+        let mut row = vec![" ".to_string(); 80];
+        chord(&mut session, &mut conn, b'[');
+        assert!(status_after(&mut row, &mut session).contains("COPY"));
+        match leave {
+            "q" => drop(session.route_plain(b"q", &mut conn)),
+            "esc" => session.leave_copy_mode(),
+            _ => session.enter_resize(),
+        }
+        let after = status_after(&mut row, &mut session);
+        assert!(!after.contains("COPY"), "{leave}: {after:?}");
+    }
+}
+
+/// r4-new-code-05: a V-LINE selection the cleared history took goes from
+/// the status row too.
+#[test]
+fn a_cleared_history_redraws_the_copy_badge() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-badge-ed3", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"g", &mut conn);
+    session.route_plain(b"g", &mut conn);
+    session.route_plain(b"V", &mut conn);
+    let mut row = vec![" ".to_string(); 80];
+    assert!(status_after(&mut row, &mut session).contains("V-LINE"));
+
+    session.feed_pane("%1", b"\x1b[3J", None);
+
+    let after = status_after(&mut row, &mut session);
+    assert!(!after.contains("V-LINE"), "{after:?}");
+}
