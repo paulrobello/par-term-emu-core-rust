@@ -397,6 +397,10 @@ impl<T: WsTransport> Bounded<T> {
         bounded!(self, self.inner.send(msg))
     }
 
+    pub(super) async fn send_encoded(&mut self, bytes: Vec<u8>) -> Result<()> {
+        bounded!(self, self.inner.send_encoded(bytes))
+    }
+
     pub(super) async fn ping(&mut self, payload: [u8; 8]) -> Result<()> {
         bounded!(self, self.inner.ping(payload))
     }

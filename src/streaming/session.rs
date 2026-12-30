@@ -654,6 +654,14 @@ pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
 
 const MAX_REPLAYED_KEYBOARD_ENTRIES: usize = 16;
 
+/// Where one viewer's subscription stood: the session's broadcast count and
+/// the messages its receiver held.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutputPosition {
+    sent: u64,
+    queued: usize,
+}
+
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
 /// [`OutputCut::apply`] drops it from the head of the stream so the first
@@ -1465,15 +1473,34 @@ impl StreamSessionState {
     /// The broadcast position is read first, so nothing sent in between can
     /// be lost. A receiver that has lagged reports more than it holds, and
     /// its next `recv` fails with `Lagged`, which replaces this cut.
+    #[cfg(test)]
     pub(crate) fn resnapshot<T>(
         &self,
         rx: &broadcast::Receiver<ServerMessage>,
         snapshot: impl FnOnce(&Terminal) -> T,
     ) -> (T, OutputCut) {
-        let (sent, queued) = {
-            let sent = self.output_sent.lock();
-            (*sent, rx.len())
-        };
+        self.resnapshot_at(self.output_position(rx), snapshot)
+    }
+
+    /// Where the subscription `rx` stands, for [`Self::resnapshot_at`].
+    pub(crate) fn output_position(
+        &self,
+        rx: &broadcast::Receiver<ServerMessage>,
+    ) -> OutputPosition {
+        let sent = self.output_sent.lock();
+        OutputPosition {
+            sent: *sent,
+            queued: rx.len(),
+        }
+    }
+
+    /// [`Self::resnapshot`] for a position read before, on the task that owns
+    /// the receiver.
+    pub(crate) fn resnapshot_at<T>(
+        &self,
+        OutputPosition { sent, queued }: OutputPosition,
+        snapshot: impl FnOnce(&Terminal) -> T,
+    ) -> (T, OutputCut) {
         let terminal = self.terminal.read();
         let cut = self
             .output_applied
@@ -1498,11 +1525,17 @@ impl StreamSessionState {
     /// The frames for a viewer that lagged, and the cut for what follows. A
     /// counted session leads with the size, since the covered resizes are
     /// dropped and the restore carries none.
+    #[cfg(test)]
     pub(crate) fn lag_resync(
         &self,
         rx: &broadcast::Receiver<ServerMessage>,
     ) -> (Vec<ServerMessage>, OutputCut) {
-        self.resnapshot(rx, |terminal| {
+        self.lag_resync_at(self.output_position(rx))
+    }
+
+    /// [`Self::lag_resync`] for a position read before.
+    pub(crate) fn lag_resync_at(&self, at: OutputPosition) -> (Vec<ServerMessage>, OutputCut) {
+        self.resnapshot_at(at, |terminal| {
             let mut frames = Vec::new();
             if self.output_applied.read().is_some() {
                 let (cols, rows) = terminal.size();

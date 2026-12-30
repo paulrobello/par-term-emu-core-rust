@@ -1,6 +1,7 @@
 //! One WebSocket client session: handshake follow-up, session binding,
 //! and the bidirectional run loop (tungstenite and axum transports).
 
+use super::messages::{encode_frames, off_runtime, snapshot_slot};
 use super::*;
 
 impl StreamingServer {
@@ -359,36 +360,78 @@ impl StreamingServer {
                         }
                         Ok(msg_opt) => match msg_opt {
                         Some(client_msg) => {
-                            let replies = if matches!(
-                                client_msg,
-                                crate::streaming::protocol::ClientMessage::RequestRefresh
-                            ) {
-                                let (replies, cut) = Self::refresh_replies(
-                                    &session,
-                                    session.viewer_declares_cell_borders(client_id),
-                                    &output_rx,
-                                );
-                                output_cut = cut;
-                                replies
-                                    .into_iter()
-                                    .filter(|reply| resync_frame_wanted(reply, &subscriptions))
-                                    .collect()
-                            } else {
-                            self
-                                .handle_client_message(
-                                    &session,
-                                    ConnCtx {
+                            // Whole-history replies come back already
+                            // encoded, built off the runtime.
+                            let (encoded, replies) = match client_msg {
+                                ClientMessage::RequestRefresh => {
+                                    // The turn first, then the position: it
+                                    // must be current when the screen is read.
+                                    let slot = snapshot_slot().await;
+                                    let at = session.output_position(&output_rx);
+                                    let borders = session.viewer_declares_cell_borders(client_id);
+                                    let shown = Arc::clone(&session);
+                                    let wanted = subscriptions.clone();
+                                    let built = off_runtime(slot, move || {
+                                        let (replies, cut) =
+                                            Self::refresh_replies_at(&shown, borders, at);
+                                        let replies = replies
+                                            .into_iter()
+                                            .filter(|reply| resync_frame_wanted(reply, &wanted));
+                                        (encode_frames(replies), cut)
+                                    });
+                                    let Some((frames, cut)) = built.await else {
+                                        break;
+                                    };
+                                    output_cut = cut;
+                                    (frames, Vec::new())
+                                }
+                                ClientMessage::SnapshotRequest {
+                                    scope,
+                                    max_commands,
+                                } => {
+                                    let terminal = Arc::clone(&session.terminal);
+                                    let built = off_runtime(snapshot_slot().await, move || {
+                                        encode_frames([Self::build_snapshot_message(
+                                            &terminal,
+                                            &scope,
+                                            max_commands,
+                                        )])
+                                    });
+                                    let Some(frames) = built.await else {
+                                        break;
+                                    };
+                                    (frames, Vec::new())
+                                }
+                                client_msg => {
+                                    let ctx = ConnCtx {
                                         transport_label,
                                         client_id,
                                         read_only,
-                                    },
-                                    &mut subscriptions,
-                                    &mut rate_limiter,
-                                    &mut notices,
-                                    client_msg,
-                                )
-                                .await
+                                    };
+                                    let replies = self
+                                        .handle_client_message(
+                                            &session,
+                                            ctx,
+                                            &mut subscriptions,
+                                            &mut rate_limiter,
+                                            &mut notices,
+                                            client_msg,
+                                        )
+                                        .await;
+                                    (Vec::new(), replies)
+                                }
                             };
+                            for frame in encoded {
+                                if let Err(e) = client.send_encoded(frame).await {
+                                    crate::debug_error!(
+                                        "STREAMING",
+                                        "Failed to send reply to {} {}: {}",
+                                        transport_label,
+                                        client_id,
+                                        e
+                                    );
+                                }
+                            }
                             for reply in replies {
                                 if let Err(e) = client.send(reply).await {
                                     crate::debug_error!(
@@ -442,16 +485,24 @@ impl StreamingServer {
                             // transition.
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
-                            let (frames, cut) = session.lag_resync(&output_rx);
+                            let slot = snapshot_slot().await;
+                            let at = session.output_position(&output_rx);
+                            let lagged = Arc::clone(&session);
+                            let wanted = subscriptions.clone();
+                            let built = off_runtime(slot, move || {
+                                let (frames, cut) = lagged.lag_resync_at(at);
+                                let frames = frames.into_iter().filter(|frame| {
+                                    resync_frame_wanted(frame, &wanted)
+                                        && (draws_borders || !is_border_frame(frame))
+                                });
+                                (encode_frames(frames), cut)
+                            });
+                            let Some((frames, cut)) = built.await else {
+                                break;
+                            };
                             output_cut = cut;
                             for frame in frames {
-                                if !resync_frame_wanted(&frame, &subscriptions) {
-                                    continue;
-                                }
-                                if !draws_borders && is_border_frame(&frame) {
-                                    continue;
-                                }
-                                if client.send(frame).await.is_err() {
+                                if client.send_encoded(frame).await.is_err() {
                                     break;
                                 }
                             }
