@@ -159,26 +159,20 @@ import time
 import os
 
 log_file = "{log_file}"
-count = [0]
+# The second SIGWINCH of a resize can interrupt the handler: one unbuffered
+# append per line keeps the lines whole.
+log_fd = os.open(log_file, os.O_WRONLY | os.O_APPEND)
 
 def sigwinch_handler(signum, frame):
-    count[0] += 1
-    with open(log_file, 'a') as f:
-        f.write(f'SIGWINCH:{{count[0]}}\\n')
-        f.flush()
+    result = fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b'\\x00' * 8)
+    rows, cols, _, _ = struct.unpack('HHHH', result)
+    os.write(log_fd, f'SIGWINCH:{{cols}}x{{rows}}\\n'.encode())
 
 signal.signal(signal.SIGWINCH, sigwinch_handler)
+os.write(log_fd, b'STARTED\\n')
 
-with open(log_file, 'w') as f:
-    f.write('STARTED\\n')
-    f.flush()
-
-while not os.path.exists(log_file + '.done'):
-    time.sleep(0.05)
-
-with open(log_file, 'a') as f:
-    f.write(f'TOTAL:{{count[0]}}\\n')
-    f.flush()
+for i in range(1200):
+    time.sleep(0.1)
 """
 
         term = PtyTerminal(80, 24)
@@ -186,24 +180,17 @@ with open(log_file, 'a') as f:
 
         assert wait_for(lambda: "STARTED" in read_log(log_file))
 
-        # SIGWINCH is a standard (non-queued) signal, so back-to-back resizes
-        # can coalesce: each one waits for the previous delivery.
+        # A resize can reach the child as one SIGWINCH or as two, so the log is
+        # matched on the size, after what it held before the resize.
         sizes = [(90, 25), (100, 30), (110, 35), (120, 40), (100, 30)]
-        for number, (cols, rows) in enumerate(sizes, 1):
+        for cols, rows in sizes:
+            start = len(read_log(log_file))
             term.resize(cols, rows)
-            wait_for(lambda number=number: f"SIGWINCH:{number}\n" in read_log(log_file))
-
-        # The child logs its total once told to.
-        open(log_file + ".done", "w").close()
-        assert wait_for(lambda: "TOTAL:" in read_log(log_file))
-
-        # Check that we got SIGWINCH signals
-        content = read_log(log_file)
-        # We should see multiple SIGWINCH entries
-        sigwinch_count = content.count("SIGWINCH:")
-        assert sigwinch_count >= 3, (
-            f"Expected at least 3 SIGWINCH signals, got {sigwinch_count}: {content}"
-        )
+            line = f"SIGWINCH:{cols}x{rows}\n"
+            wait_for(
+                lambda start=start, line=line: line in read_log(log_file)[start:],
+                description=f"the child to log {cols}x{rows}",
+            )
 
         term.kill()
 
