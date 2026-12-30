@@ -5432,7 +5432,7 @@ fn a_workspace_mirror_follows_every_change_of_the_active_pane() {
     let _pinned = mirror_session(&server, &pinned_id);
     let pinned = factory.sessions.read()[pinned_id.as_str()].clone();
 
-    let mut step = |control: &mut MuxClient, command: &str| {
+    let step = |control: &mut MuxClient, command: &str| {
         control.send(command).expect(command);
         let want = active_pane(control);
         wait(command, || {
