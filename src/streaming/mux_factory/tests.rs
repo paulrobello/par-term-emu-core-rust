@@ -5627,10 +5627,15 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
     let _entered = rt.enter();
     let (dir, socket, _serving, mut control, pane) = daemon();
     let file = dir.path().join("got");
+    let go = dir.path().join("go");
     let (reader, shell) = two_windows(
         &mut control,
         &pane,
-        &format!("stty raw -echo; echo READY; cat > \"{}\"", file.display()),
+        &format!(
+            "stty raw -echo; echo READY; while [ ! -e \"{}\" ]; do sleep 0.05; done; cat > \"{}\"",
+            go.display(),
+            file.display()
+        ),
     );
     let (factory, server) = scripted_factory(&socket);
     let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
@@ -5643,16 +5648,18 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
         .cloned()
         .expect("a mux-backed session accepts input");
 
-    // Many commands, so that most are unread when the connection is replaced.
+    // Small enough for the socket to hold, so no write blocks, and far over
+    // what the tty holds: the daemon has most of it unread at the switch.
     let chunk = [b'k'; 512];
     let mut sent = 0;
-    for _ in 0..200 {
+    for _ in 0..80 {
         writer.lock().write_all(&chunk).expect("input write");
         sent += chunk.len();
     }
     select_and_wait(&mut control, &link, &shell);
     writer.lock().write_all(b"echo NEW''PANE\r").expect("write");
     wait_pane(&mut control, &shell, "NEWPANE");
+    std::fs::write(&go, "").expect("let the first pane read");
 
     wait("every key in the first pane", || {
         let got = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
