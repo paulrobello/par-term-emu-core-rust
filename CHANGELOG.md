@@ -30,10 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `machine_config::machines_from` returns `Machines` (`good` and `bad` entries)
   instead of a map. Update struct literals and exhaustive matches. (`0dba4a91`,
   `9a15b6ce`, `cc0c6550`)
-- par-mux: the `-G` section of a replay gains `%badge`, `%pointer`, `%gfxkitty`
-  and `%gfximage` lines, and can be present for a pane with no placements. A
-  client that parses the section must use or skip them. (`21f45a70`,
-  `5774428a`)
+- par-mux: the `-G` section of a replay gains `%badge`, `%pointer`, `%gfxkitty`,
+  `%gfximage`, `%modes`, `%uservar` and `%gfxchild` lines, and can be present
+  for a pane with no placements. A client that parses the section must use or
+  skip them. (`21f45a70`, `5774428a`, `e2df5a28`, `86a6658d`, `208425f2`)
 - par-mux: command numbers in control mode start at an unpredictable value on
   each connection, not at a fixed one. Take the number from `%begin`.
   (`8c569f75`)
@@ -41,6 +41,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `shutdown` reason "mux connection lost", not "mux pane closed". (`377ea276`)
 - Streaming: `selection_changed` reports an unknown requested mode as `chars`
   instead of repeating the client's string. (`1ad2dc80`)
+- Rust, tmux control: the lines of a command's reply are returned as the new
+  `TmuxNotification::ReplyBody { command_number, data }` variant, Python type
+  `reply-body`, instead of being read as notifications or terminal output. Read
+  reply text from it, and add the arm to exhaustive matches. (`c92f9ac0`)
+- Rust: `Animation`, `SerializableAnimation` and `TerminalSnapshot` have new
+  public fields (`loading`; `hidden_keyboard_flags` and
+  `hidden_keyboard_stack`). Update struct literals. (`6fe13880`, `212d6ea1`)
+- Key encoding: with the Kitty disambiguate flag and without flag 8, unmodified
+  Enter, Tab and Backspace send CR, TAB and DEL, not `CSI u` sequences, so a
+  shell stays usable after a program leaves the flag set. This changes what the
+  C FFI, Python, macros and par-mux send. (`c6904f35`)
+- par-mux: `respawn-pane -k` ends the old process before it starts the new one,
+  so a port or lock it held is free. If the new one cannot start, the pane is
+  held dead with its screen (`%pane-exited`) for a plain `respawn-pane` to
+  retry; the old program no longer keeps running. (`87494970`, `1e641012`)
+- Rust, par-mux: `MuxCommand::NewWindow` has the new field `transient`, and the
+  saved pane record has `resumed_agent`, `Reply` has `colors` and `PaneInfoRow`
+  has `label`. Update struct literals and exhaustive patterns. (`fdb8f524`,
+  `890a79a5`, `a21219c9`, `7b8cd27b`)
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337
@@ -57,6 +76,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: a bracketed machine target that begins with `-` once the brackets
   are gone is refused, by `machine add` and by the `--machine` relay.
   (`f943860f`)
+- Four kinds of state that a program's output could grow without limit are
+  bounded. The window title stack keeps 10 titles and each Kitty
+  keyboard stack 4096 entries (the oldest is dropped), an evaluated badge and
+  the command text of a shell integration zone are cut at 4096 bytes.
+  (`824f2c6c`, `4ef1ff00`, `931cf49e`)
+- par-mux: plugin hooks and git and mesh helpers no longer inherit the daemon's
+  16 reserve descriptors. (`89df245b`)
+- par-mux: `machine add` refuses a `--session` that holds control or
+  direction-changing characters, which could forge a row of `machine list`.
+  (`aff006f7`)
 
 ### Fixed
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
@@ -302,6 +331,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port, reaches ssh as the address it names. (`1259e5e9`)
 - par-mux: `plugin install` keeps a file's owner execute bit. Run `plugin update
   <name> --trust` to get it back for an installed plugin. (`cd4598e0`)
+- CSI window commands (`CSI 1 t` to `CSI 8 t`, a bare `CSI t`), DECSCUSR and
+  `CSI u` no longer change the bell volumes, and `CSI 0 SP u` no longer
+  restores the cursor. (`261ddaca`)
+- Bookmarks are removed with lines that leave the scrollback. (`9f8721ec`)
+- A resize to the same size keeps the scroll region. par-mux no longer resizes
+  a pane that has the size already, so a second client of equal size, or a zoom
+  that changes nothing, sends no SIGWINCH. (`fb7fbcf8`, `ecfb6d8a`)
+- A program that clears a very large screen in a loop no longer stalls other
+  par-mux clients into timeouts. (`13131214`)
+- Sixel repeats past the image width no longer take time for each column.
+  (`34f83f45`)
+- Kitty animation loading mode (`a=a,s=2`) runs and waits at the last frame for
+  new frames instead of freezing. To pause, use `s=1`. (`6fe13880`)
+- A replayed screen reopens a hyperlink that is still open, and keeps protected
+  (DECSCA) cells protected. (`6f515e86`, `6eb796d8`)
+- tmux control: `%output` and `%extended-output` keep their raw bytes, so a
+  character split over two lines is no longer lost. (`a7ed9b08`)
+- C header: a host that frames pasted text itself is told that the text can end
+  the frame; `ptec_terminal_encode_paste` handles it. (`b5df4e39`)
+- Screenshots paint the background, underline, strikethrough and overline of a
+  wide character on both cells, draw combining marks and italic text in raster
+  formats, and take a symbol the emoji font lacks (Braille, check marks) from a
+  later font. SVG draws overlines, decorations on blanks and combined
+  decorations, and `pixels` mode applies the Kitty offsets `X=` and `Y=`. A
+  screen of flag emoji is no longer slow to render. The documents no longer
+  claim that screenshots draw ligatures. (`844cf6a8`, `a4c5fe3e`, `7f1deac9`,
+  `d65b98bf`, `29f6beb7`, `6ad5fe0f`, `a38c75c7`, `86c2d3f7`, `bf8259c9`)
+- Bash integration: under `set -T` the output of a `RETURN` trap stays out of
+  command names and the prompt, and a readonly `HISTTIMEFORMAT` prints no
+  errors and adds no time to command names (a format of varying width, such as
+  `%B`, can still be cut wrongly for an old entry). (`7a35cfda`, `2d03fc92`)
+- Shell integration: zsh keeps a `PS1` that a widget or `zle -F` handler set
+  during editing, and fish 3 no longer reports the previous command as finished
+  again after a syntax error. (`2a069d79`, `92f9a1ab`)
+- Python: `encode_client_message("input", data=...)` sends `bytes` and
+  `bytearray` unchanged instead of an empty input, and a decoded `connected`
+  theme includes its `normal` and `bright` palettes. (`4672c219`, `117995a2`)
+- Web page: it stops reconnecting to a `pane-N` session once the server says
+  the pane does not exist. (`b8e829b2`)
+- Streaming: viewers of a par-mux pane also get, at join, the colors a program
+  set before the first viewer connected, the user variables the badge names,
+  Sixel display mode, the DECSACE extent, the Kitty keyboard flag stack (up to
+  16 entries) and relative Kitty placements with their parent. A respawned
+  program's keyboard flags replace the old one's. (`864b05fc`, `a21219c9`,
+  `86a6658d`, `e2df5a28`, `2134bec3`, `dc5ce6cb`, `208425f2`, `0a56354c`)
+- Streaming: viewers of a par-mux pane get the user-variable, hyperlink,
+  progress-bar, screen-cleared, shell integration, zone, sub-shell, remote-host
+  and environment events, and a `select-pane -T` title that stays over the
+  program's titles. (`9cbf01e7`, `004fdf4b`, `7b8cd27b`)
+- Streaming: a viewer that falls behind is sent the current title, badge and
+  pointer shape (shell session) or working directory (par-mux pane) again.
+  (`57c9ca7f`, `d9242fcc`)
+- Streaming uploads: a begin or chunk reply that arrives after the 10 s limit
+  no longer keeps a daemon slot or blocks the session's later uploads.
+  (`117eb2fe`, `2dcbde47`)
+- par-mux attach, render mode: colours set with OSC 4, 10 and 11 are painted,
+  and a client's theme no longer replaces them; underline styles and colours
+  reach the host; programs that set `?1004` get focus reports; keys sent in
+  `CSI 27` (modifyOtherKeys) form work, the prefix included. (`e0992b96`,
+  `0ef8b6e9`, `047a68ad`, `a2719d19`, `aa28ce38`, `8a81018c`, `b5feb0e9`)
+- par-mux attach: the copy cursor and selection show on the right half of a
+  wide character, images stay on screen in copy and resize mode, the COPY badge
+  goes with copy mode, a click or wheel step on a pane's border, gap or
+  scrollbar gutter is not reported to the program, the rename prompt keeps
+  quotes and double blanks and shows a refusal, an emoji with U+FE0F shows in
+  the tab strip, and the settings dialog refuses `git poll secs` 1 and 2.
+  (`807cb1e9`, `18554179`, `0a948269`, `3ec61066`, `bc88625d`, `59349b57`,
+  `c6893069`)
+- par-mux: a popup open during a daemon restart no longer comes back as a tab.
+  (`9121e7bb`, `fdb8f524`, `6ccd5efb`)
+- par-mux: passthrough attach without `-t` opens the session's active window,
+  and on a slow terminal detach, SIGTERM and Ctrl-C act while the pane prints.
+  An `attach` client resumes after stop, `bg` and `fg` under a wrapper script,
+  and sets the terminal up again after SIGSTOP and `fg`. (`61186583`,
+  `f0041746`, `56c72879`, `2e5bee4a`, `3ba08db8`)
+- par-mux: `load-layout` starts the panes of a workspace with restore policy
+  `none` instead of killing every live pane and loading nothing. (`b16c04c7`)
+- par-mux: plugin hooks for `layout-change` and `session-changed` run, and
+  hooks and helpers can trap SIGHUP, SIGINT, SIGQUIT and SIGALRM. (`362a4f43`,
+  `07866458`)
+- par-mux restarts: agent sessions resume when the login shell is fish; a
+  resume whose agent never came up is retried at the next start; a pane whose
+  resumed agent ended comes back as a shell and does not resubmit the first
+  prompt; a failed start leaves no restored program running; session
+  environments survive the logout or reboot race; and a pane that cannot be
+  restored keeps one notice. (`b829d73a`, `890a79a5`, `770361f3`, `2481aa28`,
+  `5e323d5a`)
 
 ### Changed
 - The graphics count limit applies to the primary and the alternate screen
@@ -319,6 +435,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a new shell. `par_term_emu_hostname` overrides it. (`f90387e5`)
 - par-mux: window, session and workspace switches no longer move a streaming
   mirror's size report. It stays with the pane the mirror names. (`c8355452`)
+- The main and alternate screens have separate Kitty keyboard flags and stacks,
+  so a full-screen program that exits without its pop leaves none behind in the
+  shell. `mode_changed` for `keyboard_protocol` is also raised when switching
+  screens turns the protocol on or off. (`212d6ea1`)
+- A title restored with `CSI 23 t` or OSC 23 raises `title_changed`, so viewers
+  no longer keep the title of a program that has quit. (`6aeb02de`)
+- Screenshots: a private use character that the main font lacks is no longer
+  looked up in the emoji font, and is blank. (`d65b98bf`)
+- par-mux: `set-environment` and `new-session -e` refuse an assignment over
+  131072 bytes, which no program could be started with, and a restore drops
+  such a saved value. (`53c471e5`)
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
@@ -338,6 +465,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`0dba4a91`)
 - Rust: `GraphicsStore::kitty_images` and `Terminal::program_color_sequences`.
   Neither has a Python binding. (`5774428a`, `c1c5a382`, `e63ff69b`)
+- C ABI 10, additive: `ptec_terminal_encode_paste` (removes paste end markers),
+  `ptec_terminal_mouse_encoding` with `TERM_MOUSE_ENCODING_*`, and
+  `ptec_terminal_focus_tracking`. The shared library SONAME is now `.so.10`.
+  (`b5df4e39`, `8d3fd1d1`)
+- par-mux: `new-window --transient` (feature token `transient`) makes a scratch
+  window that is not saved. (`fdb8f524`)
+- par-mux wire: `colors=` on a pane replay's closing line and on the
+  `observe-pane`/`control-pane` header, `kbdstack=` on the closing line, and
+  `label=1` in `pane-info` while a pane has a user title. (`0ef8b6e9`,
+  `2134bec3`, `7b8cd27b`)
+- Rust: `Terminal::keyboard_stack`, `sixel_display_mode`,
+  `attribute_change_extent_is_stream`, `program_palette` and
+  `set_host_default_colors`, `keyboard_push_sequences`,
+  `badge::badge_format_variables` and `PtySession::holds_size`. None has a
+  Python binding. (`355b9a65`, `e0992b96`, `5fc823d5`, `ecfb6d8a`)
 
 ## [0.105.0] - 2026-12-27
 

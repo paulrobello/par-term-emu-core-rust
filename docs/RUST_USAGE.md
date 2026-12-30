@@ -207,6 +207,8 @@ SGR 37 and 40 store the same marker as SGR 39 and 49, so they follow the default
 
 A program's own OSC 10/11 value is stored by value. Cells written under it keep that color, and OSC 110/111 restore your colors for queries, the pen and new cells.
 
+A host that reports its own theme, and must not replace a program's OSC 10/11 color, calls `set_host_default_colors(fg, bg)`. `program_palette()` returns the OSC 4 entries a program set.
+
 `html_export::export_html` takes a bare grid, which has no configured colors, so it writes the marker's palette color. `Terminal::export_html` resolves your colors.
 
 ## Cell Borders (Experimental)

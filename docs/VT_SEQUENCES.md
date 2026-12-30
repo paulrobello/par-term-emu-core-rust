@@ -338,7 +338,7 @@ VT100/VT220 device information requests.
 - `CSI 18 t` - Report text size - Response: `CSI 8 ; rows ; cols t`
 - `CSI 19 t` - Report screen size in characters (XTWINOPS) - Response: `CSI 9 ; rows ; cols t`
 - `CSI 22 t` - Save window title to stack
-- `CSI 23 t` - Restore window title from stack
+- `CSI 23 t` - Restore window title from stack; raises `title_changed` when the title differs. The stack holds 10 titles
 - `CSI 1/2/3/4/5/6/9/10 t` - Window manipulation (deiconify/iconify/move/resize/raise/lower/maximize/fullscreen) - no-op; a headless/library terminal core has no window to act on
 - `CSI Ps t` (Ps >= 24) - DECSLPP resize to Ps lines - no-op
 

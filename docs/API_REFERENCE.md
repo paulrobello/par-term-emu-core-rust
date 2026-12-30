@@ -191,7 +191,7 @@ Create a new terminal with specified dimensions.
 - `badge_format() -> str | None`: Get current badge format template
 - `set_badge_format(format: str | None)`: Set badge format template with `\(variable)` placeholders
 - `clear_badge_format()`: Clear badge format
-- `evaluate_badge() -> str | None`: Evaluate badge format with session variables
+- `evaluate_badge() -> str | None`: Evaluate badge format with session variables (the text is cut at 4096 bytes, at a character boundary)
 - `get_badge_session_variable(name: str) -> str | None`: Get a session variable by name
 - `set_badge_session_variable(name: str, value: str)`: Set a custom session variable
 - `get_badge_session_variables() -> dict[str, str]`: Get all session variables
@@ -238,7 +238,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 - `push_keyboard_flags(flags: int)`: Push flags to stack and set new flags
 - `pop_keyboard_flags(count: int = 1)`: Pop flags from stack
 
-**Note:** Flags are maintained separately for main and alternate screen buffers with independent stacks. Automatically reset when exiting alternate screen.
+Each screen has its own keyboard flags and a stack of 4096 entries (a further push drops the oldest). Leaving the alternate screen drops its flags and brings back the main screen's.
 
 #### modifyOtherKeys (XTerm Extension)
 - `modify_other_keys_mode() -> int`: Get current mode (0=disabled, 1=special keys, 2=all keys)
@@ -251,7 +251,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 **Note:** Mode resets to 0 on terminal reset and when exiting alternate screen.
 
 #### Key Encoding
-- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does; Ctrl+?, the other digits and Ctrl+Shift on these keys send the character. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
+- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. With Kitty flag 1 set and flag 8 clear, unmodified Enter, Tab and Backspace send CR, TAB and DEL as in the legacy encoding, and Escape and modified forms use `CSI u`. With flag 8 they send `CSI 13 u`, `CSI 9 u` and `CSI 127 u`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does; Ctrl+?, the other digits and Ctrl+Shift on these keys send the character. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
 
 ```python
 term = Terminal(80, 24)
@@ -481,7 +481,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 
 **Size limits:** an image of more than 100,000,000 pixels is refused (for SVG, when history is included), and JPEG also refuses a side over 65,535 pixels.
 
-**SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments.
+**SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments. Underline, strikethrough and overline are drawn, on blanks too; every underline style is a straight line in the text color, and underline colors are not used.
 
 **Example:**
 ```python
@@ -1151,7 +1151,7 @@ These functions are also available as top-level imports from the package.
 - `on_command_complete(terminal, callback) -> int`: Register callback for command completion events. Fires when a shell integration `command_finished` event is received (OSC 133;D). Internally subscribes to `shell_integration` events and filters for `command_finished`.
 - `on_zone_change(terminal, callback) -> int`: Register callback for zone lifecycle events. Fires on `zone_opened`, `zone_closed`, and `zone_scrolled_out` events.
 - `on_cwd_change(terminal, callback) -> int`: Register callback for working directory changes. Fires when OSC 7 updates the current working directory (`cwd_changed` events). OSC 7 is ignored until `set_accept_osc7(True)`.
-- `on_title_change(terminal, callback) -> int`: Register callback for terminal title changes. Fires when OSC 0/2 updates the terminal title (`title_changed` events).
+- `on_title_change(terminal, callback) -> int`: Register callback for terminal title changes. Fires when OSC 0/2 updates the terminal title or a pop (`CSI 23 t`, OSC 23) restores a different one (`title_changed` events).
 - `on_bell(terminal, callback) -> int`: Register callback for bell events. Fires when BEL (0x07) or other bell sequences are processed (`bell` events).
 
 **Example:**
@@ -1920,7 +1920,7 @@ Difference between two screen snapshots. Obtain one from `diff_snapshots(old_sna
 Tmux control mode notification.
 
 **Properties:**
-- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
+- `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `reply-body`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
 - `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's hook), `"self"` (the pane's own report through the `report-state` verb) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
 - `workspace_id: str | None`: For `agent-state-changed`, the pane's owning workspace id (`+N`, the side panel's grouping key — the same value `list-agents`' `ws=` token reports). `None` when the daemon sent no `ws=` token
 - `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane)
@@ -1930,11 +1930,11 @@ Tmux control mode notification.
 - `message: str | None`: For `agent-state-changed`, the decoded blocked/transition reason the agent's hook report carried (`msg=` token, base64-decoded); for `notification`, the body; `None` for every other notification type and for lines without a `msg=` token or body
 - `exit_code: int | None`: For `pane-exited`, the held pane's exit code; a child killed by a signal reports the negated signal number; `None` when it was unreadable (reaped before the daemon read it) and for every other notification type
 - `client: str | None`: Client name; for the par-mux `client-attached` and `client-left` types, the daemon's decimal connection id (only clients that reported a size are announced; `client-left` also sets `session_id`/`window_id` to the view the client was displaying)
-- `data: bytes | None`: Raw notification data
+- `data: bytes | None`: For `output` and `extended-output`, the pane's bytes (one character can be split over two notifications). For `reply-body`, one raw line of a command's output without its line end
 - `damage_generation: int | None`: For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied; `None` for every other notification type
 - `damage_rows: list[tuple[int, int]] | None`: For `pane-damage`, the inclusive 0-based viewport row ranges (ascending, non-overlapping) the adjacent `%output` changed; `None` for every other notification type
 - `timestamp: int | None`: Notification timestamp
-- `command_number: int | None`: Command number
+- `command_number: int | None`: Command number; set for `begin`, `reply-body`, `end` and `error`
 - `flags: str | None`: Raw flags
 - `delay_ms: int | None`: Delay in milliseconds
 - `subscription_name: str | None`: Subscription name

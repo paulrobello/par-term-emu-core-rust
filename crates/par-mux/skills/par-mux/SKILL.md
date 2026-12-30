@@ -126,7 +126,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | New window | `new-window -t $N [--transient] [-n name] [-c dir] [--] [command]` → replies `@N` (the displayed session stays where it is; `--transient` marks a scratch window that is not saved across a daemon restart) |
 | Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
 | Split a pane | `split-window [-d] -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N`; the new pane takes the focus unless `-d` |
-| Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
+| Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's; `-k` ends the running program first, and if the new command cannot start the pane stays held dead for `respawn-pane` without `-k` to retry |
 | Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `M-x`, `C-Up`, `C-2`…`C-8`, `C-/`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
 | Type a command | `send-keys -t %N -l "make test" --enter` — the `--enter` flag appends Enter (one call); the two-step `… "make test" Enter` also works |
 | Capture screen | `capture-pane -t %N` — visible screen, escape-free text; `-S -200` adds 200 history lines |
