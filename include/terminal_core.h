@@ -842,6 +842,67 @@ uint32_t ptec_terminal_read_scrollback_cell_grapheme(const Terminal *term,
                                                      uint32_t cap);
 
 /**
+ * Read the URL of the hyperlink (OSC 8) a cell belongs to.
+ *
+ * Writes up to `cap` bytes (no NUL terminator) and returns the URL's total
+ * byte length, with the buffer convention of
+ * `ptec_terminal_read_cell_grapheme`. Returns 0 for a cell with no link and
+ * for a position outside the active grid. The URL comes from the program:
+ * check it before opening it.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+ * sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_cell_hyperlink(const Terminal *term,
+                                           uint32_t row,
+                                           uint32_t col,
+                                           uint8_t *out,
+                                           uint32_t cap);
+
+/**
+ * The scrollback counterpart of `ptec_terminal_read_cell_hyperlink`, with
+ * `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+ * sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_scrollback_cell_hyperlink(const Terminal *term,
+                                                      uint32_t line,
+                                                      uint32_t col,
+                                                      uint8_t *out,
+                                                      uint32_t cap);
+
+/**
+ * Read how a cell is underlined: a `TERM_UNDERLINE_*` code. When `color` is
+ * not NULL it receives the underline color (SGR 58) as `0xRRGGBB`, resolved
+ * through the palette, or `UINT32_MAX` when the program set none. A position
+ * outside the active grid gives `TERM_UNDERLINE_NONE` and `UINT32_MAX`.
+ *
+ * # Safety
+ * `color` must be NULL or valid for one write. `term` must be NULL or a
+ * valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_read_cell_underline(const Terminal *term,
+                                          uint32_t row,
+                                          uint32_t col,
+                                          uint32_t *color);
+
+/**
+ * The scrollback counterpart of `ptec_terminal_read_cell_underline`, with
+ * `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+ *
+ * # Safety
+ * `color` must be NULL or valid for one write. `term` must be NULL or a
+ * valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_read_scrollback_cell_underline(const Terminal *term,
+                                                     uint32_t line,
+                                                     uint32_t col,
+                                                     uint32_t *color);
+
+/**
  * Number of lines currently held in scrollback.
  *
  * # Safety

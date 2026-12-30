@@ -28,6 +28,7 @@ fn to_c_string(s: &str) -> (*mut c_char, u32) {
     (cs.into_raw(), len)
 }
 
+use crate::cell::UnderlineStyle;
 use crate::color::Color;
 use crate::graphics::kitty::FileMediaMode;
 use crate::mouse::MouseMode;
@@ -904,8 +905,10 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_focus_tracking`, `ptec_terminal_set_pixel_size`,
 /// `ptec_terminal_set_default_colors`,
 /// `ptec_terminal_set_disable_insecure_sequences`,
-/// `ptec_terminal_set_allow_file_media` and
-/// `ptec_terminal_set_palette_color`.
+/// `ptec_terminal_set_allow_file_media`,
+/// `ptec_terminal_set_palette_color`, and the hyperlink and underline reads
+/// `ptec_terminal_read_cell_hyperlink`, `ptec_terminal_read_cell_underline`,
+/// their scrollback counterparts and the `TERM_UNDERLINE_*` constants.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -1654,6 +1657,186 @@ pub unsafe extern "C" fn ptec_terminal_read_scrollback_cell_grapheme(
         // which is `copy_cluster`'s contract.
         unsafe { copy_cluster(base, combining, out, cap) }
     })
+}
+
+/// Read the URL of the hyperlink (OSC 8) a cell belongs to.
+///
+/// Writes up to `cap` bytes (no NUL terminator) and returns the URL's total
+/// byte length, with the buffer convention of
+/// `ptec_terminal_read_cell_grapheme`. Returns 0 for a cell with no link and
+/// for a position outside the active grid. The URL comes from the program:
+/// check it before opening it.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+/// sizing call. `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_cell_hyperlink(
+    term: *const Terminal,
+    row: u32,
+    col: u32,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let cell = term_ref.active_grid().get(col as usize, row as usize);
+        // SAFETY: the caller guarantees `out` is NULL or valid for `cap`
+        // writes, which is `copy_link`'s contract.
+        unsafe { copy_link(term_ref, cell, out, cap) }
+    })
+}
+
+/// The scrollback counterpart of `ptec_terminal_read_cell_hyperlink`, with
+/// `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+/// sizing call. `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_scrollback_cell_hyperlink(
+    term: *const Terminal,
+    line: u32,
+    col: u32,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let cell = scrollback_cell(term_ref, line, col);
+        // SAFETY: the caller guarantees `out` is NULL or valid for `cap`
+        // writes, which is `copy_link`'s contract.
+        unsafe { copy_link(term_ref, cell, out, cap) }
+    })
+}
+
+/// Read how a cell is underlined: a `TERM_UNDERLINE_*` code. When `color` is
+/// not NULL it receives the underline color (SGR 58) as `0xRRGGBB`, resolved
+/// through the palette, or `UINT32_MAX` when the program set none. A position
+/// outside the active grid gives `TERM_UNDERLINE_NONE` and `UINT32_MAX`.
+///
+/// # Safety
+/// `color` must be NULL or valid for one write. `term` must be NULL or a
+/// valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_cell_underline(
+    term: *const Terminal,
+    row: u32,
+    col: u32,
+    color: *mut u32,
+) -> u8 {
+    // SAFETY: the caller guarantees `term` is NULL or a live `Terminal` not
+    // mutably borrowed elsewhere.
+    let term_ref = unsafe { term.as_ref() };
+    ffi_guard(|| {
+        let cell = term_ref.and_then(|t| t.active_grid().get(col as usize, row as usize));
+        // SAFETY: the caller guarantees `color` is NULL or valid for a write,
+        // which is `underline_of`'s contract.
+        unsafe { underline_of(term_ref, cell, color) }
+    })
+}
+
+/// The scrollback counterpart of `ptec_terminal_read_cell_underline`, with
+/// `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+///
+/// # Safety
+/// `color` must be NULL or valid for one write. `term` must be NULL or a
+/// valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_scrollback_cell_underline(
+    term: *const Terminal,
+    line: u32,
+    col: u32,
+    color: *mut u32,
+) -> u8 {
+    // SAFETY: the caller guarantees `term` is NULL or a live `Terminal` not
+    // mutably borrowed elsewhere.
+    let term_ref = unsafe { term.as_ref() };
+    ffi_guard(|| {
+        let cell = term_ref.and_then(|t| scrollback_cell(t, line, col));
+        // SAFETY: the caller guarantees `color` is NULL or valid for a write,
+        // which is `underline_of`'s contract.
+        unsafe { underline_of(term_ref, cell, color) }
+    })
+}
+
+/// A stored history cell. A column a trimmed line no longer holds is a blank,
+/// which has no link and no underline, so it reads like no cell at all.
+fn scrollback_cell(term: &Terminal, line: u32, col: u32) -> Option<&crate::cell::Cell> {
+    term.active_grid()
+        .scrollback_line(line as usize)?
+        .get(col as usize)
+}
+
+/// Copy the URL of `cell`'s hyperlink into `out`, truncated at `cap` bytes,
+/// and return the untruncated length.
+///
+/// # Safety
+/// `out` must be NULL or valid for `cap` byte writes.
+unsafe fn copy_link(
+    term: &Terminal,
+    cell: Option<&crate::cell::Cell>,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    let Some(url) = cell
+        .and_then(|c| c.flags().hyperlink_id)
+        .and_then(|id| term.get_hyperlink_url(id.get()))
+    else {
+        return 0;
+    };
+    let fill = url.len().min(cap as usize);
+    if fill > 0 && !out.is_null() {
+        // SAFETY: `fill <= cap`, `out` is non-null and valid for `cap` byte
+        // writes; `url` is a separate allocation.
+        unsafe { std::ptr::copy_nonoverlapping(url.as_ptr(), out, fill) };
+    }
+    u32::try_from(url.len()).unwrap_or(u32::MAX)
+}
+
+/// The `TERM_UNDERLINE_*` code of `cell`, writing its underline color.
+///
+/// # Safety
+/// `color` must be NULL or valid for one write.
+unsafe fn underline_of(
+    term: Option<&Terminal>,
+    cell: Option<&crate::cell::Cell>,
+    color: *mut u32,
+) -> u8 {
+    if !color.is_null() {
+        let rgb = term
+            .zip(cell.and_then(|c| c.underline_color()))
+            .map(|(t, c)| {
+                let (r, g, b) = t.resolve_color(&c);
+                u32::from_be_bytes([0, r, g, b])
+            });
+        // SAFETY: `color` is non-null and the caller guarantees it is writable.
+        unsafe { color.write(rgb.unwrap_or(u32::MAX)) };
+    }
+    cell.map_or(0, |c| underline_code(c.flags().underline_style))
+}
+
+/// The `TERM_UNDERLINE_*` code of a style, pinned to the header by
+/// `layout_header_defines_match_rust`.
+fn underline_code(style: UnderlineStyle) -> u8 {
+    match style {
+        UnderlineStyle::None => 0,
+        UnderlineStyle::Straight => 1,
+        UnderlineStyle::Double => 2,
+        UnderlineStyle::Curly => 3,
+        UnderlineStyle::Dotted => 4,
+        UnderlineStyle::Dashed => 5,
+    }
 }
 
 /// Copy `base` and its combining marks into `out` as UTF-8, truncated at
@@ -3080,6 +3263,15 @@ mod tests {
             ("TERM_ATTR_HAS_COMBINING", attr_bits::HAS_COMBINING as u32),
             ("TERM_ATTR_HAS_BORDERS", attr_bits::HAS_BORDERS as u32),
         ]);
+        let ul = |s: UnderlineStyle| u32::from(underline_code(s));
+        expected.extend([
+            ("TERM_UNDERLINE_NONE", ul(UnderlineStyle::None)),
+            ("TERM_UNDERLINE_STRAIGHT", ul(UnderlineStyle::Straight)),
+            ("TERM_UNDERLINE_DOUBLE", ul(UnderlineStyle::Double)),
+            ("TERM_UNDERLINE_CURLY", ul(UnderlineStyle::Curly)),
+            ("TERM_UNDERLINE_DOTTED", ul(UnderlineStyle::Dotted)),
+            ("TERM_UNDERLINE_DASHED", ul(UnderlineStyle::Dashed)),
+        ]);
         // The readback bits must sit above every CellBitflags bit.
         let readback = attr_bits::DEFAULT_FG
             | attr_bits::DEFAULT_BG
@@ -3972,5 +4164,96 @@ mod host_control_tests {
         assert_eq!(red(term), (1, 2, 3));
         feed(b"\x1bc");
         assert_eq!(red(term), (1, 2, 3));
+    }
+
+    #[test]
+    fn links_and_underlines_read_back_on_screen_and_in_history() {
+        const URL: &[u8] = b"http://a.example/";
+        let mut term = Terminal::with_scrollback(20, 2, 10);
+        let term: *mut Terminal = &mut term;
+        let bytes: &[u8] =
+            b"L\x1b]8;;http://a.example/\x1b\\L\x1b]8;;\x1b\\\x1b[4mU\x1b[4:3mU\x1b[0;4;58;2;255;0;0mU\x1b[m";
+        // SAFETY: `term` is live; `bytes` is valid for its length.
+        unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+        let styles = [
+            (0, u32::MAX),
+            (0, u32::MAX),
+            (1, u32::MAX),
+            (3, u32::MAX),
+            (1, 0xff0000),
+        ];
+
+        for scrolled in [false, true] {
+            if scrolled {
+                // SAFETY: `term` is live.
+                unsafe { ptec_terminal_feed(term, b"\r\n\r\n".as_ptr(), 4) };
+            }
+            let link = |col: u32, out: *mut u8, cap: u32| {
+                // SAFETY: `term` is live; `out` is NULL or valid for `cap`.
+                unsafe {
+                    if scrolled {
+                        ptec_terminal_read_scrollback_cell_hyperlink(term, 0, col, out, cap)
+                    } else {
+                        ptec_terminal_read_cell_hyperlink(term, 0, col, out, cap)
+                    }
+                }
+            };
+            let underline = |col: u32, color: *mut u32| {
+                // SAFETY: `term` is live; `color` is NULL or writable.
+                unsafe {
+                    if scrolled {
+                        ptec_terminal_read_scrollback_cell_underline(term, 0, col, color)
+                    } else {
+                        ptec_terminal_read_cell_underline(term, 0, col, color)
+                    }
+                }
+            };
+            assert_eq!(link(0, std::ptr::null_mut(), 0), 0);
+            assert_eq!(link(1, std::ptr::null_mut(), 0), URL.len() as u32);
+            let mut url = [0u8; 32];
+            assert_eq!(link(1, url.as_mut_ptr(), 32), URL.len() as u32);
+            assert_eq!(&url[..URL.len()], URL);
+            let mut short = [0u8; 5];
+            assert_eq!(link(1, short.as_mut_ptr(), 4), URL.len() as u32);
+            assert_eq!(&short, b"http\0");
+            for (col, &(style, rgb)) in styles.iter().enumerate() {
+                let mut color = 7u32;
+                assert_eq!(underline(col as u32, &mut color), style, "col {col}");
+                assert_eq!(color, rgb, "col {col}");
+                assert_eq!(underline(col as u32, std::ptr::null_mut()), style);
+            }
+            // Past the right edge, and a blank inside it.
+            for col in [19, 20, u32::MAX] {
+                let mut color = 7u32;
+                assert_eq!(underline(col, &mut color), 0);
+                assert_eq!(color, u32::MAX);
+                assert_eq!(link(col, std::ptr::null_mut(), 0), 0);
+            }
+        }
+
+        let null = std::ptr::null::<Terminal>();
+        let mut color = 7u32;
+        // SAFETY: NULL is a documented no-op; `term` is live.
+        unsafe {
+            assert_eq!(ptec_terminal_read_cell_underline(null, 0, 0, &mut color), 0);
+            assert_eq!(color, u32::MAX);
+            assert_eq!(
+                ptec_terminal_read_cell_hyperlink(null, 0, 0, std::ptr::null_mut(), 0),
+                0
+            );
+            // A row and a history line that do not exist.
+            assert_eq!(
+                ptec_terminal_read_cell_hyperlink(term, 9, 1, std::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(
+                ptec_terminal_read_scrollback_cell_hyperlink(term, 99, 1, std::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(
+                ptec_terminal_read_scrollback_cell_underline(term, 99, 2, std::ptr::null_mut()),
+                0
+            );
+        }
     }
 }
