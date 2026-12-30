@@ -1212,6 +1212,7 @@ impl Terminal {
                 self.advance_parser(&passthrough[prev_offset..offset]);
             }
             prev_offset = offset;
+            self.end_held_character();
             self.handle_kitty_apc_payload(&payload_bytes);
         }
 
@@ -1219,6 +1220,10 @@ impl Terminal {
         // (capacity-reused) buffer to the field for the next call.
         if prev_offset < passthrough.len() {
             self.advance_parser(&passthrough[prev_offset..]);
+        }
+        // What the filter holds back began with an ESC, after a held character.
+        if self.apc.filter != ApcFilterState::Outside {
+            self.end_held_character();
         }
         self.apc.passthrough = passthrough;
     }
@@ -1422,12 +1427,48 @@ impl Terminal {
                 return;
             }
             self.parse_buffers.utf8_tail_len = 0;
-            self.feed_parser(&tail[..held]);
+            self.feed_ended(&tail[..held]);
         }
         let (complete, cut) = bytes.split_at(bytes.len() - incomplete_utf8_len(bytes));
-        self.feed_parser(complete);
+        self.feed_ended(complete);
         self.parse_buffers.utf8_tail[..cut.len()].copy_from_slice(cut);
         self.parse_buffers.utf8_tail_len = cut.len() as u8;
+    }
+
+    /// Feed bytes that end where no later input can complete a character:
+    /// each one cut off at their end is broken. A snapshot does not see what
+    /// vte holds of one, so between sequences it gets the replacement
+    /// character now instead. Inside a sequence the bytes pass unchanged.
+    fn feed_ended(&mut self, bytes: &[u8]) {
+        let mut end = bytes.len();
+        let mut broken = 0;
+        loop {
+            let len = incomplete_utf8_len(&bytes[..end]);
+            if len == 0 {
+                break;
+            }
+            end -= len;
+            broken += 1;
+        }
+        self.feed_parser(&bytes[..end]);
+        if broken == 0 {
+            return;
+        }
+        if self.parse_buffers.unfinished.is_ground() {
+            self.feed_parser("\u{FFFD}".repeat(broken).as_bytes());
+        } else {
+            self.feed_parser(&bytes[end..]);
+        }
+    }
+
+    /// The ESC of a Kitty command, which vte never sees, ends a held
+    /// character as any other ESC does.
+    fn end_held_character(&mut self) {
+        let held = self.parse_buffers.utf8_tail_len as usize;
+        if held > 0 && self.parse_buffers.unfinished.is_ground() {
+            self.parse_buffers.utf8_tail_len = 0;
+            self.feed_parser("\u{FFFD}".as_bytes());
+        }
     }
 
     /// Feed bytes to the vte parser. `vte::Parser::advance` needs `&mut self`

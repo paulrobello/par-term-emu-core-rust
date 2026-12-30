@@ -107,3 +107,41 @@ fn an_over_cap_osc_drops_only_itself_at_every_split() {
         }
     }
 }
+
+/// A snapshot taken inside a character that follows broken ones replays
+/// what the live terminal shows, wherever the cut falls.
+#[test]
+fn a_replay_keeps_broken_characters_at_every_cut() {
+    use crate::terminal::replay::ReplaySession;
+    use crate::terminal::snapshot_manager::SnapshotManager;
+
+    let stream: &[u8] = b"a\xe6\x97\xe6\x97\xa5\xe9\xe9\xe9b\xf0\x9f\x98\x1b[31mc\
+        \xe9\x1b]0;t\xe6\xe9\x07d\xc3\xc3\xa9\xe6\x1b_Ga=q,i=1,s=1,v=1;AAAAAA==\x1b\\e\
+        \xe6\x97\xa5\xf0\x9f\x98\x80\xe9\r\nf\xe2\x82\xe2\x82\xac.";
+    let show = |term: &Terminal| {
+        (
+            term.export_screen_restore_sequence(),
+            term.cursor().col,
+            term.title().to_string(),
+        )
+    };
+    let mut whole = Terminal::with_scrollback(20, 4, 10);
+    whole.process(stream);
+
+    for at in 0..=stream.len() {
+        let mut live = Terminal::with_scrollback(20, 4, 10);
+        let mut manager = SnapshotManager::with_defaults();
+        live.process(&stream[..at]);
+        manager.take_snapshot(&live);
+        live.process(&stream[at..]);
+        manager.record_input(&stream[at..]);
+        let replay = ReplaySession::new(&manager).unwrap();
+        assert_eq!(show(&live), show(&whole), "live, cut at {at}");
+        assert_eq!(
+            show(replay.current_frame()).0,
+            show(&live).0,
+            "replay, cut at {at}"
+        );
+        assert_eq!(replay.current_frame().cursor().col, live.cursor().col, "cut at {at}");
+    }
+}

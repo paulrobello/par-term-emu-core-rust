@@ -36,6 +36,11 @@ pub(crate) struct Unfinished {
 }
 
 impl Unfinished {
+    /// Whether the parser is between sequences.
+    pub(crate) fn is_ground(&self) -> bool {
+        self.state == State::Ground
+    }
+
     /// Follow bytes holding no ESC. Costs one branch between sequences.
     #[inline]
     pub(crate) fn follow_plain(&mut self, bytes: &[u8]) {
