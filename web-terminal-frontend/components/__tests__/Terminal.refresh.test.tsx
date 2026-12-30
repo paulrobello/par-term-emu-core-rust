@@ -337,6 +337,11 @@ describe('output the page asks the screen for', () => {
     expect(refreshesAfter(() => refresh('\x1b[?69h\x1b[1;1;2;2$z'))).toBe(0);
   });
 
+  it.each([['XTPOPCOLORS', '\x1b[#Q'], ['a full reset', '\x1bc']])('asks once for %s, and not for one in refresh content', (_name, data) => {
+    expect(refreshesAfter(() => output(data))).toBe(1);
+    expect(refreshesAfter(() => refresh(`${data}SCREEN`))).toBe(0);
+  });
+
   it('ignores C1 controls', () => {
     output('a\x9b2Jb\x85c\x90d');
     run();
