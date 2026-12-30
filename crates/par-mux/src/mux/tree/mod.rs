@@ -7,6 +7,8 @@ mod layout_ops;
 mod lifecycle;
 mod lock;
 #[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
 mod tests;
 mod worktrees;
 
@@ -236,7 +238,8 @@ pub struct RespawnSpawn {
     /// The pane being restarted — the replacement keeps this id, so the
     /// window and layout never change.
     pub pane_id: PaneId,
-    /// The pane's window, re-validated at insert.
+    /// The pane's window when the restart was reserved, exported to the new
+    /// process; the insert looks the pane up again.
     pub window_id: WindowId,
     /// The owning session's identity, re-exported to the new process.
     pub session_id: SessionId,
@@ -481,6 +484,9 @@ pub struct MuxTree {
     pub(crate) panes: HashMap<PaneId, MuxPane>,
     pub(crate) ids: IdAllocator,
     factory: Arc<dyn PaneFactory>,
+    /// Panes whose agent claim changed what a restart resumes and is not
+    /// saved yet. The cadence worker takes them.
+    pub(crate) claims_unsaved: std::collections::BTreeSet<PaneId>,
     /// Where removed panes go to be killed.
     pub(crate) kills: Arc<Kills>,
     /// Named paste buffers (`set-buffer`/`show-buffer`). A single value per
@@ -607,6 +613,7 @@ impl MuxTree {
             panes: HashMap::new(),
             ids: IdAllocator::new(),
             factory: Arc::from(factory),
+            claims_unsaved: Default::default(),
             kills: Arc::default(),
             buffers: HashMap::new(),
             client_cell_pixels: None,
@@ -641,7 +648,7 @@ impl MuxTree {
 
     /// Take over from `old`, the tree this one replaces in a running daemon
     /// (`load-layout`), everything the stored layout does not carry:
-    /// connection state, client metrics, the event sequence, and the id
+    /// the pane factory, connection state, client metrics, the event sequence, and the id
     /// counters, which never go back.
     pub(crate) fn inherit_daemon_state(&mut self, old: &mut MuxTree) {
         let (live, stored) = (old.ids.next_ids(), self.ids.next_ids());
@@ -651,6 +658,8 @@ impl MuxTree {
             live.2.max(stored.2),
             live.3.max(stored.3),
         ));
+        // `self` was built with a factory that holds its programs back.
+        self.factory = Arc::clone(&old.factory);
         self.events = std::mem::take(&mut old.events);
         self.kills = Arc::clone(&old.kills);
         // The persist worker holds this one.
@@ -745,8 +754,8 @@ impl MuxTree {
         }
     }
 
-    /// Take `window_id` out of its session's window list, clamping the
-    /// session's active index to the shortened list.
+    /// Take `window_id` out of its session's window list. The
+    /// active window stays active; removing it selects its successor.
     fn unlink_window(&mut self, window_id: WindowId) {
         let Some(session_id) = self.window_session.remove(&window_id) else {
             return;
@@ -756,6 +765,9 @@ impl MuxTree {
         };
         if let Some(pos) = session.windows.iter().position(|w| *w == window_id) {
             session.windows.remove(pos);
+            if pos < session.active {
+                session.active -= 1;
+            }
         }
         if session.active >= session.windows.len() && !session.windows.is_empty() {
             session.active = session.windows.len() - 1;
@@ -1163,8 +1175,8 @@ impl MuxTree {
         true
     }
 
-    /// Take `session_id` out of its workspace's session list, clamping the
-    /// workspace's active index to the shortened list. A workspace left
+    /// Take `session_id` out of its workspace's session list. The active
+    /// session stays active; removing it selects its successor. A workspace left
     /// with no sessions is REMOVED entirely (its last session died, so the
     /// user closed everything in it) — a workspace born empty
     /// (`new-workspace` before any session joins) is untouched by this
@@ -1178,6 +1190,9 @@ impl MuxTree {
         };
         if let Some(pos) = workspace.sessions.iter().position(|s| *s == session_id) {
             workspace.sessions.remove(pos);
+            if pos < workspace.active {
+                workspace.active -= 1;
+            }
         }
         if workspace.active >= workspace.sessions.len() && !workspace.sessions.is_empty() {
             workspace.active = workspace.sessions.len() - 1;

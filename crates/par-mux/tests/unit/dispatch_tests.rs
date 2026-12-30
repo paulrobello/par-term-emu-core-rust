@@ -5336,3 +5336,119 @@ fn load_layout_brings_the_panes_of_a_none_workspace() {
         assert_eq!(restarted.panes.len(), stored - 2, "a restart drops them");
     }
 }
+
+/// Holds the second spawn of pane `%0`, its respawn, until the test lets it go.
+#[cfg(unix)]
+struct HeldRespawn {
+    spawns: std::sync::atomic::AtomicUsize,
+    reached: crossbeam_channel::Sender<()>,
+    go: crossbeam_channel::Receiver<()>,
+}
+
+#[cfg(unix)]
+impl PaneFactory for HeldRespawn {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        context: &crate::mux::pane::SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        if id == PaneId(0)
+            && self
+                .spawns
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 1
+        {
+            self.reached.send(()).expect("the test waits");
+            self.go
+                .recv_timeout(crate::mux::test_wait::CEILING)
+                .expect("the test lets the respawn go");
+        }
+        ShellPaneFactory::default().create_pane(id, cols, rows, command, context)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// r5-new-code-07: a pane moved to another window while the old program is
+/// ending still gets its new one, fitted to where it is now.
+#[cfg(unix)]
+#[test]
+fn a_pane_moved_during_respawn_k_gets_its_new_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, log) = (dir.path().join("p.sh"), dir.path().join("log"));
+    std::fs::write(
+        &script,
+        format!(
+            "trap '' HUP\necho $$ >> {}\nexec sleep 600\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    let (reached, held) = crossbeam_channel::unbounded();
+    let (release, go) = crossbeam_channel::unbounded();
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(HeldRespawn {
+        spawns: Default::default(),
+        reached,
+        go,
+    }))));
+    run_on(
+        &tree,
+        &format!("new-session -s a -- exec /bin/sh {}", script.display()),
+    );
+    wait_for_lines(&log, 1);
+    run_on(&tree, "split-window -t %0 -h -- sleep 600");
+    let features = par_term_emu_core::cell_borders::CellBorderFeatures::REQUIRED;
+    {
+        let mut tree = tree.lock();
+        let window = tree.window_of_pane(PaneId(0)).unwrap();
+        let session = tree.session_of_window(window).unwrap();
+        tree.set_client_cell_borders(1, Some((session, features)));
+    }
+    let reply = std::thread::scope(|scope| {
+        let respawn = scope.spawn(|| run_on(&tree, "respawn-pane -k -t %0"));
+        held.recv_timeout(crate::mux::test_wait::CEILING)
+            .expect("the respawn reached its spawn");
+        let broke = run_on(&tree, "break-pane -s %0");
+        assert!(!broke.contains("%error"), "{broke}");
+        release.send(()).expect("the respawn waits");
+        respawn.join().unwrap()
+    });
+    assert!(!reply.contains("%error"), "{reply}");
+    let pids = wait_for_lines(&log, 2);
+    let kills = Arc::clone(&tree.lock().kills);
+    kills.wait(std::time::Duration::from_secs(60));
+    let live: Vec<bool> = pids
+        .iter()
+        // SAFETY: signal 0 only asks whether the process exists.
+        .map(|pid| unsafe { libc::kill(pid.parse().unwrap(), 0) } == 0)
+        .collect();
+    assert_eq!(live, [false, true], "only the new program runs");
+    {
+        let tree = tree.lock();
+        let window = tree.window_of_pane(PaneId(0)).unwrap();
+        let window = tree.window(window).unwrap();
+        assert_eq!(window.panes(), [PaneId(0)]);
+        let terminal = tree.pane(PaneId(0)).unwrap().terminal();
+        let terminal = terminal.read();
+        assert_eq!(
+            terminal.size(),
+            (usize::from(window.cols), usize::from(window.rows))
+        );
+        assert_eq!(terminal.cell_border_features(), Some(features));
+    }
+    for pane in tree.lock().panes.values_mut() {
+        let _ = pane.kill();
+    }
+}

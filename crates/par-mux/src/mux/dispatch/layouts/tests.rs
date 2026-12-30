@@ -239,3 +239,128 @@ fn an_add_for_a_window_already_gone_ends_with_its_close() {
     let last = lines.last().expect("announced");
     assert!(last.starts_with("%window-close @9"), "{lines:?}");
 }
+
+/// Creates the gate file when dropped, so a failing test leaves no program
+/// polling for it.
+struct OpenOnExit(PathBuf);
+
+impl Drop for OpenOnExit {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, "");
+    }
+}
+
+/// A stored program takes what the running one holds, so the running one has
+/// ended before it runs.
+#[test]
+fn a_load_ends_the_old_programs_before_the_new_ones_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pid, log) = (dir.path().join("pid"), dir.path().join("log"));
+    let (go, script) = (dir.path().join("go"), dir.path().join("serve.sh"));
+    // The program checks for its predecessor only once the gate file exists,
+    // and the test makes it for the replacement after the tree shows it.
+    std::fs::write(
+        &script,
+        format!(
+            "while [ ! -e {g} ]; do sleep 0.01; done\n\
+             if [ -s {p} ] && kill -0 \"$(cat {p})\" 2>/dev/null; then r=OVERLAP; else r=CLEAR; fi\n\
+             trap '' HUP\necho $$ > {p}\necho $r >> {l}\nexec sleep 120\n",
+            g = go.display(),
+            p = pid.display(),
+            l = log.display()
+        ),
+    )
+    .expect("script");
+    let fixture = Fixture::new();
+    let _open = OpenOnExit(go.clone());
+    std::fs::write(&go, "").expect("open the gate");
+    fixture.ok(&format!("new-window -t s -- exec sh {}", script.display()));
+    let lines = |count: usize| {
+        until(
+            "the program has started",
+            CEILING,
+            || {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                (text.matches('\n').count() == count).then_some(text)
+            },
+            || std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    };
+    lines(1);
+    let old: u32 = std::fs::read_to_string(&pid)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let served = {
+        let tree = fixture.tree.lock();
+        let found = tree.panes.iter().find(|(_, p)| p.child_pid() == Some(old));
+        *found.expect("the program is the pane's child").0
+    };
+    fixture.ok("save-layout served");
+    std::fs::remove_file(&go).expect("close the gate");
+    std::thread::scope(|scope| {
+        let load = scope.spawn(|| fixture.ok("load-layout -f served"));
+        let replaced = || {
+            let tree = fixture.tree.lock();
+            let now = tree.pane(served).and_then(MuxPane::child_pid);
+            now.is_some_and(|now| now != old).then_some(())
+        };
+        until(
+            "the replacement is in the tree",
+            CEILING,
+            replaced,
+            String::new,
+        );
+        std::fs::write(&go, "").expect("open the gate");
+        load.join().expect("the load ran");
+    });
+    assert_eq!(lines(2), "CLEAR\nCLEAR\n");
+    // The live tree's factory is back: a later pane is not held stopped.
+    let ran = dir.path().join("ran");
+    fixture.ok(&format!(
+        "new-window -t s -- sh -c 'echo ran > {}; exec sleep 120'",
+        ran.display()
+    ));
+    until(
+        "the later window's program runs",
+        CEILING,
+        || ran.exists().then_some(()),
+        String::new,
+    );
+}
+
+/// The clients keep their grids across a load and report nothing again, so
+/// the loaded windows are fitted to the views the tree takes over.
+#[test]
+fn a_load_fits_the_viewed_windows_to_their_clients() {
+    let fixture = Fixture::new();
+    let (window, stored) = {
+        let mut tree = fixture.tree.lock();
+        let window = tree.windows.keys().copied().min_by_key(|w| w.0).unwrap();
+        let extent = |tree: &MuxTree| {
+            let win = tree.window(window).unwrap();
+            (win.cols, win.rows)
+        };
+        let stored = extent(&tree);
+        let chrome = crate::mux::layout::PaneChrome::default();
+        tree.set_client_view(1, window, 100, 30, chrome);
+        tree.set_client_view(2, window, 74, 20, chrome);
+        (window, stored)
+    };
+    fixture.ok("save-layout viewed");
+    // The stored window keeps the size the load must not keep.
+    fixture.ok("load-layout -f l");
+    let extent = || {
+        let tree = fixture.tree.lock();
+        let win = tree.window(window).unwrap();
+        let pane = tree.pane(win.active).unwrap();
+        ((win.cols, win.rows), pane.terminal().read().size())
+    };
+    assert_eq!(extent(), ((74, 20), (74usize, 20usize)));
+    let mut tree = fixture.tree.lock();
+    tree.clear_client_view(1);
+    tree.clear_client_view(2);
+    drop(tree);
+    assert_eq!(extent().0, stored);
+}

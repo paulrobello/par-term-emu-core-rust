@@ -174,10 +174,12 @@ pub fn resume_prompt(session: &PersistAgentSession, configured: &str) -> Option<
     {
         return None;
     }
+    // A state file can hold a message saved before reports were stripped.
     let parked = session
         .message
         .as_deref()
-        .map(str::trim)
+        .map(crate::mux::strip_controls)
+        .map(|message| message.trim().to_string())
         .filter(|message| !message.is_empty());
     Some(match parked {
         Some(message) => format!("You were parked as: {message}. {configured}"),
@@ -669,6 +671,18 @@ mod tests {
     }
 
     // --- the table: exact argv per agent, all three shapes (criteria 1-2) ---
+
+    #[test]
+    fn a_stored_control_character_stays_out_of_the_resume_prompt() {
+        let mut parked = session("claude", Some("abc"), None);
+        parked.message = Some("need\0 input".to_string());
+        assert_eq!(
+            resume_prompt(&parked, "Go.").as_deref(),
+            Some("You were parked as: need input. Go.")
+        );
+        parked.message = Some("\0".to_string());
+        assert_eq!(resume_prompt(&parked, "Go.").as_deref(), Some("Go."));
+    }
 
     #[test]
     fn claude_resumes_with_a_separate_resume_argument() {
