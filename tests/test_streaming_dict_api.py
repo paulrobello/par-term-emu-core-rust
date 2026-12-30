@@ -23,6 +23,7 @@ the same enum fields as the covered variants.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from par_term_emu_core_rust import (
@@ -702,3 +703,30 @@ def test_decoded_theme_can_be_encoded_again() -> None:
     assert theme == THEME
     again = roundtrip_server("connected", {**message, "theme": theme})
     assert again["theme"] == THEME
+
+
+def test_decoded_agent_carries_workspace_project_and_pane_label():
+    """A roster is encoded empty by design, so the message is built by hand."""
+
+    def field(number: int, body: bytes) -> bytes:
+        tag = number << 3 | 2
+        head = bytes([tag]) if tag < 128 else bytes([tag & 127 | 128, tag >> 7])
+        return head + bytes([len(body)]) + body
+
+    proto = Path(__file__).resolve().parent.parent / "proto" / "terminal.proto"
+    text = re.sub(r"//.*", "", proto.read_text())
+
+    def number(message: str, name: str) -> int:
+        body = text[text.index(f"message {message} {{") :]
+        found = re.search(rf"\b{name} = (\d+)", body)
+        assert found, name
+        return int(found.group(1))
+
+    wanted = {"workspace": "+2", "project": "web", "pane_label": "build"}
+    entry = b"".join(
+        field(number("AgentEntry", name), value.encode())
+        for name, value in wanted.items()
+    )
+    roster = field(number("ServerMessage", "agent_roster"), field(1, entry))
+    (agent,) = decode_server_message(b"\0" + roster)["agents"]
+    assert {key: agent[key] for key in wanted} == wanted

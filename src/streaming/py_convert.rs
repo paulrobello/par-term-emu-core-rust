@@ -341,12 +341,11 @@ mod agent_roster_dict {
 
     /// The roster dict shape, pinned byte-for-byte (ARC-008): `agents`
     /// always present (an empty list when the roster is empty), each entry
-    /// the positional five plus the v0.72 activity/presence stats —
-    /// `workspace`, `project` and `pane_label` are not part of the Python
-    /// dict.
+    /// the positional five, `workspace`, `project`, `pane_label` and the
+    /// activity/presence stats: 15 keys.
     #[test]
     fn roster_dicts_match_pinned_shape() {
-        let entry_repr = "{'pane_id': 3, 'agent': 'claude', 'state': 'working', 'source': 'hook', 'reason': '', 'last_activity_at': 1700000000000, 'last_report_at': 1700000000500, 'last_input_at': 1700000001000, 'viewer_count': 2, 'last_viewed_at': 1700000002000, 'cpu_ms': 42000, 'stalled': True}";
+        let entry_repr = "{'pane_id': 3, 'agent': 'claude', 'state': 'working', 'source': 'hook', 'reason': '', 'workspace': '+1', 'project': 'proj', 'pane_label': 'label', 'last_activity_at': 1700000000000, 'last_report_at': 1700000000500, 'last_input_at': 1700000001000, 'viewer_count': 2, 'last_viewed_at': 1700000002000, 'cpu_ms': 42000, 'stalled': True}";
         let roster_case = format!("{{'type': 'agent_roster', 'agents': [{entry_repr}]}}");
         let state_case = format!(
             "{{'type': 'agent_state_changed', 'agent': {}, 'released': True}}",

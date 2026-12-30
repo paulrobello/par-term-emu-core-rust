@@ -589,19 +589,25 @@ impl Terminal {
 
     /// Get the paragraph at the given position
     ///
-    /// A paragraph is defined as consecutive non-empty lines.
+    /// A paragraph is defined as consecutive non-empty lines. An empty row,
+    /// or a row outside the screen, is in none and gives an empty string.
     pub fn get_paragraph_at(&self, row: usize) -> String {
         let grid = self.active_grid();
+        let blank = |line| {
+            crate::text_utils::cells_to_plain_text(line)
+                .trim()
+                .is_empty()
+        };
+        if grid.row(row).is_none_or(blank) {
+            return String::new();
+        }
         let mut lines = Vec::new();
 
         // Find start of paragraph (search backwards)
         let mut start_row = row;
         while start_row > 0 {
             if let Some(line) = grid.row(start_row - 1) {
-                let text = crate::text_utils::cells_to_plain_text(line)
-                    .trim()
-                    .to_string();
-                if text.is_empty() {
+                if blank(line) {
                     break;
                 }
                 start_row -= 1;
@@ -614,10 +620,7 @@ impl Terminal {
         let mut end_row = row;
         while end_row < grid.rows() - 1 {
             if let Some(line) = grid.row(end_row + 1) {
-                let text = crate::text_utils::cells_to_plain_text(line)
-                    .trim()
-                    .to_string();
-                if text.is_empty() {
+                if blank(line) {
                     break;
                 }
                 end_row += 1;

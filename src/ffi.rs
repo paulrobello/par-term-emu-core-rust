@@ -28,6 +28,7 @@ fn to_c_string(s: &str) -> (*mut c_char, u32) {
     (cs.into_raw(), len)
 }
 
+use crate::color::Color;
 use crate::mouse::MouseMode;
 use crate::observer::{HostNotice, TerminalObserver};
 use crate::terminal::{grid_size_supported, Terminal, TerminalEvent, TerminalEventKind, Urgency};
@@ -898,8 +899,9 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_create`/`ptec_terminal_resize` refuse sizes above the
 /// documented maximum; adds `ptec_terminal_drain_responses` and the
 /// notification and clipboard-write observer events. Version 10 (additive):
-/// `ptec_terminal_encode_paste`, `ptec_terminal_mouse_encoding` and
-/// `ptec_terminal_focus_tracking`.
+/// `ptec_terminal_encode_paste`, `ptec_terminal_mouse_encoding`,
+/// `ptec_terminal_focus_tracking`, `ptec_terminal_set_pixel_size` and
+/// `ptec_terminal_set_default_colors`.
 pub const TERM_CORE_ABI_VERSION: u32 = 10;
 
 /// The ABI version this library implements. A binary detects a mismatch
@@ -960,6 +962,14 @@ fn discard_dispatched_events(term: &mut Terminal) {
 }
 
 /// Feed raw PTY/application output bytes into the terminal (VT parsing).
+///
+/// Output after `CSI ? 2026 h` (synchronized update) is held until
+/// `CSI ? 2026 l`, 2 MiB, or a feed made more than 1 s after the hold began.
+/// A terminal has no timer, so an idle host calls this with `len` 0 about
+/// once a second and redraws if rows are dirty. `bytes` must not be NULL for
+/// that: a NULL feed returns at once and releases nothing. When the child
+/// exits, feed the 8 bytes `ESC [ ? 2026 l`, which releases the update
+/// without the wait.
 ///
 /// # Safety
 /// `bytes` must be valid for reads of `len` bytes. `term` must be a valid
@@ -1127,6 +1137,55 @@ pub unsafe extern "C" fn ptec_terminal_set_codepoint_widths(term: *mut Terminal,
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
         term_ref.set_codepoint_widths(on);
+    });
+}
+
+/// Tell the terminal the pixel size of its text area, which answers `CSI 14 t`
+/// and `CSI 16 t` and sizes images in cells. The cell size is the area
+/// divided by the grid at the time of the call, and a later
+/// `ptec_terminal_resize` keeps it, so call this before the first feed and
+/// again when the font changes. A zero side is a no-op. Unset, a cell is
+/// 10x20 pixels.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_pixel_size(
+    term: *mut Terminal,
+    width_px: u32,
+    height_px: u32,
+) {
+    if term.is_null() || width_px == 0 || height_px == 0 {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_pixel_size(width_px as usize, height_px as usize);
+    });
+}
+
+/// Tell the terminal the host's default foreground and background, each
+/// `0xRRGGBB`, which answer `OSC 10`/`OSC 11` queries and color default
+/// cells. A color the program set with `OSC 10`/`11` stays in force, and
+/// `OSC 110`/`111` and `ESC c` return to the host's colors. Cells already
+/// written keep their color and no row is marked dirty, so redraw the whole
+/// window after a change.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, fg: u32, bg: u32) {
+    if term.is_null() {
+        return;
+    }
+    let rgb = |v: u32| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_host_default_colors(Some(rgb(fg)), Some(rgb(bg)));
     });
 }
 
@@ -3670,5 +3729,101 @@ mod embedder_surface_tests {
         feed(&mut term, b"a\r\nb\r\nc\r\nd\x1b[?1049h");
         let state = SharedState::from_terminal(&term);
         assert_eq!((state.scrollback_lines, state.total_lines), (0, 2));
+    }
+}
+
+#[cfg(test)]
+mod host_report_tests {
+    use super::*;
+
+    fn ask(term: *mut Terminal, bytes: &[u8]) -> String {
+        let mut out = [0u8; 256];
+        // SAFETY: `term` is live; `bytes` and `out` are valid for their lengths.
+        let n = unsafe {
+            ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32);
+            ptec_terminal_drain_responses(term, out.as_mut_ptr(), out.len() as u32)
+        };
+        String::from_utf8_lossy(&out[..n as usize]).into_owned()
+    }
+
+    const SIZES: &[u8] = b"\x1b[14t\x1b[16t";
+    const COLORS: &[u8] = b"\x1b]10;?\x07\x1b]11;?\x07";
+    const HOST_COLORS: &str = "\x1b]10;rgb:1111/2222/3333\x1b\\\x1b]11;rgb:ffff/eeee/dddd\x1b\\";
+
+    #[test]
+    fn pixel_size_and_default_colors_answer_queries() {
+        let mut term = Terminal::new(80, 24);
+        let term: *mut Terminal = &mut term;
+        // SAFETY: `term` is live; NULL is a documented no-op.
+        unsafe {
+            ptec_terminal_set_pixel_size(std::ptr::null_mut(), 1, 1);
+            ptec_terminal_set_default_colors(std::ptr::null_mut(), 0, 0);
+            ptec_terminal_set_pixel_size(term, 1280, 768);
+            ptec_terminal_set_pixel_size(term, 0, 500);
+            ptec_terminal_set_pixel_size(term, 500, 0);
+            ptec_terminal_set_default_colors(term, 0x112233, 0xffeedd);
+        }
+        assert_eq!(ask(term, SIZES), "\x1b[4;768;1280t\x1b[6;32;16t");
+        assert_eq!(ask(term, COLORS), HOST_COLORS);
+
+        // A resize keeps the cell size.
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_resize(term, 100, 30) };
+        assert_eq!(ask(term, SIZES), "\x1b[4;960;1600t\x1b[6;32;16t");
+
+        // A program's own colour holds against the host's until OSC 111.
+        ask(term, b"\x1b]11;#102030\x07");
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_set_default_colors(term, 0x112233, 0xffeedd) };
+        assert_eq!(
+            ask(term, b"\x1b]11;?\x07"),
+            "\x1b]11;rgb:1010/2020/3030\x1b\\"
+        );
+        ask(term, b"\x1b]110\x07\x1b]111\x07");
+        assert_eq!(ask(term, COLORS), HOST_COLORS);
+
+        ask(term, b"\x1bc");
+        assert_eq!(ask(term, SIZES), "\x1b[4;960;1600t\x1b[6;32;16t");
+        assert_eq!(ask(term, COLORS), HOST_COLORS);
+    }
+
+    #[test]
+    fn an_unclosed_synchronized_update_is_released_by_the_host() {
+        let row = |term: *const Terminal| {
+            let mut cells: Vec<SharedCell> = Vec::with_capacity(20);
+            // SAFETY: `cells` has room for the 20 cells asked for, and the call
+            // initialises the `n` it returns.
+            unsafe {
+                let n = ptec_terminal_read_row(term, 0, 0, cells.as_mut_ptr(), 20);
+                cells.set_len(n as usize);
+            }
+            let text: String = cells
+                .iter()
+                .map(|c| String::from_utf8_lossy(&c.text[..c.text_len as usize]).into_owned())
+                .collect();
+            text.trim_end().to_string()
+        };
+        let feed = |term: *mut Terminal, bytes: &[u8]| {
+            // SAFETY: `term` is live; `bytes` is valid for its length.
+            unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+        };
+
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        feed(term, b"one");
+        feed(term, b"\x1b[?2026h two");
+        assert_eq!(row(term), "one");
+        // timing: the wait is the contract; the hold ends by age, on the next feed.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // SAFETY: a NULL pointer returns at once.
+        unsafe { ptec_terminal_feed(term, std::ptr::null(), 0) };
+        assert_eq!(row(term), "one", "a NULL feed releases nothing");
+        feed(term, b"");
+        assert_eq!(row(term), "one two");
+
+        // The end marker releases without the wait.
+        feed(term, b"\x1b[?2026h three");
+        feed(term, b"\x1b[?2026l");
+        assert_eq!(row(term), "one two three");
     }
 }

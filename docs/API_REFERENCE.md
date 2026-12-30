@@ -251,7 +251,7 @@ Each screen has its own keyboard flags and a stack of 4096 entries (a further pu
 **Note:** Mode resets to 0 on terminal reset and when exiting alternate screen.
 
 #### Key Encoding
-- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. With Kitty flag 1 set and flag 8 clear, unmodified Enter, Tab and Backspace send CR, TAB and DEL as in the legacy encoding, and Escape and modified forms use `CSI u`. With flag 8 they send `CSI 13 u`, `CSI 9 u` and `CSI 127 u`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does; Ctrl+?, the other digits and Ctrl+Shift on these keys send the character. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
+- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Kitty flag 1 or flag 8 (which implies flag 1) selects the Kitty encoding. With flag 8 clear, unmodified Enter, Tab and Backspace send CR, TAB and DEL as in the legacy encoding, and Escape and modified forms use `CSI u`. With flag 8 they send `CSI 13 u`, `CSI 9 u` and `CSI 127 u`; plain text keys are still sent as text, which differs from the protocol. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal. In the legacy encoding, Ctrl+2 sends NUL, Ctrl+3..Ctrl+7 send `0x1b`..`0x1f`, Ctrl+8 sends `0x7f` and Ctrl+/ sends `0x1f`, as xterm does; Ctrl+?, the other digits and Ctrl+Shift on these keys send the character. In the legacy encoding, Alt+Shift on an ASCII letter sends the capital; for digits and punctuation pass the shifted character, or Shift is lost.
 
 ```python
 term = Terminal(80, 24)
@@ -916,7 +916,7 @@ Save and restore terminal state:
 
 Extended text manipulation beyond basic extraction:
 
-- `get_paragraph_at(row: int) -> str | None`: Extract the paragraph containing a row
+- `get_paragraph_at(row: int) -> str`: Extract the paragraph containing a row (consecutive non-empty lines); an empty row, or a row outside the screen, gives an empty string
 - `get_logical_lines() -> list[str]`: Get all logical lines (respecting wrapping, each string is a joined logical line)
 - `join_wrapped_lines(start_row: int) -> JoinedLines | None`: Join wrapped lines from start position (returns None if row is out of bounds)
 - `is_line_start(row: int) -> bool`: Check if row is start of logical line
@@ -1931,7 +1931,7 @@ Tmux control mode notification.
 - `exit_code: int | None`: For `pane-exited`, the held pane's exit code; a child killed by a signal reports the negated signal number; `None` when it was unreadable (reaped before the daemon read it) and for every other notification type
 - `client: str | None`: Client name; for the par-mux `client-attached` and `client-left` types, the daemon's decimal connection id (only clients that reported a size are announced; `client-left` also sets `session_id`/`window_id` to the view the client was displaying)
 - `data: bytes | None`: For `output` and `extended-output`, the pane's bytes (one character can be split over two notifications). For `reply-body`, one raw line of a command's output without its line end
-- `damage_generation: int | None`: For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied; `None` for every other notification type
+- `damage_generation: int | None`: For `output`, the line's `gen=` stamp (`None` when the line has none): compare it only with the `gen=` of a replay's closing line, and drop output stamped at or before it. For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied. These are different counters, so never compare one with the other. `None` for every other notification type
 - `damage_rows: list[tuple[int, int]] | None`: For `pane-damage`, the inclusive 0-based viewport row ranges (ascending, non-overlapping) the adjacent `%output` changed; `None` for every other notification type
 - `timestamp: int | None`: Notification timestamp
 - `command_number: int | None`: Command number; set for `begin`, `reply-body`, `end` and `error`
@@ -2401,6 +2401,8 @@ decode_server_message(data: bytes) -> dict
 
 Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields.
 
+**Agent dict:** each item of `agent_roster`'s `agents`, and `agent_state_changed`'s `agent`, holds `pane_id`, `agent`, `state`, `source`, `reason`, `workspace`, `project`, `pane_label`, `last_activity_at`, `last_report_at`, `last_input_at`, `viewer_count`, `last_viewed_at`, `cpu_ms` and `stalled`. `workspace`, `project` and `pane_label` are empty strings when unknown.
+
 **`connected` theme:**
 
 `theme` is `None` when the server sends none, else a dict with `name` (`str`), `background` and `foreground` (`(r, g, b)` tuples), and `normal` and `bright` (lists of eight `(r, g, b)` tuples). `encode_server_message("connected", theme=...)` takes the same dict.
@@ -2434,13 +2436,37 @@ Raises `ValueError` for an integer out of range for its field, an unknown keywor
 Encode a client message to the binary protobuf wire format the server accepts on the WebSocket.
 
 **Args:**
-- `message_type`: Client message type string (e.g. `"input"`, `"resize"`, `"subscribe"`). Unknown types raise `RuntimeError` listing the valid types.
+- `message_type`: Client message type string, from the table below. Unknown types raise `RuntimeError` listing the valid types.
 - `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize). The `data` of `"input"` takes `bytes` or `bytearray`, sent unchanged, or `str`, sent as UTF-8.
 
 **Returns:** The protobuf-encoded bytes.
 
 **Raises:**
 - `RuntimeError`: If the type is unknown, encoding fails, or the streaming feature is not enabled.
+
+**Types and fields.** These names are also what `decode_client_message` returns. They differ from the protobuf names in [STREAMING.md](STREAMING.md) for `focus_change`, `selection_request` and `clipboard_request`.
+
+| Type | Fields |
+|---|---|
+| `"viewer_identity"` | `kind` |
+| `"input"` | `data` |
+| `"resize"` | `cols` (default 80), `rows` (default 24) |
+| `"ping"` | none |
+| `"refresh"` | none |
+| `"subscribe"` | `events` |
+| `"mouse"` | `col`, `row`, `button`, `shift`, `ctrl`, `alt`, `event_type` |
+| `"focus_change"` | `focused` (default `True`) |
+| `"paste"` | `content` |
+| `"selection_request"` | `start_col`, `start_row`, `end_col`, `end_row`, `mode` (default `"chars"`) |
+| `"clipboard_request"` | `operation`, `content`, `target` |
+| `"snapshot_request"` | `scope` (default `"visible"`), `max_commands` |
+| `"upload_begin"` | `filename`, `total_bytes` |
+| `"upload_chunk"` | `data` |
+| `"upload_commit"` | `drop_col`, `drop_row` |
+| `"upload_abort"` | none |
+| `"mux_tree_request"` | none |
+| `"pane_create_request"` | `correlation_id`, `session_id`, `name` |
+| `"cell_border_support"` | `features` (default `""`) |
 
 ```python
 data = encode_client_message("input", data="ls\r")

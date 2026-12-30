@@ -10,6 +10,8 @@ from render_utils import print_terminal_content
 def main():
     # Create a terminal
     term = Terminal(80, 30)
+    # Opt-in: the directory comes from program output, so it is off by default.
+    term.set_accept_osc7(True)
 
     print("=== Shell Integration (OSC 133) Demo ===\n")
 
@@ -87,7 +89,7 @@ def main():
     # Current working directory tracking
     print("=== Working Directory Tracking (OSC 7) ===\n")
 
-    term.process_str("\x1b]7;/home/user/project\x07")
+    term.process_str("\x1b]7;file:///home/user/project\x07")
     state = term.shell_integration_state()
     print(f"Current directory: {state.cwd}")
     print()
@@ -102,7 +104,7 @@ def main():
     term.process_str("\x1b]133;D;0\x07")
 
     # Update directory
-    term.process_str("\x1b]7;/var/log\x07")
+    term.process_str("\x1b]7;file:///var/log\x07")
     state = term.shell_integration_state()
     print(f"Changed directory to: {state.cwd}")
     print()
@@ -160,7 +162,7 @@ def main():
         term.process_str(f"\x1b]133;D;{exit_code}\x07")  # Command finished
 
     # Session
-    term.process_str("\x1b]7;/home/user\x07")  # Set CWD
+    term.process_str("\x1b]7;file:///home/user\x07")  # Set CWD
 
     run_command("echo 'Hello, World!'", "Hello, World!\n", 0)
     run_command("pwd", "/home/user\n", 0)

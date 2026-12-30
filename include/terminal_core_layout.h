@@ -40,8 +40,9 @@
  * (breaking): create and resize refuse sizes above the documented maximum;
  * adds ptec_terminal_drain_responses, TERM_EVENT_NOTIFICATION and
  * TERM_EVENT_CLIPBOARD_WRITE. Version 10 (additive):
- * ptec_terminal_encode_paste, ptec_terminal_mouse_encoding and
- * ptec_terminal_focus_tracking. */
+ * ptec_terminal_encode_paste, ptec_terminal_mouse_encoding,
+ * ptec_terminal_focus_tracking, ptec_terminal_set_pixel_size and
+ * ptec_terminal_set_default_colors. */
 #define TERM_CORE_ABI_VERSION 10
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */

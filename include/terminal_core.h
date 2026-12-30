@@ -507,6 +507,14 @@ void ptec_terminal_free(Terminal *term);
 /**
  * Feed raw PTY/application output bytes into the terminal (VT parsing).
  *
+ * Output after `CSI ? 2026 h` (synchronized update) is held until
+ * `CSI ? 2026 l`, 2 MiB, or a feed made more than 1 s after the hold began.
+ * A terminal has no timer, so an idle host calls this with `len` 0 about
+ * once a second and redraws if rows are dirty. `bytes` must not be NULL for
+ * that: a NULL feed returns at once and releases nothing. When the child
+ * exits, feed the 8 bytes `ESC [ ? 2026 l`, which releases the update
+ * without the wait.
+ *
  * # Safety
  * `bytes` must be valid for reads of `len` bytes. `term` must be a valid
  * pointer to a `Terminal`.
@@ -588,6 +596,32 @@ void ptec_terminal_set_accept_osc7(Terminal *term, bool on);
  * `term` must be a valid pointer to a `Terminal`.
  */
 void ptec_terminal_set_codepoint_widths(Terminal *term, bool on);
+
+/**
+ * Tell the terminal the pixel size of its text area, which answers `CSI 14 t`
+ * and `CSI 16 t` and sizes images in cells. The cell size is the area
+ * divided by the grid at the time of the call, and a later
+ * `ptec_terminal_resize` keeps it, so call this before the first feed and
+ * again when the font changes. A zero side is a no-op. Unset, a cell is
+ * 10x20 pixels.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t height_px);
+
+/**
+ * Tell the terminal the host's default foreground and background, each
+ * `0xRRGGBB`, which answer `OSC 10`/`OSC 11` queries and color default
+ * cells. A color the program set with `OSC 10`/`11` stays in force, and
+ * `OSC 110`/`111` and `ESC c` return to the host's colors. Cells already
+ * written keep their color and no row is marked dirty, so redraw the whole
+ * window after a change.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 
 /**
  * Coalesce the dirty-row generations into inclusive row ranges.
