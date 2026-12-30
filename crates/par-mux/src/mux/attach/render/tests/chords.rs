@@ -4349,3 +4349,106 @@ fn a_refused_name_flashes_in_every_naming_prompt() {
         assert_eq!(session.chrome.flash_text(), Some(why), "{target:?}");
     }
 }
+
+/// The replies the window picker's roster chain needs.
+fn picker_roster_script() -> FakeScript {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: main".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 * shell\n@1 - logs".to_string(),
+    );
+    replies.insert(
+        "list-workspaces".to_string(),
+        "+0: alpha active\n+1: beta".to_string(),
+    );
+    FakeScript {
+        replies,
+        ..FakeScript::default()
+    }
+}
+
+/// Text in the same run as the chord that opens a dialog belongs to the
+/// dialog, not to the pane.
+#[test]
+fn text_in_the_chords_run_reaches_the_dialog() {
+    let (rx, mut conn, mut session) = two_pane_session("run-dialog", picker_roster_script());
+    session.route_plain(&[crate::mux::attach::C_B, b',', 0x15, b'a', b'b', b'c'], &mut conn);
+    settle(&mut session, &mut conn);
+    match &session.modals.current {
+        Modal::Prompt(prompt) => assert_eq!(prompt.text, "abc"),
+        other => panic!("no prompt up: {other:?}"),
+    }
+    let sent = drained(&rx);
+    assert!(sent.iter().all(|l| !l.starts_with("send-keys")), "{sent:?}");
+}
+
+/// The pickers that open on a daemon reply take the text and the keys
+/// typed before the reply, and keep the typed filter when the rows land.
+#[test]
+fn a_picker_takes_text_typed_before_its_rows_arrive() {
+    for (key, typed) in [(b'w', "logs"), (b'J', "logs"), (b'g', "beta")] {
+        let (rx, mut conn, mut session) =
+            two_pane_session("picker-early", picker_roster_script());
+        let mut run = vec![crate::mux::attach::C_B, key];
+        run.extend_from_slice(typed.as_bytes());
+        // Enter before the rows: nothing to pick yet.
+        run.push(b'\r');
+        session.route_plain(&run, &mut conn);
+        assert!(session.is_picker(), "{}: open at once", key as char);
+        assert_eq!(session.picker().filter, typed);
+        settle(&mut session, &mut conn);
+        assert!(session.is_picker(), "{}: still up", key as char);
+        assert_eq!(session.picker().filter, typed, "the filter is kept");
+        assert_eq!(session.picker().refs.len(), 1, "the rows are filtered");
+        let sent = drained(&rx);
+        assert!(
+            sent.iter()
+                .all(|l| l.starts_with("list-")),
+            "nothing picked, nothing to the pane: {sent:?}"
+        );
+    }
+}
+
+/// A reply for a picker that was closed or replaced changes nothing, and a
+/// refused or empty roster closes the waiting picker.
+#[test]
+fn a_late_or_empty_picker_reply_opens_nothing() {
+    let (_rx, mut conn, mut session) = two_pane_session("picker-late", picker_roster_script());
+    session.route_plain(&[crate::mux::attach::C_B, b'w', 0x1b], &mut conn);
+    assert!(!session.is_picker(), "Escape closes the waiting picker");
+    settle(&mut session, &mut conn);
+    assert!(!session.is_picker(), "the late reply reopens nothing");
+    assert_eq!(session.renderer.overlay, None);
+
+    // Replaced by the workspace picker while the window roster is in flight.
+    session.route_plain(&[crate::mux::attach::C_B, b'w', 0x1b], &mut conn);
+    session.route_plain(&[crate::mux::attach::C_B, b'g'], &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        session.renderer.overlay.as_ref().map(|o| o.0),
+        Some(crate::mux::attach::WORKSPACE_PICKER_OVERLAY_TITLE)
+    );
+    assert_eq!(session.picker().refs.len(), 2);
+    session.leave_picker();
+
+    for (tag, script) in [
+        ("picker-empty", FakeScript::default()),
+        (
+            "picker-refused",
+            FakeScript {
+                failing: ["list-sessions", "list-workspaces"]
+                    .map(String::from)
+                    .into(),
+                ..FakeScript::default()
+            },
+        ),
+    ] {
+        let (_rx, mut conn, mut session) = two_pane_session(tag, script);
+        for key in [b'w', b'g'] {
+            chord(&mut session, &mut conn, key);
+            assert!(!session.is_picker(), "{tag} {}", key as char);
+            assert_eq!(session.renderer.overlay, None);
+        }
+    }
+}

@@ -758,6 +758,9 @@ struct PickerState {
     selected: usize,
     /// The content-window start (the listbox panning state).
     start: usize,
+    /// The roster query still in flight: the picker is up with no rows,
+    /// and only the reply carrying this number fills it.
+    awaiting: Option<u64>,
     /// The queried session/window roster, as opened.
     entries: Vec<super::PickerEntry>,
     /// The current composed content refs (one per filtered content row,

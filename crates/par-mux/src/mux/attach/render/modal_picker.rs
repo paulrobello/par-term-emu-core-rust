@@ -10,6 +10,10 @@ use crate::mux::attach::panels::{
 };
 use crate::mux::attach::targets::{parse_session_line, parse_workspace_line};
 use par_term_emu_core::keyboard::TermKeyEvent;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Numbers the roster queries, so a reply finds only its own picker.
+static PICKER_QUERY: AtomicU64 = AtomicU64::new(0);
 
 impl WindowSession {
     /// Open the window picker (the `picker` chord): every session\'s
@@ -22,10 +26,16 @@ impl WindowSession {
     /// `/` first); arrows move the selection without leaving the
     /// filter; Enter selects through [`Self::picker_activate`]; esc
     /// dismisses and the prior frame repaints. Keys and the mouse never
-    /// reach the pane while it is up.
+    /// reach the pane while it is up. It opens at once with no rows; a
+    /// refused or empty roster closes it.
     pub(super) fn enter_picker(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        self.send_then(conn, "list-sessions", |s, c, reply| {
+        let query = PICKER_QUERY.fetch_add(1, Ordering::Relaxed);
+        let sent = self.send_then_tracking(conn, "list-sessions", move |s, c, reply| {
+            if !s.picker_awaits(query) {
+                return;
+            }
             if !reply.ok {
+                s.leave_picker();
                 return;
             }
             let sessions: Vec<(String, String)> = reply
@@ -34,17 +44,18 @@ impl WindowSession {
                 .filter_map(|line| parse_session_line(line))
                 .collect();
             if sessions.is_empty() {
+                s.leave_picker();
                 return;
             }
             // Every session's window list is written now and answered in
-            // order; the picker opens when the last one lands.
+            // order; the waiting picker fills when the last one lands.
             let slots: std::rc::Rc<std::cell::RefCell<Vec<Option<PickerEntry>>>> = std::rc::Rc::new(
                 std::cell::RefCell::new((0..sessions.len()).map(|_| None).collect()),
             );
             for (index, (sid, name)) in sessions.into_iter().enumerate() {
                 let slots = std::rc::Rc::clone(&slots);
                 let command = format!("list-windows -t {sid}");
-                s.send_then(c, &command, move |s, _c, listed| {
+                let sent = s.send_then_tracking(c, &command, move |s, _c, listed| {
                     let mut windows: Vec<(String, String)> = Vec::new();
                     let mut active_window: Option<String> = None;
                     if listed.ok {
@@ -76,19 +87,55 @@ impl WindowSession {
                     }
                     let entries: Vec<PickerEntry> = slots.drain(..).flatten().collect();
                     drop(slots);
-                    s.open_session_picker(entries);
+                    s.fill_session_picker(query, entries);
                 });
+                if sent.is_none() {
+                    s.leave_picker();
+                    return;
+                }
             }
         });
+        if sent.is_some() {
+            self.open_waiting_picker(query, None);
+        } else {
+            self.modals.join_source = None;
+        }
     }
-    fn open_session_picker(&mut self, entries: Vec<PickerEntry>) {
-        if entries.is_empty() {
+
+    /// Open a picker before its rows arrive, so that keys typed meanwhile
+    /// reach its filter.
+    fn open_waiting_picker(
+        &mut self,
+        query: u64,
+        workspaces: Option<Vec<(String, String, bool)>>,
+    ) {
+        self.open_modal(Modal::Picker(PickerState {
+            awaiting: Some(query),
+            workspaces,
+            filtering: true,
+            ..PickerState::default()
+        }));
+        self.refresh_picker();
+    }
+
+    /// Whether the picker on screen still waits for `query`'s reply.
+    fn picker_awaits(&self, query: u64) -> bool {
+        matches!(&self.modals.current, Modal::Picker(p) if p.awaiting == Some(query))
+    }
+
+    /// The window roster landed: fill the waiting picker.
+    fn fill_session_picker(&mut self, query: u64, entries: Vec<PickerEntry>) {
+        if !self.picker_awaits(query) {
             return;
         }
         // The selection opens on the shown window's row — else the
         // current session's first window — else the first row (the
         // view's window is unknown to the roster).
         let (_rows, refs) = picker_rows(&entries, Some(&self.window));
+        if refs.is_empty() {
+            self.leave_picker();
+            return;
+        }
         let selected = refs
             .iter()
             .position(|r| {
@@ -100,12 +147,11 @@ impl WindowSession {
                     .position(|r| matches!(r, PickerRef::Window(i, _) if entries[*i].current))
             })
             .unwrap_or(0);
-        self.open_modal(Modal::Picker(PickerState {
-            entries,
-            selected,
-            filtering: true,
-            ..PickerState::default()
-        }));
+        if let Modal::Picker(picker) = &mut self.modals.current {
+            picker.awaiting = None;
+            picker.entries = entries;
+            picker.selected = selected;
+        }
         self.refresh_picker();
     }
 
@@ -232,27 +278,35 @@ impl WindowSession {
     /// the workspace through the same select-then-resync every switch
     /// follows.
     pub(super) fn enter_ws_picker(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        self.send_then(conn, "list-workspaces", |s, _c, reply| {
-            if !reply.ok {
+        let query = PICKER_QUERY.fetch_add(1, Ordering::Relaxed);
+        let sent = self.send_then_tracking(conn, "list-workspaces", move |s, _c, reply| {
+            if !s.picker_awaits(query) {
                 return;
             }
-            let workspaces: Vec<(String, String, bool)> = reply
-                .body
-                .iter()
-                .filter_map(|l| parse_workspace_line(l))
-                .collect();
+            let workspaces: Vec<(String, String, bool)> = if reply.ok {
+                reply
+                    .body
+                    .iter()
+                    .filter_map(|l| parse_workspace_line(l))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if workspaces.is_empty() {
+                s.leave_picker();
                 return;
             }
             let open_on = workspaces.iter().position(|(_, _, active)| *active);
-            s.open_modal(Modal::Picker(PickerState {
-                selected: open_on.unwrap_or(0),
-                workspaces: Some(workspaces),
-                filtering: true,
-                ..PickerState::default()
-            }));
-            s.refresh_ws_picker();
+            if let Modal::Picker(picker) = &mut s.modals.current {
+                picker.awaiting = None;
+                picker.selected = open_on.unwrap_or(0);
+                picker.workspaces = Some(workspaces);
+            }
+            s.refresh_picker();
         });
+        if sent.is_some() {
+            self.open_waiting_picker(query, Some(Vec::new()));
+        }
     }
     /// Dismiss the picker: the next frame\'s pane repaint restores the
     /// covered cells.
