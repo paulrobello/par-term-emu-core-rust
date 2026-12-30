@@ -312,6 +312,11 @@ impl Write for SharedWriter {
 /// plain text then reads `reloadconfig`, and only the screen holds the
 /// phrase. The screen is rebuilt only when both cheaper checks miss.
 fn output_contains(bytes: &[u8], needle: &[u8]) -> bool {
+    stream_contains(bytes, needle) || screen_contains(bytes, &String::from_utf8_lossy(needle))
+}
+
+/// The raw and escape-stripped halves of [`output_contains`].
+fn stream_contains(bytes: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return false;
     }
@@ -319,10 +324,21 @@ fn output_contains(bytes: &[u8], needle: &[u8]) -> bool {
         return true;
     }
     let text_needle = String::from_utf8_lossy(needle);
-    if plain_text(bytes).contains(text_needle.as_ref()) {
-        return true;
-    }
-    screen_contains(bytes, &text_needle)
+    plain_text(bytes).contains(text_needle.as_ref())
+}
+
+/// [`output_contains`] for a wait loop, which has already searched the
+/// first `from` bytes. Searching everything again after each read is
+/// quadratic: a wait on a few hundred KiB of paint fell behind the client
+/// and expired with the needle still unread. The screen walk keeps its own
+/// tail bound.
+fn arrived(bytes: &[u8], from: usize, needle: &[u8]) -> bool {
+    // Room for a needle painted one cell at a time. The window opens on an
+    // escape, so the tail of a sequence never reads as text.
+    let back = from.saturating_sub(4096 + needle.len());
+    let start = bytes[..back].iter().rposition(|&b| b == 0x1b).unwrap_or(0);
+    stream_contains(&bytes[start..], needle)
+        || (!needle.is_empty() && screen_contains(bytes, &String::from_utf8_lossy(needle)))
 }
 
 #[cfg(unix)]
@@ -359,13 +375,13 @@ fn screen_contains(_bytes: &[u8], _text: &str) -> bool {
 fn wait_for_output(host: &AttachHost, needle: &[u8], deadline: Duration) -> Vec<u8> {
     let end = Instant::now() + deadline;
     let mut collected: Vec<u8> = Vec::new();
-    let mut checked = usize::MAX;
+    let mut checked = 0;
     loop {
         if checked != collected.len() {
-            checked = collected.len();
-            if output_contains(&collected, needle) {
+            if arrived(&collected, checked, needle) {
                 return collected;
             }
+            checked = collected.len();
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -399,13 +415,13 @@ fn expect_output(host: &AttachHost, needle: &[u8], deadline: Duration, what: &st
     let text_needle = String::from_utf8_lossy(needle).into_owned();
     let end = Instant::now() + deadline;
     let mut collected: Vec<u8> = Vec::new();
-    let mut checked = usize::MAX;
+    let mut checked = 0;
     loop {
         if checked != collected.len() {
-            checked = collected.len();
-            if output_contains(&collected, needle) {
+            if arrived(&collected, checked, needle) {
                 return collected;
             }
+            checked = collected.len();
         }
         let left = end.saturating_duration_since(Instant::now());
         assert!(
