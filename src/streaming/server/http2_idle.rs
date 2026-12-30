@@ -68,7 +68,15 @@ impl Drop for InFlight {
 /// socket's byte count cannot say this: a client's PINGs are answered on it.
 /// The time starts once the handler has answered, and every body is complete
 /// by then.
+///
+/// As the outermost layer it also takes the content off every answer to HEAD:
+/// axum does that for method routes only, and HTTP/2 forbids the DATA.
 pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Response {
+    let head = request.method() == axum::http::Method::HEAD;
+    let without_content = |response: Response| match head {
+        true => response.map(|_| axum::body::Body::empty()),
+        false => response,
+    };
     let extensions = request.extensions();
     let socket = extensions.get::<Progress>().cloned();
     let connection = (request.version() == axum::http::Version::HTTP_2)
@@ -85,14 +93,14 @@ pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Resp
         if response.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
             socket.iter().for_each(Progress::upgraded);
         }
-        return response;
+        return without_content(response);
     };
     let in_flight = InFlight::new(activity.clone());
     if !activity.0.watched.swap(true, Ordering::Relaxed) {
         let count = activity.0.in_flight.subscribe();
         tokio::spawn(close_when_idle(count, stall, progress, shutdown.clone()));
     }
-    let response = next.run(request).await;
+    let response = without_content(next.run(request).await);
     response.map(|body| {
         let (taken, watched) = watch::channel(());
         tokio::spawn(close_when_stalled(watched, stall, shutdown));

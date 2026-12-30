@@ -1499,6 +1499,52 @@ async fn h2_body<S: tokio::io::AsyncRead + Unpin>(
     }
 }
 
+/// HEAD is answered as GET is, without content, which HTTP/2 forbids.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_request_over_http2_gets_no_content() {
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+    let running = start(|_| {});
+    let app = running.server.build_http_app();
+    for (host, path, expected) in [
+        ("127.0.0.1", "/a.js", 200),
+        ("127.0.0.1", "/", 200),
+        ("127.0.0.1", "/none", 404),
+        ("attacker.example", "/a.js", 403),
+    ] {
+        let request = axum::http::Request::builder()
+            .method("HEAD")
+            .version(axum::http::Version::HTTP_2)
+            .uri(format!("http://{host}:{}{path}", running.port))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), expected, "{host} {path}");
+        let mut body = response.into_body().into_data_stream();
+        assert!(body.next().await.is_none(), "content for {host} {path}");
+    }
+
+    // The same on the wire.
+    for path in ["/a.js", "/none"] {
+        let authority = format!("127.0.0.1:{}", running.port);
+        // HEAD as a literal value of `:method`, then http, path, authority.
+        let mut block = vec![0x02, 4];
+        block.extend_from_slice(b"HEAD");
+        block.extend_from_slice(&[0x86, 0x04, path.len() as u8]);
+        block.extend_from_slice(path.as_bytes());
+        block.extend_from_slice(&[0x01, authority.len() as u8]);
+        block.extend_from_slice(authority.as_bytes());
+        let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        request.extend_from_slice(&h2_frame(4, 0, 0, &[]));
+        request.extend_from_slice(&h2_frame(1, 0x5, 1, &block));
+        let mut stream = h2_open(running.port, request).await;
+        let got = tokio::time::timeout(Duration::from_secs(90), h2_body(&mut stream, &mut 0))
+            .await
+            .expect("the response ends");
+        assert_eq!(got, Some(0), "DATA for HEAD {path}");
+    }
+}
+
 /// An HTTP/2 connection with nothing in flight is closed; a WebSocket that is
 /// as quiet is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
