@@ -382,7 +382,10 @@ impl CopyModeState {
     /// Move cursor right by count
     pub(crate) fn move_right(&mut self) {
         let count = self.effective_count();
-        self.cursor_col = self.cursor_col.saturating_add(count).min(self.cols.saturating_sub(1));
+        self.cursor_col = self
+            .cursor_col
+            .saturating_add(count)
+            .min(self.cols.saturating_sub(1));
     }
 
     /// Move cursor up by count
@@ -427,7 +430,9 @@ impl CopyModeState {
     pub(crate) fn half_page_up(&mut self) {
         let half = self.rows / 2;
         let count = self.effective_count();
-        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(half.saturating_mul(count));
+        self.cursor_absolute_line = self
+            .cursor_absolute_line
+            .saturating_sub(half.saturating_mul(count));
     }
 
     /// Move half page down
@@ -443,7 +448,9 @@ impl CopyModeState {
     /// Move full page up
     pub(crate) fn page_up(&mut self) {
         let count = self.effective_count();
-        self.cursor_absolute_line = self.cursor_absolute_line.saturating_sub(self.rows.saturating_mul(count));
+        self.cursor_absolute_line = self
+            .cursor_absolute_line
+            .saturating_sub(self.rows.saturating_mul(count));
     }
 
     /// Move full page down

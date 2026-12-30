@@ -4379,7 +4379,10 @@ fn picker_roster_script() -> FakeScript {
 #[test]
 fn text_in_the_chords_run_reaches_the_dialog() {
     let (rx, mut conn, mut session) = two_pane_session("run-dialog", picker_roster_script());
-    session.route_plain(&[crate::mux::attach::C_B, b',', 0x15, b'a', b'b', b'c'], &mut conn);
+    session.route_plain(
+        &[crate::mux::attach::C_B, b',', 0x15, b'a', b'b', b'c'],
+        &mut conn,
+    );
     settle(&mut session, &mut conn);
     match &session.modals.current {
         Modal::Prompt(prompt) => assert_eq!(prompt.text, "abc"),
@@ -4394,8 +4397,7 @@ fn text_in_the_chords_run_reaches_the_dialog() {
 #[test]
 fn a_picker_takes_text_typed_before_its_rows_arrive() {
     for (key, typed) in [(b'w', "logs"), (b'J', "logs"), (b'g', "beta")] {
-        let (rx, mut conn, mut session) =
-            two_pane_session("picker-early", picker_roster_script());
+        let (rx, mut conn, mut session) = two_pane_session("picker-early", picker_roster_script());
         let mut run = vec![crate::mux::attach::C_B, key];
         run.extend_from_slice(typed.as_bytes());
         // Enter before the rows: nothing to pick yet.
@@ -4409,8 +4411,7 @@ fn a_picker_takes_text_typed_before_its_rows_arrive() {
         assert_eq!(session.picker().refs.len(), 1, "the rows are filtered");
         let sent = drained(&rx);
         assert!(
-            sent.iter()
-                .all(|l| l.starts_with("list-")),
+            sent.iter().all(|l| l.starts_with("list-")),
             "nothing picked, nothing to the pane: {sent:?}"
         );
     }
@@ -4451,7 +4452,7 @@ fn a_late_or_empty_picker_reply_opens_nothing() {
         ),
     ] {
         let (_rx, mut conn, mut session) = two_pane_session(tag, script);
-        for key in [b'w', b'g'] {
+        for key in *b"wg" {
             chord(&mut session, &mut conn, key);
             assert!(!session.is_picker(), "{tag} {}", key as char);
             assert_eq!(session.renderer.overlay, None);

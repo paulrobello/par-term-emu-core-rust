@@ -104,11 +104,7 @@ impl WindowSession {
 
     /// Open a picker before its rows arrive, so that keys typed meanwhile
     /// reach its filter.
-    fn open_waiting_picker(
-        &mut self,
-        query: u64,
-        workspaces: Option<Vec<(String, String, bool)>>,
-    ) {
+    fn open_waiting_picker(&mut self, query: u64, workspaces: Option<Vec<(String, String, bool)>>) {
         self.open_modal(Modal::Picker(PickerState {
             awaiting: Some(query),
             workspaces,

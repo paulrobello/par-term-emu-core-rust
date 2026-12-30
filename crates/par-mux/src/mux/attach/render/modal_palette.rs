@@ -153,9 +153,7 @@ impl WindowSession {
     /// palette previews the pane, so the caller paints it.
     pub(super) fn palette_holds_pane_color(&mut self, pane: u32, color: Option<RtColor>) -> bool {
         match &mut self.modals.current {
-            Modal::Palette(state)
-                if matches!(state.target, PaletteTarget::Pane(p) if p == pane) =>
-            {
+            Modal::Palette(state) if matches!(state.target, PaletteTarget::Pane(p) if p == pane) => {
                 state.before = color;
                 true
             }

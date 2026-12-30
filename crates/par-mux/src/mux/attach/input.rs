@@ -903,9 +903,8 @@ fn csi_key(final_byte: u8, first: u32, modifier: u32) -> Option<TermKeyEvent> {
         if let Some(key) = lookup(CSI_U_FUNCTIONAL, first) {
             return Some(TermKeyEvent::functional(key, mods));
         }
-        let text = lookup(CSI_U_KEYPAD_TEXT, first).or_else(|| {
-            char::from_u32(first).filter(|_| !CSI_U_RESERVED.contains(&first))
-        });
+        let text = lookup(CSI_U_KEYPAD_TEXT, first)
+            .or_else(|| char::from_u32(first).filter(|_| !CSI_U_RESERVED.contains(&first)));
         return text.map(|c| TermKeyEvent::char_(c, mods));
     }
     // Back-tab is Shift+Tab, on top of any modifier parameter (CSI 1;5 Z).
