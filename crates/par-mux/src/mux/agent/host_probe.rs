@@ -1186,11 +1186,21 @@ mod tests {
         let (second, other) = {
             let mut guard = tree.lock();
             let second = guard
-                .split_pane(first, crate::mux::layout::SplitDirection::Vertical, 0.5, None)
+                .split_pane(
+                    first,
+                    crate::mux::layout::SplitDirection::Vertical,
+                    0.5,
+                    None,
+                )
                 .expect("split spawns");
             let command = format!("cd '{}' && exec sleep 600", elsewhere_path.display());
             let other = guard
-                .split_pane(second, crate::mux::layout::SplitDirection::Vertical, 0.5, Some(&command))
+                .split_pane(
+                    second,
+                    crate::mux::layout::SplitDirection::Vertical,
+                    0.5,
+                    Some(&command),
+                )
                 .expect("split spawns");
             (second, other)
         };
@@ -1203,7 +1213,10 @@ mod tests {
         };
         let deadline = Instant::now() + crate::mux::test_wait::CEILING;
         while cwd_of(other).as_deref() != Some(elsewhere_path.as_path()) {
-            assert!(Instant::now() < deadline, "the third pane changes directory");
+            assert!(
+                Instant::now() < deadline,
+                "the third pane changes directory"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let wedged = cwd_of(first).expect("live child");
@@ -1243,7 +1256,10 @@ mod tests {
         }
         host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
 
-        assert!(!gave_up.load(Ordering::SeqCst), "the sweep waited for the check");
+        assert!(
+            !gave_up.load(Ordering::SeqCst),
+            "the sweep waited for the check"
+        );
         assert_eq!(checks.load(Ordering::SeqCst), 1, "one worker per directory");
         assert!(tree.lock().pane(other).unwrap().host_telemetry.is_some());
         drop(release);

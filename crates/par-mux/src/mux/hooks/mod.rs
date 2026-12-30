@@ -175,7 +175,8 @@ pub(crate) fn handle_self_state_report(
 ) -> Result<Option<TmuxNotification>, String> {
     params["seq"] = serde_json::json!(epoch_nanos());
     params["source"] = serde_json::json!("self");
-    let (reply, notification) = report::handle_state_report(None, &params, "self", tree, &ProcessTable::snapshot);
+    let (reply, notification) =
+        report::handle_state_report(None, &params, "self", tree, &ProcessTable::snapshot);
     // The reply is the hook path's JSON: surface its error message as the
     // verb's %error body instead of discarding it.
     match serde_json::from_str::<serde_json::Value>(reply.trim()) {

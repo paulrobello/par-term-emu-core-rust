@@ -6,11 +6,14 @@ use super::{
     check_identity_value, check_source_room, check_value_len, error_reply, is_stale, ok_reply,
     parse_header, record_seq, stale_reply, AgentClaim, ReplyId, Snapshot,
 };
+use crate::mux::dir_check::{check_dirs, DirState};
 use crate::mux::foreground::ProcessTable;
 use crate::mux::pane::MuxPane;
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// `pane.report_agent`: state (working/blocked/done/idle), plus whatever session
@@ -694,11 +697,7 @@ pub(super) fn handle_session_report_cwd(
         );
     }
 
-    let resolved = {
-        let guard = tree.lock();
-        resolve_pane_for_cwd(&guard, agent, cwd)
-    };
-    let Some(pane_id) = resolved else {
+    let Some(pane_id) = resolve_pane_for_cwd(tree, agent, cwd, check_dirs) else {
         return (error_reply(id, &format!("no pane running in {cwd}")), None);
     };
 
@@ -713,37 +712,66 @@ pub(super) fn handle_session_report_cwd(
 /// order — claimed by this agent, then an unclaimed pane whose spawn
 /// command names the agent, then any unclaimed pane in the directory —
 /// each resolved to the lowest pane id so the pick is deterministic.
-fn resolve_pane_for_cwd(tree: &MuxTree, agent: &str, cwd: &str) -> Option<crate::mux::ids::PaneId> {
-    let payload = std::path::PathBuf::from(cwd);
+///
+/// `check` asks the file system about every distinct directory once, with
+/// the tree lock free: one on a mount that does not answer must not stop
+/// the daemon. The tiers are decided under a second lock, from the panes
+/// and claims as they are then.
+fn resolve_pane_for_cwd(
+    tree: &Arc<Mutex<MuxTree>>,
+    agent: &str,
+    cwd: &str,
+    check: impl FnOnce(HashSet<PathBuf>) -> HashMap<PathBuf, DirState>,
+) -> Option<crate::mux::ids::PaneId> {
+    let payload = PathBuf::from(cwd);
     // Tree-wide pane walk: every session's every window, mirroring
     // roster_rows' iteration shape.
-    let pane_ids: Vec<_> = tree
-        .sessions()
-        .iter()
-        .filter_map(|sid| tree.session(*sid))
-        .flat_map(|session| {
-            session
-                .windows
-                .iter()
-                .filter_map(|w| tree.window(*w))
-                .flat_map(|window| window.panes())
-        })
-        .collect();
+    let panes: Vec<_> = {
+        let guard = tree.lock();
+        guard
+            .sessions()
+            .iter()
+            .filter_map(|sid| guard.session(*sid))
+            .flat_map(|session| {
+                session
+                    .windows
+                    .iter()
+                    .filter_map(|w| guard.window(*w))
+                    .flat_map(|window| window.panes())
+            })
+            // cwd_candidates names local directories only — an OSC 7 report
+            // naming a remote host (SEC-128) never matches.
+            .filter_map(|id| Some((id, guard.pane(id)?.cwd_candidates())))
+            .collect()
+    };
+    let found = check(
+        panes
+            .iter()
+            .flat_map(|(_, dirs)| dirs.iter().cloned())
+            .chain([payload.clone()])
+            .collect(),
+    );
+    let canonical = |dir: &Path| match found.get(dir) {
+        Some(DirState::Usable { canonical }) => Some(canonical),
+        _ => None,
+    };
     let mut claimed: Option<crate::mux::ids::PaneId> = None;
     let mut agent_named: Option<crate::mux::ids::PaneId> = None;
     let mut unclaimed: Option<crate::mux::ids::PaneId> = None;
-    for id in pane_ids {
-        let Some(pane) = tree.pane(id) else {
+    let guard = tree.lock();
+    for (id, dirs) in panes {
+        // The pane's directory is the first candidate that is one. Direct
+        // spelling first, then resolved paths — macOS spellings like /tmp
+        // vs /private/tmp of one directory must match.
+        let Some((dir, resolved)) = dirs.iter().find_map(|dir| Some((dir, canonical(dir)?))) else {
             continue;
         };
-        // respawn_cwd resolves local panes only — an OSC 7 report naming a
-        // remote host (SEC-128) never yields a path, so it never matches.
-        let Some(pane_cwd) = pane.respawn_cwd() else {
-            continue;
-        };
-        if !cwd_matches(&pane_cwd, &payload) {
+        if *dir != payload && Some(resolved) != canonical(&payload) {
             continue;
         }
+        let Some(pane) = guard.pane(id) else {
+            continue;
+        };
         match pane.agent_claim() {
             Some(claim) if claim.agent == agent => take_lowest(&mut claimed, id),
             None => {
@@ -771,20 +799,39 @@ fn take_lowest(slot: &mut Option<crate::mux::ids::PaneId>, id: crate::mux::ids::
     }
 }
 
-/// Compare the report's cwd against a pane's cwd: direct spelling first,
-/// then resolved paths — macOS spellings like /tmp vs /private/tmp of one
-/// directory must match. A pane whose directory no longer resolves can
-/// still match by exact spelling.
-fn cwd_matches(pane_cwd: &std::path::Path, payload: &std::path::Path) -> bool {
-    if pane_cwd == payload {
-        return true;
-    }
-    match (
-        std::fs::canonicalize(pane_cwd),
-        std::fs::canonicalize(payload),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+#[cfg(all(test, unix))]
+mod cwd_resolution_tests {
+    use super::*;
+    use crate::mux::pane::ShellPaneFactory;
+
+    /// The directory checks run with the tree lock free, so list-windows and
+    /// every other command answer while one of them blocks.
+    #[test]
+    fn directories_are_checked_with_the_tree_lock_free() {
+        let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
+        tree.new_session("t", 80, 24)
+            .expect("the test session spawns");
+        let pane_id = "%0".parse().expect("parses");
+        let dir = tree
+            .pane(pane_id)
+            .expect("pane")
+            .cwd_candidates()
+            .pop()
+            .expect("the shell has a cwd");
+        let tree = Arc::new(Mutex::new(tree));
+
+        let resolved = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
+            assert!(tree.try_lock().is_some(), "checked under the tree lock");
+            check_dirs(dirs)
+        });
+        assert_eq!(resolved, Some(pane_id));
+
+        // A pane removed during the check is not chosen.
+        let gone = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
+            tree.lock().kill_pane(pane_id).expect("the pane dies");
+            check_dirs(dirs)
+        });
+        assert_eq!(gone, None);
     }
 }
 

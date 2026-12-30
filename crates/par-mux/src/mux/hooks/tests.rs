@@ -2632,9 +2632,11 @@ fn child_of(tree: &Arc<Mutex<MuxTree>>, pane_id: PaneId) -> i32 {
 /// offset 0 is the shell.
 fn table_below(child: i32, below: &[(i32, i32, &str)]) -> impl Fn() -> Option<ProcessTable> {
     let mut entries = vec![(child, 1, Some(vec!["-bash".to_string()]))];
-    entries.extend(below.iter().map(|(pid, parent, argv0)| {
-        (child + pid, child + parent, Some(vec![argv0.to_string()]))
-    }));
+    entries.extend(
+        below.iter().map(|(pid, parent, argv0)| {
+            (child + pid, child + parent, Some(vec![argv0.to_string()]))
+        }),
+    );
     move || Some(ProcessTable::with_fixed_argv(&entries))
 }
 
@@ -2660,7 +2662,10 @@ fn a_state_report_that_rekeys_the_session_drops_the_old_resume_argv() {
         )
     };
     handle_report(
-        &state(r#","agent_session_id":"AAAA","agent_session_path":"/t/a""#, 2),
+        &state(
+            r#","agent_session_id":"AAAA","agent_session_path":"/t/a""#,
+            2,
+        ),
         &tree,
     );
     assert!(
@@ -2668,7 +2673,10 @@ fn a_state_report_that_rekeys_the_session_drops_the_old_resume_argv() {
         "a path added to the same id keeps the argv"
     );
     handle_report(&state(r#","agent_session_id":"BBBB""#, 3), &tree);
-    assert_eq!(meta(&tree, pane_id, "agent_session_id").as_deref(), Some("BBBB"));
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("BBBB")
+    );
     assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
 }
 
@@ -2676,7 +2684,13 @@ fn a_state_report_that_rekeys_the_session_drops_the_old_resume_argv() {
 fn a_state_report_that_moves_a_path_only_session_drops_the_old_resume_argv() {
     let (tree, pane_id) = tree_with_pane();
     handle_report(
-        &session_report(pane_id, "pi", "/t/a", Some(r#"["pi","--session","/t/a"]"#), 1),
+        &session_report(
+            pane_id,
+            "pi",
+            "/t/a",
+            Some(r#"["pi","--session","/t/a"]"#),
+            1,
+        ),
         &tree,
     );
     handle_report(
@@ -2711,7 +2725,10 @@ fn a_fresh_start_replaces_a_claim_only_when_its_stamped_process_is_gone() {
         &tree,
         &nested,
     );
-    assert_eq!(meta(&tree, pane_id, "agent_session_id").as_deref(), Some("AAAA"));
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("AAAA")
+    );
 
     let second = table_below(child, &[(20, 0, "claude")]);
     handle_report_with(
@@ -2719,9 +2736,15 @@ fn a_fresh_start_replaces_a_claim_only_when_its_stamped_process_is_gone() {
         &tree,
         &second,
     );
-    assert_eq!(meta(&tree, pane_id, "agent_session_id").as_deref(), Some("BBBB"));
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("BBBB")
+    );
     assert_eq!(meta(&tree, pane_id, "agent_launch_argv"), None);
-    assert_eq!(meta(&tree, pane_id, "agent_pid"), Some((child + 20).to_string()));
+    assert_eq!(
+        meta(&tree, pane_id, "agent_pid"),
+        Some((child + 20).to_string())
+    );
 }
 
 fn codex_report(pane: PaneId, method: &str, seq: u64) -> String {
