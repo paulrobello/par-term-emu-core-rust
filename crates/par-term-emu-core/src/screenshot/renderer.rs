@@ -257,7 +257,7 @@ impl Renderer {
             // A block cursor blends over the text and the below-text strokes;
             // the above-text strokes draw over it below.
             if let Some(cursor) = cursor.filter(|c| bordered && is_block(c.style)) {
-                self.render_cursor(&mut image, cursor);
+                self.render_cursor(&mut image, cursor, cursor_cells(grid, cursor));
             }
             self.paint_border_layer(
                 &mut image,
@@ -285,7 +285,7 @@ impl Renderer {
         // The last layer: every cursor on a border-free screen, and every
         // shape but a block cursor on a bordered one, which drew above.
         if let Some(cursor) = cursor.filter(|c| !bordered || !is_block(c.style)) {
-            self.render_cursor(&mut image, cursor);
+            self.render_cursor(&mut image, cursor, cursor_cells(grid, cursor));
         }
 
         Ok(image)
@@ -1445,16 +1445,18 @@ impl Renderer {
     }
 
     /// Render cursor at the given position
-    fn render_cursor(&self, image: &mut RgbaImage, cursor: &Cursor) {
+    fn render_cursor(&self, image: &mut RgbaImage, cursor: &Cursor, cells: u32) {
+        // The block and underline cover the whole character.
+        let width = cells * self.cell_width;
         let cursor_color = self.config.cursor_color;
         let x = self.config.padding_px + cursor.col as u32 * self.cell_width;
         let y = self.config.padding_px + cursor.row as u32 * self.cell_height;
 
         match cursor.style {
             CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock => {
-                // Render block cursor - fill the entire cell
+                // Render block cursor - fill the character's cells
                 for dy in 0..self.cell_height {
-                    for dx in 0..self.cell_width {
+                    for dx in 0..width {
                         let px = x + dx;
                         let py = y + dy;
                         if px < self.canvas_width && py < self.canvas_height {
@@ -1475,7 +1477,7 @@ impl Renderer {
                 // Render underline cursor - 2 pixels high at bottom of cell
                 let underline_start = y + self.cell_height - 2;
                 for dy in 0..2 {
-                    for dx in 0..self.cell_width {
+                    for dx in 0..width {
                         let px = x + dx;
                         let py = underline_start + dy;
                         if px < self.canvas_width && py < self.canvas_height {
@@ -1691,6 +1693,17 @@ fn neighbor_set(borders: &BorderStore, cell: Option<&Cell>) -> Option<BorderSet>
 
 /// Whether a cursor shape fills its cell: the two block shapes, the only
 /// ones that draw under above-text strokes.
+/// The width in cells of the character under `cursor`: two on a wide
+/// character, one elsewhere, its spacer included.
+fn cursor_cells(grid: &Grid, cursor: &Cursor) -> u32 {
+    let next = grid.get(cursor.col + 1, cursor.row);
+    if next.is_some_and(|cell| cell.flags.wide_char_spacer()) {
+        2
+    } else {
+        1
+    }
+}
+
 fn is_block(style: CursorStyle) -> bool {
     matches!(style, CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock)
 }
@@ -2395,7 +2408,7 @@ mod tests {
             visible: true,
             style: CursorStyle::SteadyBlock,
         };
-        renderer.render_cursor(&mut image, &cursor);
+        renderer.render_cursor(&mut image, &cursor, 1);
         // Block cursor at (col=2, row=2) blends at 50% alpha with white cursor_color
         // Background is black (0,0,0) + white (255,255,255) / 2 = (127,127,127)
         let cx = renderer.config.padding_px + cell_w * 2 + cell_w / 2;

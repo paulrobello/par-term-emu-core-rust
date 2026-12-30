@@ -1109,3 +1109,26 @@ fn a_joined_emoji_is_one_picture() {
         assert_ne!(emoji_cells(&family), emoji_cells(man));
     }
 }
+
+#[test]
+fn a_cursor_covers_both_cells_of_a_wide_character() {
+    let config = |render_cursor| ScreenshotConfig {
+        render_cursor,
+        cursor_color: (255, 0, 0),
+        ..exact_colours()
+    };
+    let bordered = "\x1b]1337;SetCellBorder=top=0000ff\x07";
+    // Block and underline, without and with borders on the screen.
+    for (style, border) in [(2, ""), (4, ""), (2, bordered), (4, bordered)] {
+        for (text, col, covered) in [("\u{4E2D}", 0, [true, true]), ("ab", 0, [true, false])] {
+            let input = format!("\x1b[{style} q{border}{text}\x1b[1;{}H", col + 1);
+            let term = term_with(&input);
+            let (with, without) = (
+                Shot::take(&term, config(true)),
+                Shot::take(&term, config(false)),
+            );
+            let got = [0, 1].map(|c| pixels_of(&with, c) != pixels_of(&without, c));
+            assert_eq!(got, covered, "style {style} {text:?} {border:?}");
+        }
+    }
+}
