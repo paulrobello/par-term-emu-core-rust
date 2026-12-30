@@ -179,9 +179,10 @@ pub(super) fn handle_state_report(
         claim.message = params
             .get("message")
             .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|message| !message.is_empty())
-            .map(|message| message.split_whitespace().collect::<Vec<_>>().join(" "));
+            .map(|message| message.split_whitespace().collect::<Vec<_>>().join(" "))
+            // It joins the resume argv, which a control character breaks.
+            .map(|message| crate::mux::strip_controls(&message).into_owned())
+            .filter(|message| !message.is_empty());
         pane.set_agent_claim(&claim);
         record_seq(pane, header.source.as_deref(), header.seq);
         // The report path is the `last_report_at` half of the roster's

@@ -2589,3 +2589,21 @@ fn only_a_changed_identity_asks_for_a_save() {
     assert_eq!(report("report_agent", 5, moved), marked);
     assert!(report("release_agent", 6, "").is_empty());
 }
+
+/// r5-daemon-02: the message joins the resume argv, which no NUL can.
+#[test]
+fn a_control_character_never_reaches_the_stored_message() {
+    let (tree, pane_id) = tree_with_pane();
+    handle_report(
+        &state_report_with_message(pane_id, "claude", "blocked", r"need\u0000 input", 1),
+        &tree,
+    );
+    let claim = tree.lock().pane(pane_id).unwrap().agent_claim().unwrap();
+    assert_eq!(claim.message.as_deref(), Some("need input"));
+    handle_report(
+        &state_report_with_message(pane_id, "claude", "blocked", r"\u0000", 2),
+        &tree,
+    );
+    let claim = tree.lock().pane(pane_id).unwrap().agent_claim().unwrap();
+    assert_eq!(claim.message, None);
+}
