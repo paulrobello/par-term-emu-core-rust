@@ -184,6 +184,9 @@ pub(crate) fn scrape_tick_with(
                 }
             }
         }
+        if let Some(table) = table {
+            pane.settle_kept_resume(table);
+        }
         let Some(agent) = agent else {
             continue;
         };

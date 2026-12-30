@@ -155,6 +155,44 @@ impl MuxPane {
         claim.write_to_metadata(&mut self.metadata);
     }
 
+    /// Drop the kept resume identity once the process table shows its
+    /// agent, or the pane's claimed one, running here.
+    pub(crate) fn settle_kept_resume(&self, table: &crate::mux::foreground::ProcessTable) {
+        let Some(child) = self.child_pid() else {
+            return;
+        };
+        let mut kept = self.kept_resume.lock();
+        let Some(agent) = kept.as_ref().map(|kept| kept.session.agent.clone()) else {
+            return;
+        };
+        let claimed = self.metadata.get("agent").map(String::as_str);
+        if [Some(agent.as_str()), claimed]
+            .into_iter()
+            .flatten()
+            .any(|agent| {
+                table.agent_alive(child, agent) == crate::mux::foreground::Liveness::Matches
+            })
+        {
+            *kept = None;
+        }
+    }
+
+    /// The agent released its claim: drop the kept identity unless the
+    /// release is another agent's or another session's.
+    pub(crate) fn release_kept_resume(&self, agent: &str, session_id: Option<&str>) {
+        let mut kept = self.kept_resume.lock();
+        let released = kept.as_ref().is_some_and(|kept| {
+            kept.session.agent == agent
+                && match (session_id, kept.session.session_id.as_deref()) {
+                    (Some(proof), Some(claimed)) => proof == claimed,
+                    _ => true,
+                }
+        });
+        if released {
+            *kept = None;
+        }
+    }
+
     /// The last accepted hook report's epoch ms (0 = none). Written by every
     /// accepted state, session, and telemetry report; read by the roster's
     /// `last_report_at` and `last_activity_at` tokens.
@@ -165,6 +203,8 @@ impl MuxPane {
     /// Stamp the pane as hook-reported NOW — the accepted state, session,
     /// and telemetry report paths all call this after their claim write.
     pub(crate) fn note_report_now(&mut self) {
+        // An agent that reports is up: the claim is its own from here.
+        *self.kept_resume.lock() = None;
         self.last_report_at = now_epoch_ms();
     }
 

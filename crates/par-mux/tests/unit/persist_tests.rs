@@ -6502,3 +6502,127 @@ fn a_respawned_pane_does_not_reuse_the_old_grid_file() {
     let text = history_and_screen(&restored, pane_id);
     assert!(text.contains("AFTER-RESPAWN"), "{text}");
 }
+
+/// r4-daemon-01: a save that leaves `.lastgood` as it was keeps the env files
+/// that copy needs.
+#[test]
+fn a_save_that_keeps_lastgood_keeps_its_env_sidecars() {
+    let (mut original, pane_id) = tree_with_agent_pane();
+    let state = state_with_secret_envs(&mut original, pane_id);
+    let empty = tree().to_persist_state();
+    let (_dir, target) = temp_target("env-lastgood");
+    write_job(SaveOrigin::Command, &state, &target).unwrap();
+    write_job(SaveOrigin::Reap, &empty, &target).unwrap();
+    write_job(SaveOrigin::Shutdown, &empty, &target).unwrap();
+
+    let Loaded::State(loaded) = load_or_quarantine(&target) else {
+        panic!("the last-good state loads");
+    };
+    assert_eq!(loaded.sessions[0].env, state.sessions[0].env);
+    assert_eq!(
+        loaded.sessions[0].windows[0].panes[0]
+            .agent_session
+            .as_ref()
+            .and_then(|agent| agent.env.clone()),
+        state.sessions[0].windows[0].panes[0]
+            .agent_session
+            .as_ref()
+            .and_then(|agent| agent.env.clone()),
+    );
+
+    // The next save that clears `.lastgood` collects them.
+    write_job(SaveOrigin::Command, &empty, &target).unwrap();
+    let mut store = target.clone();
+    store.set_extension("env");
+    assert!(!store.exists(), "a closed session's secrets are gone");
+}
+
+/// A factory that can start no program.
+struct NoSpawnFactory;
+
+impl PaneFactory for NoSpawnFactory {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        _cols: u16,
+        _rows: u16,
+        _command: Option<&str>,
+        _context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        Err(MuxError::NoSuchPane(id))
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// Every retained character of `%id`, rows joined.
+fn pane_text(tree: &MuxTree, id: PaneId) -> String {
+    history_and_screen(tree, id).replace('\n', "")
+}
+
+/// r4-daemon-08: a pane that cannot be started keeps one copy of the notice.
+#[test]
+fn a_pane_that_keeps_failing_collects_one_notice() {
+    const WORDS: &str = "the next daemon start retries it";
+    for cols in [80u16, 20] {
+        let mut original = quiet_tree();
+        original.new_session("s", cols, 24).unwrap();
+        let id = *original.panes.keys().next().unwrap();
+        original
+            .pane_mut(id)
+            .unwrap()
+            .with_terminal_mut(|terminal| terminal.process(b"saved text\r\n"));
+        let mut state = original.to_persist_state();
+        let notices = |tree: &MuxTree| {
+            let text = pane_text(tree, id);
+            assert!(text.contains("saved text"), "{cols}: {text}");
+            text.matches(WORDS).count()
+        };
+        for _ in 0..6 {
+            let tree = MuxTree::from_persist_state(&state, Box::new(NoSpawnFactory)).unwrap();
+            assert_eq!(notices(&tree), 1, "{cols} columns");
+            state = tree.to_persist_state();
+        }
+        // It runs again, prints, and fails later: a new notice.
+        let mut tree =
+            MuxTree::from_persist_state(&state, Box::new(RecordingFactory::default())).unwrap();
+        tree.pane_mut(id)
+            .unwrap()
+            .with_terminal_mut(|terminal| terminal.process(b"newer\r\n"));
+        state = tree.to_persist_state();
+        let tree = MuxTree::from_persist_state(&state, Box::new(NoSpawnFactory)).unwrap();
+        assert_eq!(notices(&tree), 2, "{cols} columns");
+    }
+}
+
+/// r4-daemon-07: a state file holding a value no program can be started with
+/// still restores live panes.
+#[test]
+#[cfg(unix)]
+fn a_restore_drops_an_environment_value_too_long_to_exec() {
+    let mut original = quiet_tree();
+    original.new_session("s", 80, 24).unwrap();
+    let mut state = original.to_persist_state();
+    state.sessions[0]
+        .env
+        .insert("BIG".to_string(), "x".repeat(131_072));
+    let restored = MuxTree::from_persist_state(
+        &state,
+        Box::new(ShellPaneFactory {
+            default_command: Some("sleep 60".to_string()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(restored.restore_failures, 0);
+    assert!(restored.panes.values().all(|pane| !pane.dead()));
+}

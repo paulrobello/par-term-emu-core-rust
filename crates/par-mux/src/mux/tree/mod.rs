@@ -532,6 +532,9 @@ pub struct MuxTree {
     /// that changes which workspace a session belongs to — a session is
     /// immutable in this respect for its whole life.
     pub(crate) session_workspace: HashMap<SessionId, WorkspaceId>,
+    /// Windows `new-window --transient` made, each with its one pane. A save
+    /// leaves such a window out while that pane is its only one.
+    transient_windows: HashMap<WindowId, PaneId>,
     /// Panes the restore that built this tree held dead because they could
     /// not be started.
     pub(crate) restore_failures: usize,
@@ -616,6 +619,7 @@ impl MuxTree {
             restore_failures: 0,
             save_error: Arc::default(),
             restored_at_boot: None,
+            transient_windows: HashMap::new(),
             persist_nonce: std::format!(
                 "{:x}-{}",
                 std::time::SystemTime::now()
@@ -811,6 +815,26 @@ impl MuxTree {
     /// holds and keep-one-tab are pane counts a dashboard wants to see).
     pub fn pane_count(&self) -> usize {
         self.panes.len()
+    }
+
+    /// Mark a window just made by `new-window --transient`.
+    pub(crate) fn mark_transient(&mut self, window: WindowId) {
+        let windows = &self.windows;
+        self.transient_windows
+            .retain(|id, _| windows.contains_key(id));
+        if let Some(pane) = windows.get(&window).map(|window| window.active) {
+            self.transient_windows.insert(window, pane);
+        }
+    }
+
+    /// Whether `window` is a transient one that still holds only the pane it
+    /// was made with, so no pane of the user's is left out of a save.
+    pub(crate) fn is_transient(&self, window: WindowId) -> bool {
+        self.transient_windows.get(&window).is_some_and(|pane| {
+            self.windows
+                .get(&window)
+                .is_some_and(|window| window.layout.pane_ids() == [*pane])
+        })
     }
 
     /// Look up a session.

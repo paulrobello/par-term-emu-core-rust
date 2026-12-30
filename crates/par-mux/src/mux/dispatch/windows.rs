@@ -11,7 +11,15 @@ pub(super) fn route_window_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             name,
             start_dir,
             command,
-        } => cmd_new_window(ctx, target, name, start_dir.as_deref(), command.as_deref()),
+            transient,
+        } => cmd_new_window(
+            ctx,
+            target,
+            name,
+            start_dir.as_deref(),
+            command.as_deref(),
+            transient,
+        ),
         MuxCommand::SelectWindow { window } => cmd_select_window(ctx, window),
         MuxCommand::KillWindow { window } => cmd_kill_window(ctx, window),
         MuxCommand::RenameWindow { window, name } => cmd_rename_window(ctx, window, name),
@@ -69,6 +77,7 @@ pub(super) fn cmd_new_window(
     name: Option<String>,
     start_dir: Option<&str>,
     command: Option<&str>,
+    transient: bool,
 ) -> Outcome {
     let name = name.unwrap_or_else(|| "0".to_string());
     let (cwd, note) = resolve_start_dir(start_dir);
@@ -103,8 +112,13 @@ pub(super) fn cmd_new_window(
         }
     };
     match spawn_and_wire(ctx, &*factory, plan, command, note.as_deref()) {
-        Ok(window_id) => Outcome::ok(ctx, &window_id.to_string())
-            .notifying(window_add_notification(ctx.tree, window_id)),
+        Ok(window_id) => {
+            if transient {
+                ctx.tree.lock().mark_transient(window_id);
+            }
+            Outcome::ok(ctx, &window_id.to_string())
+                .notifying(window_add_notification(ctx.tree, window_id))
+        }
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }
 }
