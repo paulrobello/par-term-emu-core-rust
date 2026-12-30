@@ -596,6 +596,11 @@ pub struct Reply {
     /// the closing line's flags, base64). Empty when it set none. `None` when
     /// the token is missing (an older daemon), malformed or too large.
     pub colors: Option<String>,
+    /// The main screen's keyboard state while the alternate screen is shown,
+    /// its flag stack (oldest first) and flags (`kbdmain=` in the closing
+    /// line's flags). `None` when there is none, from an older daemon, and
+    /// for a malformed token.
+    pub hidden_keyboard: Option<(Vec<u16>, u16)>,
 }
 
 /// The daemon's flag space on a reply's closing line (`%end <command-number>
@@ -619,6 +624,28 @@ pub(crate) fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>
         }
     }
     (generation, reflow, keyboard.zip(modify_other_keys))
+}
+
+/// The most numbers a `kbdmain=` token holds: 16 stack entries and the flags.
+const MAX_HIDDEN_KEYBOARD_NUMBERS: usize = 17;
+
+/// The `kbdmain=<stack entries>,<flags>` token among `tokens`, on the closing
+/// line of a replay and on the seed header. The last number is the flags.
+pub(crate) fn hidden_keyboard_token<'a>(
+    mut tokens: impl Iterator<Item = &'a str>,
+) -> Option<(Vec<u16>, u16)> {
+    let list = tokens.find_map(|token| token.strip_prefix("kbdmain="))?;
+    let mut numbers = Vec::new();
+    for digits in list.split(',') {
+        if numbers.len() == MAX_HIDDEN_KEYBOARD_NUMBERS
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        numbers.push(digits.parse::<u16>().ok()?);
+    }
+    let flags = numbers.pop()?;
+    Some((numbers, flags))
 }
 
 /// The longest colour token read: all 256 palette entries and the three
@@ -912,6 +939,7 @@ fn reader_loop(
                     reflow,
                     keyboard,
                     colors: colors_token(line.split_whitespace().skip(3)),
+                    hidden_keyboard: hidden_keyboard_token(line.split_whitespace().skip(3)),
                 };
                 if reply_tx.send(reply).is_err() {
                     break;
@@ -1586,6 +1614,7 @@ mod tests {
                 reflow: false,
                 keyboard: None,
                 colors: None,
+                hidden_keyboard: None,
             },
             "mismatched framing numbers are content"
         );
@@ -1611,6 +1640,7 @@ mod tests {
                 reflow: false,
                 keyboard: None,
                 colors: None,
+                hidden_keyboard: None,
             }
         );
 
@@ -2283,6 +2313,30 @@ mod tests {
         assert_eq!(read(&"\x1b]10;#aabbcc\x07".repeat(600)), None, "too large");
         assert_eq!(colors_token(["colors=!!!"].into_iter()), None);
         assert_eq!(colors_token(["gen=4"].into_iter()), None, "older daemon");
+    }
+
+    #[test]
+    fn the_hidden_keyboard_token_is_bounded_and_validated() {
+        let read = |token: &str| hidden_keyboard_token(["gen=4", token].into_iter());
+        assert_eq!(read("kbdmain=5"), Some((vec![], 5)));
+        assert_eq!(read("kbdmain=0,5"), Some((vec![0], 5)));
+        assert_eq!(read("kbdmain=3,1,8"), Some((vec![3, 1], 8)));
+        let most = format!("kbdmain={}9", "1,".repeat(16));
+        assert_eq!(read(&most), Some((vec![1; 16], 9)));
+        let over = format!("kbdmain={}9", "1,".repeat(17));
+        for bad in [
+            over.as_str(),
+            "kbdmain=",
+            "kbdmain=1,",
+            "kbdmain=,1",
+            "kbdmain=+1",
+            "kbdmain=-1",
+            "kbdmain=65536",
+            "kbdmain=1;2",
+            "kbdstack=1",
+        ] {
+            assert_eq!(read(bad), None, "{bad:?}");
+        }
     }
 
     /// The closing line's flag space carries the replay fence and the
