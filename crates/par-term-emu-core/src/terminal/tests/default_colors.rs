@@ -242,3 +242,19 @@ fn the_saved_titles_and_palettes_are_built_again_on_a_reset_terminal() {
     assert_eq!(copy.title(), "one");
     assert_eq!(copy.saved_state_sequences(), "");
 }
+
+#[test]
+fn the_configured_colors_are_the_hosts_alone() {
+    let mut term = Terminal::new(10, 4);
+    term.process(b"\x1b]10;#111111\x07\x1b]11;#222222\x07\x1b]4;3;#333333\x07");
+    assert_eq!(term.configured_colors(), None);
+
+    term.set_ansi_palette_color(3, rgb(NEW)).expect("index");
+    let (fg, bg, palette) = term.configured_colors().expect("a palette entry");
+    assert_eq!((fg, bg), (DEFAULT_FG.to_rgb(), DEFAULT_BG.to_rgb()));
+    assert_eq!(palette[3], NEW);
+
+    let term = hosted();
+    let (fg, bg, _) = term.configured_colors().expect("defaults");
+    assert_eq!((fg, bg), ((0xff, 0xff, 0xff), OLD));
+}

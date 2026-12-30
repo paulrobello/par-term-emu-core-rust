@@ -299,6 +299,28 @@ impl Terminal {
         self.theme.smart_cursor_color = smart_cursor;
     }
 
+    /// The colours the host configured, as RGB: the default foreground, the
+    /// default background and the 16 palette entries, with the built-in
+    /// colour for one it did not configure. `None` when it configured none of
+    /// them. What a program set (OSC 4, 10, 11) is not among them.
+    #[allow(clippy::type_complexity)]
+    pub fn configured_colors(&self) -> Option<((u8, u8, u8), (u8, u8, u8), [(u8, u8, u8); 16])> {
+        let theme = &self.theme;
+        if theme.configured_fg.is_none()
+            && theme.configured_bg.is_none()
+            && theme.configured_palette == Self::default_ansi_palette()
+        {
+            return None;
+        }
+        let fg = theme.configured_fg.unwrap_or(Color::Named(NamedColor::White));
+        let bg = theme.configured_bg.unwrap_or(Color::Named(NamedColor::Black));
+        Some((
+            fg.to_rgb(),
+            bg.to_rgb(),
+            theme.configured_palette.map(|color| color.to_rgb()),
+        ))
+    }
+
     /// Set ANSI palette color (0-15)
     ///
     /// # Arguments

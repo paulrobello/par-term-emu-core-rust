@@ -937,6 +937,18 @@ pub(crate) enum UploadClaimed {
     TakenOver,
 }
 
+/// The theme made of the colours configured on `terminal`, if any are.
+fn terminal_theme(terminal: &Terminal) -> Option<ThemeInfo> {
+    let (foreground, background, palette) = terminal.configured_colors()?;
+    Some(ThemeInfo {
+        name: "terminal".to_string(),
+        background,
+        foreground,
+        normal: std::array::from_fn(|i| palette[i]),
+        bright: std::array::from_fn(|i| palette[i + 8]),
+    })
+}
+
 /// Puts default tab stops back after a reset: our terminal keeps custom ones
 /// across RIS, and a restore sequence names only stops that differ.
 pub(crate) fn default_tab_stops(cols: usize) -> String {
@@ -1448,7 +1460,14 @@ impl StreamSessionState {
 
         let message = ServerMessage::connected_builder(cols as u16, rows as u16, handshake_id)
             .initial_screen(initial_screen)
-            .theme(self.theme.read().clone())
+            // Without one of its own the session takes the colours its
+            // host configured on the terminal.
+            .theme(
+                self.theme
+                    .read()
+                    .clone()
+                    .or_else(|| terminal_theme(&terminal)),
+            )
             .badge(badge)
             .faint_text_alpha(faint_alpha)
             .cwd(cwd)
@@ -3401,6 +3420,46 @@ mod tests {
         );
         terminal.write().process(b"\x1b]934;remove;kept\x07");
         assert_eq!(bars(&session), [remove_all]);
+    }
+
+    /// A viewer's theme is the host's: `set_theme`'s, else the colours
+    /// configured on the terminal, never a program's.
+    #[test]
+    fn the_connect_theme_is_the_hosts_colors() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = StreamSessionState::new("s".into(), Arc::clone(&terminal), None, true);
+        let theme =
+            |session: &StreamSessionState| match session.build_connect_message("v", false, false) {
+                ServerMessage::Connected { theme, .. } => theme,
+                other => panic!("not connected: {other:?}"),
+            };
+        terminal
+            .write()
+            .process(b"\x1b]11;#010203\x07\x1b]4;1;#040506\x07");
+        assert!(theme(&session).is_none(), "a program's colours");
+
+        {
+            let mut term = terminal.write();
+            term.set_default_bg(crate::color::Color::Rgb(7, 8, 9));
+            term.set_ansi_palette_color(2, crate::color::Color::Rgb(10, 11, 12))
+                .expect("index");
+            term.process(b"\x1b]11;#010203\x07");
+        }
+        let held = theme(&session).expect("configured colours");
+        assert_eq!(held.name, "terminal");
+        assert_eq!(held.background, (7, 8, 9));
+        assert_eq!(
+            held.foreground,
+            crate::color::Color::Named(crate::color::NamedColor::White).to_rgb()
+        );
+        assert_eq!(held.normal[2], (10, 11, 12));
+        assert_eq!(held.normal[1], (0xB4, 0x3C, 0x2A), "OSC 4 is the program's");
+
+        *session.theme.write() = Some(ThemeInfo {
+            name: "set".into(),
+            ..held
+        });
+        assert_eq!(theme(&session).expect("set").name, "set");
     }
 
     /// A lag resync repeats a mirror's working directory as the handshake
