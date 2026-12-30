@@ -1163,7 +1163,7 @@ pub(super) fn follow_active_workspace(
 /// How long a re-resolution that the daemon refuses is retried, and the pause
 /// between two attempts.
 pub(super) const RESOLVE_WINDOW: Duration = Duration::from_secs(2);
-const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
+pub(super) const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
 
 /// Resolve the daemon's active workspace pane over its own short-lived
 /// connection, with everything the re-seed needs, or `None` when the

@@ -5771,3 +5771,82 @@ fn a_followed_pane_gets_no_size_claim_when_no_viewer_asked() {
     let log = log.lock();
     assert!(!log.iter().any(|line| line.contains(" -C ")), "{log:?}");
 }
+
+/// A daemon whose pane `%1` closes as `first_refused` asks for it, leaving
+/// `%2` active. Returns every command it was sent.
+fn closes_pane_1_at(
+    first_refused: &'static str,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Arc<parking_lot::Mutex<Vec<String>>>,
+) {
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let gone = AtomicBool::new(false);
+    let (dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with(first_refused) && !gone.swap(true, Ordering::SeqCst) {
+            crate::mux::emit_block(7, "can't find pane %1", false)
+        } else if line.starts_with("list-panes") && gone.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    (dir, socket, log)
+}
+
+/// r6-mirror-04: a pane that closes while a workspace-active viewer connects
+/// gives way to the next one.
+#[test]
+fn a_pane_closing_during_the_dial_gives_the_next_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    for refused in ["pane-info -t %1 ", "refresh-client -t %1 "] {
+        let (_dir, socket, _log) = closes_pane_1_at(refused);
+        let (factory, _server) = scripted_factory(&socket);
+        dial(&factory, ACTIVE_WORKSPACE_SESSION_ID).expect(refused);
+        let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+        assert_eq!(link.pane(), 2, "{refused}");
+    }
+}
+
+#[test]
+fn a_dial_that_names_its_pane_is_refused_without_a_retry() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, log) = closes_pane_1_at("pane-info -t %1 ");
+    let (factory, _server) = scripted_factory(&socket);
+    let err = dial(&factory, "pane-1").expect_err("the pane is gone");
+    assert!(err.contains("can't find pane"), "{err}");
+    assert_eq!(count(&log, "pane-info -t %1 -M"), 1);
+}
+
+#[test]
+fn a_dial_with_no_pane_left_is_refused_at_once() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    for (id, asked, text) in [
+        (
+            ACTIVE_WORKSPACE_SESSION_ID,
+            "switch-client",
+            "no active workspace session",
+        ),
+        ("main", "list-panes", "the daemon has no panes"),
+    ] {
+        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        let (_dir, socket) = scripted(move |line| {
+            seen.lock().push(line.to_string());
+            match line {
+                "switch-client" | "list-panes" => reply(""),
+                _ => answer_for(line),
+            }
+        });
+        let (factory, _server) = scripted_factory(&socket);
+        let err = dial(&factory, id).expect_err("nothing to show");
+        assert!(err.contains(text), "{err}");
+        assert_eq!(count(&log, asked), 1, "{id}");
+    }
+}
