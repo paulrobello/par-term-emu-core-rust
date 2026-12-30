@@ -3422,10 +3422,10 @@ fn a_frame_over_the_limits_is_refused() {
     assert_eq!(err.kitty_code(), "ENOSPC");
 }
 
-/// Frame changes a playing animation makes within a fixed number of ticks.
+/// Frame changes a playing animation makes before it stops.
 fn frame_changes(store: &mut GraphicsStore, id: u32) -> usize {
     let mut changes = 0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + crate::test_time::TEST_DEADLINE;
     while std::time::Instant::now() < deadline
         && store.get_animation(id).unwrap().state == crate::graphics::AnimationState::Playing
     {
@@ -3454,7 +3454,7 @@ fn a_loop_count_and_state_sent_before_the_second_frame_are_kept() {
     kitty_command(&mut store, &image).unwrap();
     kitty_command(&mut store, "a=a,i=1,s=3").unwrap();
     kitty_command(&mut store, &frame).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + crate::test_time::TEST_DEADLINE;
     while store.update_animations().is_empty() {
         assert!(std::time::Instant::now() < deadline, "s= before a=f");
         std::hint::spin_loop();

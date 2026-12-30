@@ -712,15 +712,15 @@ impl Drop for CoprocessManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_time::TEST_DEADLINE;
 
-    /// Poll `f` until it returns `true` or the timeout elapses. Uses a short
+    /// Poll `f` until it returns `true` or [`TEST_DEADLINE`] elapses. Uses a short
     /// sleep between attempts so tests stay responsive even under heavy CPU
     /// contention. Fixed `thread::sleep(Duration::from_millis(N))` races the
     /// OS scheduler on loaded CI boxes — this is the recommended replacement.
-    fn poll_until<F: FnMut() -> bool>(timeout_ms: u64, mut f: F) -> bool {
+    fn poll_until<F: FnMut() -> bool>(mut f: F) -> bool {
         let start = std::time::Instant::now();
-        let deadline = std::time::Duration::from_millis(timeout_ms);
-        while start.elapsed() < deadline {
+        while start.elapsed() < TEST_DEADLINE {
             if f() {
                 return true;
             }
@@ -826,7 +826,7 @@ mod tests {
             let mut state = mgr.get(id).unwrap().shared.state.lock();
             discard_child(&mut state.run.child);
         }
-        assert!(poll_until(5000, || mgr.status(id) == Some(false)));
+        assert!(poll_until(|| mgr.status(id) == Some(false)));
         mgr.feed_output(b"after the exit");
 
         let errors = mgr.read_errors(id).expect("kept while unread");
@@ -924,7 +924,7 @@ mod tests {
         // Poll for both lines to round-trip through `cat`. 2s deadline gives
         // plenty of headroom under CI load.
         let mut collected: Vec<String> = Vec::new();
-        let ok = poll_until(2000, || {
+        let ok = poll_until(|| {
             collected.extend(mgr.read(id).unwrap_or_default());
             collected.iter().any(|l| l == "hello") && collected.iter().any(|l| l == "world")
         });
@@ -951,7 +951,7 @@ mod tests {
         mgr.feed_output(b"fed line\n");
 
         let mut collected: Vec<String> = Vec::new();
-        let ok = poll_until(2000, || {
+        let ok = poll_until(|| {
             collected.extend(mgr.read(id).unwrap_or_default());
             collected.iter().any(|l| l == "fed line")
         });
@@ -967,7 +967,7 @@ mod tests {
         let id = mgr.start(config).unwrap();
 
         // Wait for the reaper thread to observe the exit.
-        let ok = poll_until(2000, || mgr.status(id) == Some(false));
+        let ok = poll_until(|| mgr.status(id) == Some(false));
         assert!(
             ok,
             "process never transitioned to dead: {:?}",
@@ -986,7 +986,7 @@ mod tests {
         // immediately, but we still need to let the stderr reader thread
         // observe the write.
         let mut collected: Vec<String> = Vec::new();
-        let ok = poll_until(2000, || {
+        let ok = poll_until(|| {
             collected.extend(mgr.read_errors(id).unwrap_or_default());
             collected.iter().any(|l| l == "error_msg")
         });
@@ -1012,7 +1012,7 @@ mod tests {
 
         // Wait for process to exit
         assert!(
-            poll_until(2000, || mgr.status(id) == Some(false)),
+            poll_until(|| mgr.status(id) == Some(false)),
             "process never transitioned to dead"
         );
 
@@ -1027,7 +1027,7 @@ mod tests {
     /// Drain stdout until `runs` lines have arrived, one per run.
     fn wait_for_runs(mgr: &CoprocessManager, id: CoprocessId, runs: usize) -> bool {
         let mut seen = 0;
-        poll_until(5000, || {
+        poll_until(|| {
             seen += mgr.read(id).unwrap().len();
             seen >= runs
         })
@@ -1057,7 +1057,7 @@ mod tests {
 
         // Wait for process to exit cleanly
         assert!(
-            poll_until(2000, || mgr.status(id) == Some(false)),
+            poll_until(|| mgr.status(id) == Some(false)),
             "process never transitioned to dead"
         );
 
@@ -1114,7 +1114,8 @@ mod tests {
             // the manager, whose drop logs too.
             let _facade = crate::debug::test_support::lock_facade();
             let mut mgr = CoprocessManager::new();
-            let id = mgr.start(sh("exec sleep 5")).unwrap();
+            // Outlives the deadline, so a feed that waits for it fails.
+            let id = mgr.start(sh("exec sleep 200")).unwrap();
             let chunk = [b'x'; 16 * 1024];
             let start = Instant::now();
             for _ in 0..256 {
@@ -1123,7 +1124,7 @@ mod tests {
             assert_eq!(mgr.list(), vec![id]);
             mgr.stop(id).unwrap();
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(2),
+                start.elapsed() < TEST_DEADLINE,
                 "feeding a stalled coprocess took {:?}",
                 start.elapsed()
             );
@@ -1134,11 +1135,11 @@ mod tests {
             let mut mgr = CoprocessManager::new();
             let id = mgr
                 .start(sh(
-                    "printf 'first\\n'; printf 'a\\377b\\n'; printf 'third\\n'; exec sleep 5",
+                    "printf 'first\\n'; printf 'a\\377b\\n'; printf 'third\\n'; exec sleep 200",
                 ))
                 .unwrap();
             let mut lines = Vec::new();
-            poll_until(2000, || {
+            poll_until(|| {
                 lines.extend(mgr.read(id).unwrap());
                 lines.len() >= 3
             });
@@ -1151,7 +1152,7 @@ mod tests {
         fn unread_output_of_a_finished_coprocess_survives_terminal_output() {
             let mut mgr = CoprocessManager::new();
             let id = mgr.start(sh("echo RESULT")).unwrap();
-            assert!(poll_until(2000, || mgr.status(id) == Some(false)));
+            assert!(poll_until(|| mgr.status(id) == Some(false)));
             mgr.feed_output(b"x\n");
             mgr.feed_output(b"x\n");
             assert_eq!(mgr.read(id).unwrap(), ["RESULT"]);
@@ -1168,7 +1169,7 @@ mod tests {
             };
             let id = mgr.start(config).unwrap();
             let mut runs = 0;
-            let restarted = poll_until(3000, || {
+            let restarted = poll_until(|| {
                 runs += mgr.read(id).unwrap().len();
                 runs >= 3
             });
@@ -1181,14 +1182,14 @@ mod tests {
             let mut mgr = CoprocessManager::new();
             let id = mgr
                 .start(sh(
-                    "head -c 20000000 /dev/zero; echo; echo END; exec sleep 5",
+                    "head -c 20000000 /dev/zero; echo; echo END; exec sleep 200",
                 ))
                 .unwrap();
             // The reader has seen everything once END arrives.
             let mut lines: Vec<String> = Vec::new();
             let mut largest_drain = 0;
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            assert!(poll_until(5000, || {
+            assert!(poll_until(|| {
                 let drained = mgr.read(id).unwrap();
                 largest_drain = largest_drain.max(drained.iter().map(String::len).sum());
                 lines.extend(drained);
@@ -1255,7 +1256,7 @@ mod tests {
             let script = "(echo up; exec sleep 300) | cat";
             let id = mgr.start(script_child(script, "")).expect("start");
             let mut lines = Vec::new();
-            assert!(poll_until(30_000, || {
+            assert!(poll_until(|| {
                 lines.extend(mgr.read(id).expect("read"));
                 lines.iter().any(|l| l == "up")
             }));
@@ -1266,7 +1267,7 @@ mod tests {
                 mgr.stop(id).expect("stop");
             }
             assert!(
-                poll_until(10_000, || open.load(Ordering::SeqCst) == 0),
+                poll_until(|| open.load(Ordering::SeqCst) == 0),
                 "by_drop={by_drop}: a process still holds the output pipes"
             );
         }

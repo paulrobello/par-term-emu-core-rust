@@ -799,6 +799,7 @@ impl PtySession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_time::TEST_DEADLINE;
     use std::sync::atomic::AtomicUsize;
 
     /// XTWINOPS replies (`CSI … t`) drop; every other reply and the bytes
@@ -871,8 +872,7 @@ mod tests {
                 let Some(gate) = self.0.take() else {
                     return Ok(0);
                 };
-                gate.recv_timeout(std::time::Duration::from_secs(5))
-                    .expect("release read");
+                gate.recv_timeout(TEST_DEADLINE).expect("release read");
                 buf[..4].copy_from_slice(b"BACK");
                 Ok(4)
             }
@@ -894,7 +894,7 @@ mod tests {
             .expect("the reader starts");
         let before = session.update_generation();
         start.send(()).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + TEST_DEADLINE;
         while session.update_generation() == before {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -908,9 +908,7 @@ mod tests {
             (term.content(), session.update_generation())
         };
         drop(block_apply);
-        let (bytes, stamp) = chunks
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        let (bytes, stamp) = chunks.recv_timeout(TEST_DEADLINE).unwrap();
         assert_eq!(bytes, b"BACK");
         assert!(!seed.contains("BACK"));
         assert!(terminal.read().content().contains("BACK"));
@@ -935,8 +933,7 @@ mod tests {
                 let Some(gate) = self.gate.take() else {
                     return Ok(0);
                 };
-                gate.recv_timeout(std::time::Duration::from_secs(30))
-                    .expect("release read");
+                gate.recv_timeout(TEST_DEADLINE).expect("release read");
                 buf[..3].copy_from_slice(b"OLD");
                 Ok(3)
             }
@@ -960,7 +957,7 @@ mod tests {
         session.spawn("/bin/cat", &[]).expect("spawn");
         release.send(()).expect("release");
         finished
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(TEST_DEADLINE)
             .expect("the old reader ends");
         assert!(session.is_running(), "the new child was marked as exited");
         assert!(
@@ -980,28 +977,30 @@ mod tests {
             let (entered, inside) = std::sync::mpsc::channel();
             let (release, blocked) = std::sync::mpsc::channel::<()>();
             let blocked = Mutex::new(blocked);
+            let gave_up = Arc::new(AtomicBool::new(false));
+            let timed_out = Arc::clone(&gave_up);
             session.set_applied_output_callback(Arc::new(move |data, _| {
                 if data.is_none() == at_end {
                     let _ = entered.send(());
-                    let _ = blocked
-                        .lock()
-                        .recv_timeout(std::time::Duration::from_secs(20));
+                    if blocked.lock().recv_timeout(TEST_DEADLINE)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        timed_out.store(true, Ordering::SeqCst);
+                    }
                 }
             }));
             session
                 .start_reader_thread(Box::new(std::io::Cursor::new(b"x")), None)
                 .expect("the reader starts");
             inside
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(TEST_DEADLINE)
                 .expect("the callback runs");
-            let started = std::time::Instant::now();
             session.spawn("/bin/cat", &[]).expect("spawn");
-            let took = started.elapsed();
-            drop(release);
             assert!(
-                took < std::time::Duration::from_secs(10),
-                "spawn took {took:?} (at_end={at_end})"
+                !gave_up.load(Ordering::SeqCst),
+                "spawn waited for the callback to return (at_end={at_end})"
             );
+            drop(release);
         }
     }
 
@@ -1033,10 +1032,7 @@ mod tests {
         while generation.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
             thread::yield_now();
         }
-        let timed_out = signal
-            .1
-            .wait_for(&mut waiting, std::time::Duration::from_secs(5))
-            .timed_out();
+        let timed_out = signal.1.wait_for(&mut waiting, TEST_DEADLINE).timed_out();
         drop(waiting);
         reader.join().expect("join");
         assert!(!timed_out, "the wake-up was lost");
@@ -1095,7 +1091,7 @@ mod tests {
 
         // The reader must exit promptly: running flips and the read count
         // stops growing (a spinning loop would keep incrementing `reads`).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + TEST_DEADLINE;
         while session.is_running() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1138,9 +1134,7 @@ mod tests {
         assert!(session.spawn("/usr/bin/true", &[]).is_ok());
 
         // A generation-poll observer: bounded-window poll for the flip.
-        // 30s: under a full parallel suite on the python-test build
-        // (libpython linked), process spawn can outrun a tighter window.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + TEST_DEADLINE;
         let observed = loop {
             let gen = session.update_generation();
             if gen > since || std::time::Instant::now() >= deadline {

@@ -1,6 +1,7 @@
 //! A synchronized update that nothing closes is shown by a timer.
 
 use super::PtySession;
+use crate::test_time::TEST_DEADLINE;
 use std::io::Read;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -37,9 +38,7 @@ fn fed_session() -> (
 }
 
 fn next(chunks: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
-    chunks
-        .recv_timeout(Duration::from_secs(5))
-        .expect("an output chunk")
+    chunks.recv_timeout(TEST_DEADLINE).expect("an output chunk")
 }
 
 #[test]
@@ -143,7 +142,7 @@ fn a_release_does_not_cut_into_a_half_sent_string_sequence() {
     let (session, feed, chunks) = fed_session();
     feed.send(b"\x1b[?2026hHELD\x1b_Ga=T,f=32;AAAA").unwrap();
     next(&chunks);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TEST_DEADLINE;
     while !session.content().contains("HELD") {
         assert!(Instant::now() < deadline, "not released");
         std::thread::sleep(Duration::from_millis(20));
@@ -162,7 +161,7 @@ fn closing_the_timer_ends_its_thread() {
         let _ = &in_thread;
     });
     timer.close();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TEST_DEADLINE;
     while Arc::strong_count(&held) > 1 {
         assert!(Instant::now() < deadline, "the thread did not end");
         std::thread::yield_now();
@@ -191,7 +190,7 @@ fn a_release_does_not_cut_a_character_in_a_copy() {
     let mut copy = crate::terminal::Terminal::new(80, 24);
     feed.send(b"\x1b[?2026hHELD\xc3").unwrap();
     copy.process(&next(&chunks));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TEST_DEADLINE;
     while !session.content().contains("HELD") {
         assert!(Instant::now() < deadline, "not released");
         std::thread::sleep(Duration::from_millis(20));
@@ -219,9 +218,7 @@ fn drop_waits_for_a_release_in_progress() {
         }
     }));
     feed.send(b"\x1b[?2026hHELD").unwrap();
-    inside
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the release");
+    inside.recv_timeout(TEST_DEADLINE).expect("the release");
     // A reader that ends at once, so that its join cannot cover the release.
     drop(session.reader_thread.take());
     drop(session);
@@ -256,10 +253,9 @@ fn a_drop_inside_a_release_does_not_wait_out_a_bound() {
     *slot.lock() = Some((session, feed));
     again.send(b"\x1b[?2026hHELD").unwrap();
     drop(again);
-    let took = took
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the drop");
-    assert!(took < Duration::from_secs(1), "drop took {took:?}");
+    let took = took.recv_timeout(TEST_DEADLINE).expect("the drop");
+    // A drop that waits out one of its 2 s bounds takes longer than this.
+    assert!(took < Duration::from_millis(1900), "drop took {took:?}");
 }
 
 /// An owed marker must not go out while a new update is open: what the
@@ -270,7 +266,7 @@ fn an_owed_marker_does_not_cut_into_a_new_update() {
     let mut copy = crate::terminal::Terminal::new(80, 24);
     feed.send(b"\x1b[?2026hHELD\xc3").unwrap();
     copy.process(&next(&chunks));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TEST_DEADLINE;
     while !session.content().contains("HELD") {
         assert!(Instant::now() < deadline, "not released");
         std::thread::sleep(Duration::from_millis(20));
