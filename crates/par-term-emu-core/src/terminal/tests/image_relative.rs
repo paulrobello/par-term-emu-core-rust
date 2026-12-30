@@ -393,3 +393,24 @@ fn evicting_a_parent_as_the_oldest_left_takes_its_children() {
     // whole family, the incoming one included.
     assert_eq!(placed(&term), []);
 }
+
+/// A relative parent above the first row has no saved line while the history
+/// is shorter than the rows above it. It still holds its child.
+#[test]
+fn a_relative_parent_above_the_history_keeps_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
+        term.process(
+            format!("\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\")
+                .as_bytes(),
+        );
+    }
+    term.process(b"\x1b[8;1H");
+    for row in [2, 1, 0] {
+        term.process(b"\n");
+        assert_eq!(placed(&term), [(3, 1, 4, row)]);
+    }
+    term.process(b"\x1b[3J");
+    assert_eq!(placed(&term), []);
+}

@@ -465,6 +465,8 @@ pub struct TerminalGraphic {
     /// Rows scrolled off visible area (for partial rendering)
     pub scroll_offset_rows: usize,
     /// Row in scrollback buffer (only set when in scrollback)
+    /// In the scrollback, `None` means above the first saved line: the
+    /// image is not drawn and is kept for the child that hangs from it.
     pub scrollback_row: Option<usize>,
 
     // Kitty-specific (None for other protocols)
@@ -1496,7 +1498,7 @@ impl GraphicsStore {
         };
         self.placements.recorded().splice(at..at, returning);
         for entry in leaving {
-            if !keeps || entry.scrollback_row.is_none() {
+            if !keeps || (entry.scrollback_row.is_none() && !self.holds_child(&entry)) {
                 self.ledger.unplace(&entry.pixels);
                 continue;
             }
@@ -2238,11 +2240,9 @@ impl GraphicsStore {
                             // Beside the line its first row was on, which
                             // left with the rows already cut.
                             // A line no longer saved takes its image along.
-                            if let Some(line) = (len + graphic_row).checked_sub(cut_before) {
-                                let mut entry = g.clone();
-                                entry.scrollback_row = Some(line);
-                                to_scrollback.push(entry);
-                            }
+                            let mut entry = g.clone();
+                            entry.scrollback_row = (len + graphic_row).checked_sub(cut_before);
+                            to_scrollback.push(entry);
                         }
                     }
                     removed = true;
@@ -2256,6 +2256,9 @@ impl GraphicsStore {
 
         // Add to scrollback (with limit)
         for g in to_scrollback {
+            if g.scrollback_row.is_none() && !self.holds_child(&g) {
+                continue;
+            }
             if self.scrollback.len() >= self.limits.max_scrollback_graphics {
                 self.remove_oldest_scrollback();
             }
@@ -2270,6 +2273,13 @@ impl GraphicsStore {
             // Only a removal can part a family: the rest moved together.
             self.settle_relatives();
         }
+    }
+
+    /// Whether `entry`, leaving above the first saved line, stays in the
+    /// scrollback for the child that hangs from it. Only a placement that is
+    /// relative itself does: its own parent put it up there.
+    fn holds_child(&self, entry: &TerminalGraphic) -> bool {
+        entry.parent_image_id.is_some() && self.has_child(entry)
     }
 
     /// Adjust graphics positions when scrolling down. An image whose line
