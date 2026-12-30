@@ -348,3 +348,40 @@ fn a_modify_other_keys_report_is_the_csi_u_key() {
     assert_eq!(parser.feed(b"\x1b[27;2;13~"), enter);
     assert_eq!(parser.feed(b"\x1b[27;5;105~"), parser.feed(b"\x1b[105;5u"));
 }
+
+/// r4-attach-11: a pane a window or session switch takes out of the layout
+/// still gets its focus-out, though its emulator is gone by then.
+#[cfg(unix)]
+#[test]
+fn a_pane_left_by_a_layout_switch_gets_its_focus_out() {
+    let out: &[&str] = &["send-keys -t %1 -H 1b 5b 4f"];
+    for (reset, want) in [(false, out), (true, &[])] {
+        let (rx, mut conn, mut session) = two_pane_session("focusgone", FakeScript::default());
+        session.renderer.focus(1);
+        session.feed_pane("%1", b"\x1b[?1004h", None);
+        assert!(keys_sent(&rx, &mut session, &mut conn).is_empty(), "attach");
+        if reset {
+            session.feed_pane("%1", b"\x1b[?1004l", None);
+            assert!(keys_sent(&rx, &mut session, &mut conn).is_empty());
+        }
+        session.renderer.apply_layout(vec![rect(3, 0, 0, 80, 24)]);
+        assert_eq!(
+            keys_sent(&rx, &mut session, &mut conn),
+            want,
+            "reset {reset}"
+        );
+    }
+}
+
+/// r4-attach-09: a C-Space prefix arms from either key sequence form.
+#[cfg(unix)]
+#[test]
+fn a_c_space_prefix_arrives_as_a_key_sequence() {
+    for prefix in [&b"\x1b[32;5u"[..], b"\x1b[27;5;32~"] {
+        let (_rx, mut conn, mut session) = two_pane_session("cspace", FakeScript::default());
+        session.chords.input_route.prefix = 0;
+        assert!(!session.route_stdin_bytes(&mut conn, prefix));
+        assert!(session.chords.input_route.prefix_pending, "{prefix:?}");
+        assert!(session.route_stdin_bytes(&mut conn, b"d"), "{prefix:?}");
+    }
+}

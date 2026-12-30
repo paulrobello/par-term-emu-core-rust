@@ -367,9 +367,11 @@ struct WindowSession {
     repaint_owed: bool,
     /// Whether the host's window has focus, by its last report.
     host_focused: bool,
-    /// The pane last reported to as focused (`None` inside: no pane, the
-    /// host having lost focus); `None` until there was one.
-    focus_receiver: Option<Option<u32>>,
+    /// The pane last reported to as focused, with the focus-out it is owed:
+    /// its emulator may be gone by the time the focus leaves it (`None`
+    /// inside: no pane, the host having lost focus); `None` until there was
+    /// one.
+    focus_receiver: Option<Option<(u32, Vec<u8>)>>,
     renderer: PaneRenderer,
     /// Work the nonblocking handlers parked for the pump (it needs the
     /// connection or the flush sink): see [`PendingWork`].
@@ -934,6 +936,8 @@ impl WindowSession {
             if !self.reconnect(conn, sink, &mut interrupted) {
                 return Ok(());
             }
+            // The pane ids may be another daemon's now.
+            self.focus_receiver = None;
         }
     }
 
@@ -1763,45 +1767,6 @@ impl WindowSession {
     /// input modes, and route mouse reports (click focus, wheel
     /// scrollback, pane-relative forwarding). Returns true to end the
     /// session.
-    /// Report a change of the focused program to the ones that set mode
-    /// 1004: the popup's pane, else the focused one, none while the host
-    /// has no focus. The first one after attach gets no report.
-    fn report_focus(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let popup = self
-            .renderer
-            .popup_terminal()
-            .and(self.modals.popup.as_ref())
-            .and_then(|open| open.pane);
-        let shown = popup.or_else(|| self.renderer.focused());
-        let now = shown.filter(|_| self.host_focused);
-        let Some(before) = self.focus_receiver else {
-            self.focus_receiver = now.map(Some);
-            return;
-        };
-        if before == now {
-            return;
-        }
-        self.focus_receiver = Some(now);
-        for (pane, gained) in [(before, false), (now, true)] {
-            let Some(pane) = pane else { continue };
-            let term = self
-                .renderer
-                .popup_terminal()
-                .filter(|_| popup == Some(pane))
-                .or_else(|| self.renderer.pane_terminal(pane));
-            let bytes = term.map_or_else(Vec::new, |term| {
-                if gained {
-                    term.report_focus_in()
-                } else {
-                    term.report_focus_out()
-                }
-            });
-            if !bytes.is_empty() {
-                self.forward_keys(conn, format!("%{pane}"), &bytes);
-            }
-        }
-    }
-
     fn pump_stdin(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
@@ -1817,6 +1782,44 @@ impl WindowSession {
                     }
                 }
                 Some(Err(_)) => return true,
+            }
+        }
+    }
+
+    /// Report a change of the focused program to the ones that set mode
+    /// 1004: the popup's pane, else the focused one, none while the host
+    /// has no focus. The first one after attach gets no report.
+    fn report_focus(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        let popup = self
+            .renderer
+            .popup_terminal()
+            .and(self.modals.popup.as_ref())
+            .and_then(|open| open.pane);
+        let shown = popup.or_else(|| self.renderer.focused());
+        let now = shown.filter(|_| self.host_focused);
+        let term = now.and_then(|pane| {
+            self.renderer
+                .popup_terminal()
+                .filter(|_| popup == Some(pane))
+                .or_else(|| self.renderer.pane_terminal(pane))
+        });
+        // Read on every call: the program may set or reset the mode.
+        let owed = term.map(|term| term.report_focus_out());
+        let gained = term.map_or_else(Vec::new, |term| term.report_focus_in());
+        let Some(before) = &mut self.focus_receiver else {
+            self.focus_receiver = now.map(|pane| Some((pane, owed.unwrap_or_default())));
+            return;
+        };
+        if before.as_ref().map(|(pane, _)| *pane) == now {
+            if let (Some((_, bytes)), Some(owed)) = (before, owed) {
+                *bytes = owed;
+            }
+            return;
+        }
+        let left = std::mem::replace(before, now.map(|pane| (pane, owed.unwrap_or_default())));
+        for (pane, bytes) in left.into_iter().chain(now.map(|pane| (pane, gained))) {
+            if !bytes.is_empty() {
+                self.forward_keys(conn, format!("%{pane}"), &bytes);
             }
         }
     }
@@ -1916,7 +1919,7 @@ impl WindowSession {
     }
 }
 
-/// The byte a character key sends without any keyboard protocol: Ctrl+letter
+/// The byte a character key sends without any keyboard protocol: with Ctrl
 /// its control byte, unmodified or shifted ASCII itself. `None` for every
 /// other key, Alt chords among them.
 fn legacy_byte(ev: &par_term_emu_core::keyboard::TermKeyEvent) -> Option<u8> {
@@ -1928,7 +1931,12 @@ fn legacy_byte(ev: &par_term_emu_core::keyboard::TermKeyEvent) -> Option<u8> {
     match ev.modifiers {
         0 => Some(byte),
         modifiers::SHIFT => Some(byte.to_ascii_uppercase()),
-        modifiers::CTRL if byte.is_ascii_alphabetic() => Some(byte & 0x1f),
+        modifiers::CTRL => match byte {
+            letter if letter.is_ascii_alphabetic() => Some(letter & 0x1f),
+            b' ' | b'@' => Some(0),
+            punct @ b'['..=b'_' => Some(punct - b'@'),
+            _ => None,
+        },
         _ => None,
     }
 }
