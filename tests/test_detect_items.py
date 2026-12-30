@@ -7,6 +7,7 @@ swapped coordinates. Every assertion below pins a position where
 ``row != col``, so a regression to the swapped order fails.
 """
 
+import pytest
 from par_term_emu_core_rust import Terminal
 
 
@@ -59,3 +60,31 @@ def test_detect_semantic_items_positions():
     assert by_type["ip"][0].col == line.index("192.168.1.10")
     assert by_type["git_hash"][0].col == line.index(git_hash)
     assert all(i.row == 0 for i in items)
+
+
+def test_detect_urls_leaves_the_marks_around_a_url():
+    term = Terminal(80, 24)
+    term.process_str("(https://a.com/w/R_(l)), <me@host.example>,")
+    urls = [(i.text, i.col) for i in term.detect_urls()]
+    assert urls == [("https://a.com/w/R_(l)", 1)]
+    assert term.get_url_at(3, 0) == "https://a.com/w/R_(l)"
+    emails = [i.text for i in term.detect_semantic_items() if i.item_type == "email"]
+    assert emails == ["me@host.example"]
+
+
+@pytest.mark.parametrize(
+    ("line", "paths"),
+    [
+        ("error in ../src/a.rs:12", ["../src/a.rs"]),
+        ("at ./x.rs", ["./x.rs"]),
+        ("at src/main.rs:3", []),
+        ("see https://h.com/a?next=/b and /c", ["/c"]),
+        ("~/x 1/2", []),
+        ("PATH=/a:/b", ["/a", "/b"]),
+        ('open "/tmp/q.txt" now', ["/tmp/q.txt"]),
+    ],
+)
+def test_detect_file_paths_takes_whole_words(line, paths):
+    term = Terminal(80, 24)
+    term.process_str(line)
+    assert [i.text for i in term.detect_file_paths()] == paths

@@ -680,3 +680,171 @@ fn v211_split_characters_reach_the_macro_whole() {
     let m = convert(&[(10, true, b"a\xf0\x9f"), (40, false, b"x")]);
     assert_eq!(shape(&m), ["+10", "a", "\u{fffd}"]);
 }
+
+// --- $ and ^$ see the printed line, not the unused cells behind it ---
+
+fn found(t: &mut Terminal, pattern: &str) -> Vec<(isize, usize, String)> {
+    t.search(pattern, RegexSearchOptions::default())
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.row as isize, m.col, m.text))
+        .collect()
+}
+
+fn fired(cols: usize, pattern: &str, input: &str) -> Vec<(usize, usize, String)> {
+    use crate::terminal::TriggerEngine;
+    let mut t = Terminal::new(cols, 4);
+    TriggerEngine::add_trigger(&mut t, "t".into(), pattern.into(), vec![]).unwrap();
+    t.process(input.as_bytes());
+    TriggerEngine::process_trigger_scans(&mut t);
+    TriggerEngine::poll_trigger_matches(&mut t)
+        .into_iter()
+        .map(|m| (m.col, m.end_col, m.text))
+        .collect()
+}
+
+#[test]
+fn dollar_matches_at_the_end_of_the_printed_line() {
+    for (cols, input, pattern, col, end_col, text) in [
+        (20, "DONE", "DONE$", 0, 4, "DONE"),
+        (20, "DONE", "^DONE$", 0, 4, "DONE"),
+        (4, "DONE", "DONE$", 0, 4, "DONE"),
+        (20, "a 漢", "漢$", 2, 4, "漢"),
+        (20, "$ ", r"^\$ $", 0, 2, "$ "),
+        (20, "ab   ", r"ab +$", 0, 5, "ab   "),
+    ] {
+        let mut t = term(cols, 4, input);
+        assert_eq!(
+            found(&mut t, pattern),
+            [(0, col, text.to_string())],
+            "{input:?}"
+        );
+        assert_eq!(
+            fired(cols, pattern, input),
+            [(col, end_col, text.to_string())]
+        );
+    }
+    let mut t = term(20, 3, "x\r\n\r\ny");
+    assert_eq!(found(&mut t, "^$"), [(1, 0, String::new())]);
+    // A wrapped line ends on its last row.
+    let mut t = term(4, 3, "abcdef");
+    assert_eq!(found(&mut t, "cdef$"), [(0, 2, "cdef".to_string())]);
+    // A line in the history.
+    let mut t = term(20, 2, "DONE\r\n\r\nx\r\ny");
+    assert_eq!(found(&mut t, "^DONE$"), [(-2, 0, "DONE".to_string())]);
+    assert_eq!(found(&mut t, "^$"), [(-1, 0, String::new())]);
+}
+
+// --- the end of a URL, of an e-mail address, of a path and of a hash ---
+
+#[test]
+fn a_url_ends_before_the_marks_around_it() {
+    let x = "https://a.com/x";
+    for row in [
+        "(https://a.com/x)",
+        "<https://a.com/x>",
+        "\"https://a.com/x\"",
+        "`https://a.com/x`",
+        "[docs](https://a.com/x).",
+        "{https://a.com/x}",
+        "'https://a.com/x',",
+        "see https://a.com/x.",
+        "see https://a.com/x?! now",
+    ] {
+        let t = term(40, 2, row);
+        assert_eq!(urls(&t), [(x.to_string(), row.find('h').unwrap())], "{row}");
+        assert_eq!(
+            t.get_url_at(row.find('h').unwrap() + 2, 0).as_deref(),
+            Some(x)
+        );
+    }
+    for url in [
+        "https://a.com/w/R_(l)",
+        "http://[::1]/x",
+        "https://a.com/x?q=a(1)&b=[2]#f",
+        "https://a.com/it's",
+    ] {
+        let t = term(40, 2, &format!("({url})"));
+        assert_eq!(urls(&t), [(url.to_string(), 1)], "{url}");
+    }
+    let t = term(10, 4, "(https://a.com/x) z");
+    assert_eq!(urls(&t), [(x.to_string(), 1)]);
+    assert_eq!(t.get_url_at(2, 1).as_deref(), Some(x));
+    assert_eq!(t.get_url_at(6, 1), None, "the bracket is not the URL");
+}
+
+#[test]
+fn an_email_address_loses_the_marks_around_it() {
+    for row in [
+        "<me@host.example>,",
+        "(\"me@host.example\")",
+        "me@host.example,",
+    ] {
+        let t = term(40, 2, row);
+        let emails: Vec<_> = t
+            .detect_semantic_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::Email(e, c, _) => Some((e, c)),
+                _ => None,
+            })
+            .collect();
+        let at = row.find('m').unwrap();
+        assert_eq!(emails, [("me@host.example".to_string(), at)], "{row}");
+    }
+}
+
+#[test]
+fn a_git_hash_is_exactly_forty_digits() {
+    let digits = "0123456789abcdef".repeat(4);
+    let hashes = |cols, len: usize| -> Vec<String> {
+        term(cols, 8, &format!("v {} z", &digits[..len]))
+            .detect_semantic_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::GitHash(h, _, _) => Some(h),
+                _ => None,
+            })
+            .collect()
+    };
+    for len in [39, 41, 64] {
+        assert!(hashes(80, len).is_empty(), "{len}");
+    }
+    assert_eq!(hashes(80, 40), [&digits[..40]]);
+    assert_eq!(hashes(16, 40), [&digits[..40]], "wrapped");
+    assert!(hashes(16, 41).is_empty(), "wrapped");
+}
+
+#[test]
+fn a_file_path_starts_a_word() {
+    let paths = |row: &str| -> Vec<(String, usize)> {
+        term(80, 2, row)
+            .detect_file_paths()
+            .into_iter()
+            .filter_map(|i| match i {
+                DetectedItem::FilePath(p, c, _, _) => Some((p, c)),
+                _ => None,
+            })
+            .collect()
+    };
+    let one = |p: &str, c| vec![(p.to_string(), c)];
+    assert_eq!(paths("in ../src/a.rs:12"), one("../src/a.rs", 3));
+    assert_eq!(paths("at ./x.rs"), one("./x.rs", 3));
+    for row in [
+        "at src/main.rs:3",
+        "~/x 1/2",
+        "see https://h.com/a",
+        "file:///a",
+    ] {
+        assert!(paths(row).is_empty(), "{row}: {:?}", paths(row));
+    }
+    let both = vec![("/a".to_string(), 5), ("/b".to_string(), 8)];
+    assert_eq!(paths("PATH=/a:/b"), both);
+    for row in [
+        "\"/a\"", "'/a'", "`/a`", "</a>", "(/a)", "[/a", "{/a", "x;/a", "x|/a", "x&/a",
+    ] {
+        assert_eq!(paths(row), one("/a", row.find('/').unwrap()), "{row}");
+    }
+    // Nothing inside a URL is a path; a path behind one still is.
+    assert_eq!(paths("http://h/?next=/b,/c /d"), one("/d", 21));
+}

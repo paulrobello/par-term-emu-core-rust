@@ -76,7 +76,7 @@ Screen content and metadata changes:
 | `DirtyRegion` | Reserved. Never emitted; use the damage APIs |
 | `ScreenCleared` | Screen cleared via ED 2 (ESC[2J), scrollback cleared with the screen kept (ESC[3J), or both by a full reset (ESC c) |
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
-| `UserVarChanged` | User variable set via OSC 1337 |
+| `UserVarChanged` | User variable set or changed, by `OSC 1337 SetUserVar` or a trigger's `set_variable` action |
 | `ProgressBarChanged` | Progress bar updated via OSC 934 |
 | `BadgeChanged` | Badge text changed via OSC 1337 |
 | `TriggerMatched` | Output pattern matched (from `Trigger`) |

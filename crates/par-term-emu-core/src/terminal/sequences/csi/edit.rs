@@ -63,6 +63,7 @@ pub(super) fn handle_csi_edit(
                 bg,
                 border_id,
             );
+            rows.scan.triggers.mark_shifted(cursor_row, cursor_col);
         }
         'P' => {
             // Delete characters (DCH)
@@ -75,6 +76,7 @@ pub(super) fn handle_csi_edit(
                 bg,
                 border_id,
             );
+            rows.scan.triggers.mark_shifted(cursor_row, cursor_col);
         }
         _ => {}
     }

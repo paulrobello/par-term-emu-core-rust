@@ -25,7 +25,7 @@ pub(super) fn blank_bg(current: Color, default_bg: Color) -> Color {
 
 pub(super) struct TrackedRows<'a> {
     pub(super) grid: &'a mut Grid,
-    scan: TriggerScanCtx<'a>,
+    pub(super) scan: TriggerScanCtx<'a>,
     graphics: &'a mut GraphicsStore,
     /// The background and border pen of the cells a row operation blanks.
     bg: Color,

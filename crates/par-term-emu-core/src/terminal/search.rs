@@ -43,7 +43,7 @@ pub enum DetectedItem {
     Url(String, usize, usize),
     /// File path with position and optional line number (path, col, row, line_number)
     FilePath(String, usize, usize, Option<usize>),
-    /// Git hash (7-40 chars) with position (hash, col, row)
+    /// Git hash (40 hex digits) with position (hash, col, row)
     GitHash(String, usize, usize),
     /// IP address with position (ip, col, row)
     IpAddress(String, usize, usize),
@@ -144,6 +144,26 @@ impl LogicalLine<'_> {
             .collect()
     }
 
+    /// The bytes of `text` up to the end of the cells in use. Only the last
+    /// row can end early. A scrollback line keeps no used length, so its
+    /// trailing default cells count as unused.
+    fn used_len(&self, grid: &Grid) -> usize {
+        let Some(last) = self.rows.last() else {
+            return 0;
+        };
+        let used = match usize::try_from(last.row) {
+            Ok(row) => grid.row_used(row).min(last.cells.len()),
+            Err(_) => {
+                let blank = Cell::default();
+                last.cells
+                    .iter()
+                    .rposition(|c| *c != blank)
+                    .map_or(0, |i| i + 1)
+            }
+        };
+        last.start + RowText::new(&last.cells[..used]).text.len()
+    }
+
     fn index_of(&self, byte: usize) -> usize {
         let after = self.rows.partition_point(|r| r.start <= byte);
         after.saturating_sub(1)
@@ -236,13 +256,68 @@ fn logical_lines(
     })
 }
 
+/// The schemes a URL is detected by.
+const URL_PREFIXES: [&str; 4] = ["http://", "https://", "ftp://", "ftps://"];
+
+/// Where the URL that starts at byte `start` of `text` ends. It stops at
+/// white space, `<`, `>`, `"`, a backtick, the quote it opened behind, or a
+/// bracket it did not open, and leaves sentence punctuation behind it.
+fn url_end(text: &str, start: usize) -> usize {
+    let quoted = text[..start].ends_with('\'');
+    let url = &text[start..];
+    // Open `(`, `[` and `{` inside the URL.
+    let mut open = [0usize; 3];
+    let stop = url.find(|c: char| {
+        let (kind, opens) = match c {
+            '(' => (0, true),
+            ')' => (0, false),
+            '[' => (1, true),
+            ']' => (1, false),
+            '{' => (2, true),
+            '}' => (2, false),
+            '<' | '>' | '"' | '`' => return true,
+            '\'' => return quoted,
+            _ => return c.is_whitespace(),
+        };
+        if opens {
+            open[kind] += 1;
+        } else if open[kind] == 0 {
+            return true;
+        } else {
+            open[kind] -= 1;
+        }
+        false
+    });
+    let url = &url[..stop.unwrap_or(url.len())];
+    start
+        + url
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\''])
+            .len()
+}
+
+/// Whether a file path may start at byte `col` of `text`: at the start of a
+/// word, and not at the `//` behind a scheme.
+fn starts_path(text: &str, col: usize) -> bool {
+    match text[..col].chars().next_back() {
+        None => true,
+        Some(':') => !text[col..].starts_with("//"),
+        Some(c) => c.is_whitespace() || "([{<>\"'`=,;|&".contains(c),
+    }
+}
+
+/// The marks that surround an e-mail address in text.
+const AROUND_EMAIL: [char; 14] = [
+    '<', '>', '(', ')', '[', ']', '{', '}', '"', '\'', '`', ',', ';', '.',
+];
+
 impl Terminal {
     // === Feature 15: Regex Search in Scrollback ===
 
     /// Search for a regex pattern in terminal content
     ///
     /// The pattern runs on whole logical lines, so a match can cross a soft
-    /// wrap. A match belongs to the row it starts in, which decides its place
+    /// wrap. The unused cells at the end of a line are no text, so `$` matches
+    /// behind the last character printed. A match belongs to the row it starts in, which decides its place
     /// in the order and whether `include_scrollback` admits it.
     ///
     /// Returns a list of matches with their positions and captured groups.
@@ -268,7 +343,7 @@ impl Terminal {
 
         let mut matches = Vec::new();
         for line in logical_lines(grid, first_row, usize::MAX, false) {
-            for caps in re.captures_iter(&line.text) {
+            for caps in re.captures_iter(&line.text[..line.used_len(grid)]) {
                 let Some(m) = caps.get(0) else { continue };
                 let (row, col) = line.start_of(m.start());
                 if row < first_row {
@@ -473,21 +548,15 @@ impl Terminal {
     fn url_spans(&self) -> Vec<UrlSpan> {
         let mut spans = Vec::new();
 
-        // Simple URL pattern: looks for http://, https://, ftp://, etc.
-        let url_prefixes = ["http://", "https://", "ftp://", "ftps://"];
-
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             // ASCII folding keeps every byte offset of the original.
             let lower = line.text.to_ascii_lowercase();
 
-            for prefix in &url_prefixes {
+            for prefix in URL_PREFIXES {
                 let mut from = 0;
                 while let Some(pos) = lower[from..].find(prefix) {
                     let start = from + pos;
-                    // Find end of URL (space, newline, or end of line)
-                    let end = line.text[start..]
-                        .find(|c: char| c.is_whitespace())
-                        .map_or(line.text.len(), |p| start + p);
+                    let end = url_end(&line.text, start);
 
                     if let Some(at) = line.on_screen(start, end) {
                         spans.push(UrlSpan {
@@ -507,6 +576,8 @@ impl Terminal {
 
     /// Detect file paths in the visible screen
     ///
+    /// A path starts with `/`, `./` or `../` at the start of a word, outside
+    /// any URL.
     /// Returns a vector of detected file paths with their positions.
     /// Optionally includes line numbers if detected (e.g., "file.txt:123").
     pub fn detect_file_paths(&self) -> Vec<DetectedItem> {
@@ -515,6 +586,19 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
+            let lower = line_text.to_ascii_lowercase();
+            let mut urls = Vec::new();
+            for prefix in URL_PREFIXES {
+                let mut from = 0;
+                for (start, _) in lower.match_indices(prefix) {
+                    // Scanning each occurrence inside a URL is quadratic.
+                    if start >= from {
+                        from = url_end(line_text, start);
+                        urls.push(start..from);
+                    }
+                }
+            }
+
             // Simple detection: paths starting with / or ./ or ../
             let path_patterns = ["/", "./", "../"];
 
@@ -522,9 +606,13 @@ impl Terminal {
                 let mut start_col = 0;
                 while let Some(pos) = line_text[start_col..].find(pattern) {
                     let col = start_col + pos;
+                    if !starts_path(line_text, col) || urls.iter().any(|u| u.contains(&col)) {
+                        start_col = col + 1;
+                        continue;
+                    }
                     // Find end of path (whitespace or common delimiters)
                     let end = line_text[col..]
-                        .find(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                        .find(|c: char| c.is_whitespace() || ":,)\"'`<>".contains(c))
                         .map(|p| col + p)
                         .unwrap_or(line_text.len());
 
@@ -571,12 +659,12 @@ impl Terminal {
         for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
             let line_text = &line.text;
 
-            // Git hash pattern (40 hex chars)
-            for (i, window) in line_text.as_bytes().windows(40).enumerate() {
-                if window.iter().all(|&b| b.is_ascii_hexdigit()) {
-                    let hash = String::from_utf8_lossy(window).to_string();
-                    if let Some((col, row)) = line.on_screen(i, i + 40) {
-                        items.push(DetectedItem::GitHash(hash, col, row));
+            // Git hash: exactly 40 hex digits, not a piece of a longer value.
+            for word in line_text.split(|c: char| !c.is_ascii_hexdigit()) {
+                if word.len() == 40 {
+                    let start = word.as_ptr() as usize - line_text.as_ptr() as usize;
+                    if let Some((col, row)) = line.on_screen(start, start + 40) {
+                        items.push(DetectedItem::GitHash(word.to_string(), col, row));
                     }
                 }
             }
@@ -618,6 +706,9 @@ impl Terminal {
                     .unwrap_or(line_text.len());
 
                 last_end = end;
+                let word = &line_text[start..end];
+                let start = end - word.trim_start_matches(AROUND_EMAIL).len();
+                let end = start + line_text[start..end].trim_end_matches(AROUND_EMAIL).len();
                 if let Some((col, row)) = line.on_screen(start, end) {
                     items.push(DetectedItem::Email(
                         line_text[start..end].to_string(),

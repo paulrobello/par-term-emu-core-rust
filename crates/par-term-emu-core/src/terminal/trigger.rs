@@ -138,7 +138,12 @@ pub struct Trigger {
     regex: regex::Regex,
     /// Whether this trigger is active
     pub enabled: bool,
-    /// Only match once per line (prevent duplicate matches on same line)
+    /// Only match once per line (prevent duplicate matches on same line).
+    ///
+    /// A scan reports the first match of a row only, and a later write to the
+    /// row reports it again only when the matched text itself is written
+    /// again or grows. A program that redraws a line therefore fires it
+    /// again.
     pub fire_once_per_line: bool,
     /// Actions to execute on match
     pub actions: Vec<TriggerAction>,
@@ -200,7 +205,9 @@ pub(crate) struct TriggerState {
     alt_bookmarks: HashSet<usize>,
     trigger_action_results: Vec<ActionResult>,
     max_action_results: usize,
-    pending_trigger_rows: HashSet<usize>,
+    /// Each pending row with the columns written since its last scan, as
+    /// `(start, end)` with `end` exclusive.
+    pending_trigger_rows: HashMap<usize, (usize, usize)>,
 }
 
 impl Default for TriggerState {
@@ -211,21 +218,31 @@ impl Default for TriggerState {
             alt_bookmarks: HashSet::new(),
             trigger_action_results: Vec::new(),
             max_action_results: 100,
-            pending_trigger_rows: HashSet::new(),
+            pending_trigger_rows: HashMap::new(),
         }
     }
 }
 
 impl TriggerState {
-    /// Queue a row for trigger scanning (ARC-064).
+    /// Queue a row for trigger scanning (ARC-064) with the columns
+    /// `start..end` the write covered.
     ///
     /// Triggers observe written text, not incidental render damage: only
     /// the printable-write path calls this, so erases, scrolls, attribute
     /// changes and screen switches cannot re-fire a trigger that already
     /// matched. Render damage still goes through `mark_row_dirty`.
-    pub(crate) fn mark_written(&mut self, row: usize) {
+    pub(crate) fn mark_written(&mut self, row: usize, start: usize, end: usize) {
         if self.trigger_registry.has_active_triggers() {
-            self.pending_trigger_rows.insert(row);
+            let written = self.pending_trigger_rows.entry(row).or_insert((start, end));
+            *written = (written.0.min(start), written.1.max(end));
+        }
+    }
+
+    /// The text of `row` from column `col` on moved sideways. A pending row
+    /// counts all of it as written: its written columns moved with it.
+    pub(crate) fn mark_shifted(&mut self, row: usize, col: usize) {
+        if let Some(written) = self.pending_trigger_rows.get_mut(&row) {
+            *written = (written.0.min(col), usize::MAX);
         }
     }
 
@@ -241,14 +258,15 @@ impl TriggerState {
         let pending = std::mem::take(&mut self.pending_trigger_rows);
         self.pending_trigger_rows = pending
             .into_iter()
-            .filter_map(|r| {
-                if r < top || r > bottom {
+            .filter_map(|(r, written)| {
+                let moved = if r < top || r > bottom {
                     Some(r)
                 } else if down {
                     (r + n <= bottom).then_some(r + n)
                 } else {
                     r.checked_sub(n).filter(|nr| *nr >= top)
-                }
+                };
+                moved.map(|r| (r, written))
             })
             .collect();
     }
@@ -269,7 +287,7 @@ impl TriggerState {
         top: usize,
         bottom: usize,
         grid_rows: usize,
-    ) -> Vec<usize> {
+    ) -> Vec<PendingRow> {
         if self.pending_trigger_rows.is_empty() || !self.trigger_registry.has_active_triggers() {
             return Vec::new();
         }
@@ -283,17 +301,17 @@ impl TriggerState {
         } else {
             (top, top + n - 1)
         };
-        let mut departing: Vec<usize> = self
+        let mut departing: Vec<PendingRow> = self
             .pending_trigger_rows
             .iter()
-            .copied()
-            .filter(|r| (first..=last).contains(r))
+            .map(|(r, written)| (*r, *written))
+            .filter(|(r, _)| (first..=last).contains(r))
             .collect();
         if departing.is_empty() {
             return departing;
         }
         departing.sort_unstable();
-        for r in &departing {
+        for (r, _) in &departing {
             self.pending_trigger_rows.remove(r);
         }
         departing
@@ -324,7 +342,7 @@ impl TriggerState {
     }
 
     /// Remove and return every pending row.
-    pub(crate) fn take_pending(&mut self) -> Vec<usize> {
+    pub(crate) fn take_pending(&mut self) -> Vec<PendingRow> {
         self.pending_trigger_rows.drain().collect()
     }
 
@@ -351,6 +369,9 @@ impl TriggerState {
         std::mem::swap(&mut self.trigger_registry, &mut old.trigger_registry);
     }
 }
+
+/// A screen row waiting for a scan and its written columns `(start, end)`.
+pub(crate) type PendingRow = (usize, (usize, usize));
 
 use super::semantic_snapshot::MAX_BOOKMARKS;
 use super::{BadgeState, BookmarksState, EventBroker, NotificationState, Terminal};
@@ -475,7 +496,7 @@ impl TriggerEngine {
             return;
         }
 
-        let rows_to_scan: Vec<usize> = term.triggers.take_pending();
+        let rows_to_scan = term.triggers.take_pending();
         let grid = if term.alt_screen_active {
             &term.alt_grid
         } else {
@@ -498,17 +519,30 @@ impl TriggerEngine {
     /// Scan the given visible rows of the active grid and run the actions
     /// of every match. Callers remove the rows from the pending set first,
     /// so each written row is scanned exactly once (ARC-064).
-    pub(super) fn scan_rows(grid: &Grid, ctx: &mut TriggerScanCtx<'_>, rows_to_scan: Vec<usize>) {
-        let cols = grid.cols();
-
+    pub(super) fn scan_rows(
+        grid: &Grid,
+        ctx: &mut TriggerScanCtx<'_>,
+        rows_to_scan: Vec<PendingRow>,
+    ) {
         // Collect row texts and their char-to-grid-col mappings
-        let mut row_data: Vec<(usize, String, Vec<usize>)> = Vec::new();
-        for row in &rows_to_scan {
-            let text = grid.row_text(*row);
+        let mut row_data = Vec::new();
+        for (row, written) in &rows_to_scan {
+            // The unused cells behind the printed text are no text, or `$`
+            // would match only on a full row.
+            let used = grid.row_used(*row);
+            let text: String = grid.row(*row).map_or_else(String::new, |cells| {
+                let mut text = String::with_capacity(used);
+                for cell in cells[..used].iter() {
+                    if !cell.flags.wide_char_spacer() {
+                        cell.push_grapheme(&mut text);
+                    }
+                }
+                text
+            });
             if !text.trim().is_empty() {
                 let r = *row;
-                let mapping = build_char_to_grid_col_map(
-                    cols,
+                let mut mapping = build_char_to_grid_col_map(
+                    used,
                     |col| {
                         grid.get(col, r)
                             .is_some_and(|cell| cell.flags.wide_char_spacer())
@@ -519,16 +553,21 @@ impl TriggerEngine {
                             .unwrap_or(1)
                     },
                 );
-                row_data.push((*row, text, mapping));
+                // Where a match that ends the text ends: past the spacer of
+                // a last wide character.
+                mapping.push(used);
+                row_data.push((*row, text, mapping, *written));
             }
         }
 
         // Scan each row
-        for (row, text, mapping) in &row_data {
-            let matches =
-                ctx.triggers
-                    .trigger_registry
-                    .scan_line(*row, text, Some(mapping.as_slice()));
+        for (row, text, mapping, written) in &row_data {
+            let matches = ctx.triggers.trigger_registry.scan_written(
+                *row,
+                text,
+                Some(mapping.as_slice()),
+                Some(*written),
+            );
 
             for trigger_match in &matches {
                 // Execute actions for this match
@@ -623,7 +662,11 @@ impl TriggerEngine {
                 TriggerAction::SetVariable { name, value } => {
                     let name = substitute_captures(name, &trigger_match.captures);
                     let value = substitute_captures(value, &trigger_match.captures);
-                    ctx.badge.session_variables.custom.insert(name, value);
+                    // As `OSC 1337 SetUserVar` does: the value comes from
+                    // terminal output, so it obeys the same limits.
+                    if !name.is_empty() {
+                        ctx.badge.set_user_var(name, value, ctx.events);
+                    }
                 }
                 TriggerAction::RunCommand { command, args } => {
                     let command = substitute_captures(command, &trigger_match.captures);
@@ -959,6 +1002,19 @@ impl TriggerRegistry {
         text: &str,
         char_to_grid_col: Option<&[usize]>,
     ) -> Vec<TriggerMatch> {
+        self.scan_written(row, text, char_to_grid_col, None)
+    }
+
+    /// [`TriggerRegistry::scan_line`] for a row of which the columns
+    /// `written` changed: a `fire_once_per_line` trigger drops a match that
+    /// holds none of them.
+    fn scan_written(
+        &mut self,
+        row: usize,
+        text: &str,
+        char_to_grid_col: Option<&[usize]>,
+        written: Option<(usize, usize)>,
+    ) -> Vec<TriggerMatch> {
         let regex_set = match &self.regex_set {
             Some(rs) => rs,
             None => return Vec::new(),
@@ -1007,6 +1063,13 @@ impl TriggerRegistry {
                     full_match.end(),
                     char_to_grid_col,
                 );
+
+                if fire_once
+                    && !full_match.is_empty()
+                    && written.is_some_and(|(from, to)| end_col <= from || col >= to)
+                {
+                    break;
+                }
 
                 let trigger_match = TriggerMatch {
                     trigger_id,
@@ -1191,13 +1254,37 @@ where
 /// Substitute capture groups in a template string
 ///
 /// Replaces `$0`, `$1`, `$2`, etc. with the corresponding capture group values.
+/// A `$` takes the longest run of digits that names a group, so `$10` is group
+/// 10 when there is one and group 1 followed by `0` otherwise. `$0` is always
+/// group 0, and a `$` that names no group stays as it is. Captured text is
+/// copied as it is: a `$1` inside it is not replaced.
 pub fn substitute_captures(template: &str, captures: &[String]) -> String {
-    let mut result = template.to_string();
-    // Replace in reverse order so $10 doesn't get partially replaced by $1
-    for (i, cap) in captures.iter().enumerate().rev() {
-        let placeholder = format!("${}", i);
-        result = result.replace(&placeholder, cap);
+    let mut result = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('$') {
+        result.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let mut group = 0;
+        let mut taken = 0;
+        for digit in rest.bytes().take_while(u8::is_ascii_digit) {
+            let longer = group * 10 + usize::from(digit - b'0');
+            if longer >= captures.len() {
+                break;
+            }
+            group = longer;
+            taken += 1;
+            // A leading zero is the whole number.
+            if group == 0 {
+                break;
+            }
+        }
+        match captures.get(group) {
+            Some(capture) if taken > 0 => result.push_str(capture),
+            _ => result.push('$'),
+        }
+        rest = &rest[taken..];
     }
+    result.push_str(rest);
     result
 }
 
@@ -1316,6 +1403,45 @@ mod tests {
             "got group1 and group2"
         );
         assert_eq!(substitute_captures("all: $0", &captures), "all: full match");
+    }
+
+    #[test]
+    fn substitute_captures_copies_captured_text_as_it_is() {
+        let group = |i: usize| format!("<$0 $1 $10 $12 $$ {i}>");
+        let captures: Vec<String> = (0..=12).map(group).collect();
+        for i in 0..=12 {
+            assert_eq!(
+                substitute_captures(&format!("a ${i} b"), &captures),
+                format!("a {} b", group(i))
+            );
+        }
+    }
+
+    #[test]
+    fn substitute_captures_takes_the_longest_group_number() {
+        let few: Vec<String> = ["all", "one", "two"].map(String::from).to_vec();
+        let many: Vec<String> = (0..=10).map(|i| format!("g{i}")).collect();
+        for (template, captures, expected) in [
+            ("$10", &few, "one0"),
+            ("$10", &many, "g10"),
+            ("$100", &many, "g100"),
+            ("$01", &few, "all1"),
+            ("$$1", &few, "$one"),
+            (
+                "$3 $19999999999999999999999",
+                &few,
+                "$3 one9999999999999999999999",
+            ),
+            ("$x é$", &few, "$x é$"),
+            ("cost $", &few, "cost $"),
+        ] {
+            assert_eq!(
+                substitute_captures(template, captures),
+                expected,
+                "{template}"
+            );
+        }
+        assert_eq!(substitute_captures("$0 $1", &[]), "$0 $1");
     }
 
     #[test]

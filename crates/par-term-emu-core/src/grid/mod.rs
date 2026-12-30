@@ -560,6 +560,14 @@ impl Grid {
         self.mark_row_content(row);
     }
 
+    /// How many cells of screen row `row` are in use: those further right
+    /// were never written, or were erased to the default blank.
+    pub(crate) fn row_used(&self, row: usize) -> usize {
+        self.row_used
+            .get(row)
+            .map_or(0, |used| (*used).min(self.cols))
+    }
+
     /// Get the text content of a row
     pub fn row_text(&self, row: usize) -> String {
         // Write directly into one String instead of allocating a Vec<String>
