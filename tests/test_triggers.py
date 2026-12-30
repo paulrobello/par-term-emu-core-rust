@@ -192,3 +192,21 @@ def test_coprocess_config():
     assert config2.cwd == "/tmp"
     assert config2.copy_terminal_output is False
     assert "grep" in repr(config2)
+
+
+def test_highlights_follow_their_screen_and_their_text():
+    """Only the shown screen's highlights, and only while their text stays."""
+    term = Terminal(40, 5)
+    action = TriggerAction("highlight", {"bg_r": "255", "bg_g": "0", "bg_b": "0"})
+    term.add_trigger("errors", r"^ERR", [action])
+    term.process(b"ERR\xcc\x81 here")
+    term.process_trigger_scans()
+    assert [h[:3] for h in term.get_trigger_highlights()] == [(0, 0, 3)]
+
+    term.process(b"\x1b[?1049h")
+    assert term.get_trigger_highlights() == []
+    term.process(b"\x1b[?1049l")
+    assert [h[:3] for h in term.get_trigger_highlights()] == [(0, 0, 3)]
+
+    term.process(b"\rall good")
+    assert term.get_trigger_highlights() == []
