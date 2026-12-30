@@ -41,6 +41,8 @@ fn wait_state(pid: u32, what: &str, is: impl Fn(&str) -> bool) {
 struct Job {
     host: AttachHost,
     pid: u32,
+    /// While held, the host takes no more output.
+    reading: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Drop for Job {
@@ -114,12 +116,15 @@ fn spawn_script(
     ));
     let mut from_child = pair.master.try_clone_reader().expect("reader");
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let reading = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let gate = reading.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = from_child.read(&mut buf) {
             if tx.send(buf[..n].to_vec()).is_err() {
                 return;
             }
+            drop(gate.lock());
         }
     });
     let deadline = Instant::now() + common::CEILING;
@@ -138,7 +143,7 @@ fn spawn_script(
         output_rx: rx,
         master: pair.master,
     };
-    Job { host, pid }
+    Job { host, pid, reading }
 }
 
 fn background_script() -> String {
@@ -1044,4 +1049,77 @@ fn a_render_client_deletes_its_image_after_sigstop_bg_fg() {
     let deleted = find(after, b"\x1b_Ga=d").expect("the image is deleted");
     let left = find(after, b"\x1b[?1049l").expect("the alternate screen is left");
     assert!(deleted < left, "{:?}", String::from_utf8_lossy(after));
+}
+
+/// Wait until output nobody reads stops arriving: the client's write blocks.
+fn wait_output_full(host: &AttachHost) {
+    let master = host.master.as_raw_fd().expect("master fd");
+    let queued = || {
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: reads a count into the integer passed.
+        assert_eq!(unsafe { libc::ioctl(master, libc::FIONREAD, &mut bytes) }, 0);
+        bytes
+    };
+    let deadline = Instant::now() + common::CEILING;
+    let (mut last, mut same) = (queued(), 0);
+    while last == 0 || same < 25 {
+        assert!(Instant::now() < deadline, "the output never filled: {last}");
+        std::thread::sleep(Duration::from_millis(20));
+        let now = queued();
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+    }
+}
+
+/// A wrapper stops at once and the shell takes the terminal while the client
+/// is still handing it back to a host that takes no output. What is typed then
+/// is the shell's.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_line_typed_while_a_wrapped_client_hands_back_reaches_the_shell() {
+    let (fixture, _daemon, mut client) = fixture_with_session("stoptyped");
+    let pane = session_first_pane(&mut client, "$0");
+    let mut job = spawn_job_under(
+        &fixture,
+        &["-t", &pane],
+        "passthrough",
+        DEFAULT_CLIENT_CONFIG,
+        Some(WRAPPER),
+    );
+    let mut seen = Vec::new();
+    wait_drawn(&job.host, &mut seen);
+    client
+        .send(&format!(
+            "send-keys -t {pane} -l \"yes 0123456789012345678901234567890123456789\""
+        ))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("send-keys");
+    read_until(&job.host, &mut seen, "no output", |b| {
+        b.windows(10).filter(|w| *w == b"0123456789").nth(50).is_some()
+    });
+    let reading = job.reading.clone();
+    let held = reading.lock().expect("hold the output");
+    wait_output_full(&job.host);
+    // SAFETY: reads the group of the client this test started.
+    let group = unsafe { libc::getpgid(job.pid as libc::pid_t) };
+    // SAFETY: signals that group.
+    assert_eq!(unsafe { libc::kill(-group, libc::SIGTSTP) }, 0);
+    let shell = job.host.child.process_id().expect("shell pid") as libc::pid_t;
+    let deadline = Instant::now() + common::CEILING;
+    while job.host.master.process_group_leader() != Some(shell) {
+        assert!(Instant::now() < deadline, "the shell never took the terminal");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The terminal may still be raw: end the line with the byte `read` wants.
+    job.host
+        .to_child
+        .write_all(b"echo SHELL''GOT\n")
+        .expect("type");
+    drop(held);
+    seen.clear();
+    read_until(&job.host, &mut seen, "the shell did not get the line", |b| {
+        b.windows(8).any(|w| w == b"SHELLGOT")
+    });
 }
