@@ -6,10 +6,19 @@
 //! first reply was awaited. What this buys is on the client: the pump keeps
 //! reading stdin and painting while replies are owed.
 
+//!
+//! Input typed behind a keyboard navigation (a chord, a picker or prompt
+//! commit) belongs to where that navigation lands, so it waits here until
+//! the last reply of the navigation has run. A reply is *owed* when its
+//! command was written from such a navigation or from the continuation of
+//! an owed reply. Nothing else holds input.
+
 use super::WindowSession;
-use crate::mux::attach::conn::AttachConn;
+use crate::mux::attach::conn::{AttachConn, INTERACTIVE_TIMEOUT};
+use crate::mux::attach::input::Token;
 use crate::mux::client::Reply;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
 
 /// What runs when a command's reply arrives.
 pub(super) type Continuation = Box<dyn FnOnce(&mut WindowSession, &mut AttachConn, Reply)>;
@@ -18,6 +27,16 @@ pub(super) type Continuation = Box<dyn FnOnce(&mut WindowSession, &mut AttachCon
 #[derive(Default)]
 pub(super) struct PendingCommands {
     by_token: HashMap<u64, Continuation>,
+    /// The tokens input waits for.
+    owed: HashSet<u64>,
+    /// Whether a command written now is owed.
+    owing: bool,
+    /// The input waiting, in the order it was typed.
+    pub(super) input: VecDeque<Token>,
+    /// When the present wait began.
+    since: Option<Instant>,
+    /// The wait ran out: the waiting input routes without a new one.
+    expired: bool,
 }
 
 impl PendingCommands {
@@ -60,6 +79,11 @@ impl WindowSession {
     ) -> Option<u64> {
         match conn.send_nowait(command) {
             Ok(token) => {
+                // A status snapshot only feeds the bar.
+                if self.pending_cmds.owing && !command.starts_with("client-snapshot") {
+                    self.start_hold();
+                    self.pending_cmds.owed.insert(token);
+                }
                 self.pending_cmds.by_token.insert(token, Box::new(then));
                 Some(token)
             }
@@ -76,8 +100,75 @@ impl WindowSession {
     pub(super) fn dispatch_replies(&mut self, conn: &mut AttachConn) {
         for (token, reply) in conn.poll_replies() {
             if let Some(then) = self.pending_cmds.by_token.remove(&token) {
-                then(self, conn, reply);
+                let owed = self.pending_cmds.owed.contains(&token);
+                self.with_owing(owed, |s| then(s, conn, reply));
+                // Last, so what the continuation wrote is owed before this
+                // one is paid. A refusal and a failed write release here.
+                self.pending_cmds.owed.remove(&token);
             }
         }
+    }
+
+    fn with_owing(&mut self, owing: bool, run: impl FnOnce(&mut Self)) {
+        let before = self.pending_cmds.owing;
+        self.pending_cmds.owing = owing && !self.pending_cmds.expired;
+        run(self);
+        self.pending_cmds.owing = before;
+    }
+
+    /// Run a keyboard navigation: input behind it waits for its replies.
+    pub(super) fn navigation(&mut self, run: impl FnOnce(&mut Self)) {
+        self.with_owing(true, run);
+    }
+
+    /// Run a query input need not wait for, from inside a navigation.
+    pub(super) fn unowed(&mut self, run: impl FnOnce(&mut Self)) {
+        self.with_owing(false, run);
+    }
+
+    /// Note when a wait begins, before what causes it is recorded.
+    pub(super) fn start_hold(&mut self) {
+        if !self.input_held() {
+            self.pending_cmds.since = Some(Instant::now());
+        }
+    }
+
+    /// Whether input must wait: a navigation is unresolved.
+    pub(super) fn input_held(&self) -> bool {
+        !self.pending_cmds.expired && !self.pending_cmds.owed.is_empty()
+    }
+
+    /// Put the unrouted tail of the run being routed ahead of the input
+    /// already waiting.
+    pub(super) fn hold_rest(&mut self, rest: &[u8]) {
+        if !rest.is_empty() {
+            self.pending_cmds
+                .input
+                .push_front(Token::Bytes(rest.to_vec()));
+        }
+    }
+
+    /// Route the waiting input once nothing holds it, or after
+    /// [`INTERACTIVE_TIMEOUT`] in any case: a stopped daemon must not keep
+    /// Ctrl-C or detach waiting longer. Returns true on detach.
+    pub(super) fn release_held_input(&mut self, conn: &mut AttachConn) -> bool {
+        let expired = self.input_held()
+            && self
+                .pending_cmds
+                .since
+                .is_some_and(|since| since.elapsed() >= INTERACTIVE_TIMEOUT);
+        if expired {
+            self.pending_cmds.expired = true;
+            self.pending_cmds.owed.clear();
+        }
+        let mut detach = false;
+        while !detach && !self.input_held() {
+            let Some(token) = self.pending_cmds.input.pop_front() else {
+                break;
+            };
+            detach = self.route_token(conn, token);
+        }
+        self.pending_cmds.expired = false;
+        detach
     }
 }

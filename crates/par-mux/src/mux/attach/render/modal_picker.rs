@@ -29,6 +29,11 @@ impl WindowSession {
     /// reach the pane while it is up. It opens at once with no rows; a
     /// refused or empty roster closes it.
     pub(super) fn enter_picker(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        // Typing edits the filter while the roster is in flight.
+        self.unowed(|s| s.query_roster(conn));
+    }
+
+    fn query_roster(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let query = PICKER_QUERY.fetch_add(1, Ordering::Relaxed);
         let sent = self.send_then_tracking(conn, "list-sessions", move |s, c, reply| {
             if !s.picker_awaits(query) {
@@ -274,6 +279,10 @@ impl WindowSession {
     /// the workspace through the same select-then-resync every switch
     /// follows.
     pub(super) fn enter_ws_picker(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        self.unowed(|s| s.query_workspaces(conn));
+    }
+
+    fn query_workspaces(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let query = PICKER_QUERY.fetch_add(1, Ordering::Relaxed);
         let sent = self.send_then_tracking(conn, "list-workspaces", move |s, _c, reply| {
             if !s.picker_awaits(query) {
@@ -386,6 +395,11 @@ impl WindowSession {
     /// window — daemon-side `select-window`, then the select+resync
     /// re-seed every switch follows.
     pub(super) fn picker_activate(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        self.navigation(|s| s.activate_row(conn));
+    }
+
+    /// The selected row of the picker.
+    fn activate_row(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let Modal::Picker(picker) = &self.modals.current else {
             return;
         };

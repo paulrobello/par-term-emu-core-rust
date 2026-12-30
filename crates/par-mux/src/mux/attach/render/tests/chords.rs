@@ -4880,3 +4880,118 @@ fn pane_rename_prompt_keeps_the_pane_it_opened_on() {
     chord(&mut empty, &mut conn, b'$');
     assert!(!empty.is_prompt());
 }
+
+/// Two windows of `$0`, the view on `@0` pane 1; `@1` holds pane 5.
+fn next_window_script() -> FakeScript {
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b", "@1", "%5");
+    let mut notify = std::collections::HashMap::new();
+    notify.insert(
+        "refresh-client -t %5 -C 80x23".to_string(),
+        "%layout-change @1 0000,80x23,0,0,5 0000,80x23,0,0,5 *".to_string(),
+    );
+    FakeScript {
+        replies,
+        notify,
+        ..FakeScript::default()
+    }
+}
+
+/// The input lines sent to panes: `(pane, hex bytes)`.
+fn typed_lines(sent: &[String]) -> Vec<&str> {
+    sent.iter()
+        .filter(|l| l.starts_with("send-keys") || l.starts_with("paste"))
+        .map(String::as_str)
+        .collect()
+}
+
+/// r6-attach-13: text in the same run as a navigating chord goes to the
+/// pane the chord lands on, as bytes, keys and pastes, in order.
+#[test]
+fn text_behind_a_window_chord_goes_to_the_landing_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("q-next", next_window_script());
+    session.route_stdin_bytes(&mut conn, b"a\x02nls\x1b[200~x\x1b[201~z");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(
+        typed_lines(&sent),
+        [
+            "send-keys -t %1 -H 61",
+            "send-keys -t %5 -H 6c 73",
+            "send-keys -t %5 -H 78",
+            "send-keys -t %5 -H 7a",
+        ],
+        "{sent:?}"
+    );
+}
+
+/// r6-attach-13: a refusal releases the input where the view stays.
+#[test]
+fn a_refused_navigation_releases_the_input() {
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("split-window -t %1 -h".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-refused",
+        FakeScript {
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    session.route_stdin_bytes(&mut conn, b"\x02%ls");
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        drained(&rx),
+        ["split-window -t %1 -h", "send-keys -t %1 -H 6c 73"]
+    );
+}
+
+/// r6-attach-13: a reply that never comes holds input, Ctrl-C and detach
+/// with it, only for the interactive timeout.
+#[test]
+fn a_silent_daemon_holds_input_only_for_the_interactive_timeout() {
+    let mut delays = std::collections::HashMap::new();
+    delays.insert(
+        "split-window -t %1 -h".to_string(),
+        crate::mux::test_wait::CEILING * 4,
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-silent",
+        FakeScript {
+            delays,
+            ..FakeScript::default()
+        },
+    );
+    let typed = std::time::Instant::now();
+    assert!(!session.route_stdin_bytes(&mut conn, b"\x02%\x03"));
+    assert!(!session.route_stdin_bytes(&mut conn, b"\x02d"));
+    assert!(!session.release_held_input(&mut conn), "still held");
+    assert_eq!(session.pending_cmds.input.len(), 2);
+    while !session.release_held_input(&mut conn) {
+        assert!(
+            typed.elapsed() < crate::mux::test_wait::CEILING,
+            "never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(typed.elapsed() >= crate::mux::attach::conn::INTERACTIVE_TIMEOUT);
+    assert_eq!(wait_recorded(&rx, "split-window"), "split-window -t %1 -h");
+}
+
+/// r6-attach-13: a status refresh, a fire-and-forget command and another
+/// client's change hold nothing.
+#[test]
+fn only_a_keyboard_navigation_holds_input() {
+    let (rx, mut conn, mut session) = two_pane_session("q-free", FakeScript::default());
+    session.seed_status_snapshot(&mut conn, Vec::new());
+    session.route_stdin_bytes(&mut conn, b"a");
+    session.route_stdin_bytes(&mut conn, b"\x02ob");
+    session.handle_event(TmuxNotification::SessionWindowChanged {
+        session_id: "$0".to_string(),
+        window_id: "@1".to_string(),
+    });
+    session.route_stdin_bytes(&mut conn, b"c");
+    assert!(session.pending_cmds.input.is_empty(), "nothing waited");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent).len(), 3, "{sent:?}");
+}

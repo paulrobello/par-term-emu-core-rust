@@ -987,6 +987,12 @@ impl WindowSession {
                 return Ok(());
             }
 
+            // 2b. Input that waited for a navigation, routed against the
+            //     layout its landing left.
+            if self.release_held_input(conn) {
+                return Ok(());
+            }
+
             // 3. Stdin: first retry bytes the backpressure bound parked,
             //    then prefix routing (d detaches, [ enters scroll mode,
             //    n/p/(/) switch windows/sessions), then keys/mouse to the
@@ -1864,64 +1870,81 @@ impl WindowSession {
                 self.host_focused = focused;
                 continue;
             }
-            // The prefix chord's keys may arrive as key sequences (CSI u,
-            // CSI 27): they are chords all the same.
-            let token = match token {
-                Token::Key(ev) => match legacy_byte(&ev) {
-                    Some(byte)
-                        if byte == self.chords.input_route.prefix
-                            || self.chords.input_route.prefix_pending =>
-                    {
-                        Token::Bytes(vec![byte])
-                    }
-                    _ => Token::Key(ev),
-                },
-                other => other,
-            };
-            // A paste already under way keeps its pane, whatever owns the
-            // input now.
-            if let Token::Paste { body, first, last } = &token {
-                if *first {
-                    self.chords.input_route.open_paste = None;
-                } else if self.continue_paste(conn, body, *last) {
-                    continue;
-                }
-            }
-            // An open popup owns every input (herdr's session-modal
-            // popup); its own router handles the prefix chords.
-            if self.modals.popup_active() {
-                match token {
-                    Token::Bytes(run) => {
-                        if self.popup_route_plain(conn, &run) {
-                            return true;
-                        }
-                    }
-                    Token::Key(ev) => self.popup_route_key(conn, &ev),
-                    Token::Paste { body, last, .. } => self.popup_route_paste(conn, &body, last),
-                    Token::Mouse(_) => {}
-                    // An overlay owns the pointer: a drop moves nothing
-                    // (the route_mouse-style consumers get nothing).
-                    Token::Drop { .. } | Token::Focus(_) => {}
-                }
+            // Behind an unresolved navigation, in the order typed.
+            if self.input_held() || !self.pending_cmds.input.is_empty() {
+                self.pending_cmds.input.push_back(token);
                 continue;
             }
+            if self.route_token(conn, token) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Route one input token. Returns true to end the session.
+    fn route_token(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        token: Token,
+    ) -> bool {
+        // The prefix chord's keys may arrive as key sequences (CSI u,
+        // CSI 27): they are chords all the same.
+        let token = match token {
+            Token::Key(ev) => match legacy_byte(&ev) {
+                Some(byte)
+                    if byte == self.chords.input_route.prefix
+                        || self.chords.input_route.prefix_pending =>
+                {
+                    Token::Bytes(vec![byte])
+                }
+                _ => Token::Key(ev),
+            },
+            other => other,
+        };
+        // A paste already under way keeps its pane, whatever owns the
+        // input now.
+        if let Token::Paste { body, first, last } = &token {
+            if *first {
+                self.chords.input_route.open_paste = None;
+            } else if self.continue_paste(conn, body, *last) {
+                return false;
+            }
+        }
+        // An open popup owns every input (herdr's session-modal
+        // popup); its own router handles the prefix chords.
+        if self.modals.popup_active() {
             match token {
                 Token::Bytes(run) => {
-                    if self.route_plain(&run, conn) {
+                    if self.popup_route_plain(conn, &run) {
                         return true;
                     }
                 }
-                Token::Key(ev) => self.route_key(conn, &ev),
-                Token::Mouse(mouse) => {
-                    self.route_mouse(conn, mouse);
-                    if std::mem::take(&mut self.detach_requested) {
-                        return true;
-                    }
-                }
-                Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
-                Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
-                Token::Focus(_) => {}
+                Token::Key(ev) => self.popup_route_key(conn, &ev),
+                Token::Paste { body, last, .. } => self.popup_route_paste(conn, &body, last),
+                Token::Mouse(_) => {}
+                // An overlay owns the pointer: a drop moves nothing
+                // (the route_mouse-style consumers get nothing).
+                Token::Drop { .. } | Token::Focus(_) => {}
             }
+            return false;
+        }
+        match token {
+            Token::Bytes(run) => {
+                if self.route_plain(&run, conn) {
+                    return true;
+                }
+            }
+            Token::Key(ev) => self.route_key(conn, &ev),
+            Token::Mouse(mouse) => {
+                self.route_mouse(conn, mouse);
+                if std::mem::take(&mut self.detach_requested) {
+                    return true;
+                }
+            }
+            Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
+            Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
+            Token::Focus(_) => {}
         }
         false
     }

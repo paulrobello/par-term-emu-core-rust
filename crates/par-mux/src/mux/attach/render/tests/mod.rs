@@ -2059,7 +2059,11 @@ fn reseed_replies(
 fn settle(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
     let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     session.dispatch_replies(conn);
-    while conn.outstanding() > 0 || !session.pending_cmds.is_empty() {
+    session.release_held_input(conn);
+    while conn.outstanding() > 0
+        || !session.pending_cmds.is_empty()
+        || !session.pending_cmds.input.is_empty()
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "settle: {} replies outstanding, {} continuations parked",
@@ -2067,6 +2071,7 @@ fn settle(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::Atta
             !session.pending_cmds.is_empty()
         );
         session.dispatch_replies(conn);
+        session.release_held_input(conn);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }

@@ -142,7 +142,11 @@ impl WindowSession {
             }
             return false;
         }
-        if self.feed_modal_run(bytes, conn) {
+        if let Some(used) = self.feed_modal_run(bytes, conn) {
+            // The rest of a typed run waits for where a commit lands.
+            if self.input_held() {
+                self.hold_rest(&bytes[used..]);
+            }
             return false;
         }
         let mut to_send: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -185,6 +189,9 @@ impl WindowSession {
             }
             if self.chords.input_route.prefix_pending {
                 self.arm_prefix(false);
+                // What was typed before the chord goes out before it acts.
+                self.forward_run(conn, &to_send);
+                to_send.clear();
                 match self.chords.prefix_chord(byte) {
                     PrefixChord::Reload => self.reload_config(conn),
                     PrefixChord::Management(key) => {
@@ -202,7 +209,7 @@ impl WindowSession {
                         ) {
                             self.leave_copy_mode_for(None);
                         }
-                        self.management_chord(key, conn);
+                        self.navigation(|s| s.management_chord(key, conn));
                     }
                     PrefixChord::Resize => self.enter_resize(),
                     PrefixChord::Help => self.enter_help(),
@@ -221,7 +228,7 @@ impl WindowSession {
                         // owns that letter now).
                         self.edit_scrollback(conn);
                     }
-                    PrefixChord::Switch => self.prefix_switch(byte, conn),
+                    PrefixChord::Switch => self.navigation(|s| s.prefix_switch(byte, conn)),
                     PrefixChord::Literal => to_send.push(byte),
                     PrefixChord::Unbound => {
                         if self.modals.popup_for_key(byte).is_some() {
@@ -232,6 +239,11 @@ impl WindowSession {
                             return !rest.is_empty() && self.popup_route_plain(conn, rest);
                         }
                     }
+                }
+                // The rest of the run waits for where the chord lands.
+                if self.input_held() {
+                    self.hold_rest(&bytes[at + 1..]);
+                    return false;
                 }
                 // A dialog the chord opened takes the rest of the run.
                 if !matches!(self.modals.current, Modal::None | Modal::Copy(_)) {
@@ -347,7 +359,7 @@ impl WindowSession {
     ) {
         self.arm_prefix(false);
         if body.is_empty()
-            || self.feed_modal_run(body, conn)
+            || self.feed_modal_run(body, conn).is_some()
             || matches!(self.modals.current, Modal::Copy(_))
         {
             return;
@@ -428,21 +440,21 @@ impl WindowSession {
     /// until one closes them (the closing byte and the rest of the run
     /// are dropped); resize mode exits and consumes the run whole (its
     /// arrows arrive as Key tokens, not bytes). The scroll viewport is
-    /// not a run owner (see [`Modal`]'s precedence note). Returns whether
-    /// a modal owned the run.
+    /// not a run owner (see [`Modal`]'s precedence note). Returns how many
+    /// bytes the owner read, or `None` when no modal owns the run.
     fn feed_modal_run(
         &mut self,
         bytes: &[u8],
         conn: &mut crate::mux::attach::conn::AttachConn,
-    ) -> bool {
+    ) -> Option<usize> {
         // The handler is fixed for the run: a byte that closes this modal
         // ends the run.
         let byte_handler: fn(&mut Self, &mut crate::mux::attach::conn::AttachConn, u8) -> bool =
             match &self.modals.current {
-                Modal::None | Modal::Copy(_) => return false,
+                Modal::None | Modal::Copy(_) => return None,
                 Modal::Resize => {
                     self.modals.close();
-                    return true;
+                    return Some(bytes.len());
                 }
                 Modal::Prompt(_) => |s, conn, byte| s.prompt_byte(conn, byte),
                 Modal::Menu(_) => |s, conn, byte| s.menu_byte(conn, byte),
@@ -452,12 +464,13 @@ impl WindowSession {
                 Modal::Palette(_) => |s, conn, byte| s.palette_byte(conn, byte),
                 Modal::Picker(_) => |s, conn, byte| s.picker_byte(conn, byte),
             };
-        for &byte in bytes {
-            if !byte_handler(self, conn, byte) {
-                break;
+        for (at, &byte) in bytes.iter().enumerate() {
+            // A commit that navigates ends the run too.
+            if !byte_handler(self, conn, byte) || self.input_held() {
+                return Some(at + 1);
             }
         }
-        true
+        Some(bytes.len())
     }
 
     /// One functional key (arrows, function keys, modified keys). The
@@ -485,7 +498,7 @@ impl WindowSession {
                         key: byte,
                         alt: true,
                     }) {
-                        self.management_chord(key, conn);
+                        self.navigation(|s| s.management_chord(key, conn));
                     }
                     return;
                 }

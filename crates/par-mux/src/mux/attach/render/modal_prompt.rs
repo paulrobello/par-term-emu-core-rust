@@ -147,6 +147,10 @@ impl WindowSession {
     /// shown session wears is refused: the prompt stays and the flash
     /// names the collision.
     pub(super) fn commit_prompt(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        self.navigation(|s| s.commit(conn));
+    }
+
+    fn commit(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let Modal::Prompt(prompt) = &self.modals.current else {
             return;
         };
