@@ -90,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Streaming: a viewer that joins while its session closes, or lags past the
   `shutdown` message, receives it and is disconnected. It stayed connected and
-  counted. (`5dc9e35e`)
+  counted. (`5dc9e35e`, `28158b35`)
 - par-mux (Unix): a SIGTERM sent just after the daemon starts listening takes
   the clean shutdown path. It ended the daemon with no final save and left the
   socket and the registry entry. (`04e1c1d9`)
