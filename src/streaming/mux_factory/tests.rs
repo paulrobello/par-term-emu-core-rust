@@ -5706,3 +5706,68 @@ fn a_new_mirror_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
     let term = session.terminal.read();
     assert_eq!(term.hidden_keyboard_state(), Some((&[0][..], 5)));
 }
+
+/// r6-mirror-01: a resize written for a pane that is gone is claimed for the
+/// pane the mirror moves to.
+#[test]
+fn a_resize_refused_for_a_closing_pane_is_claimed_for_the_next_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let gone = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (closed, seen) = (Arc::clone(&gone), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("refresh-client -t %1 -C") {
+            closed.store(true, Ordering::SeqCst);
+            format!(
+                "{}%workspaces-changed\n",
+                crate::mux::emit_block(7, "can't find pane %1", false)
+            )
+        } else if line.starts_with("list-panes") && closed.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    session.resize_tx.send((70, 20)).expect("resize");
+
+    wait("the size claimed for the pane shown now", || {
+        (count(&log, "refresh-client -t %2 -C 70x20") == 0).then(|| log.lock().join("\n"))
+    });
+}
+
+/// r6-mirror-01: a mirror whose viewers asked for no size claims none when it
+/// moves.
+#[test]
+fn a_followed_pane_gets_no_size_claim_when_no_viewer_asked() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (switch, seen) = (Arc::clone(&switched), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("pane-info") && switch.load(Ordering::SeqCst) {
+            format!("%workspaces-changed\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && switch.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    switched.store(true, Ordering::SeqCst);
+
+    // The second replay is asked for after the point where a size would go.
+    wait("the second replay", || {
+        (count(&log, "refresh-client -t %2 -G") < 2).then(|| log.lock().join("\n"))
+    });
+    let log = log.lock();
+    assert!(!log.iter().any(|line| line.contains(" -C ")), "{log:?}");
+}

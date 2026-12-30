@@ -562,11 +562,12 @@ impl SessionFactory for MuxSessionFactory {
                 // The writer mutex is shared with the input path and the
                 // socket write can block on the daemon: both stay off the
                 // runtime worker.
-                let pane = link_for_resize.pane();
-                let writer = Arc::clone(&link_for_resize.writer);
+                let link = Arc::clone(&link_for_resize);
                 // A failed write is the drain's to notice.
                 let _ = tokio::task::spawn_blocking(move || {
-                    let mut guard = writer.lock();
+                    let mut guard = link.writer.lock();
+                    // Read under the lock: see the drain's claim after a move.
+                    let pane = link.pane();
                     let stream = guard
                         .as_mut()
                         .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;

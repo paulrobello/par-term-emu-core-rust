@@ -847,8 +847,24 @@ impl Drain {
         // the replay below, which then covers what came in between. A failed
         // write ends the drain at its next poll.
         let _ = query_viewer_status(&self.link);
+        // A resize written for the pane left behind was refused. Claimed
+        // ahead of the replay, which then has the size.
+        self.claim_viewer_size();
         let stamped = self.link.output_fence.lock().is_some();
         self.reseed.replaced(Instant::now(), stamped);
+    }
+
+    /// Claim the size a viewer last asked for on the pane shown now. Size and
+    /// pane are read under the writer lock, as the resize task reads the pane,
+    /// so the last claim written is the newest size.
+    fn claim_viewer_size(&self) {
+        let mut guard = self.link.writer.lock();
+        let size = *self.link.viewer_size.lock();
+        if let (Some(writer), Some((cols, rows))) = (guard.as_mut(), size) {
+            let pane = self.link.pane();
+            // A failed write shows at the next poll.
+            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
+        }
     }
 
     /// Apply one `%output` to the mirror terminal and forward it, with its
