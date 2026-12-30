@@ -668,7 +668,7 @@ macOS and Windows run pytest directly:
 
 **Timeouts:**
 - Job timeout: 30 minutes (Test), 20 minutes (Mux tests), 15 minutes (Lint, wheels)
-- Individual test timeout: 5 seconds for Python tests; Rust mux tests run serially under the nextest `ci` profile with a per-test ceiling
+- Individual test timeout: 90 seconds for Python tests; Rust mux tests run under the nextest `ci` profile with bounded concurrency and a per-test ceiling
 - Prevents hanging tests from blocking CI
 
 **Exclusions:**
