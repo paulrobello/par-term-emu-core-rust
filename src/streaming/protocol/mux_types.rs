@@ -30,34 +30,12 @@ pub struct AgentEntry {
     pub reason: String,
     /// par-mux workspace id (`+N`) from the roster row's `ws=` token,
     /// empty when the daemon pre-dates it or the pane is unassigned
-    #[cfg_attr(
-        all(
-            any(feature = "python", feature = "python-test"),
-            feature = "streaming"
-        ),
-        pydict(skip)
-    )]
     pub workspace: String,
-    /// Host-attributed project, empty when unknown — no streamer source
-    /// attributes one today; consumers render absent as unknown
-    #[cfg_attr(
-        all(
-            any(feature = "python", feature = "python-test"),
-            feature = "streaming"
-        ),
-        pydict(skip)
-    )]
+    /// Project from the roster row's `project=` token, empty when unknown;
+    /// consumers render absent as unknown
     pub project: String,
-    /// Pane title/label, empty when unknown — the daemon knows titles but
-    /// offers no global query a streamer can bind; consumers render
-    /// absent as unknown
-    #[cfg_attr(
-        all(
-            any(feature = "python", feature = "python-test"),
-            feature = "streaming"
-        ),
-        pydict(skip)
-    )]
+    /// Pane title/label from the roster row's `label=` token, empty when
+    /// unknown; consumers render absent as unknown
     pub pane_label: String,
     /// Unix ms of the pane's last processed output read or accepted hook
     /// report, from the row's `last_activity_at=` token (0 = absent)

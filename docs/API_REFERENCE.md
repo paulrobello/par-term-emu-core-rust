@@ -2401,6 +2401,8 @@ decode_server_message(data: bytes) -> dict
 
 Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields.
 
+**Agent dict:** each item of `agent_roster`'s `agents`, and `agent_state_changed`'s `agent`, holds `pane_id`, `agent`, `state`, `source`, `reason`, `workspace`, `project`, `pane_label`, `last_activity_at`, `last_report_at`, `last_input_at`, `viewer_count`, `last_viewed_at`, `cpu_ms` and `stalled`. `workspace`, `project` and `pane_label` are empty strings when unknown.
+
 **`connected` theme:**
 
 `theme` is `None` when the server sends none, else a dict with `name` (`str`), `background` and `foreground` (`(r, g, b)` tuples), and `normal` and `bright` (lists of eight `(r, g, b)` tuples). `encode_server_message("connected", theme=...)` takes the same dict.
