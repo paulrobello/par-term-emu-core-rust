@@ -10,14 +10,16 @@ use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
 use crate::mux::ipc::connect_local_stream_bounded;
 use crate::mux::LocalStream;
-use crate::streaming::protocol::{InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES};
+use crate::streaming::protocol::{
+    terminal_event_to_server_message, InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES,
+};
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
     default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
     RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
-use crate::terminal::{keyboard_push_sequences, Terminal};
+use crate::terminal::{keyboard_push_sequences, ProgressBarAction, Terminal, TerminalEvent};
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -1197,6 +1199,8 @@ fn apply_workspace_target(
     let mut batches = Vec::new();
     let mut resized = false;
     let had_badge;
+    let had_bars;
+    let closed;
     let old_pointer;
     let retitled;
     let ingested: Vec<u64>;
@@ -1204,6 +1208,9 @@ fn apply_workspace_target(
         let mut term = link.terminal.write();
         let old_title = term.title().to_string();
         old_pointer = term.pointer_shape().map(str::to_string);
+        // The reset drops these, and the news of it is discarded below.
+        had_bars = !term.named_progress_bars().is_empty();
+        closed = cut_off_zone(&term);
         term.reset();
         // Before the seed, whose images take the new pane's rows.
         let (cell_w, cell_h) = parse_cell_token(&target.status_line);
@@ -1375,6 +1382,20 @@ fn apply_workspace_target(
         let pointer = term.pointer_shape().map(str::to_string);
         (restore, images, term.evaluate_badge(), pointer)
     };
+    // Ahead of the screen reset.
+    if let Some(closed) = closed {
+        send_chunk(link, closed);
+    }
+    if had_bars {
+        let removed = ServerMessage::progress_bar_changed(
+            ProgressBarAction::RemoveAll,
+            String::new(),
+            None,
+            None,
+            None,
+        );
+        send_chunk(link, OutputChunk::event(removed));
+    }
     if resized {
         // Queued behind any output and resize still on its way out.
         send_chunk(
@@ -1585,7 +1606,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         .read()
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    let (images, chunk, told) = {
+    let (images, chunk, told, closed) = {
         let mut term = link.terminal.write();
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
@@ -1635,6 +1656,9 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             }
         }
         let kept = unreplayed_state(&term);
+        let closed = cut_off_zone(&term);
+        // The same program's: its own remove has to find them.
+        let bars: Vec<_> = term.named_progress_bars().values().cloned().collect();
         // Pushed once, so one pop of the program's clears them.
         let flags = match keyboard.unwrap_or_else(|| term.keyboard_flags()) {
             0 if keyboard.is_some() && stack.is_empty() => "\x1b[=0u".to_string(),
@@ -1647,6 +1671,9 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         let ingested = ingest_graphics_seed(&mut term, &graphics);
+        for bar in bars {
+            term.set_named_progress_bar(bar);
+        }
         term.poll_events();
         link.seeded_on_alt
             .store(term.is_alt_screen_active(), Ordering::Relaxed);
@@ -1668,17 +1695,30 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             session.graphics_replay(&term, usize::MAX)
         });
         let told = named_changes(&before, &term);
-        (images, chunk_for(link, push.as_bytes(), None), told)
+        (images, chunk_for(link, push.as_bytes(), None), told, closed)
     };
     for batch in batches {
         batch.deliver();
     }
-    for chunk in std::iter::once(chunk).chain(told) {
+    for chunk in closed.into_iter().chain([chunk]).chain(told) {
         send_chunk(link, chunk);
     }
     for image in images.into_iter().rev() {
         send_chunk(link, OutputChunk::event(ServerMessage::from(image)));
     }
+}
+
+/// The `zone_closed` of a zone a reset cuts off, which no marker will send.
+fn cut_off_zone(term: &Terminal) -> Option<OutputChunk> {
+    let zone = term.open_zone()?;
+    let closed = TerminalEvent::ZoneClosed {
+        zone_id: zone.id,
+        zone_type: zone.zone_type,
+        abs_row_start: zone.abs_row_start,
+        abs_row_end: zone.abs_row_end,
+        exit_code: None,
+    };
+    terminal_event_to_server_message(closed).map(OutputChunk::event)
 }
 
 /// The messages for a badge or pointer shape that changed since `before`.
@@ -2444,6 +2484,117 @@ mod retarget_tests {
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
+    }
+
+    /// The messages queued on `link`, each as its `Debug` text, and `reset`
+    /// for the chunk that resets the viewers' screens.
+    fn queued(link: &MirrorLink) -> Vec<String> {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .filter_map(|chunk| match &chunk.event {
+                Some(event) => Some(format!("{event:?}")),
+                None => chunk.data.starts_with(SCREEN_RESET).then(|| "reset".into()),
+            })
+            .collect()
+    }
+
+    fn at(queued: &[String], what: &str) -> usize {
+        queued
+            .iter()
+            .position(|m| m.starts_with(what))
+            .unwrap_or_else(|| panic!("no {what}: {queued:?}"))
+    }
+
+    const BAR_AND_ZONE: &[u8] =
+        b"\x1b]934;set;build;percent=40\x1b\\\x1b]133;A\x07$ \x1b]133;C\x07\r\nworking\r\n";
+
+    /// r5-mirror-02: a resize seed keeps the program's bars, so that its own
+    /// remove is told, and closes the zone its reset cuts off.
+    #[test]
+    fn a_resize_seed_keeps_the_bars_and_closes_the_open_zone() {
+        let link = buffering_link();
+        link.terminal.write().process(BAR_AND_ZONE);
+        link.terminal.write().poll_events();
+
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+
+        let queued = queued(&link);
+        assert!(
+            at(&queued, "ZoneClosed") < at(&queued, "reset"),
+            "{queued:?}"
+        );
+        assert!(
+            !queued.iter().any(|m| m.starts_with("ProgressBarChanged")),
+            "{queued:?}"
+        );
+        let mut term = link.terminal.write();
+        term.process(b"\x1b]934;remove;build\x1b\\");
+        let events = format!("{:?}", term.poll_events());
+        assert!(events.contains("Remove"), "{events}");
+    }
+
+    /// r5-mirror-02: a switch, respawn or reconnect shows another program, or
+    /// one whose news was missed: the bars go and the open zone closes.
+    #[test]
+    fn a_retarget_removes_the_bars_and_closes_the_open_zone() {
+        for session in ["", "$0"] {
+            let link = buffering_link();
+            link.terminal.write().process(BAR_AND_ZONE);
+            link.terminal.write().poll_events();
+
+            apply_workspace_target(&link, "s", &None, blank_target(session));
+
+            let queued = queued(&link);
+            let reset = at(&queued, "reset");
+            assert!(at(&queued, "ZoneClosed") < reset, "{queued:?}");
+            assert!(at(&queued, "ProgressBarChanged") < reset, "{queued:?}");
+            assert!(queued[at(&queued, "ProgressBarChanged")].contains("remove_all"));
+            assert!(link.terminal.read().named_progress_bars().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_reseed_of_a_pane_without_bars_or_zones_tells_of_none() {
+        for retarget in [false, true] {
+            let link = buffering_link();
+            // A zone already closed is not closed again.
+            link.terminal
+                .write()
+                .process(b"\x1b]133;A\x07$ \x1b]133;C\x07\r\n\x1b]133;D;0\x07");
+            link.terminal.write().poll_events();
+            if retarget {
+                apply_workspace_target(&link, "s", &None, blank_target(""));
+            } else {
+                apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+            }
+            let queued = queued(&link);
+            assert!(queued.iter().any(|m| m == "reset"), "{queued:?}");
+            assert!(
+                !queued
+                    .iter()
+                    .any(|m| m.starts_with("ProgressBarChanged") || m.starts_with("ZoneClosed")),
+                "{queued:?}"
+            );
+        }
+    }
+
+    fn blank_target(session: &str) -> WorkspaceTarget {
+        WorkspaceTarget {
+            session: session.to_string(),
+            pane: 2,
+            window: "@0".to_string(),
+            cols: 80,
+            rows: 24,
+            status_line: String::new(),
+            screen: String::new(),
+            graphics: Vec::new(),
+            state: String::new(),
+            generation: None,
+            title: String::new(),
+        }
     }
 
     /// A reset drops these and the replay names none of them, so the re-seed
