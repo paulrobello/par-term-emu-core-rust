@@ -276,6 +276,7 @@ impl WindowSession {
         };
         if self.status.mark_answered(pane) {
             self.rebuild_agent_section();
+            self.draw_strips();
             self.draw_status_row();
         }
     }

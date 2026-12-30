@@ -94,6 +94,7 @@ impl WindowSession {
             self.status_inflight.dirty = true;
         }
         self.rebuild_agent_section();
+        self.draw_strips();
         self.draw_status_row();
     }
 

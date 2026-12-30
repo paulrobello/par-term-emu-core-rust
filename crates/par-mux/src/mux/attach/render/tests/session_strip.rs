@@ -232,3 +232,40 @@ fn restart_toast_fires_once_within_the_window() {
     fresh.maybe_restart_toast();
     assert!(fresh.renderer.toast.is_none(), "no marker, no toast");
 }
+
+/// r6-attach-12: a pushed state change, a release, and a question answered
+/// by typing repaint the dots of both strips at once.
+#[test]
+fn agent_dots_follow_pushed_changes_releases_and_typed_answers() {
+    let (_rx, mut conn) = recording_conn("strip-dots");
+    let mut session = WindowSession::new(80, 25);
+    session
+        .renderer
+        .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    session.agent_state_dots = true;
+    apply_and_draw(&mut session, two_session_body());
+    let rows = |s: &WindowSession| (strip_row(s), tab_row(s));
+    // What the action left painted is what a full repaint paints.
+    let repainted = |s: &mut WindowSession, before: &(String, String), what: &str| {
+        let after = rows(s);
+        s.draw_strips();
+        assert_eq!(after, rows(s), "{what}: both strips are current");
+        assert_ne!(before.0, after.0, "{what}: the session strip changed");
+        assert_ne!(before.1, after.1, "{what}: the tab strip changed");
+        after
+    };
+
+    let working = rows(&session);
+    session.on_agent_changed("%1", "claude", Some("blocked"), "", "");
+    let blocked = repainted(&mut session, &working, "blocked");
+    session.on_agent_changed("%1", "claude", None, "", "");
+    repainted(&mut session, &blocked, "released");
+
+    let mut body = two_session_body();
+    body.pop();
+    body.push("agent %1 claude question hook session=$1 win=@1".to_string());
+    apply_and_draw(&mut session, body);
+    let asking = rows(&session);
+    session.route_plain(b"y", &mut conn);
+    repainted(&mut session, &asking, "answered");
+}
