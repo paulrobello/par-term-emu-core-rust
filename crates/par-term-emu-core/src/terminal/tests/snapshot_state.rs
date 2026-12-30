@@ -176,3 +176,47 @@ fn a_new_process_gets_no_pending_wrap_from_the_alternate_screen() {
     new.restore_for_new_process(old.capture_snapshot());
     assert!(!new.pending_wrap);
 }
+
+/// r5-core-02: the Sixel display mode, the attribute change extent, drop-target
+/// reporting and the title stack reach the replica.
+#[test]
+fn modes_and_the_title_stack_survive_a_snapshot() {
+    let mut old = Terminal::new(20, 4);
+    old.process(b"\x1b[?80h\x1b[1*x\x1b[?2032h");
+    old.process(b"\x1b]0;first\x07\x1b[22t\x1b]0;second\x07");
+    let mut new = Terminal::new(20, 4);
+    new.restore_from_snapshot(old.capture_snapshot());
+    assert!(new.sixel_display_mode());
+    assert!(new.attribute_change_extent_is_stream());
+    assert!(new.drop_target_reporting());
+    new.process(b"\x1b[23t");
+    assert_eq!(new.title(), "first");
+}
+
+#[test]
+fn a_new_process_starts_without_the_old_ones_modes_and_titles() {
+    let mut old = Terminal::new(20, 4);
+    old.process(b"\x1b[?80h\x1b[1*x\x1b[?2032h\x1b]0;first\x07\x1b[22t");
+    let mut new = Terminal::new(20, 4);
+    new.process(b"\x1b[?80h\x1b[1*x\x1b[?2032h\x1b]0;own\x07\x1b[22t");
+    new.restore_for_new_process(old.capture_snapshot());
+    assert!(!new.sixel_display_mode());
+    assert!(!new.attribute_change_extent_is_stream());
+    assert!(!new.drop_target_reporting());
+    assert!(new.title_state.title_stack.is_empty());
+}
+
+#[test]
+fn the_title_stack_is_counted_and_bounded() {
+    let mut old = Terminal::new(20, 4);
+    let plain = old.capture_snapshot().estimated_size_bytes;
+    old.process(format!("\x1b]0;{}\x07\x1b[22t\x1b]0;\x07", "t".repeat(5000)).as_bytes());
+    let mut snapshot = old.capture_snapshot();
+    assert!(snapshot.estimated_size_bytes >= plain + 5000);
+    snapshot.title_stack = (0..25).map(|i| i.to_string()).collect();
+    let mut new = Terminal::new(20, 4);
+    new.restore_from_snapshot(snapshot);
+    let kept = &new.title_state.title_stack;
+    assert_eq!(kept.len(), 10);
+    assert_eq!((kept[0].as_str(), kept[9].as_str()), ("15", "24"));
+}

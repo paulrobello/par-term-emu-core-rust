@@ -29,6 +29,7 @@ fn palette_snapshot(theme: &ColorThemeState) -> ColorPaletteSnapshot {
         default_fg: theme.default_fg,
         default_bg: theme.default_bg,
         cursor_color: theme.cursor_color,
+        program_dynamic: theme.program_dynamic,
         ansi_palette: theme.ansi_palette,
         program_palette: theme.program_palette.clone(),
     }
@@ -90,6 +91,7 @@ pub(crate) fn handle_xtpopcolors(theme: &mut ColorThemeState, params: &Params) {
         theme.default_fg = snapshot.default_fg;
         theme.default_bg = snapshot.default_bg;
         theme.cursor_color = snapshot.cursor_color;
+        theme.program_dynamic = snapshot.program_dynamic;
         theme.ansi_palette = snapshot.ansi_palette;
         theme.program_palette = snapshot.program_palette;
     }

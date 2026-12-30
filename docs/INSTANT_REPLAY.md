@@ -386,7 +386,8 @@ Detailed contents:
 - **Cursors**: Primary, alternate, and saved cursor state
 - **Colors**: Current and saved foreground, background, underline colors
 - **Attributes**: Current and saved cell attribute flags
-- **Modes**: Auto-wrap, origin, insert, reverse video, line feed, application cursor, bracketed paste, focus tracking, mouse mode/encoding, margins, keyboard flags
+- **Modes**: Auto-wrap, origin, insert, reverse video, line feed, application cursor, bracketed paste, focus tracking, mouse mode/encoding, margins, keyboard flags, Sixel display mode, attribute change extent (DECSACE), drop-target reporting (mode 2032)
+- **Title Stack**: The titles pushed with `CSI 22 t`; this and the last three modes are not serialized
 - **Scroll Region**: Top and bottom boundaries
 - **Tab Stops**: Per-column tab positions
 - **Hyperlinks**: The OSC 8 link table the cells refer to, and the link still open

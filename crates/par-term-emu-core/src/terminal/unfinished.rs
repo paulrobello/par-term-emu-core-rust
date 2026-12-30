@@ -157,32 +157,45 @@ impl Unfinished {
 }
 
 /// Whether `bytes` is what [`Terminal::unfinished_sequence`] can report, so
-/// that feeding it to a parser runs nothing.
+/// that feeding it to a parser runs nothing: the parser's open sequence, if
+/// any, then what the Kitty pre-filter holds back behind it, if anything.
 fn is_open_sequence(bytes: &[u8]) -> bool {
-    // The fixed shapes: a filter state, or a Kitty command past its cap.
-    if matches!(bytes, b"" | b"\x1b" | b"\x1b_" | b"\x1b_X" | b"\x1b_X\x1b") {
-        return true;
+    if let Some(at) = bytes.windows(3).position(|w| w == b"\x1b_G") {
+        return is_parser_open(&bytes[..at]) && holds_open_kitty(&bytes[at..]);
     }
-    if bytes.starts_with(b"\x1b_G") {
-        let mut filter = ApcFilterState::Outside;
-        let (mut payload, mut passthrough, mut complete) = (Vec::new(), Vec::new(), false);
-        super::apc_filter::feed(
-            &mut filter,
-            &mut payload,
-            bytes,
-            &mut passthrough,
-            |_, _| complete = true,
-        );
-        return !complete
-            && passthrough.is_empty()
-            && matches!(
-                filter,
-                ApcFilterState::InKittyApc | ApcFilterState::InKittyApcSawEsc
-            );
-    }
+    // `_X` is a Kitty command past its cap, restored only on its own: behind
+    // an open sequence its bytes would end that sequence.
+    matches!(bytes, b"\x1b_X" | b"\x1b_X\x1b")
+        || [&b"\x1b_"[..], b"\x1b"]
+            .iter()
+            .any(|held| bytes.strip_suffix(*held).is_some_and(is_parser_open))
+        || is_parser_open(bytes)
+}
+
+/// Whether `bytes` is empty or one sequence the parser has not finished.
+fn is_parser_open(bytes: &[u8]) -> bool {
     let mut follower = Unfinished::default();
     follower.follow_escaped(bytes);
     follower.bytes == bytes
+}
+
+/// Whether the pre-filter still holds the whole of `bytes` as one Kitty command.
+fn holds_open_kitty(bytes: &[u8]) -> bool {
+    let mut filter = ApcFilterState::Outside;
+    let (mut payload, mut passthrough, mut complete) = (Vec::new(), Vec::new(), false);
+    super::apc_filter::feed(
+        &mut filter,
+        &mut payload,
+        bytes,
+        &mut passthrough,
+        |_, _| complete = true,
+    );
+    !complete
+        && passthrough.is_empty()
+        && matches!(
+            filter,
+            ApcFilterState::InKittyApc | ApcFilterState::InKittyApcSawEsc
+        )
 }
 
 impl Terminal {
@@ -436,6 +449,67 @@ mod tests {
                 source.cursor().col,
                 replica.cursor().col
             );
+        }
+    }
+
+    /// r5-core-01: a snapshot taken at any byte, also between the ESC and the
+    /// backslash of a terminator, loses nothing.
+    #[test]
+    fn a_snapshot_completes_a_sequence_split_anywhere() {
+        const MORE: &[&str] = &[
+            "\x1b]8;;http://e/2\x1b\\link\x1b]8;;\x1b\\ end",
+            "\x1b_x\x1b\\text",
+            "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07text",
+            "\x1b[3\x1b_Ga=q,i=1;AAAA\x1b\\1mred",
+        ];
+        for sequence in SEQUENCES.iter().chain(MORE) {
+            let bytes = sequence.as_bytes();
+            for at in 0..=bytes.len() {
+                let mut source = Terminal::new(20, 5);
+                source.process(b"a");
+                source.process(&bytes[..at]);
+                let mut replica = Terminal::new(20, 5);
+                replica.restore_from_snapshot(source.capture_snapshot());
+                source.process(&bytes[at..]);
+                replica.process(&bytes[at..]);
+                let what = format!("{sequence:?} at {at}");
+                assert_eq!(replica.title(), source.title(), "{what}");
+                assert_eq!(
+                    replica.get_all_hyperlinks().len(),
+                    source.get_all_hyperlinks().len(),
+                    "{what}"
+                );
+                assert_same(&replica, &source, &what);
+            }
+        }
+    }
+
+    /// The bytes come from a state file: only an open sequence is taken up.
+    #[test]
+    fn input_that_is_no_open_sequence_runs_nothing() {
+        for input in [
+            "\x1b]0;T\x07",
+            "\x1b]0;T\x1b\\",
+            "\x1b]0;T\x07\x1b",
+            "\x1b[2J\x1b",
+            "text\x1b",
+            "text\x1b_",
+            "text\x1b_Ga=q",
+            "\x1b]0;T\x07\x1b_Ga=q",
+            "\x1b]0;T\x1b_Ga=q,i=1;AAAA\x1b\\",
+            "\x1b]0;T\x1b_Ga=q,i=1;AAAA\x1b\\\x1b",
+            "\x1b_Ga=q,i=1;AAAA\x1b\\\x1b_Ga=q",
+            "\x1b]0;T\x1b\x1b",
+            "\x1b]0;T\x1b_X",
+        ] {
+            let mut term = Terminal::new(20, 5);
+            term.process(b"a");
+            term.resume_unfinished_input(input.as_bytes());
+            assert_eq!(term.unfinished_sequence(), b"", "{input:?}");
+            term.process(b"z");
+            assert_eq!(term.content().trim_end(), "az", "{input:?}");
+            assert_eq!(term.title(), "", "{input:?}");
+            assert!(term.drain_responses().is_empty(), "{input:?}");
         }
     }
 }

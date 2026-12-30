@@ -560,6 +560,8 @@ impl Terminal {
     /// alternate screen never reflows, so its cursor
     /// is only clamped.
     ///
+    /// A size with a zero dimension changes nothing.
+    ///
     /// Ends with the same tail as [`Terminal::process`]: zones the reflow
     /// pushed off the scrollback floor are queued as `ZoneScrolledOut` and
     /// delivered to observers before this returns.
@@ -596,7 +598,13 @@ impl Terminal {
     fn resize_internal(&mut self, cols: usize, rows: usize, viewport_top: Option<usize>) -> usize {
         crate::debug_log!("TERMINAL_RESIZE", "Requested resize to {}x{}", cols, rows);
 
-        if cols > 0 && rows > 0 && (self.grid.cols(), self.grid.rows()) != (cols, rows) {
+        // The screens refuse a zero size, so nothing else may take it.
+        if cols == 0 || rows == 0 {
+            let history = self.grid.scrollback_len();
+            return viewport_top.map_or(history, |top| top.min(history));
+        }
+
+        if (self.grid.cols(), self.grid.rows()) != (cols, rows) {
             self.events
                 .push(crate::terminal::TerminalEvent::SizeChanged(cols, rows));
         }
@@ -613,8 +621,7 @@ impl Terminal {
         let old_rows = self.grid.rows().max(1);
 
         let viewport_top = if self.host.xterm_resize {
-            let resizes =
-                cols > 0 && rows > 0 && (self.grid.cols(), self.grid.rows()) != (cols, rows);
+            let resizes = (self.grid.cols(), self.grid.rows()) != (cols, rows);
             let oldest = self.grid.oldest_row();
             let viewport_top = self.resize_screens_xterm(cols, rows, viewport_top);
             // A reflow kept from an earlier resize must not be applied twice.

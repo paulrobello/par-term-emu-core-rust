@@ -300,7 +300,7 @@ impl Default for RecordingState {
 pub(crate) const MAX_KEYBOARD_STACK: usize = 4096;
 
 /// cap: Titles held by the window title stack; a push past it drops the oldest.
-const MAX_TITLE_STACK: usize = 10;
+pub(crate) const MAX_TITLE_STACK: usize = 10;
 
 /// Keyboard protocol state: Kitty flags and stack per screen, and modifyOtherKeys mode.
 ///
@@ -844,6 +844,8 @@ pub(crate) struct ColorPaletteSnapshot {
     pub(crate) default_bg: Color,
     /// Cursor color (OSC 12 target)
     pub(crate) cursor_color: Color,
+    /// Which of the three a program had set (OSC 10, 11, 12)
+    pub(crate) program_dynamic: [bool; 3],
     /// ANSI palette entries 0-15 (OSC 4 target)
     pub(crate) ansi_palette: [Color; 16],
     /// The palette entries a program had set (OSC 4)
@@ -865,6 +867,10 @@ pub(crate) struct ColorThemeState {
     pub(crate) configured_fg: Option<Color>,
     pub(crate) configured_bg: Option<Color>,
     pub(crate) configured_cursor: Option<Color>,
+    /// Whether a program set the foreground, background and cursor color
+    /// (OSC 10, 11, 12). Kept apart from the colors, because a value may
+    /// equal the host's.
+    pub(crate) program_dynamic: [bool; 3],
     /// ANSI color palette (0-15) - modified by OSC 4/104
     pub(crate) ansi_palette: [Color; 16],
     /// Embedder-configured palette (written by `set_ansi_palette_color`).
@@ -953,6 +959,7 @@ impl Default for ColorThemeState {
             configured_fg: None,
             configured_bg: None,
             configured_cursor: None,
+            program_dynamic: [false; 3],
             ansi_palette: Terminal::default_ansi_palette(),
             configured_palette: Terminal::default_ansi_palette(),
             program_palette: BTreeMap::new(),
@@ -983,11 +990,12 @@ impl Default for ColorThemeState {
 ///
 /// The terminal starts in `Rectangle` to preserve the pre-DECSACE behavior;
 /// VT420 powers on in stream mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AttributeChangeExtent {
     /// Stream: everything in reading order from (top,left) to (bottom,right)
     Stream,
     /// Rectangle: strictly the addressed rectangle
+    #[default]
     Rectangle,
 }
 
