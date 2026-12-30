@@ -1630,7 +1630,7 @@ sections; the numbers live here.
 | `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:287` | Bytes of project name the host probe serves for one pane cwd. |
 | `MAX_PLUGIN_BYTES` | 256 MiB | `crates/par-mux/src/mux/agent/plugins.rs:731` | Bytes one plugin install copies into the state dir. |
 | `MAX_PLUGIN_ENTRIES` | 10,000 | `crates/par-mux/src/mux/agent/plugins.rs:733` | Files and directories one plugin install copies. |
-| `MAX_GRAPHICS_REPLY` | 512 | `crates/par-mux/src/mux/attach/input.rs:1976` | Bytes of an unfinished kitty graphics reply held back from the pane. |
+| `MAX_GRAPHICS_REPLY` | 512 | `crates/par-mux/src/mux/attach/input.rs:2029` | Bytes of an unfinished kitty graphics reply held back from the pane. |
 | `MAX_HOST_OSC` | 4,096 | `crates/par-mux/src/mux/attach/reporting.rs:37` | Bytes of one OSC the record reads; a longer one is skipped. |
 | `MAX_REPLY_LINE_BYTES` | 4 MiB | `crates/par-mux/src/mux/client.rs:36` | Bytes accumulated from one daemon reply or notification line before the client closes the connection. |
 | `CLIENT_NOTIFICATION_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/client.rs:48` | Bytes of parsed daemon notifications queued for a client's consumer before the reader closes the connection. |
@@ -1638,18 +1638,18 @@ sections; the numbers live here.
 | `CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS` | `CLIENT_NOTIFICATION_QUEUE_BYTES / MIN_NOTIFICATION_BYTES` | `crates/par-mux/src/mux/client.rs:68` | Parsed notification items queued per client before the reader closes the connection (backstop to the CLIENT_NOTIFICATION_QUEUE_BYTES budget). |
 | `NOTIFICATION_TITLE_MAX` | 80 | `crates/par-mux/src/mux/command/buffers.rs:253` | Characters of a `show-notification` title (herdr's 80); longer is truncated. |
 | `NOTIFICATION_BODY_MAX` | 240 | `crates/par-mux/src/mux/command/buffers.rs:256` | Characters of a `show-notification` body (herdr's 240); longer is truncated. |
-| `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1071` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
-| `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1073` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
-| `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1075` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
+| `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1072` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
+| `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1074` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
+| `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1076` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:111` | Scrollback lines one pane may be configured to keep. |
-| `MAX_SEEDED_KEYBOARD_ENTRIES` | 16 | `crates/par-mux/src/mux/dispatch/client.rs:293` | Kitty keyboard stack entries a pane replay names. |
-| `SEED_USER_VAR_MAX_BYTES` | 64 KiB | `crates/par-mux/src/mux/dispatch/client.rs:333` | Bytes of user variable names and values a pane replay sends for the badge. |
-| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:644` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
+| `MAX_SEEDED_KEYBOARD_ENTRIES` | 16 | `crates/par-mux/src/mux/dispatch/client.rs:314` | Kitty keyboard stack entries a pane replay names. |
+| `SEED_USER_VAR_MAX_BYTES` | 64 KiB | `crates/par-mux/src/mux/dispatch/client.rs:355` | Bytes of user variable names and values a pane replay sends for the badge. |
+| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:671` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:199` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |
 | `MAX_HELD` | 128 | `crates/par-mux/src/mux/host_stream.rs:21` | Bytes of one undecided sequence the pane output filter holds back. |
-| `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:325` | Nested splits one window layout may hold. |
+| `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:358` | Nested splits one window layout may hold. |
 | `DEFAULT_SCROLLBACK_BUDGET_CELLS` | 0 | `crates/par-mux/src/mux/pane/lifecycle.rs:19` | Scrollback cells the daemon reserves across all live panes before new panes shrink (0 = no budget). |
 | `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:32` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
 | `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:37` | Stdin bytes a control-pane client forwards per send-keys line. |
@@ -1724,11 +1724,11 @@ sections; the numbers live here.
 | `MAX_SYNC_UPDATE_BYTES` | 2 MiB | `crates/par-term-emu-core/src/terminal/state.rs:364` | Bytes of one synchronized update buffered before it is shown anyway. |
 | `MAX_HYPERLINKS` | 16,384 | `crates/par-term-emu-core/src/terminal/state.rs:626` | Distinct OSC 8 links kept while cells still use them. |
 | `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:629` | Total bytes of the kept OSC 8 URLs. |
-| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1435` | Named progress bars kept at once; the oldest is removed. |
-| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1438` | Bytes of a progress bar id or label; longer bars are ignored. |
-| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1621` | Payload bytes accepted for one OSC sequence from terminal output. |
-| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1633` | Distinct user variables (OSC 1337 SetUserVar) kept. |
-| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1636` | Total bytes of user variable names and values. |
+| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1443` | Named progress bars kept at once; the oldest is removed. |
+| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1446` | Bytes of a progress bar id or label; longer bars are ignored. |
+| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1629` | Payload bytes accepted for one OSC sequence from terminal output. |
+| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1641` | Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept. |
+| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1644` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
 | `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:94` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_UNENDED_LINE` | 16,777,216 | `crates/par-term-emu-core/src/tmux_control/parser.rs:11` | Bytes of an unended control mode line kept between reads; a longer line is dropped. |

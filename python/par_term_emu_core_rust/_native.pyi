@@ -2244,7 +2244,7 @@ class PtyTerminal:
         use_bold_color: Any = None,
         bold_brightening: Any = None,
         background_color: Any = None,
-        faint_text_alpha: Any = 0.5,
+        faint_text_alpha: Any = None,
         minimum_contrast: Any = 0.5,
     ) -> Any:
         """Take a screenshot of the current visible buffer
@@ -2266,7 +2266,7 @@ class PtyTerminal:
             use_bold_color: Use custom bold color. Default: None (use theme setting)
             bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
 
         Returns:
@@ -2324,7 +2324,7 @@ class PtyTerminal:
         use_bold_color: Any = None,
         bold_brightening: Any = None,
         background_color: Any = None,
-        faint_text_alpha: Any = 0.5,
+        faint_text_alpha: Any = None,
         minimum_contrast: Any = 0.5,
     ) -> Any:
         """Take a screenshot and save to file
@@ -2349,7 +2349,7 @@ class PtyTerminal:
             use_bold_color: Use custom bold color. Default: None (use theme setting)
             bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
 
         Returns:
@@ -3355,10 +3355,10 @@ class ScreenshotConfig:
         sixel_mode: Any = "halfblocks",
         link_color: Any = None,
         bold_color: Any = None,
-        use_bold_color: Any = False,
-        bold_brightening: Any = False,
+        use_bold_color: Any = None,
+        bold_brightening: Any = None,
         background_color: Any = None,
-        faint_text_alpha: Any = 0.5,
+        faint_text_alpha: Any = None,
         minimum_contrast: Any = 0.5,
     ) -> None: ...
     @property
@@ -3366,7 +3366,9 @@ class ScreenshotConfig:
         """Background color override (None = terminal background)."""
     @property
     def bold_brightening(self) -> Any:
-        """Bold brightening (ANSI 0-7 → bright 8-15 when bold)."""
+        """Bold brightening (ANSI 0-7 → bright 8-15 when bold;
+        None = the terminal's setting).
+        """
     @property
     def bold_color(self) -> Any:
         """Bold text color (None = foreground)."""
@@ -3375,7 +3377,7 @@ class ScreenshotConfig:
         """Cursor color (None = white)."""
     @property
     def faint_text_alpha(self) -> Any:
-        """Faint/dim text alpha (0.0-1.0)."""
+        """Faint/dim text alpha (0.0-1.0; None = the terminal's setting)."""
     @property
     def font_path(self) -> Any:
         """Path to a .ttf/.otf font; None uses the embedded JetBrains Mono."""
@@ -3408,7 +3410,9 @@ class ScreenshotConfig:
         """Sixel graphics mode: "disabled" | "pixels" | "halfblocks"."""
     @property
     def use_bold_color(self) -> Any:
-        """Whether `bold_color` overrides the cell color."""
+        """Whether `bold_color` overrides the cell color (None = the terminal's
+        setting).
+        """
 
 class ScrollbackStats:
     """Scrollback statistics"""
@@ -7883,7 +7887,7 @@ class Terminal:
         use_bold_color: Any = None,
         bold_brightening: Any = None,
         background_color: Any = None,
-        faint_text_alpha: Any = 0.5,
+        faint_text_alpha: Any = None,
         minimum_contrast: Any = 0.5,
     ) -> Any:
         """Take a screenshot of the current visible buffer
@@ -7905,7 +7909,7 @@ class Terminal:
             use_bold_color: Use custom bold color. Default: None (use theme setting)
             bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
 
         Returns:
@@ -7963,7 +7967,7 @@ class Terminal:
         use_bold_color: Any = None,
         bold_brightening: Any = None,
         background_color: Any = None,
-        faint_text_alpha: Any = 0.5,
+        faint_text_alpha: Any = None,
         minimum_contrast: Any = 0.5,
     ) -> Any:
         """Take a screenshot and save to file
@@ -7988,7 +7992,7 @@ class Terminal:
             use_bold_color: Use custom bold color. Default: None (use theme setting)
             bold_brightening: Enable bold brightening (ANSI 0-7 -> 8-15). Default: None (use theme setting)
             background_color: Background color RGB tuple. Default: None (use terminal's default background)
-            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: 0.5 (50% dimming)
+            faint_text_alpha: Alpha multiplier for faint/dim text (0.0-1.0). Default: None (the terminal's setting)
             minimum_contrast: Minimum contrast adjustment (0.0-1.0). Default: 0.5 (moderate contrast adjustment)
 
         Returns:

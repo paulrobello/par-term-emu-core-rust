@@ -1638,7 +1638,7 @@ pub(crate) struct BadgeState {
     pub(crate) session_variables: crate::badge::SessionVariables,
 }
 
-/// cap: Distinct user variables (OSC 1337 SetUserVar) kept.
+/// cap: Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept.
 const MAX_USER_VARS: usize = 256;
 
 /// cap: Total bytes of user variable names and values.
