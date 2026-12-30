@@ -975,24 +975,8 @@ impl WindowSession {
             //    below reads this snapshot rather than the live tty size.
             self.refresh_geometry();
 
-            // 1. Drain daemon pushes, then resolve arrived replies.
-            if self.drain_pushes(conn).is_break() {
-                return Ok(());
-            }
-            self.dispatch_replies(conn);
-            self.drain_popup(conn);
-            self.flash_stalled_daemon(conn, std::time::Instant::now());
-
-            // 2. Parked work the event handlers queued (a layout re-fit,
-            //    shared-selection follows), so this tick's input routes
-            //    against the newest layout.
-            if self.pump_pending(conn, sink)?.is_break() {
-                return Ok(());
-            }
-
-            // 2b. Input that waited for a navigation, routed against the
-            //     layout its landing left.
-            if self.release_held_input(conn) {
+            // 1, 2. What the daemon sent, and the input that waited on it.
+            if self.pump_inbound(conn, sink)?.is_break() {
                 return Ok(());
             }
 
@@ -1207,6 +1191,47 @@ impl WindowSession {
                 }
             }
         }
+    }
+
+    /// Pump steps 1 and 2: pushes, replies, the work they parked, then
+    /// the input that waited for it.
+    fn pump_inbound(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        sink: &mut dyn FlushSink,
+    ) -> Result<std::ops::ControlFlow<()>, String> {
+        use std::ops::ControlFlow::{Break, Continue};
+        // 1. Drain daemon pushes, then resolve arrived replies.
+        if self.drain_pushes(conn).is_break() {
+            return Ok(Break(()));
+        }
+        #[cfg(test)]
+        if self.pending_cmds.arrive_before_replies {
+            let _ = conn.send_checked_timeout("list-sessions", crate::mux::test_wait::CEILING);
+        }
+        // A push written ahead of a reply may have arrived since the drain.
+        // Input, waiting or about to be read, needs what it says.
+        if (self.dispatch_replies(conn) || !self.pending_cmds.input.is_empty())
+            && self.drain_pushes(conn).is_break()
+        {
+            return Ok(Break(()));
+        }
+        self.drain_popup(conn);
+        self.flash_stalled_daemon(conn, std::time::Instant::now());
+
+        // 2. Parked work the event handlers queued (a layout re-fit,
+        //    shared-selection follows), so this tick's input routes
+        //    against the newest layout.
+        if self.pump_pending(conn, sink)?.is_break() {
+            return Ok(Break(()));
+        }
+
+        // 2b. Input that waited for a navigation, routed against the
+        //     layout its landing left.
+        if self.release_held_input(conn) {
+            return Ok(Break(()));
+        }
+        Ok(Continue(()))
     }
 
     /// Pump steps 2 and 4: apply the parked work, then break when it

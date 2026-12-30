@@ -5161,3 +5161,72 @@ fn a_non_ascii_key_leaving_resize_mode_is_consumed_whole() {
         assert_eq!(drained(&rx), sent, "{run:?}");
     }
 }
+
+/// Run the pump's inbound steps until nothing is owed or waiting. Every
+/// pass has what the daemon sent arrive between the first drain and the
+/// replies, the order in which a push is still unread when its reply runs.
+fn pump_until_quiet(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
+    let mut sink = RecordingSink::default();
+    session.pending_cmds.arrive_before_replies = true;
+    loop {
+        let flow = session.pump_inbound(conn, &mut sink).expect("pump");
+        assert!(flow.is_continue(), "the view ended");
+        if conn.outstanding() == 0
+            && session.pending_cmds.is_empty()
+            && session.pending_cmds.input.is_empty()
+        {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "never quiet");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// r6-attach-14: a pane swap pressed twice in one run is computed from the
+/// order the first one left.
+#[test]
+fn a_pane_swap_pressed_twice_moves_the_pane_twice() {
+    fn layout(a: u32, b: u32, c: u32) -> String {
+        format!("0000,80x23,0,0{{26x23,0,0,{a},26x23,27,0,{b},26x23,54,0,{c}}}")
+    }
+    for (tag, press) in [("swap-brace", "\x02}"), ("swap-arrow", "\x02\x1b[1;2C")] {
+        let mut notify = std::collections::HashMap::new();
+        let mut delays = std::collections::HashMap::new();
+        for (command, after) in [
+            ("swap-pane -s %1 -t %2", layout(2, 1, 3)),
+            ("swap-pane -s %1 -t %3", layout(2, 3, 1)),
+        ] {
+            notify.insert(
+                command.to_string(),
+                format!("%layout-change @0 {after} {after} *"),
+            );
+            // Long enough that the first drain of the pass cannot see it.
+            delays.insert(command.to_string(), std::time::Duration::from_millis(200));
+        }
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                notify,
+                delays,
+                ..FakeScript::default()
+            },
+        );
+        session
+            .renderer
+            .apply_layout(parse_layout(&layout(1, 2, 3)).expect("parses"));
+        session.renderer.focus(1);
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, press.repeat(2).as_bytes());
+        pump_until_quiet(&mut session, &mut conn);
+        let swaps: Vec<String> = drained(&rx)
+            .into_iter()
+            .filter(|l| l.starts_with("swap-pane"))
+            .collect();
+        assert_eq!(
+            swaps,
+            ["swap-pane -s %1 -t %2", "swap-pane -s %1 -t %3"],
+            "{tag}"
+        );
+    }
+}

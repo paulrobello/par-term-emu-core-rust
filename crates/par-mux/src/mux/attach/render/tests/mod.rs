@@ -1671,8 +1671,8 @@ struct FakeScript {
     replies: std::collections::HashMap<String, String>,
     failing: std::collections::HashSet<String>,
     notify: std::collections::HashMap<String, String>,
-    /// Per-line reply delays: the fake sleeps this long before the
-    /// line's reply block (a wedged daemon, for the status bound).
+    /// Per-line delays: the fake sleeps this long before the line's
+    /// pushes and reply block (a wedged daemon, for the status bound).
     delays: std::collections::HashMap<String, std::time::Duration>,
     /// Card 01a205ba: replies whose closing line carries the `gen=<N>`
     /// fence flag, as a real daemon's replay reply does.
@@ -1762,11 +1762,11 @@ fn fake_daemon(
             };
             number += 1;
             tx.send((name, trimmed.to_owned())).ok();
-            if let Some(note) = notify.get(trimmed).or_else(|| notify.get(&wildcard)) {
-                writer.write_all(format!("{note}\n").as_bytes()).ok();
-            }
             if let Some(delay) = delays.get(trimmed) {
                 std::thread::sleep(*delay);
+            }
+            if let Some(note) = notify.get(trimmed).or_else(|| notify.get(&wildcard)) {
+                writer.write_all(format!("{note}\n").as_bytes()).ok();
             }
             let ok = !failing.contains(trimmed) && !failing.contains(&wildcard);
             // A scripted flag reply always answers ok with its closing

@@ -5,7 +5,6 @@
 //! command written after another is applied after it whether or not the
 //! first reply was awaited. What this buys is on the client: the pump keeps
 //! reading stdin and painting while replies are owed.
-
 //!
 //! Input typed behind a keyboard navigation (a chord, a picker or prompt
 //! commit) belongs to where that navigation lands, so it waits here until
@@ -37,6 +36,10 @@ pub(super) struct PendingCommands {
     since: Option<Instant>,
     /// The wait ran out: the waiting input routes without a new one.
     expired: bool,
+    /// Tests have everything the daemon sent arrive between the pump's
+    /// first drain and its replies.
+    #[cfg(test)]
+    pub(super) arrive_before_replies: bool,
     /// Tests raise the wait limit, which a slow machine would otherwise
     /// reach under them.
     #[cfg(test)]
@@ -111,9 +114,11 @@ impl WindowSession {
 
     /// Pump step 1b: run the continuation of every reply that has arrived,
     /// in arrival order. A continuation may park further ones; those run on
-    /// a later call.
-    pub(super) fn dispatch_replies(&mut self, conn: &mut AttachConn) {
-        for (token, reply) in conn.poll_replies() {
+    /// a later call. Returns whether a reply had arrived.
+    pub(super) fn dispatch_replies(&mut self, conn: &mut AttachConn) -> bool {
+        let replies = conn.poll_replies();
+        let arrived = !replies.is_empty();
+        for (token, reply) in replies {
             if let Some(then) = self.pending_cmds.by_token.remove(&token) {
                 let owed = self.pending_cmds.owed.contains(&token);
                 self.with_owing(owed, |s| then(s, conn, reply));
@@ -122,6 +127,7 @@ impl WindowSession {
                 self.pending_cmds.owed.remove(&token);
             }
         }
+        arrived
     }
 
     fn with_owing(&mut self, owing: bool, run: impl FnOnce(&mut Self)) {
