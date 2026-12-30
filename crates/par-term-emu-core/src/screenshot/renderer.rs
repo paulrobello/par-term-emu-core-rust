@@ -605,7 +605,7 @@ impl Renderer {
         let mut bg = bg.to_rgb();
 
         // Apply bold brightening: if bold and color is ANSI 0-7, use bright variant 8-15
-        if self.config.bold_brightening && cell.flags.bold() {
+        if self.config.brightens_bold() && cell.flags.bold() {
             if let crate::color::Color::Named(named) = fg {
                 if (named as u8) < 8 {
                     // Convert normal ANSI color (0-7) to bright variant (8-15)
@@ -630,7 +630,7 @@ impl Renderer {
         }
 
         // Use custom bold color when enabled and cell is bold
-        if cell.flags.bold() && self.config.use_bold_color {
+        if cell.flags.bold() && self.config.uses_bold_color() {
             if let Some(bold_color) = self.config.bold_color {
                 fg_rgb = bold_color;
             }
@@ -660,7 +660,7 @@ impl Renderer {
 
         // Handle dim/faint text by blending toward the background using configurable alpha
         if cell.flags.dim() {
-            let faint_alpha = self.config.faint_text_alpha.clamp(0.0, 1.0);
+            let faint_alpha = self.config.faint_alpha();
             if faint_alpha < 1.0 {
                 let inv_alpha = 1.0 - faint_alpha;
                 fg_rgb = (
@@ -1739,10 +1739,10 @@ mod tests {
             cursor_color: (255, 255, 255),
             link_color: None,
             bold_color: None,
-            use_bold_color: false,
-            bold_brightening: false,
+            use_bold_color: None,
+            bold_brightening: None,
             minimum_contrast: 0.5,
-            faint_text_alpha: 0.5,
+            faint_text_alpha: None,
             iterm2_color_boost: true,
             quality: 90,
             format: crate::screenshot::config::ImageFormat::Png,
@@ -1820,7 +1820,7 @@ mod tests {
         // boost, no contrast adjustment, and the default 0.5 faint alpha.
         config.iterm2_color_boost = false;
         config.minimum_contrast = 0.0;
-        config.faint_text_alpha = 0.5;
+        config.faint_text_alpha = Some(0.5);
         let renderer = Renderer::new(24, 80, config).expect("embedded fonts load");
 
         let mut cell = Cell::with_colors('X', Color::Rgb(200, 100, 50), Color::Rgb(0, 0, 255));
@@ -2011,11 +2011,11 @@ mod tests {
         let mut config = create_test_config();
         config.link_color = Some((0, 0, 255));
         config.bold_color = Some((255, 255, 0));
-        config.use_bold_color = true;
+        config.use_bold_color = Some(true);
 
         assert_eq!(config.link_color, Some((0, 0, 255)));
         assert_eq!(config.bold_color, Some((255, 255, 0)));
-        assert!(config.use_bold_color);
+        assert_eq!(config.use_bold_color, Some(true));
     }
 
     #[test]

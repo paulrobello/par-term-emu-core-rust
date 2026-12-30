@@ -56,3 +56,56 @@ def test_oversized_history_names_the_limit() -> None:
         term.screenshot(include_scrollback=True, font_size=60.0)
     with pytest.raises(ValueError, match="65535"):
         term.screenshot(format="jpeg", include_scrollback=True)
+
+
+def _sample(term: Terminal, **kwargs: object) -> bytes:
+    return bytes(term.screenshot(format="bmp", minimum_contrast=0.0, **kwargs))
+
+
+def _sample_config(term: Terminal, **kwargs: object) -> bytes:
+    config = ScreenshotConfig(format="bmp", minimum_contrast=0.0, **kwargs)
+    return bytes(term.screenshot_config(config))
+
+
+def _styled(data: bytes) -> Terminal:
+    term = Terminal(20, 3)
+    term.process(data)
+    return term
+
+
+@pytest.mark.parametrize("shoot", [_sample, _sample_config])
+@pytest.mark.parametrize(
+    ("data", "low", "high"),
+    [
+        (b"\x1b[2;37mMMMM", {"faint_text_alpha": 0.1}, {"faint_text_alpha": 1.0}),
+        (b"\x1b[1;31mMMMM", {"bold_brightening": False}, {"bold_brightening": True}),
+        (
+            b"\x1b[1;31mMMMM",
+            {"use_bold_color": False, "bold_color": (0, 0, 255)},
+            {"use_bold_color": True, "bold_color": (0, 0, 255)},
+        ),
+    ],
+)
+def test_theme_arguments_take_effect(shoot, data: bytes, low: dict, high: dict) -> None:
+    assert shoot(_styled(data), **low) != shoot(_styled(data), **high)
+
+
+@pytest.mark.parametrize("shoot", [_sample, _sample_config])
+@pytest.mark.parametrize(
+    ("data", "setter", "low", "high"),
+    [
+        (b"\x1b[2;37mMMMM", "set_faint_text_alpha", 0.1, 1.0),
+        (b"\x1b[1;31mMMMM", "set_bold_brightening", False, True),
+        (b"\x1b[1;31mMMMM", "set_use_bold_color", False, True),
+    ],
+)
+def test_omitted_theme_arguments_follow_the_terminal(
+    shoot, data: bytes, setter: str, low: object, high: object
+) -> None:
+    def rendered(value: object) -> bytes:
+        term = _styled(data)
+        term.set_bold_color(0, 0, 255)
+        getattr(term, setter)(value)
+        return shoot(term)
+
+    assert rendered(low) != rendered(high)

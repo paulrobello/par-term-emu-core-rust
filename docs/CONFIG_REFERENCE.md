@@ -521,11 +521,11 @@ The terminal core provides programmatic screenshot capabilities via Python and R
 |-----------|------|---------|-------------|
 | `link_color` | `Option<(u8,u8,u8)>` | `None` | Hyperlink color RGB (None = use terminal default) |
 | `bold_color` | `Option<(u8,u8,u8)>` | `None` | Bold text color RGB (None = use terminal default) |
-| `use_bold_color` | `bool` | `false` | Use custom bold color instead of bright variant |
-| `bold_brightening` | `bool` | `false` | Bold ANSI colors 0-7 brighten to 8-15 |
+| `use_bold_color` | `Option<bool>` | `None` | Use custom bold color instead of bright variant (None = the terminal's setting) |
+| `bold_brightening` | `Option<bool>` | `None` | Bold ANSI colors 0-7 brighten to 8-15 (None = the terminal's setting) |
 | `iterm2_color_boost` | `bool` | `true` | Apply iTerm2-style Display P3 color-space conversion and brightness boost to foreground colors (Rust API only: `with_iterm2_color_boost`; not a `screenshot()` parameter) |
 | `minimum_contrast` | `f64` | `0.5` | Minimum contrast adjustment (0.0-1.0, iTerm2-compatible) |
-| `faint_text_alpha` | `f32` | `0.5` | Alpha multiplier for faint/dim text (0.0-1.0) |
+| `faint_text_alpha` | `Option<f32>` | `None` | Alpha multiplier for faint/dim text (0.0-1.0; None = the terminal's setting) |
 
 **Minimum Contrast:**
 - `0.0` - Disabled (use colors as-is)
@@ -538,7 +538,7 @@ The terminal core provides programmatic screenshot capabilities via Python and R
 - `0.5` - 50% opacity (default, matches iTerm2)
 - `1.0` - No dimming (full opacity)
 
-**Note:** In ScreenshotConfig, `use_bold_color` and `bold_brightening` are boolean values (not `Option<bool>`). When not specified in the screenshot API, `use_bold_color` uses the config default (`false`), while `bold_brightening` falls back to the terminal's current bold-brightening setting (`set_bold_brightening()`, default `true`).
+**Note:** `use_bold_color`, `bold_brightening` and `faint_text_alpha` are optional in `ScreenshotConfig` and in the screenshot methods. Left out, each takes the terminal's setting (`set_use_bold_color()`, `set_bold_brightening()`, `set_faint_text_alpha()`). A render of a bare grid in Rust uses `false`, `false` and `0.5`.
 
 ### Python API Examples
 
@@ -558,8 +558,8 @@ jpg_bytes = term.screenshot(format="jpeg", quality=85)
 svg_bytes = term.screenshot(format="svg", font_path="/path/to/font.ttf", font_size=16.0)
 
 # Screenshot with theme settings
-# Note: bold_brightening and use_bold_color are Optional[bool]; use_bold_color
-# defaults to False when omitted, bold_brightening to the terminal's setting
+# Note: bold_brightening, use_bold_color and faint_text_alpha take the
+# terminal's setting when omitted
 png_bytes = term.screenshot(
     bold_brightening=True,
     use_bold_color=True,

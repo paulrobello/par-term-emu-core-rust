@@ -624,5 +624,5 @@ class TestScreenshotSignatureParity:
         assert sig.parameters["quality"].default == 90
         assert sig.parameters["sixel_mode"].default == "halfblocks"
         assert sig.parameters["scrollback_offset"].default == 0
-        assert sig.parameters["faint_text_alpha"].default == 0.5
+        assert sig.parameters["faint_text_alpha"].default is None
         assert sig.parameters["minimum_contrast"].default == 0.5
