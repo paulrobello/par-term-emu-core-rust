@@ -358,3 +358,43 @@ fn test_leaving_the_alternate_screen_brings_back_the_main_keyboard_state() {
     assert_eq!(term.keyboard_flags(), 0);
     assert!(term.keyboard_stack().is_empty());
 }
+
+/// The `ModeChanged` events one feed raises.
+fn mode_events(term: &mut Terminal, input: &str) -> Vec<(String, bool)> {
+    term.process(input.as_bytes());
+    term.poll_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::terminal::TerminalEvent::ModeChanged(name, on) => Some((name, on)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Turning the Kitty protocol or modifyOtherKeys on or off raises one event.
+/// A change between two non-zero values and a repeated sequence raise none.
+#[test]
+fn keyboard_protocol_and_modify_other_keys_raise_mode_changed() {
+    let kitty = |on| vec![("keyboard_protocol".to_string(), on)];
+    let keys = |on| vec![("modify_other_keys".to_string(), on)];
+    let mut term = Terminal::new(80, 24);
+    for (input, expected) in [
+        ("\x1b[>1u", kitty(true)),
+        ("\x1b[>3u", vec![]),
+        ("\x1b[<u", vec![]),
+        ("\x1b[<u", kitty(false)),
+        ("\x1b[=5u", kitty(true)),
+        ("\x1b[=5u", vec![]),
+        ("\x1b[=2;2u", vec![]),
+        ("\x1b[=0u", kitty(false)),
+        ("\x1b[?u", vec![]),
+        ("\x1b[>4;0m", vec![]),
+        ("\x1b[>4;2m", keys(true)),
+        ("\x1b[>4;1m", vec![]),
+        ("\x1b[?4m", vec![]),
+        ("\x1b[>4;0m", keys(false)),
+        ("\x1b[1m", vec![]),
+    ] {
+        assert_eq!(mode_events(&mut term, input), expected, "{input:?}");
+    }
+}

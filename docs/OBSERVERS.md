@@ -405,6 +405,8 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
 
 `mode` is one of `alternate_screen`, `application_cursor`, `application_keypad`, `auto_wrap`, `bracketed_paste`, `cursor_visible`, `drop_target_reporting`, `focus_tracking`, `insert_mode`, `keyboard_protocol`, `line_feed_new_line_mode`, `lr_margins`, `modify_other_keys`, `mouse_any_event`, `mouse_button_event`, `mouse_normal`, `mouse_sgr`, `mouse_urxvt`, `mouse_utf8`, `mouse_x10`, `origin_mode`, `sixel_display_mode` or `synchronized_updates`.
 
+A sequence from the program raises `keyboard_protocol` or `modify_other_keys` only when it turns the protocol on or off, not for a change between two non-zero values.
+
 #### CWD Changed
 
 ```python

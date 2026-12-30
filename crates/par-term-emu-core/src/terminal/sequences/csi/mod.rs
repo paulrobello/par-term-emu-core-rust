@@ -150,6 +150,8 @@ impl Terminal {
                 scroll::handle_csi_scroll(ctx.scroll, ctx.margins, action, params);
             }
             'm' => {
+                // Plain SGR leaves the keyboard protocols alone.
+                let before = (!intermediates.is_empty()).then(|| self.keyboard_protocols_on());
                 style::handle_csi_style(
                     &mut self.attrs,
                     &mut self.keyboard_state,
@@ -159,6 +161,9 @@ impl Terminal {
                     params,
                     intermediates,
                 );
+                if let Some(before) = before {
+                    self.report_keyboard_protocols(before);
+                }
             }
             'h' | 'l' => {
                 self.handle_csi_mode(action, params, intermediates);
@@ -321,6 +326,7 @@ impl Terminal {
                 // u can be SCORC (no params), DECSMBV (with params),
                 // or Kitty keyboard protocol (with =, ?, >, or < intermediates)
                 if has_any_intermediate(intermediates, KITTY_KEYBOARD_INTERMEDIATES) {
+                    let before = self.keyboard_protocols_on();
                     keyboard::handle_csi_keyboard(
                         &mut self.keyboard_state,
                         &mut self.response_buffer,
@@ -328,6 +334,7 @@ impl Terminal {
                         params,
                         intermediates,
                     );
+                    self.report_keyboard_protocols(before);
                 } else {
                     self.handle_csi_cursor(action, params, intermediates);
                 }
@@ -346,6 +353,32 @@ impl Terminal {
     /// follow a printed character, or when that was a zero-width one.
     /// Stays on `Terminal` because it prints through `Perform::print`, the
     /// full print path.
+    /// Whether the Kitty keyboard protocol and modifyOtherKeys are on.
+    fn keyboard_protocols_on(&self) -> [bool; 2] {
+        [
+            self.keyboard_state.keyboard_flags != 0,
+            self.keyboard_state.modify_other_keys_mode != 0,
+        ]
+    }
+
+    /// Raise `ModeChanged` for each protocol a sequence turned on or off.
+    /// Programs repeat these sequences often, so nothing else raises one.
+    fn report_keyboard_protocols(&mut self, before: [bool; 2]) {
+        let after = self.keyboard_protocols_on();
+        for (i, name) in ["keyboard_protocol", "modify_other_keys"]
+            .into_iter()
+            .enumerate()
+        {
+            if before[i] != after[i] {
+                self.events
+                    .push(crate::terminal::TerminalEvent::ModeChanged(
+                        name.to_string(),
+                        after[i],
+                    ));
+            }
+        }
+    }
+
     pub(crate) fn repeat_last_graphic(&mut self, count: usize) {
         let Some(c) = self.charset_state.rep_char else {
             return;
