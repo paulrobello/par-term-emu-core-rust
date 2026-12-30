@@ -191,6 +191,14 @@ impl MuxPane {
     /// which is `None` once the child is reaped (SEC-125). Unlike
     /// [`Self::persistence_cwd`], which keeps OSC 7 first for restore.
     pub fn respawn_cwd(&self) -> Option<std::path::PathBuf> {
+        self.cwd_candidates().into_iter().find(|dir| dir.is_dir())
+    }
+
+    /// The directories [`Self::respawn_cwd`] chooses from, best first: the
+    /// local OSC 7 report, then the child's kernel cwd. Nothing here asks
+    /// the file system about a directory, so it is safe under the tree lock;
+    /// check them off it with [`crate::mux::dir_check`].
+    pub(crate) fn cwd_candidates(&self) -> Vec<std::path::PathBuf> {
         let reported = {
             let term = self.terminal();
             let term = term.read();
@@ -202,13 +210,10 @@ impl MuxPane {
                 })
                 .map(std::path::PathBuf::from)
         };
-        if let Some(dir) = reported.filter(|dir| dir.is_dir()) {
-            return Some(dir);
-        }
-        self.session
-            .child_pid()
-            .and_then(process_cwd)
-            .filter(|dir| dir.is_dir())
+        reported
+            .into_iter()
+            .chain(self.session.child_pid().and_then(process_cwd))
+            .collect()
     }
 
     /// The pane's persistence snapshot, reusing the cached capture while the
