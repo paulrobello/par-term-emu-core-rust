@@ -2744,7 +2744,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `ProgressBarChanged`: Named progress bar changed (OSC 934)
 - `BadgeChanged`: Badge text changed (OSC 1337 SetBadgeFormat)
 - `SelectionChanged`: Selection changed
-- `ClipboardSync`: Clipboard sync event (OSC 52)
+- `ClipboardSync`: Clipboard sync event (OSC 52), sent to the session when a viewer sets the clipboard (operation `set`) and to the asking viewer as the reply to a get (`get_response`); a program's OSC 52 is not reported by it but stays in the output
 - `ShellIntegrationEvent`: Shell integration event (FinalTerm sequences)
 - `SystemStats`: System resource statistics (CPU, memory, disk, network)
 - `ZoneOpened`: Semantic zone opened (prompt, command, output)
