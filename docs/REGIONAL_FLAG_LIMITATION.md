@@ -260,7 +260,7 @@ On such a row, each run of adjacent emoji cells is shaped with the emoji font th
 
 - `Renderer::render_placed` routes the row to `render_flag_row` when the `TextShaper` is available and `row_needs_shaping` is true; all other rows use normal cell rendering
 - `render_flag_row` draws every other cell character by character, and `render_emoji_run` passes a run's text to `TextShaper::shape_line`
-- A sequence the font lacks shows its first character, and a flag it lacks keeps both letters
+- A cell draws its first glyph and the glyphs the font attaches to it (both halves of a couple); a sequence the font lacks shows its first character, and a flag it lacks keeps both letters
 - Backgrounds and text decorations are drawn from the grid cells; the shaped pass only replaces the glyph painting
 
 ### Frontend Implementation

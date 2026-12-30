@@ -899,7 +899,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `mode_changed` | `mode: string`, `enabled: bool` | Terminal mode changed (cursor visibility, mouse tracking, etc.) |
 | `graphics_added` | `row: uint32`, `format?: string` | Graphics/image added (Sixel, iTerm2, Kitty) |
 | `hyperlink_added` | `url: string`, `row: uint32`, `col: uint32`, `id?: string` | Hyperlink added (OSC 8) |
-| `user_var_changed` | `name: string`, `value: string`, `old_value?: string` | User variable changed (OSC 1337 SetUserVar) |
+| `user_var_changed` | `name: string`, `value: string`, `old_value?: string` | User variable changed (OSC 1337 SetUserVar or a trigger's `set_variable` action) |
 | `progress_bar_changed` | `action: string`, `id: string`, `state?: string`, `percent?: uint32`, `label?: string` | Named progress bar changed (OSC 934) |
 | `badge_changed` | `badge?: string` | Badge text changed (OSC 1337 SetBadgeFormat) |
 | `selection_changed` | `start_col?: uint32`, `start_row?: uint32`, `end_col?: uint32`, `end_row?: uint32`, `text?: string`, `mode: string`, `cleared: bool` | Selection state changed |

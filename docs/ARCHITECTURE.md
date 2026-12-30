@@ -907,8 +907,8 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
    - **Purpose**: Shapes runs of emoji cells, so that multi-codepoint sequences such as flags become one glyph. Other text is rasterized character by character, and ligatures are not drawn
    - **Features**:
      - Flags from pairs of Regional Indicators (🇺🇸 🇨🇳 🇯🇵), skin-tone emoji and ZWJ sequences
-     - Shapes with the emoji font only
-     - Glyph output with cluster and offset information
+     - Shapes with the emoji font only, at the font size, so offsets and advances are in pixels
+     - Glyph output with cluster, offset, advance and attachment information
      - Pure Rust implementation (no C dependencies, no HarfBuzz)
 
 4. **Renderer** (`renderer.rs`)
@@ -1057,7 +1057,7 @@ graph TD
     C[Collect the run's text]
     D[TextShaper::shape_line]
     E[For each run:<br/>- Shape with swash and the emoji font<br/>- Extract glyph IDs + positions]
-    F[For each shaped glyph:<br/>- FontCache::get_glyph_by_id<br/>- Apply x_offset, y_offset<br/>- Render with alpha blending]
+    F[For each cell's first and attached glyphs:<br/>- FontCache::get_glyph_by_id<br/>- Apply x_offset, y_offset<br/>- Render with alpha blending]
     G[Line rendered with<br/>its sequences joined]
 
     A --> B

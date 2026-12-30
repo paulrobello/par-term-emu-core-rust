@@ -2740,7 +2740,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `ModeChanged`: Terminal mode changed (cursor visibility, mouse tracking, bracketed paste, etc.)
 - `GraphicsAdded`: Graphics/image added (Sixel, iTerm2, Kitty)
 - `HyperlinkAdded`: Hyperlink added (OSC 8)
-- `UserVarChanged`: User variable changed (OSC 1337 SetUserVar)
+- `UserVarChanged`: User variable set or changed (OSC 1337 SetUserVar or a trigger's `set_variable` action)
 - `ProgressBarChanged`: Named progress bar changed (OSC 934)
 - `BadgeChanged`: Badge text changed (OSC 1337 SetBadgeFormat)
 - `SelectionChanged`: Selection changed

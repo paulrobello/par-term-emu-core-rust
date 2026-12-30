@@ -209,10 +209,10 @@ badge = term.evaluate_badge()  # "prod::main"
 > **Note:** Built-in variable names are resolved from live terminal state and cannot be overridden via `set_badge_session_variable` — a custom variable stored under a built-in name is shadowed by the built-in. Use names outside the built-in list for custom values.
 
 #### User Variables (OSC 1337 SetUserVar)
-- `get_user_var(name: str) -> str | None`: Get a user variable set via OSC 1337 SetUserVar
+- `get_user_var(name: str) -> str | None`: Get a user variable
 - `get_user_vars() -> dict[str, str]`: Get all user variables as a dictionary
 
-User variables are set automatically when the terminal processes `OSC 1337 ; SetUserVar=<name>=<base64_value> ST` sequences from shell integration scripts. They are also accessible as badge session variables.
+User variables are set automatically when the terminal processes `OSC 1337 ; SetUserVar=<name>=<base64_value> ST` sequences from shell integration scripts. A trigger's `set_variable` action sets them too, under the same limits (256 variables, 1 MiB). They are also accessible as badge session variables.
 
 **Example:**
 ```python
@@ -508,7 +508,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 
 ### Advanced Search and Regex
 
-- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern. The pattern runs on whole logical lines, so a match can cross a soft wrap, and `^` and `$` mean the ends of a logical line, not of each row. A match belongs to the row it starts in: that row decides its order and whether `include_scrollback` admits it.. A line's unused cells are not text, so `$` matches behind the last printed character (triggers likewise); blanks the program printed stay, except default blanks at the end of a history line
+- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern. The pattern runs on whole logical lines, so a match can cross a soft wrap, and `^` and `$` mean the ends of a logical line, not of each row. A match belongs to the row it starts in: that row decides its order and whether `include_scrollback` admits it. A line's unused cells are not text, so `$` matches behind the last printed character (triggers likewise); blanks the program printed stay, except default blanks at the end of a history line.
 - `get_regex_matches() -> list[RegexMatch]`: Get current regex matches
 - `clear_regex_matches()`: Clear regex match highlighting
 - `next_regex_match(from_row: int, from_col: int)`: Find the next regex match from a position

@@ -449,6 +449,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux attach: text typed right after a chord reaches the dialog the chord
   opens. The window, join and workspace pickers open at once and keep what you
   type while the daemon answers.
+- par-mux attach: a key that a picker or the help dialog does not bind is
+  ignored instead of closing it. In the pickers PgUp/PgDn move the selection by
+  ten rows and Home/End go to the first or last row.
 - par-mux attach: leaving the pane colour palette shows a colour changed
   elsewhere meanwhile, a program with focus reporting is told after a reconnect
   that it has the focus, a wide character under the edge of a dialog, label or
@@ -604,7 +607,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rust: `GraphicsStore::kitty_images` and `Terminal::program_color_sequences`.
   Neither has a Python binding. (`5774428a`, `c1c5a382`, `e63ff69b`)
 - C ABI 10, additive: `ptec_terminal_encode_paste` (removes paste end markers),
-  `ptec_terminal_mouse_encoding` with `TERM_MOUSE_ENCODING_*`, and
+  `ptec_terminal_mouse_encoding` with `TERM_MOUSE_ENCODING_*`,
   `ptec_terminal_focus_tracking`, and `ptec_terminal_set_pixel_size` and
   `ptec_terminal_set_default_colors`, with which a host answers `CSI 14 t`,
   `CSI 16 t`, `OSC 10` and `OSC 11`. The shared library SONAME is now `.so.10`.
