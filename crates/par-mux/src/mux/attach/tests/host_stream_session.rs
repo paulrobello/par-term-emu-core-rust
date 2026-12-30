@@ -855,7 +855,10 @@ fn a_reconnect_after_the_window_closed_lands_on_the_session() {
         ],
     );
     assert_eq!(session.reconnect(&mut || false), Ok(()));
-    assert_eq!((session.window.as_str(), session.pane.as_str()), ("@1", "%1"));
+    assert_eq!(
+        (session.window.as_str(), session.pane.as_str()),
+        ("@1", "%1")
+    );
 }
 
 /// With nothing left to show the reconnect is a clean end.
@@ -865,10 +868,7 @@ fn a_reconnect_to_a_daemon_with_nothing_left_ends_the_session() {
     session.session_id = Some("$0".to_string());
     session.socket_path = second_daemon(
         "hs-none",
-        &[
-            ("pane-info -t %0", "!err"),
-            ("list-windows -t $0", "!err"),
-        ],
+        &[("pane-info -t %0", "!err"), ("list-windows -t $0", "!err")],
     );
     assert_eq!(
         session.reconnect(&mut || false),

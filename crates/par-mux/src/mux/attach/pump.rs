@@ -13,6 +13,30 @@ fn replaced_colors(colors: &str) -> Vec<u8> {
     format!("\x1b]104{entries}\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07{colors}").into_bytes()
 }
 
+/// What gives the host's main screen the pane's keyboard `stack` and `flags`
+/// there. Where the client's `old` shadow held a state for that screen the
+/// host has it, and pushing again would grow its stack on every redraw.
+fn main_screen_keys(
+    old: &par_term_emu_core::terminal::Terminal,
+    stack: &[u16],
+    flags: u16,
+) -> String {
+    let held = if old.is_alt_screen_active() {
+        old.hidden_keyboard_state().is_some()
+    } else {
+        old.keyboard_flags() != 0 || !old.keyboard_stack().is_empty()
+    };
+    if held {
+        return format!("\x1b[={flags}u");
+    }
+    let pushes = par_term_emu_core::terminal::keyboard_push_sequences(stack, flags);
+    // A bottom entry of 0 stands for what the host already has.
+    match pushes.strip_prefix("\x1b[=0u") {
+        Some(rest) => rest.to_string(),
+        None => pushes,
+    }
+}
+
 impl Session {
     /// Resync the target pane's screen: the replay body goes to stdout
     /// verbatim (each reply line plus its newline — the draw's absolute
@@ -144,6 +168,24 @@ impl Session {
             self.emulator.feed(&keys);
             keys
         };
+        // The main screen's keyboard state, which leaving the alternate
+        // screen brings back. A reply that names none leaves the pair the
+        // old shadow holds.
+        let hidden = reply.hidden_keyboard.clone().or_else(|| {
+            // A dead process's reporting was taken back at its exit.
+            let held = old.terminal().hidden_keyboard_state();
+            let (stack, flags) = held.filter(|_| self.exited.is_none())?;
+            Some((stack.to_vec(), flags))
+        });
+        let mut host_hidden = String::new();
+        if let Some((stack, flags)) = hidden {
+            if self.emulator.terminal().is_alt_screen_active() {
+                self.emulator
+                    .terminal_mut()
+                    .set_hidden_keyboard_state(&stack, flags);
+                host_hidden = main_screen_keys(old.terminal(), &stack, flags);
+            }
+        }
         // The host kept the pane's colors across the redraw.
         self.emulator.feed(&reporting::colors(old.terminal()));
         let returned = self
@@ -183,6 +225,8 @@ impl Session {
             &screen[..]
         };
         let mut replay = passthrough_replay(&[], cols, shadow_rows, reset_tabs);
+        // The body enters the alternate screen: this goes to the main one.
+        replay.extend_from_slice(host_hidden.as_bytes());
         let mut pane_bytes = body.join("\n").into_bytes();
         pane_bytes.extend_from_slice(&keys);
         // The replay can end inside a sequence the next output completes, so
@@ -775,6 +819,8 @@ impl Session {
         let pane = super::targets::marked_pane(&panes.body, &window)
             .map_err(|_| PumpOutcome::ConnectionClosed)?;
         self.window = window;
+        // Nothing of the gone pane is kept for a return to it.
+        self.exited = Some(None);
         self.switch_to_pane(&pane);
         Ok(())
     }

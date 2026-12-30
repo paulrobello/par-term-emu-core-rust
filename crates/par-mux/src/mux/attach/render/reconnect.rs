@@ -77,9 +77,7 @@ impl WindowSession {
                 Err(_) => Some(EndReason::ServerLost),
             },
             // A lost connection answers nothing too.
-            Ok(None) if conn.send_checked("list-sessions").is_ok() => {
-                Some(EndReason::SessionEnded)
-            }
+            Ok(None) if conn.send_checked("list-sessions").is_ok() => Some(EndReason::SessionEnded),
             Ok(None) | Err(_) => Some(EndReason::ServerLost),
         }
     }

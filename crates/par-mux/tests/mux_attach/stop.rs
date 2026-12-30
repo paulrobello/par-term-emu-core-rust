@@ -1057,7 +1057,10 @@ fn wait_output_full(host: &AttachHost) {
     let queued = || {
         let mut bytes: libc::c_int = 0;
         // SAFETY: reads a count into the integer passed.
-        assert_eq!(unsafe { libc::ioctl(master, libc::FIONREAD, &mut bytes) }, 0);
+        assert_eq!(
+            unsafe { libc::ioctl(master, libc::FIONREAD, &mut bytes) },
+            0
+        );
         bytes
     };
     let deadline = Instant::now() + common::CEILING;
@@ -1097,7 +1100,10 @@ fn a_line_typed_while_a_wrapped_client_hands_back_reaches_the_shell() {
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("send-keys");
     read_until(&job.host, &mut seen, "no output", |b| {
-        b.windows(10).filter(|w| *w == b"0123456789").nth(50).is_some()
+        b.windows(10)
+            .filter(|w| *w == b"0123456789")
+            .nth(50)
+            .is_some()
     });
     let reading = job.reading.clone();
     let held = reading.lock().expect("hold the output");
@@ -1109,7 +1115,10 @@ fn a_line_typed_while_a_wrapped_client_hands_back_reaches_the_shell() {
     let shell = job.host.child.process_id().expect("shell pid") as libc::pid_t;
     let deadline = Instant::now() + common::CEILING;
     while job.host.master.process_group_leader() != Some(shell) {
-        assert!(Instant::now() < deadline, "the shell never took the terminal");
+        assert!(
+            Instant::now() < deadline,
+            "the shell never took the terminal"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     // The terminal may still be raw: end the line with the byte `read` wants.
@@ -1119,7 +1128,10 @@ fn a_line_typed_while_a_wrapped_client_hands_back_reaches_the_shell() {
         .expect("type");
     drop(held);
     seen.clear();
-    read_until(&job.host, &mut seen, "the shell did not get the line", |b| {
-        b.windows(8).any(|w| w == b"SHELLGOT")
-    });
+    read_until(
+        &job.host,
+        &mut seen,
+        "the shell did not get the line",
+        |b| b.windows(8).any(|w| w == b"SHELLGOT"),
+    );
 }

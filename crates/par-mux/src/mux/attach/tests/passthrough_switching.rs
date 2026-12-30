@@ -908,7 +908,10 @@ fn a_closed_shown_window_shows_the_exit_and_a_window_chord_leaves_it() {
     session.refresh_status();
     assert_eq!(session.session_id.as_deref(), Some("$0"));
     assert!(!session.route_bytes(&[0x02, b'n']));
-    assert_eq!((session.window.as_str(), session.pane.as_str()), ("@1", "%1"));
+    assert_eq!(
+        (session.window.as_str(), session.pane.as_str()),
+        ("@1", "%1")
+    );
 }
 
 /// The shown pane of a split is killed and the window survives: the layout
@@ -917,10 +920,7 @@ fn a_closed_shown_window_shows_the_exit_and_a_window_chord_leaves_it() {
 fn a_killed_pane_of_a_split_moves_the_view_to_the_marked_pane() {
     let (_rx, mut session) = scripted_passthrough(
         "pt-split",
-        &[
-            ("pane-info -t %0", "!err"),
-            ("list-panes -t @0", "%1 0 *"),
-        ],
+        &[("pane-info -t %0", "!err"), ("list-panes -t @0", "%1 0 *")],
     );
     session.layout_changed = true;
     session.follow_pane_size();
@@ -931,8 +931,7 @@ fn a_killed_pane_of_a_split_moves_the_view_to_the_marked_pane() {
 /// when only one remains.
 #[test]
 fn prefix_o_leaves_an_unlisted_pane_for_the_only_one_left() {
-    let (_rx, mut session) =
-        scripted_passthrough("pt-lone", &[("list-panes -t @0", "%1 0 *")]);
+    let (_rx, mut session) = scripted_passthrough("pt-lone", &[("list-panes -t @0", "%1 0 *")]);
     assert!(!session.route_bytes(&[0x02, b'o']));
     assert_eq!(session.pane, "%1");
 }

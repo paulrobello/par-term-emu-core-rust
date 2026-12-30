@@ -908,7 +908,11 @@ fn a_first_attach_shows_the_colors_the_program_set_and_detach_takes_them_back() 
     session.resync_at_grid((80, 24));
     host.process(&HOST_BYTES.take());
     assert_eq!(colors_of(&host), colors_of(&pane), "the host");
-    assert_eq!(colors_of(session.emulator.terminal()), colors_of(&pane), "the shadow");
+    assert_eq!(
+        colors_of(session.emulator.terminal()),
+        colors_of(&pane),
+        "the shadow"
+    );
 
     session.restore_region();
     host.process(&HOST_BYTES.take());
@@ -928,6 +932,46 @@ fn an_empty_colors_token_clears_the_colors_the_client_still_holds() {
     session.redraw_at_grid((80, 24), false);
     host.process(&HOST_BYTES.take());
     let now = colors_of(&host);
-    assert_eq!([now[0], now[2], now[3]], [own[0], own[2], own[3]], "the host");
+    assert_eq!(
+        [now[0], now[2], now[3]],
+        [own[0], own[2], own[3]],
+        "the host"
+    );
     assert_eq!(colors_of(session.emulator.terminal()), own, "the shadow");
+}
+
+/// Two redraws of a pane on its alternate screen, then the program leaves it
+/// and pops: what the host and the shadow hold on the way. `seen` is pane
+/// output this client read before the first redraw.
+fn keyboard_across_redraws(tag: &str, flags: &str, seen: &[u8]) {
+    let reply = format!("\x1b[H\x1b[?1049h\x1b[Hfull\0{flags}");
+    let (_rx, mut session) = scripted_passthrough(tag, &[("refresh-client -t %0", reply.as_str())]);
+    let _ = HOST_BYTES.take();
+    let mut host = par_term_emu_core::terminal::Terminal::new(80, 24);
+    pane_output(&mut session, seen);
+    for _ in 0..2 {
+        session.redraw_at_grid((80, 24), true);
+    }
+    host.process(&HOST_BYTES.take());
+    pane_output(&mut session, b"\x1b[?1049l");
+    host.process(&HOST_BYTES.take());
+    for term in [&host, session.emulator.terminal()] {
+        assert_eq!(term.keyboard_flags(), 5, "the main screen's flags");
+        assert_eq!(term.keyboard_stack(), [0], "one push");
+    }
+    pane_output(&mut session, b"\x1b[<u");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.keyboard_flags(), 0, "the program's pop");
+}
+
+#[test]
+fn a_redraw_gives_the_host_the_main_screens_keyboard_state_once() {
+    keyboard_across_redraws("kbd-first", "kbd=0 mok=0 kbdmain=0,5", b"");
+}
+
+/// A client that saw the program push and then take the alternate screen
+/// keeps what it has when the replay names no pair.
+#[test]
+fn a_redraw_without_the_token_keeps_the_main_screens_keyboard_state() {
+    keyboard_across_redraws("kbd-kept", "kbd=0 mok=0", b"\x1b[>5u\x1b[?1049h");
 }
