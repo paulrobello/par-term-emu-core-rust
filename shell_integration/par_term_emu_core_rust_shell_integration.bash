@@ -775,6 +775,10 @@ function __par_term_emu_prompt_command () {
     # Build PS1 with markers
     PS1="\[$mark\]$PAR_TERM_EMU_ORIG_PS1\[$suffix\]"
     PAR_TERM_EMU_PREV_PS1="$PS1"
+
+    # Both name our functions. Exported by the user, they would hand those to
+    # shells that lack them, which print errors at every prompt.
+    export -n PROMPT_COMMAND PS0
 }
 
 # A theme's precmd hook runs behind the prompt function at the first prompt and
@@ -835,6 +839,10 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
     fi
     unset __par_term_emu_head __par_term_emu_tail __par_term_emu_placed __par_term_emu_i
 fi
+
+# As at the end of the prompt function: a line behind this script in .bashrc can
+# start tmux before the first prompt
+export -n PROMPT_COMMAND
 
 # Send initial state
 par_term_emu_print_state_data

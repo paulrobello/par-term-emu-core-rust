@@ -462,3 +462,31 @@ def test_prompt_keeps_its_size_beside_another_marking_script(
     assert len(set(commands)) == 1, sizes
     assert len(set(empty)) == 1, sizes
     assert sizes[8] == empty[0], sizes
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    "before",
+    [
+        "export PS0='[run]'\nexport PROMPT_COMMAND=:",
+        "bash_preexec_imported=defined\n__bp_interactive_mode() { :; }\n"
+        "export PROMPT_COMMAND=__bp_interactive_mode",
+    ],
+    ids=["exported", "beside-bash-preexec"],
+)
+@pytest.mark.parametrize("when", ["at-a-prompt", "from-the-rc"])
+def test_shell_without_the_functions_gets_no_hook_names(
+    bash: str, before: str, when: str, tmp_path: Path
+) -> None:
+    # As tmux or `bash --norc` would be: the environment, none of the functions
+    nested = 'echo true | TERM=screen "$BASH" --norc -i 2>"$HOME/err"'
+    if "bash_preexec" in before:
+        # Its stand-in function does not exist in the nested shell by design
+        before += "\nexport -f __bp_interactive_mode"
+    after = nested if when == "from-the-rc" else ""
+    lines = [nested if when == "at-a-prompt" else "true"]
+    _session(bash, tmp_path, before, lines, after=after)
+
+    err = (tmp_path / "err").read_text(errors="replace")
+    assert "exit" in err, err  # it ran as an interactive shell to the end
+    assert "__par_term_emu" not in err and "__bp_precmd" not in err, err
