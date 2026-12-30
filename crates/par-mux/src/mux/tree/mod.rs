@@ -484,6 +484,9 @@ pub struct MuxTree {
     pub(crate) panes: HashMap<PaneId, MuxPane>,
     pub(crate) ids: IdAllocator,
     factory: Arc<dyn PaneFactory>,
+    /// Panes whose agent claim changed what a restart resumes and is not
+    /// saved yet. The cadence worker takes them.
+    pub(crate) claims_unsaved: std::collections::BTreeSet<PaneId>,
     /// Where removed panes go to be killed.
     pub(crate) kills: Arc<Kills>,
     /// Named paste buffers (`set-buffer`/`show-buffer`). A single value per
@@ -610,6 +613,7 @@ impl MuxTree {
             panes: HashMap::new(),
             ids: IdAllocator::new(),
             factory: Arc::from(factory),
+            claims_unsaved: Default::default(),
             kills: Arc::default(),
             buffers: HashMap::new(),
             client_cell_pixels: None,

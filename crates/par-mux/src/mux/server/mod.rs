@@ -1238,8 +1238,54 @@ struct CadenceHandles {
     idle: Arc<IdleCounters>,
 }
 
+/// The least time between two saves that hook reports ask for.
+const CLAIM_SAVE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Save the agent claims hook reports changed, at most once per
+/// [`CLAIM_SAVE_INTERVAL`]: a logout or a crash may let no command through to
+/// save them. Returns how long until an owed save is due.
+fn save_claims(
+    tree: &Mutex<MuxTree>,
+    persist_tx: &PersistTx,
+    last_save: &mut Option<Instant>,
+) -> Option<Duration> {
+    let rest = last_save.map_or(Duration::ZERO, |at| {
+        CLAIM_SAVE_INTERVAL.saturating_sub(at.elapsed())
+    });
+    let live = crate::mux::tree::with_tree_mut(tree, |tree| {
+        if tree.claims_unsaved.is_empty() {
+            return None;
+        }
+        if !rest.is_zero() {
+            return Some(false);
+        }
+        // A pane that has ended is the reaper's to save: a command save of a
+        // tree it emptied would clear the last-good snapshot.
+        let marked = std::mem::take(&mut tree.claims_unsaved);
+        Some(marked.iter().any(|id| {
+            tree.panes
+                .get_mut(id)
+                .is_some_and(|pane| pane.poll_running())
+        }))
+    });
+    match live {
+        Some(false) if !rest.is_zero() => return Some(rest),
+        Some(true) => {}
+        _ => return None,
+    }
+    let (number, capture) = collect_save(tree);
+    match capture.try_capture() {
+        Ok(state) => {
+            let _ = persist_tx.send((number, SaveOrigin::Command, state));
+        }
+        Err(err) => log::warn!("par-mux: agent claim save skipped: {err}"),
+    }
+    *last_save = Some(Instant::now());
+    None
+}
+
 /// The cadence worker's loop: the scrape pass, dead-pane reap, plugin hook
-/// reaps, agent progress, exit-when-empty.
+/// reaps, agent progress, claim saves, exit-when-empty.
 ///
 /// It sleeps until the earliest of its deadlines instead of ticking
 /// (IMP-004: a 10 ms tick made this thread and the accept loop an idle
@@ -1294,6 +1340,7 @@ fn run_cadence_loop(handles: &CadenceHandles) {
     let mut scraped_output = output_epoch.get();
     let mut last_reap = Instant::now();
     let mut last_progress = Instant::now();
+    let mut last_claim_save = None;
     let mut trim = crate::mux::allocator::TrimSchedule::default();
     // When the daemon (persisting only) first observed an empty tree —
     // zero sessions (clients do not hold it), or only dead panes with no
@@ -1441,6 +1488,11 @@ fn run_cadence_loop(handles: &CadenceHandles) {
             );
             #[cfg(test)]
             idle.progress_deadlines.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(tx) = persist_tx.as_ref() {
+            if let Some(rest) = save_claims(tree, tx, &mut last_claim_save) {
+                next = next.min(rest);
+            }
         }
         // A plugin hook child can be killed at a deadline as short as 1 ms,
         // and one that exits on its own is collected on the next pass: keep

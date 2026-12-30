@@ -1391,3 +1391,43 @@ fn a_transient_window_does_not_survive_a_restart() {
     assert!(shown.contains(&"last:1".to_string()), "{shown:?}");
     agents.stop();
 }
+
+/// r5-daemon-09: a session report is on disk with no command after it, so a
+/// daemon killed now still resumes the conversation.
+#[test]
+fn a_session_report_is_saved_without_a_later_command() {
+    let fixture = MuxFixture::new("r5d9");
+    let _daemon = started(&fixture, &[]);
+    let mut client = connect(&fixture);
+    // A save drops a claim whose agent is not running in the pane.
+    let agent = fixture.dir().join("claude");
+    std::os::unix::fs::symlink("/bin/sleep", &agent).expect("stand-in agent");
+    ok(
+        &mut client,
+        &format!("new-session -d -s s -- exec {} 600", agent.display()),
+    );
+    wait_until_true(
+        "the new session is saved",
+        || state_holds(&fixture, "claude 600"),
+    );
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(fixture.socket()).expect("connect to report");
+    writeln!(
+        stream,
+        r#"{{"id":"1","method":"pane.report_agent_session","params":{{"pane_id":"%0","source":"t","agent":"claude","seq":1,"agent_session_id":"r5d9-session","session_start_source":"startup"}}}}"#
+    )
+    .expect("report");
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).expect("reply");
+    assert!(reply.contains(r#""ok""#), "{reply}");
+    let mut lastgood = fixture.state_path().into_os_string();
+    lastgood.push(".lastgood");
+    let lastgood = PathBuf::from(lastgood);
+    wait_until_true(
+        "the state file and the last-good copy hold the session",
+        || {
+            state_holds(&fixture, "r5d9-session")
+                && std::fs::read_to_string(&lastgood).is_ok_and(|s| s.contains("r5d9-session"))
+        },
+    );
+}

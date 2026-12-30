@@ -124,6 +124,7 @@ pub(super) fn handle_state_report(
         // present and CLEARED when a later report omits it, so a stale
         // reason cannot survive into a new state.
         let mut claim = pane.agent_claim().unwrap_or_default();
+        let prior_resume = resume_key(&claim);
         let state = super::derive_state(claim.state.as_deref(), state, in_view);
         claim.agent = header.agent.clone();
         claim.state = Some(state.to_string());
@@ -186,6 +187,9 @@ pub(super) fn handle_state_report(
         // The report path is the `last_report_at` half of the roster's
         // activity signal: an accepted report IS the agent's liveness.
         pane.note_report_now();
+        if resume_key(&claim) != prior_resume {
+            guard.claims_unsaved.insert(header.pane_id);
+        }
         // The taking is only complete when the rivals are marked: under
         // the same lock, so no reader (roster, save) ever sees the new
         // owner without the displaced claims beside it.
@@ -302,6 +306,7 @@ pub(super) fn handle_session_report(
         // The whole claim renders through the typed claim (ARC-113c), read
         // first so the writes below can compare against the prior identity.
         let mut claim = pane.agent_claim().unwrap_or_default();
+        let prior_resume = resume_key(&claim);
         let prior_session_id = claim.session_id.clone();
         let prior_session_path = claim.session_path.clone();
 
@@ -412,6 +417,9 @@ pub(super) fn handle_session_report(
         // liveness too.
         pane.note_report_now();
         needs_classify = claim.state.is_none();
+        if resume_key(&claim) != prior_resume {
+            guard.claims_unsaved.insert(header.pane_id);
+        }
         if identity_took {
             supersede_duplicate_claims(&mut guard, header.pane_id, &claim);
         }
@@ -442,6 +450,16 @@ pub(super) fn handle_session_report(
         }
     });
     (ok_reply(id), notification)
+}
+
+/// What of a claim decides what a restart resumes.
+fn resume_key(claim: &AgentClaim) -> impl PartialEq {
+    (
+        claim.agent.clone(),
+        claim.session_id.clone(),
+        claim.session_path.clone(),
+        claim.resume_argv.clone(),
+    )
 }
 
 /// One conversation belongs to one pane: when an accepted report has

@@ -2563,3 +2563,29 @@ fn distinct_sources_do_not_grow_a_panes_stamps_without_limit() {
     assert!(report("pane.release_agent", "another", 1).contains("\"ok\""));
     assert!(report("pane.report_agent", "another", 1).contains("\"ok\""));
 }
+
+/// r5-daemon-09: a report that changes what a restart resumes marks the pane
+/// for a save; hook chatter and a release do not.
+#[test]
+fn only_a_changed_identity_asks_for_a_save() {
+    let (tree, pane_id) = tree_with_pane();
+    let report = |method: &str, seq: u64, extra: &str| {
+        let line = format!(
+            r#"{{"id":"t-{seq}","method":"pane.{method}","params":{{"pane_id":"{pane_id}","agent":"claude","seq":{seq},"source":"par-mux:claude"{extra}}}}}"#
+        );
+        let (reply, _) = handle_report(&line, &tree);
+        assert!(reply.contains(r#""ok""#), "{line}: {reply}");
+        std::mem::take(&mut tree.lock().claims_unsaved)
+    };
+    let session = r#","agent_session_id":"s-1","session_start_source":"resume""#;
+    let marked = std::collections::BTreeSet::from([pane_id]);
+    assert_eq!(report("report_agent_session", 1, session), marked);
+    assert!(report("report_agent_session", 2, session).is_empty());
+    let same = r#","state":"working","agent_session_id":"s-1""#;
+    assert!(report("report_agent", 3, same).is_empty());
+    let argv = r#","agent_session_id":"s-1","session_resume_argv":["claude","-r","s-1"]"#;
+    assert_eq!(report("report_agent_session", 4, argv), marked);
+    let moved = r#","state":"idle","agent_session_path":"/tmp/s.jsonl""#;
+    assert_eq!(report("report_agent", 5, moved), marked);
+    assert!(report("release_agent", 6, "").is_empty());
+}
