@@ -105,11 +105,20 @@ async fn test_connection_params_partial() {
     assert!(params.preset.is_none());
 }
 
-/// SEC-011: session ids that do not match `[A-Za-z0-9_-]{1,64}` are
-/// rejected (never reach the session registry or factory) and the
-/// connection falls back to the default session.
+/// SEC-011: a session id that does not match `[A-Za-z0-9_-]{1,64}` is
+/// refused. It never reaches the session registry or factory, and never joins
+/// the default session instead.
 #[tokio::test]
 async fn test_connection_params_rejects_invalid_session_id() {
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        crate::streaming::StreamingConfig::default(),
+        Arc::new(CountingFactory {
+            spawns: Arc::clone(&spawns),
+        }),
+    ));
+    let long_id = format!("session={}", "a".repeat(65));
     for query in [
         "session=../x",
         "session=has%20space",
@@ -117,18 +126,29 @@ async fn test_connection_params_rejects_invalid_session_id() {
         "session=a/b",
         "session=..",
         "session=.",
+        "session=team.alpha",
+        "session=pane-1.5",
+        &long_id,
     ] {
         let params = ConnectionParams::from_uri_query(Some(query));
+        let Err(error) = server.resolve_session(&params) else {
+            panic!("{query:?} was admitted as {:?}", params.session_id);
+        };
         assert_eq!(
-            params.session_id, "default",
-            "session id from {:?} must be rejected",
-            query
+            super::ws_session::refusal_reason(&error),
+            "invalid session id",
+            "{query:?}"
         );
+        assert!(server.resolve_session_off_runtime(&params).await.is_err());
     }
-    // Over-length id (65+ chars) is rejected.
-    let long_id = "a".repeat(65);
-    let params = ConnectionParams::from_uri_query(Some(&format!("session={}", long_id)));
-    assert_eq!(params.session_id, "default");
+    assert_eq!(spawns.load(Ordering::Relaxed), 0);
+    assert_eq!(server.sessions.session_count(), 0);
+
+    // A missing or empty id still means the default session.
+    for query in ["", "session="] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        assert_eq!(params.session_id, "default", "{query:?}");
+    }
 
     // Legal ids still pass: dashes, underscores, mixed case, 64 chars.
     let params = ConnectionParams::from_uri_query(Some("session=my-Sess_ion-42"));
@@ -2805,9 +2825,9 @@ fn a_preset_with_an_invalid_session_id_gets_its_own() {
         "{}",
         params.session_id
     );
-    // Without a preset the documented fallback stays.
+    // Without a preset the id is kept, for admission to refuse.
     let params = ConnectionParams::from_uri_query(Some("session=a.b"));
-    assert_eq!(params.session_id, "default");
+    assert_eq!(params.session_id, "a.b");
 }
 
 /// STREAMCONN-18

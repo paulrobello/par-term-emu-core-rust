@@ -256,12 +256,8 @@ fn is_valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Refusal text for a pane or workspace id outside the id charset.
+/// Refusal text for a session id outside the id charset.
 const INVALID_SESSION_ID: &str = "invalid session id";
-
-fn names_mux_target(id: &str) -> bool {
-    id.starts_with("pane-") || id.starts_with("workspace-")
-}
 
 impl ConnectionParams {
     /// Parse connection parameters from a query string map
@@ -269,8 +265,9 @@ impl ConnectionParams {
         let preset = params.get("preset").cloned();
         // A preset runs in a session of its own unless one is named: joining
         // `default` would hand the client the shared shell instead.
-        // With a preset an unusable id is treated as absent: the fallback
-        // below would join the shared shell and ignore the preset.
+        // With a preset an unusable id is treated as absent. Without one it
+        // is kept, so that admission refuses it instead of showing the
+        // shared shell (SEC-011).
         let session_id = params
             .get("session")
             .filter(|id| !id.is_empty() && (preset.is_none() || is_valid_session_id(id)))
@@ -279,22 +276,6 @@ impl ConnectionParams {
                 Some(_) => format!("preset-{}", uuid::Uuid::new_v4().simple()),
                 None => "default".to_string(),
             });
-        // SEC-011: session ids are registry keys and factory arguments —
-        // restrict them to a bounded `[A-Za-z0-9_-]` charset so malformed
-        // ids (path-ish strings, oversized values) never reach the session
-        // registry or the spawn factory. Invalid ids fall back to the
-        // default session, except one that names a pane or workspace: it is
-        // kept so that admission refuses it instead of showing another pane.
-        let session_id = if is_valid_session_id(&session_id) || names_mux_target(&session_id) {
-            session_id
-        } else {
-            crate::debug_error!(
-                "STREAMING",
-                "Rejecting invalid session id {:?} (must match [A-Za-z0-9_-]{{1,64}}); using default",
-                session_id
-            );
-            "default".to_string()
-        };
         let readonly = params
             .get("readonly")
             .map(|v| v == "true" || v == "1")
@@ -1095,8 +1076,8 @@ mod send_rule_tests {
     }
 
     /// ST-015: a percent-encoded query value resolves to the same session
-    /// as its plain spelling (RFC 3986 §2.3), and an invalid id still
-    /// falls back to the default session.
+    /// as its plain spelling (RFC 3986 §2.3). An invalid id is kept
+    /// for admission to refuse.
     #[test]
     fn uri_query_percent_decodes_session_values() {
         let params = ConnectionParams::from_uri_query(Some("session=pane-%30"));
@@ -1108,8 +1089,8 @@ mod send_rule_tests {
         assert_eq!(params.session_id, "pane-0", "plain spelling unchanged");
         let params = ConnectionParams::from_uri_query(Some("session=a%2E%2E"));
         assert_eq!(
-            params.session_id, "default",
-            "an id that decodes to an invalid charset falls back to default"
+            params.session_id, "a..",
+            "an id that decodes to an invalid charset is kept"
         );
     }
 }

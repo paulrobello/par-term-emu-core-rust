@@ -1038,6 +1038,8 @@ async fn an_invalid_pane_id_is_refused() {
         "session=pane-%2B77",
         "session=pane-%2077",
         "session=workspace-a/b",
+        "session=a/b",
+        "session=..",
     ] {
         let params = ConnectionParams::from_uri_query(Some(query));
         let refused = server
@@ -1051,10 +1053,8 @@ async fn an_invalid_pane_id_is_refused() {
             "{query}"
         );
     }
-    for query in ["session=a/b", "session=..", "readonly=1"] {
-        let params = ConnectionParams::from_uri_query(Some(query));
-        assert_eq!(params.session_id, "default", "{query}");
-    }
+    let params = ConnectionParams::from_uri_query(Some("readonly=1"));
+    assert_eq!(params.session_id, "default");
 }
 
 /// R3-IMP-10: a shutdown closes viewers and `/stats` viewers with 1001.

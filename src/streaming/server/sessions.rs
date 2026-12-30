@@ -328,7 +328,7 @@ impl StreamingServer {
     /// joining its state and for creating a pane session under it.
     fn check_reserved_id(params: &ConnectionParams) -> Result<()> {
         // SEC-011: nothing outside the charset reaches the registry or factory.
-        if names_mux_target(&params.session_id) && !is_valid_session_id(&params.session_id) {
+        if !is_valid_session_id(&params.session_id) {
             return Err(StreamingError::InvalidInput(INVALID_SESSION_ID.to_string()));
         }
         if params.session_id == SessionRegistry::METADATA_SESSION_ID && !params.metadata {
