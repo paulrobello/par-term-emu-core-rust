@@ -331,31 +331,67 @@ fn render_mode_zoom_rename_border_chords() {
         stderr.lock().unwrap()
     );
 
-    // Shift+arrow swaps with the pane in that direction: whichever side
-    // holds focus, one of the two presses hits a neighbor and the roster's
-    // layout order exchanges the two panes.
-    let first_before = client
-        .send("list-panes")
-        .expect("roster")
-        .iter()
-        .find_map(|l| {
-            l.split_whitespace()
-                .next()
-                .filter(|p| p.starts_with('%'))
-                .map(str::to_string)
-        })
-        .expect("a pane id");
+    all.extend_from_slice(&got);
+
+    // Shift+arrow swaps with the pane in that direction, and focus follows
+    // the pane. The client picks the neighbour from the layout it has
+    // applied, so shift-left waits until shift-right's layout is on the
+    // client's screen: the daemon's roster changes before that, and the
+    // "swapped" flash paints before the new layout arrives. Pane B's marker
+    // moving from the right half to the left is that evidence.
+    let marker_in = |bytes: &[u8], columns: std::ops::Range<usize>| {
+        reconstructed_screen(bytes, 24, 80).0[..23]
+            .iter()
+            .any(|row| {
+                row.match_indices("PANE-B-CHORD")
+                    .any(|(at, _)| columns.contains(&row[..at].chars().count()))
+            })
+    };
+    let wait_marker =
+        |host: &AttachHost, all: &mut Vec<u8>, columns: std::ops::Range<usize>, what: &str| {
+            read_until(host, all, Duration::from_secs(10), |bytes| {
+                marker_in(bytes, columns.clone())
+            });
+            assert!(
+                marker_in(all, columns),
+                "{what}. stderr: {} screen: {:#?}",
+                stderr.lock().unwrap(),
+                reconstructed_screen(all, 24, 80).0
+            );
+        };
+    wait_marker(&host, &mut all, 40..80, "pane B must start on the right");
+    assert!(
+        !marker_in(&all, 0..40),
+        "pane B's marker must not be on the left before the swap"
+    );
+    let wait_order = |order: [&str; 2], what: &str| {
+        common::wait_daemon(
+            fixture.socket(),
+            "list-panes",
+            |reply| common::pane_ids(reply) == order,
+            Duration::from_secs(10),
+            what,
+        );
+    };
     host.to_child.write_all(&[0x02]).expect("prefix");
     host.to_child.write_all(b"\x1b[1;2C").expect("shift-right");
+    host.to_child.flush().ok();
+    wait_order(
+        [&pane_b, &pane_a],
+        "shift-right must exchange the two panes' layout cells",
+    );
+    wait_marker(
+        &host,
+        &mut all,
+        0..40,
+        "the client must draw the swapped layout",
+    );
     host.to_child.write_all(&[0x02]).expect("prefix");
     host.to_child.write_all(b"\x1b[1;2D").expect("shift-left");
     host.to_child.flush().ok();
-    common::wait_daemon(
-        fixture.socket(),
-        "list-panes",
-        |reply| common::pane_ids(reply).first() != Some(&first_before),
-        Duration::from_secs(10),
-        "the shift-arrow swap must exchange the two panes' layout cells",
+    wait_order(
+        [&pane_a, &pane_b],
+        "shift-left must exchange the two panes back",
     );
     host.killer.kill().ok();
 }
