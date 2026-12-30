@@ -159,3 +159,86 @@ fn an_unconfigured_terminal_stores_a_programs_default_by_value() {
     assert_eq!(raw_bg(&term, 0, 0), rgb((0x10, 0x10, 0x10)));
     assert_eq!(raw_bg(&term, 1, 0), rgb((0x10, 0x10, 0x10)));
 }
+
+/// r5-new-code-08: a program's colour stays the program's, also when it
+/// equals the host's.
+#[test]
+fn a_programs_default_equal_to_the_hosts_survives_a_host_change() {
+    let mut term = hosted();
+    term.process(b"\x1b]10;#ffffff\x07\x1b]11;#000000\x07");
+    let set = "\x1b]10;#ffffff\x07\x1b]11;#000000\x07";
+    assert_eq!(term.program_color_sequences(), set, "equal to the host's");
+    term.set_host_default_colors(Some(rgb((1, 2, 3))), Some(rgb(NEW)));
+    assert_eq!(term.default_fg(), rgb((0xff, 0xff, 0xff)));
+    assert_eq!(term.default_bg(), rgb(OLD));
+    assert_eq!(term.program_color_sequences(), set);
+    term.process(b"\x1b]110\x07\x1b]111\x07");
+    assert_eq!(term.default_fg(), rgb((1, 2, 3)));
+    assert_eq!(term.default_bg(), rgb(NEW));
+    assert_eq!(term.program_color_sequences(), "");
+    // Back under the host, a change applies again.
+    term.set_host_default_colors(None, Some(rgb((9, 9, 9))));
+    assert_eq!(term.default_bg(), rgb((9, 9, 9)));
+}
+
+#[test]
+fn colours_only_the_host_set_are_not_the_programs() {
+    let mut term = hosted();
+    term.set_cursor_color(rgb((4, 5, 6)));
+    term.set_host_default_colors(Some(rgb((1, 2, 3))), Some(rgb(NEW)));
+    assert_eq!(term.program_color_sequences(), "");
+    // An embedder's setter takes the colour back from the program.
+    term.process(b"\x1b]10;#101010\x07\x1b]11;#202020\x07\x1b]12;#303030\x07");
+    term.set_default_fg(rgb((1, 1, 1)));
+    term.set_default_bg(rgb((2, 2, 2)));
+    term.set_cursor_color(rgb((3, 3, 3)));
+    assert_eq!(term.program_color_sequences(), "");
+    term.process(b"\x1b]12;#030303\x07");
+    assert_eq!(term.program_color_sequences(), "\x1b]12;#030303\x07");
+    term.process(b"\x1b]112\x07");
+    assert_eq!(term.program_color_sequences(), "");
+}
+
+#[test]
+fn a_reset_keeps_a_programs_default_as_the_programs() {
+    let mut term = hosted();
+    term.process(b"\x1b]11;#000000\x07\x1bc");
+    assert_eq!(term.program_color_sequences(), "\x1b]11;#000000\x07");
+}
+
+#[test]
+fn xtpopcolors_restores_which_defaults_are_the_programs() {
+    let mut term = hosted();
+    term.process(b"\x1b]11;#000000\x07\x1b[#P\x1b]111\x07\x1b]10;#101010\x07\x1b[#Q");
+    assert_eq!(term.program_color_sequences(), "\x1b]11;#000000\x07");
+    term.set_host_default_colors(Some(rgb((1, 2, 3))), Some(rgb(NEW)));
+    assert_eq!(term.default_fg(), rgb((1, 2, 3)), "popped to the host's");
+    assert_eq!(term.default_bg(), rgb(OLD), "popped to the program's");
+}
+
+#[test]
+fn the_saved_titles_and_palettes_are_built_again_on_a_reset_terminal() {
+    let mut source = hosted();
+    assert_eq!(source.saved_state_sequences(), "");
+    source.process(b"\x1b]2;one\x07\x1b[22t\x1b]2;two\x07\x1b[22t\x1b]2;now\x07");
+    source.process(b"\x1b]4;1;#010101\x07\x1b]11;#000000\x07\x1b[#P");
+    source.process(b"\x1b]104\x07\x1b]111\x07\x1b]10;#020202\x07\x1b]4;200;#030303\x07\x1b[#P");
+    source.process(b"\x1b]110\x07\x1b]12;#040404\x07");
+    let mut copy = hosted();
+    copy.process(source.saved_state_sequences().as_bytes());
+    assert_eq!(copy.program_color_sequences(), "", "the current colours");
+    copy.process(format!("\x1b]2;now\x07{}", source.program_color_sequences()).as_bytes());
+    assert_eq!(copy.saved_state_sequences(), source.saved_state_sequences());
+    for pop in ["", "\x1b[#Q\x1b[23t", "\x1b[#Q\x1b[23t"] {
+        source.process(pop.as_bytes());
+        copy.process(pop.as_bytes());
+        assert_eq!(copy.title(), source.title(), "{pop:?}");
+        assert_eq!(
+            copy.program_color_sequences(),
+            source.program_color_sequences(),
+            "{pop:?}"
+        );
+    }
+    assert_eq!(copy.title(), "one");
+    assert_eq!(copy.saved_state_sequences(), "");
+}

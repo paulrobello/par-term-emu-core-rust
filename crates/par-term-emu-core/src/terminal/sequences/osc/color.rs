@@ -98,6 +98,10 @@ fn handle_dynamic_color(
     }
     if let Some((r, g, b)) = Terminal::parse_color_spec(data) {
         *slot = Color::Rgb(r, g, b);
+        // `dynamic_color_slot` accepts only 10, 11 and 12.
+        if let Ok(code) = command.parse::<usize>() {
+            theme.program_dynamic[code - 10] = true;
+        }
     }
 }
 
@@ -171,16 +175,19 @@ pub(crate) fn handle_osc_color(
             handle_dynamic_color(theme, response, disable_insecure_sequences, command, params);
         }
         "110" if !disable_insecure_sequences => {
+            theme.program_dynamic[0] = false;
             theme.default_fg = theme
                 .configured_fg
                 .unwrap_or_else(|| ColorThemeState::default().default_fg);
         }
         "111" if !disable_insecure_sequences => {
+            theme.program_dynamic[1] = false;
             theme.default_bg = theme
                 .configured_bg
                 .unwrap_or_else(|| ColorThemeState::default().default_bg);
         }
         "112" if !disable_insecure_sequences => {
+            theme.program_dynamic[2] = false;
             theme.cursor_color = theme
                 .configured_cursor
                 .unwrap_or_else(|| ColorThemeState::default().cursor_color);

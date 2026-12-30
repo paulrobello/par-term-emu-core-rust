@@ -3,12 +3,13 @@
 //! These structs capture a complete, clonable snapshot of terminal state
 //! at a point in time, enabling efficient restore for replay navigation.
 
-use super::state::MAX_KEYBOARD_STACK;
+use super::state::{MAX_KEYBOARD_STACK, MAX_TITLE_STACK};
 use crate::cell::{Cell, CellFlags};
 use crate::cell_borders::{BorderSet, BorderStore};
 use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::mouse::{MouseEncoding, MouseMode};
+use crate::terminal::AttributeChangeExtent;
 use crate::terminal::Charset;
 use crate::terminal::Terminal;
 use crate::zone::Zone;
@@ -220,6 +221,19 @@ pub struct TerminalSnapshot {
     // --- Terminal modes and state ---
     /// Terminal title
     pub title: String,
+    /// The titles pushed by XTWINOPS 22, oldest first. Not written to a
+    /// snapshot file, like the three modes below.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub title_stack: Vec<String>,
+    /// Sixel display mode (DECSET 80)
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub sixel_display_mode: bool,
+    /// Attribute change extent (DECSACE)
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub attribute_change_extent: AttributeChangeExtent,
+    /// Drop-target reporting (DECSET 2032)
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub drop_target_reporting: bool,
     /// Auto-wrap mode (DECAWM)
     pub auto_wrap: bool,
     /// Origin mode (DECOM)
@@ -304,7 +318,12 @@ impl TerminalSnapshot {
             .sum();
 
         let tab_stops_size = self.tab_stops.len();
-        let title_size = self.title.len();
+        let title_size = self.title.len()
+            + self
+                .title_stack
+                .iter()
+                .map(|title| std::mem::size_of::<String>() + title.len())
+                .sum::<usize>();
         let border_size = self.border_sets.len() * std::mem::size_of::<BorderSet>();
 
         let link_size: usize = self
@@ -414,6 +433,10 @@ impl Terminal {
             saved_underline_color: self.saved_state[0].saved_underline_color,
             saved_flags: self.saved_state[0].saved_flags,
             title: self.title_state.title.clone(),
+            title_stack: self.title_state.title_stack.clone(),
+            sixel_display_mode: self.modes.sixel_display_mode,
+            attribute_change_extent: self.modes.attribute_change_extent,
+            drop_target_reporting: self.modes.drop_target_reporting,
             auto_wrap: self.modes.auto_wrap,
             origin_mode: self.modes.origin_mode,
             insert_mode: self.modes.insert_mode,
@@ -538,6 +561,12 @@ impl Terminal {
         self.saved_state[0].saved_underline_color = snap.saved_underline_color;
         self.saved_state[0].saved_flags = snap.saved_flags;
         self.title_state.title = snap.title;
+        let mut titles = snap.title_stack;
+        titles.drain(..titles.len().saturating_sub(MAX_TITLE_STACK));
+        self.title_state.title_stack = titles;
+        self.modes.sixel_display_mode = snap.sixel_display_mode;
+        self.modes.attribute_change_extent = snap.attribute_change_extent;
+        self.modes.drop_target_reporting = snap.drop_target_reporting;
         self.modes.auto_wrap = snap.auto_wrap;
         self.modes.origin_mode = snap.origin_mode;
         self.modes.insert_mode = snap.insert_mode;
@@ -635,6 +664,10 @@ impl Terminal {
         // them back.
         snap.hidden_keyboard_flags = 0;
         snap.hidden_keyboard_stack.clear();
+        snap.title_stack.clear();
+        snap.sixel_display_mode = false;
+        snap.attribute_change_extent = AttributeChangeExtent::default();
+        snap.drop_target_reporting = false;
         // A wrap pending on the main screen's last column is the saved line's:
         // without it the new process would print over its last character.
         let wrap = !snap.alt_screen_active
@@ -732,6 +765,10 @@ mod tests {
             saved_underline_color: None,
             saved_flags: CellFlags::default(),
             title: String::new(),
+            title_stack: Vec::new(),
+            sixel_display_mode: false,
+            attribute_change_extent: AttributeChangeExtent::Rectangle,
+            drop_target_reporting: false,
             auto_wrap: true,
             origin_mode: false,
             insert_mode: false,

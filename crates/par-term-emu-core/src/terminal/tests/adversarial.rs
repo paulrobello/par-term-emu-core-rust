@@ -671,3 +671,40 @@ fn styled_export_carries_sgr() {
     replay.process(styled.replace('\n', "\r\n").as_bytes());
     assert_eq!(replay.export_styled(), styled);
 }
+
+/// r5-core-11: a zero size is refused, so nothing that follows the size moves.
+#[test]
+fn a_resize_to_a_zero_dimension_changes_nothing() {
+    let state = |term: &mut Terminal| {
+        (
+            term.size(),
+            (term.margins.left_margin, term.margins.right_margin),
+            (
+                term.margins.scroll_region_top,
+                term.margins.scroll_region_bottom,
+            ),
+            term.tab_stops.clone(),
+            term.evaluate_badge(),
+            term.pixel_size(),
+        )
+    };
+    for xterm in [false, true] {
+        for (cols, rows) in [(5, 0), (0, 4), (0, 0)] {
+            let mut term = Terminal::with_scrollback(20, 4, 5);
+            term.set_xterm_resize(xterm);
+            term.set_pixel_size(200, 80);
+            term.set_badge_format(Some("\\(session.columns)x\\(session.rows)".into()));
+            term.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+            let history = term.grid.scrollback_len();
+            let before = state(&mut term);
+            term.start_recording(None);
+            term.resize(cols, rows);
+            assert_eq!(term.resize_with_viewport(cols, rows, 1), 1);
+            assert_eq!(term.resize_with_viewport(cols, rows, 99), history);
+            drop(term.resize_deferred(cols, rows));
+            let session = term.stop_recording().unwrap();
+            assert!(!term.export_asciicast(&session).contains("\"r\""));
+            assert_eq!(state(&mut term), before, "{cols}x{rows}, xterm {xterm}");
+        }
+    }
+}

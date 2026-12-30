@@ -515,3 +515,20 @@ fn prompts_after_c_and_d_open_zones_on_the_same_row() {
     t.process(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
     assert_eq!(t.get_zones().len(), 4);
 }
+
+#[test]
+fn the_open_zone_ends_at_the_primary_cursor_until_its_close() {
+    let mut t = Terminal::with_scrollback(20, 4, 10);
+    assert_eq!(t.open_zone(), None);
+    t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne");
+    let open = t.open_zone().expect("output zone");
+    assert_eq!(open.zone_type, crate::zone::ZoneType::Output);
+    let cursor = t.grid.screen_top_row() + t.cursor.row;
+    assert_eq!(open.abs_row_end, cursor);
+    assert!(cursor > t.cursor.row, "the screen has scrolled");
+    // The alternate screen's cursor is not the zone's.
+    t.process(b"\x1b[?1049h\x1b[H");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(cursor));
+    t.process(b"\x1b[?1049l\x1b]133;D;0\x07");
+    assert_eq!(t.open_zone(), None);
+}
