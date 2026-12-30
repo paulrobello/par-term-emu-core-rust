@@ -275,23 +275,14 @@ impl WindowSession {
         }
         self.renderer.set_overlay(None);
     }
-    /// One key while the menu is up: Escape closes, Up/Down move the
-    /// selection (wrapping, skipping the header and footer), Enter
-    /// dispatches the selected action through [`Self::menu_click`], and
-    /// everything else is consumed (a modal owns the keyboard).
-    pub(super) fn menu_key(
-        &mut self,
-        conn: &mut crate::mux::attach::conn::AttachConn,
-        ev: &TermKeyEvent,
-    ) {
+    /// One functional key while the menu is up: Up/Down move the selection
+    /// (wrapping, skipping the header and footer), everything else is
+    /// consumed (a modal owns the keyboard).
+    pub(super) fn menu_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
         match (ev.key(), ev.modifiers) {
-            (TermKey::Escape, _) => self.leave_menu(),
             (TermKey::Up, 0) => self.menu_move(-1),
             (TermKey::Down, 0) => self.menu_move(1),
-            // A CSI-u Enter (kitty keyboard protocol) rides the key
-            // route; the plain CR byte lands in `menu_byte`.
-            (TermKey::Enter, 0) => self.menu_enter(conn),
             _ => {}
         }
     }

@@ -10,8 +10,6 @@ use crate::mux::attach::panels::{
     PROMPT_PROMOTE_PANE_OVERLAY_TITLE, PROMPT_SETTING_OVERLAY_TITLE, PROMPT_WINDOW_OVERLAY_TITLE,
     PROMPT_WORKSPACE_OVERLAY_TITLE,
 };
-use crate::mux::attach::text_input::prompt_text_char;
-use par_term_emu_core::keyboard::TermKeyEvent;
 
 impl WindowSession {
     /// Open the prompt modal for `target`: the rename flows seed the
@@ -137,32 +135,6 @@ impl WindowSession {
             _ => {}
         }
         matches!(self.modals.current, Modal::Prompt(_))
-    }
-    /// One key event while the prompt is up: characters append, Escape
-    /// cancels, everything else is consumed (the byte path carries the
-    /// controls).
-    pub(super) fn prompt_key(
-        &mut self,
-        conn: &mut crate::mux::attach::conn::AttachConn,
-        ev: &TermKeyEvent,
-    ) {
-        let _ = conn;
-        use par_term_emu_core::keyboard::TermKey;
-        match ev.key() {
-            TermKey::Char => {
-                if let (Some(ch), Modal::Prompt(prompt)) =
-                    (prompt_text_char(ev), &mut self.modals.current)
-                {
-                    prompt.text.push(ch);
-                }
-            }
-            TermKey::Escape => {
-                self.leave_prompt();
-                return;
-            }
-            _ => {}
-        }
-        self.refresh_prompt();
     }
     /// Commit the prompt: the pane spelling sets the sticky user title
     /// (`select-pane -T`), the window and workspace spellings rename

@@ -127,7 +127,7 @@ fn picker_chord_opens_navigates_and_selects_with_resync() {
     // Down moves the cursor to the second window row without leaving
     // the live filter; Enter activates — the wire sees the
     // switch-client landing and the re-seed's queries (the resync).
-    session.picker_key(
+    session.route_key(
         &mut conn,
         &par_term_emu_core::keyboard::TermKeyEvent::functional(
             par_term_emu_core::keyboard::TermKey::Down,

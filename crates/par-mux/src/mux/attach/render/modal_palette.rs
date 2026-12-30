@@ -395,13 +395,10 @@ impl WindowSession {
         matches!(self.modals.current, Modal::Palette(_))
     }
 
-    /// One key event while the palette is up (the CSI-u / functional
-    /// spellings; plain bytes land in [`Self::palette_byte`]).
-    pub(super) fn palette_key(&mut self, conn: &mut AttachConn, ev: &TermKeyEvent) {
+    /// One functional key while the palette is up: the arrows move.
+    pub(super) fn palette_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
         match (ev.key(), ev.modifiers) {
-            (TermKey::Escape, _) => self.palette_cancel(),
-            (TermKey::Enter, 0) => self.palette_activate(conn),
             (TermKey::Up, 0) => self.palette_move(-1, 0),
             (TermKey::Down, 0) => self.palette_move(1, 0),
             (TermKey::Left, 0) => self.palette_move(0, -1),
