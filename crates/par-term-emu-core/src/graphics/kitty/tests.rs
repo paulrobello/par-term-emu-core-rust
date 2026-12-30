@@ -3581,6 +3581,25 @@ fn a_virtual_placement_is_held_to_the_largest_image() {
 }
 
 #[test]
+fn a_graphics_export_with_the_largest_virtual_placement_imports() {
+    let mut term = crate::terminal::Terminal::new(20, 8);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=p,i=1,p=2,U=1,c=4294967295,r=4294967295,q=2\x1b\\");
+    let json = term.graphics_store().export_json().unwrap();
+    let mut restored = crate::terminal::Terminal::new(20, 8);
+    restored.graphics_store_mut().import_json(&json).unwrap();
+    assert_eq!(restored.graphics_count(), 1);
+    let sizes: Vec<_> = restored
+        .graphics_store()
+        .all_virtual_placements()
+        .values()
+        .map(|g| (g.width, g.height))
+        .collect();
+    let max = crate::graphics::MAX_IMAGE_DIMENSION;
+    assert_eq!(sizes, [(max, max)]);
+}
+
+#[test]
 fn a_frame_takes_base_0_as_no_base() {
     let mut term = crate::terminal::Terminal::new(20, 8);
     term.process(b"\x1b_Ga=t,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
