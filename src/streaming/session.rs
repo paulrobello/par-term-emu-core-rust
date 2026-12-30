@@ -15,7 +15,7 @@ use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{
     CellBorderUpdate, DamageRange, InlineImageFrame, ServerMessage, ThemeInfo,
 };
-use crate::terminal::Terminal;
+use crate::terminal::{keyboard_push_sequences, Terminal};
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -437,6 +437,8 @@ pub struct OutputProducer {
     sender: mpsc::Sender<OutputChunk>,
     /// Shared with the session: see `StreamSessionState::images_hidden`.
     images_hidden: Arc<AtomicBool>,
+    /// Shared with the session: see `StreamSessionState::announces_state`.
+    announces_state: Arc<AtomicBool>,
     /// Shared with the session: the text queued so far, for a joiner's cut.
     applied: Arc<AtomicU64>,
     state: Mutex<ProducerState>,
@@ -505,6 +507,7 @@ impl OutputProducer {
     /// them, then its size if that changed. Call with the terminal locked, so
     /// that no later output gets between, then [`Self::pump`] unlocked.
     pub fn queue_events(&self, terminal: &mut Terminal) {
+        self.announces_state.store(true, Ordering::Relaxed);
         let messages: Vec<ServerMessage> = terminal
             .poll_events()
             .into_iter()
@@ -635,17 +638,18 @@ fn opens_with_reset(data: &str) -> bool {
     data.starts_with(SCREEN_RESET) || data.starts_with("\x1bc")
 }
 
-/// The keyboard protocol state a screen restore leaves to its caller. The
-/// flags are pushed over a zero entry, so the program's own pop clears them.
+/// The keyboard protocol state a screen restore leaves to its caller: the
+/// flag stack, so the viewer follows a program's pop, and the current flags.
 pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
-    let mut out = String::from("\x1b[=0u");
-    let flags = terminal.keyboard_flags();
-    if flags != 0 {
-        out.push_str(&format!("\x1b[>{flags}u"));
-    }
+    let stack = terminal.keyboard_stack();
+    // Bounds what one program's pushes can add to a frame.
+    let newest = &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..];
+    let mut out = keyboard_push_sequences(newest, terminal.keyboard_flags());
     out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
     out
 }
+
+const MAX_REPLAYED_KEYBOARD_ENTRIES: usize = 16;
 
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
@@ -736,6 +740,10 @@ pub struct StreamSessionState {
     /// Images were replayed to a viewer while the alternate screen was up,
     /// so it lacks the main screen's and gets them when that returns.
     images_hidden: Arc<AtomicBool>,
+    /// A producer announces the terminal's title, badge and pointer shape, so
+    /// a lag resync repeats them. An embedder that announces them by hand may
+    /// hold values the terminal does not.
+    announces_state: Arc<AtomicBool>,
     /// Broadcast channel for sending output to all clients in this session
     pub(crate) broadcast_tx: broadcast::Sender<ServerMessage>,
     /// Channel for sending output data into the broadcaster loop (bounded for backpressure)
@@ -934,6 +942,7 @@ impl StreamSessionState {
             send_initial_screen,
             graphics_panes: RwLock::new(None),
             images_hidden: Arc::default(),
+            announces_state: Arc::default(),
             connected_pane: RwLock::new(None),
             mux_cwd: Mutex::new(None),
             drop_cells: AtomicBool::new(false),
@@ -1305,6 +1314,29 @@ impl StreamSessionState {
             .0
     }
 
+    /// The directory a viewer is told, with its OSC 7 host and SEC-128
+    /// locality: the session terminal's own OSC 7 state first, else the mux
+    /// factory's daemon-known pane path (card 01a1ce6a criterion 1 — a
+    /// mirror's screen replay rarely carries an OSC 7). A cwd with no host is
+    /// local by construction.
+    fn directory_locked(
+        &self,
+        terminal: &Terminal,
+    ) -> (Option<String>, Option<String>, Option<bool>) {
+        let (cwd, host) = match terminal.current_directory() {
+            Some(cwd) => (
+                cwd.to_string(),
+                terminal.shell_integration().hostname().map(str::to_string),
+            ),
+            None => match &*self.mux_cwd.lock() {
+                Some(known) => known.clone(),
+                None => return (None, None, None),
+            },
+        };
+        let local = par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
+        (Some(cwd), host, Some(local))
+    }
+
     /// [`Self::build_connect_message`] plus the producer's applied-output
     /// offset read under the same terminal lock as the snapshot.
     fn connect_message_at(
@@ -1352,28 +1384,7 @@ impl StreamSessionState {
 
         let badge = terminal.evaluate_badge();
         let faint_alpha = Some(terminal.faint_text_alpha());
-        // The cwd in the handshake: the session terminal's own OSC 7 state
-        // first, else the mux factory's daemon-known pane path (card
-        // 01a1ce6a criterion 1 — a mirror's screen replay rarely carries an
-        // OSC 7, so the fallback is the usual mux answer). Locality rides
-        // the OSC 7 hostname under the SEC-128 rule; a cwd with no host is
-        // local by construction.
-        let (cwd, cwd_hostname, cwd_is_local) = match terminal.current_directory() {
-            Some(cwd) => {
-                let host = terminal.shell_integration().hostname().map(str::to_string);
-                let local =
-                    par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
-                (Some(cwd.to_string()), host, Some(local))
-            }
-            None => match &*self.mux_cwd.lock() {
-                Some((cwd, host)) => {
-                    let local =
-                        par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref());
-                    (Some(cwd.clone()), host.clone(), Some(local))
-                }
-                None => (None, None, None),
-            },
-        };
+        let (cwd, cwd_hostname, cwd_is_local) = self.directory_locked(&terminal);
         let mok_mode = Some(terminal.modify_other_keys_mode() as u32);
 
         let handshake_id = match &*self.connected_pane.read() {
@@ -1582,12 +1593,24 @@ impl StreamSessionState {
         let graphics = self.graphics_replay(terminal, MAX_CONNECT_REPLAY_BYTES);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
         // The lost frames may have changed these; no restore names them.
-        if self.graphics_panes.read().is_some() {
+        let mirrored = self.graphics_panes.read().is_some();
+        if mirrored || self.announces_state.load(Ordering::Relaxed) {
             frames.push(ServerMessage::title(terminal.title().to_string()));
             frames.push(ServerMessage::badge_changed(terminal.evaluate_badge()));
             frames.push(ServerMessage::pointer_shape_changed(
                 terminal.pointer_shape().map(str::to_string),
             ));
+            let (cwd, hostname, is_local) = self.directory_locked(terminal);
+            if let Some(new_cwd) = cwd {
+                frames.push(ServerMessage::CwdChanged {
+                    old_cwd: None,
+                    new_cwd,
+                    hostname,
+                    username: None,
+                    timestamp: None,
+                    is_local,
+                });
+            }
         }
         if let Some(borders) = Self::border_snapshot_message_locked(terminal) {
             frames.push(borders);
@@ -1934,6 +1957,7 @@ impl StreamSessionState {
         Arc::new(OutputProducer {
             sender: self.output_tx.clone(),
             images_hidden: Arc::clone(&self.images_hidden),
+            announces_state: Arc::clone(&self.announces_state),
             applied,
             state: Mutex::new(ProducerState {
                 queue: VecDeque::new(),
@@ -3128,6 +3152,98 @@ mod tests {
         for osc in ["]4;", "]10;", "]11;", "]12;"] {
             assert!(!screen.contains(osc), "{screen:?}");
         }
+    }
+
+    /// A lag resync repeats the title, badge and pointer shape that a
+    /// session announces from its terminal, and only then.
+    #[test]
+    fn a_lag_resync_repeats_the_state_a_producer_announces() {
+        let (session, terminal) = producing_session();
+        terminal
+            .write()
+            .process(b"\x1b]0;TITLE\x07\x1b]1337;SetBadgeFormat=QkFER0U=\x07\x1b]22;pointer\x07");
+        assert_eq!(session.lag_resync_frames().len(), 2, "no producer");
+
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
+        let frames = session.lag_resync_frames();
+        assert!(frames
+            .iter()
+            .any(|f| matches!(f, ServerMessage::Title { title } if title == "TITLE")));
+        assert!(frames.iter().any(
+            |f| matches!(f, ServerMessage::BadgeChanged { badge: Some(badge) } if badge == "BADGE")
+        ));
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
+        )));
+    }
+
+    /// A lag resync repeats a mirror's working directory as the handshake
+    /// names it, and nothing when none is known.
+    #[test]
+    fn a_lag_resync_repeats_the_mirrors_directory() {
+        let (session, _) = producing_session();
+        *session.graphics_panes.write() = Some(Default::default());
+        let directory = || {
+            session
+                .lag_resync_frames()
+                .into_iter()
+                .find_map(|f| match f {
+                    ServerMessage::CwdChanged {
+                        old_cwd: None,
+                        new_cwd,
+                        hostname,
+                        username: None,
+                        timestamp: None,
+                        is_local,
+                    } => Some((new_cwd, hostname, is_local)),
+                    _ => None,
+                })
+        };
+        session.update_mux_cwd("/srv/x".into(), Some("elsewhere.invalid".into()));
+        let ServerMessage::Connected {
+            cwd,
+            cwd_hostname,
+            cwd_is_local,
+            ..
+        } = session.build_connect_message("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let want = (cwd.expect("cwd"), cwd_hostname, cwd_is_local);
+        assert_eq!(want.2, Some(false));
+        assert_eq!(directory(), Some(want));
+
+        session.clear_mux_cwd();
+        assert_eq!(directory(), None);
+    }
+
+    /// A viewer gets the whole keyboard stack, so it follows a nested
+    /// program's pop back to the shell's flags. Only the newest 16 entries
+    /// are sent.
+    #[test]
+    fn a_viewer_follows_a_keyboard_pop() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(b"\x1b[>5u\x1b[>7u");
+        let mut viewer = Terminal::new(80, 24);
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                viewer.process(data.as_bytes());
+            }
+        }
+        assert_eq!(viewer.keyboard_flags(), 7);
+        viewer.process(b"\x1b[<1u");
+        assert_eq!(viewer.keyboard_flags(), 5);
+
+        for flags in 1..=20 {
+            terminal.write().push_keyboard_flags(flags);
+        }
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(keyboard_state_sequences(&terminal.read()).as_bytes());
+        assert_eq!(viewer.keyboard_flags(), 20);
+        assert_eq!(viewer.keyboard_stack().len(), 16);
     }
 
     /// A join, a refresh and a lag resync show the program's colors, also on

@@ -14,7 +14,7 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
-use crate::mux::client::closing_flags;
+use crate::mux::client::{closing_flags, colors_token};
 use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream_bounded, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
@@ -87,6 +87,7 @@ pub struct StreamDecoder {
     seeded: bool,
     open: Option<(u32, Vec<String>)>,
     keyboard: Option<(u16, u8)>,
+    colors: Option<String>,
     /// The export generation of the last replay reply that named one.
     fence: Option<u64>,
     /// What the last later reply's closing line said, if it was a replay.
@@ -94,12 +95,14 @@ pub struct StreamDecoder {
 }
 
 /// What a `refresh-client -t <pane>` reply says about the pane it redraws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReplayFlags {
     /// The pane resizes the xterm.js way.
     pub(crate) reflow: bool,
     /// Its Kitty keyboard flags and modifyOtherKeys level.
     pub(crate) keyboard: Option<(u16, u8)>,
+    /// Its program colours, see [`StreamDecoder::colors`].
+    pub(crate) colors: Option<String>,
 }
 
 impl StreamReader {
@@ -113,6 +116,11 @@ impl StreamReader {
     /// See [`StreamDecoder::keyboard`].
     pub fn keyboard(&self) -> Option<(u16, u8)> {
         self.decoder.keyboard()
+    }
+
+    /// See [`StreamDecoder::colors`].
+    pub fn colors(&self) -> Option<&str> {
+        self.decoder.colors()
     }
 
     /// The next event, or `Ok(None)` at EOF.
@@ -152,13 +160,21 @@ impl StreamDecoder {
         self.keyboard
     }
 
+    /// The colours a program set in the pane as the seed reply's header
+    /// named them (`colors=`): OSC 4, 10, 11 and 12 sequences, empty when it
+    /// set none. The seed bytes do not carry them. `None` before the seed,
+    /// from an older daemon, and for a token that is not only colours.
+    pub fn colors(&self) -> Option<&str> {
+        self.colors.as_deref()
+    }
+
     /// The flags of the [`StreamEvent::Reply`] just returned, `Some` when
     /// that reply is a replay: its body is the screen, where the replies to
     /// size reports and input have none.
     // The attach popup's, which not every build has.
     #[cfg_attr(not(feature = "attach"), allow(dead_code))]
     pub(crate) fn replay_flags(&self) -> Option<ReplayFlags> {
-        self.replay
+        self.replay.clone()
     }
 
     /// Decode one line (its `\n` stripped): `Some` when it completes an
@@ -181,7 +197,12 @@ impl StreamDecoder {
                         let (generation, reflow, keyboard) = closing_flags(line);
                         // Without one, nothing proves what the screen covers.
                         self.fence = generation;
-                        self.replay = Some(ReplayFlags { reflow, keyboard });
+                        let colors = colors_token(line.split_whitespace().skip(3));
+                        self.replay = Some(ReplayFlags {
+                            reflow,
+                            keyboard,
+                            colors,
+                        });
                     }
                     return Some(StreamEvent::Reply { ok, body });
                 }
@@ -190,6 +211,9 @@ impl StreamDecoder {
                 }
                 self.seeded = true;
                 self.keyboard = body.first().and_then(|header| keyboard_state(header));
+                self.colors = body
+                    .first()
+                    .and_then(|header| colors_token(header.split_whitespace()));
                 return Some(seed_event(&body));
             }
             _ => {}
@@ -1107,7 +1131,8 @@ mod tests {
             decoder.replay_flags(),
             Some(ReplayFlags {
                 reflow: true,
-                keyboard: None
+                keyboard: None,
+                colors: None
             })
         );
         assert!(!output(&mut decoder, 7));
@@ -1117,6 +1142,28 @@ mod tests {
         feed(&mut decoder, &replay);
         feed(&mut decoder, &["%pane-respawned %3"]);
         assert!(output(&mut decoder, 1), "a respawn starts over");
+    }
+
+    #[test]
+    fn program_colours_ride_the_seed_header_and_the_replay_close() {
+        // OSC 10;#aabbcc BEL
+        let token = "colors=G10xMDsjYWFiYmNjBw==";
+        let sequences = "\x1b]10;#aabbcc\x07";
+        let mut decoder = StreamDecoder::default();
+        assert_eq!(decoder.colors(), None);
+        let header = format!("pane %3 80x24 kbd=0 mok=0 {token}");
+        feed(&mut decoder, &["%begin 1 1 1", &header, "%end 1 1 1"]);
+        assert_eq!(decoder.colors(), Some(sequences));
+        let close = format!("%end 1 2 1 gen=7 {token}");
+        feed(&mut decoder, &["%begin 1 2 1", "screen", &close]);
+        let replay = decoder.replay_flags().expect("a replay");
+        assert_eq!(replay.colors.as_deref(), Some(sequences));
+        feed(
+            &mut decoder,
+            &["%begin 1 3 1", "screen", "%end 1 3 1 colors="],
+        );
+        let replay = decoder.replay_flags().expect("a replay");
+        assert_eq!(replay.colors.as_deref(), Some(""));
     }
 
     #[test]

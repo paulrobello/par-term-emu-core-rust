@@ -296,20 +296,51 @@ impl Default for RecordingState {
     }
 }
 
-/// Keyboard protocol state: Kitty flags, per-screen stacks, and modifyOtherKeys mode.
+/// cap: Entries of the Kitty keyboard flag stack of one screen; a push past it drops the oldest.
+pub(crate) const MAX_KEYBOARD_STACK: usize = 4096;
+
+/// cap: Titles held by the window title stack; a push past it drops the oldest.
+const MAX_TITLE_STACK: usize = 10;
+
+/// Keyboard protocol state: Kitty flags and stack per screen, and modifyOtherKeys mode.
 ///
 /// Extracted from `Terminal` for cohesion (ARC-001).
 #[derive(Default)]
 pub(crate) struct KeyboardState {
     /// Kitty keyboard protocol flags (progressive enhancement)
     pub(crate) keyboard_flags: u16,
-    /// Stack for keyboard protocol flags (main screen)
+    /// The visible screen's stack for keyboard protocol flags
     pub(crate) keyboard_stack: Vec<u16>,
-    /// Stack for keyboard protocol flags (alternate screen)
-    pub(crate) keyboard_stack_alt: Vec<u16>,
+    /// The main screen's flags while the alternate screen is shown; 0 otherwise
+    pub(crate) hidden_flags: u16,
+    /// The main screen's stack while the alternate screen is shown
+    pub(crate) hidden_stack: Vec<u16>,
     /// modifyOtherKeys mode (XTerm extension for enhanced keyboard input)
     /// 0 = disabled, 1 = report modifiers for special keys, 2 = report modifiers for all keys
     pub(crate) modify_other_keys_mode: u8,
+}
+
+impl KeyboardState {
+    /// Save the current flags on the stack and make `flags` current.
+    pub(crate) fn push_flags(&mut self, flags: u16) {
+        if self.keyboard_stack.len() >= MAX_KEYBOARD_STACK {
+            self.keyboard_stack.remove(0);
+        }
+        self.keyboard_stack.push(self.keyboard_flags);
+        self.keyboard_flags = flags;
+    }
+
+    /// Set the main screen's pair aside; the alternate screen starts with none.
+    pub(crate) fn enter_alternate(&mut self) {
+        self.hidden_flags = std::mem::take(&mut self.keyboard_flags);
+        self.hidden_stack = std::mem::take(&mut self.keyboard_stack);
+    }
+
+    /// Drop the alternate screen's pair and bring the main screen's back.
+    pub(crate) fn leave_alternate(&mut self) {
+        self.keyboard_flags = std::mem::take(&mut self.hidden_flags);
+        self.keyboard_stack = std::mem::take(&mut self.hidden_stack);
+    }
 }
 
 /// Synchronized update state (DEC 2026).
@@ -473,6 +504,26 @@ pub(crate) struct TitleState {
     /// Default: empty (no response) for security
     /// Common values: "par-term", "vt100", or custom identification
     pub(crate) answerback_string: Option<String>,
+}
+
+impl TitleState {
+    /// Push `title` on the title stack.
+    pub(crate) fn push_title(&mut self, title: String) {
+        if self.title_stack.len() >= MAX_TITLE_STACK {
+            self.title_stack.remove(0);
+        }
+        self.title_stack.push(title);
+    }
+
+    /// Restore the newest pushed title. Returns it when the title changed.
+    pub(crate) fn pop_title(&mut self) -> Option<String> {
+        let title = self.title_stack.pop()?;
+        if title == self.title {
+            return None;
+        }
+        self.title = title.clone();
+        Some(title)
+    }
 }
 
 /// The pointer shape the host terminal was asked to adopt (OSC 22 in its

@@ -64,6 +64,10 @@ impl Grid {
     /// Replace the zones with those of a snapshot, which may come from a file.
     pub(in crate::grid) fn restore_zones(&mut self, zones: &[Zone]) {
         self.zones = zones[zones.len().saturating_sub(MAX_ZONES)..].to_vec();
+        // The zones come from an untrusted state file.
+        for command in self.zones.iter_mut().filter_map(|z| z.command.as_mut()) {
+            crate::shell_integration::cut_command(command);
+        }
         self.forget_zone_order();
     }
 

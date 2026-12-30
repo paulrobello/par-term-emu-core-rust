@@ -371,7 +371,7 @@ impl StreamingServer {
                                 output_cut = cut;
                                 replies
                                     .into_iter()
-                                    .filter(|reply| image_wanted(reply, &subscriptions))
+                                    .filter(|reply| resync_frame_wanted(reply, &subscriptions))
                                     .collect()
                             } else {
                             self
@@ -445,7 +445,7 @@ impl StreamingServer {
                             let (frames, cut) = session.lag_resync(&output_rx);
                             output_cut = cut;
                             for frame in frames {
-                                if !image_wanted(&frame, &subscriptions) {
+                                if !resync_frame_wanted(&frame, &subscriptions) {
                                     continue;
                                 }
                                 if !draws_borders && is_border_frame(&frame) {
@@ -958,6 +958,34 @@ mod close_and_refusal_tests {
 mod tests {
     use super::*;
 
+    /// The state frames of a lag resync follow the viewer's subscription.
+    #[test]
+    fn a_lag_resync_keeps_to_the_viewers_subscription() {
+        use crate::streaming::protocol::EventType;
+
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = StreamSessionState::new("s".into(), Arc::clone(&terminal), None, true);
+        terminal.write().process(b"\x1b]0;TITLE\x07");
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
+        let only_output = Some([EventType::Output].into_iter().collect());
+        let kept: Vec<_> = session
+            .lag_resync_frames()
+            .into_iter()
+            .filter(|frame| resync_frame_wanted(frame, &only_output))
+            .collect();
+        assert!(kept
+            .iter()
+            .any(|f| matches!(f, ServerMessage::Output { .. })));
+        assert!(!kept.iter().any(|f| matches!(
+            f,
+            ServerMessage::Title { .. }
+                | ServerMessage::BadgeChanged { .. }
+                | ServerMessage::PointerShapeChanged { .. }
+        )));
+    }
+
     /// A viewer that joins after the title was set is told it at connect.
     #[tokio::test]
     async fn a_late_viewer_is_told_the_current_title() {
@@ -1198,13 +1226,20 @@ mod keepalive_tests {
     }
 }
 
-/// Whether a refresh or resync frame goes to this viewer: an image only to
-/// one that takes graphics events, everything else always.
-fn image_wanted(
+/// Whether a refresh or resync frame goes to this viewer: an image or a
+/// state frame only to one that takes its event, everything else always.
+fn resync_frame_wanted(
     msg: &ServerMessage,
     subscriptions: &Option<std::collections::HashSet<crate::streaming::protocol::EventType>>,
 ) -> bool {
-    !matches!(msg, ServerMessage::InlineImage { .. }) || should_send(msg, subscriptions)
+    !matches!(
+        msg,
+        ServerMessage::InlineImage { .. }
+            | ServerMessage::Title { .. }
+            | ServerMessage::BadgeChanged { .. }
+            | ServerMessage::PointerShapeChanged { .. }
+            | ServerMessage::CwdChanged { .. }
+    ) || should_send(msg, subscriptions)
 }
 
 impl StreamingServer {

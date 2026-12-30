@@ -605,12 +605,13 @@ pub(crate) fn broadcast_layout_change(
     clients: &Clients,
     window_id: WindowId,
 ) {
-    let line = {
+    let notification = {
         let guard = tree.lock();
-        render_layout_change(&guard, window_id)
+        layout_change_notification(&guard, window_id)
     };
-    if let Some(line) = line {
-        push_to_clients(clients, line);
+    // Not `record_and_broadcast`: layout changes are not in the event ring.
+    if let Some(notification) = notification {
+        broadcast_notification(clients, &notification);
     }
 }
 

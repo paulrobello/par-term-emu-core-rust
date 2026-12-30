@@ -2,26 +2,25 @@
 
 use crate::tmux_control::TmuxNotification;
 
-pub(super) fn parse_output(args: &str) -> Option<TmuxNotification> {
-    let parts: Vec<&str> = args.splitn(2, ' ').collect();
-    if parts.is_empty() {
-        return None;
-    }
-
-    let pane_id = parts[0].to_string();
+pub(super) fn parse_output(args: &[u8]) -> Option<TmuxNotification> {
+    let mut parts = args.splitn(2, |&b| b == b' ');
+    let pane_id = String::from_utf8_lossy(parts.next()?).into_owned();
     // The optional `gen=<u64>` second token (card 01a205ba): the chunk's
     // damage generation, stamped by a same-vintage daemon for the attach
     // client's replay fence. Recognized only when the token after the
     // pane id is exactly `gen=` + digits; output data that itself begins
     // with such text misparses (accepted — the same-binary pairing is
     // the deployment model, docs/MUX.md).
-    let (generation, data) = match parts.get(1) {
+    let (generation, data) = match parts.next() {
         None => (None, Vec::new()),
         Some(rest) => {
-            let (token, data) = rest.split_once(' ').unwrap_or((rest, ""));
-            match token.strip_prefix("gen=").map(str::parse::<u64>) {
-                Some(Ok(generation)) => (Some(generation), super::output::unescape_output(data)),
-                _ => (None, super::output::unescape_output(rest)),
+            let (token, data) = match rest.iter().position(|&b| b == b' ') {
+                Some(at) => (&rest[..at], &rest[at + 1..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            match token.strip_prefix(b"gen=").and_then(number::<u64>) {
+                Some(generation) => (Some(generation), unescape_output(data)),
+                None => (None, unescape_output(rest)),
             }
         }
     };
@@ -31,6 +30,11 @@ pub(super) fn parse_output(args: &str) -> Option<TmuxNotification> {
         generation,
         data,
     })
+}
+
+/// An ASCII number token.
+fn number<T: std::str::FromStr>(token: &[u8]) -> Option<T> {
+    std::str::from_utf8(token).ok()?.parse().ok()
 }
 
 /// `%pane-damage <pane_id> <generation> [<start>-<end>…]` — the damage
@@ -62,9 +66,8 @@ pub(super) fn parse_output_damage(args: &str) -> Option<TmuxNotification> {
 }
 
 /// Unescape tmux output data (octal escape sequences)
-pub(in crate::tmux_control) fn unescape_output(s: &str) -> Vec<u8> {
+pub(in crate::tmux_control) fn unescape_output(bytes: &[u8]) -> Vec<u8> {
     let mut result = Vec::new();
-    let bytes = s.as_bytes();
     let mut i = 0;
 
     while i < bytes.len() {
@@ -95,32 +98,27 @@ pub(in crate::tmux_control) fn unescape_output(s: &str) -> Vec<u8> {
     result
 }
 
-pub(super) fn parse_extended_output(args: &str) -> Option<TmuxNotification> {
-    let parts: Vec<&str> = args.splitn(3, ' ').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-
-    let pane_id = parts[0].to_string();
-    let delay_ms = parts[1].parse().ok()?;
+pub(super) fn parse_extended_output(args: &[u8]) -> Option<TmuxNotification> {
+    let mut parts = args.splitn(3, |&b| b == b' ');
+    let pane_id = String::from_utf8_lossy(parts.next()?).into_owned();
+    let delay_ms = number(parts.next()?)?;
     // tmux(1): `pane-id age ... : value` — arguments up to the first
     // lone `:` are for future use and ignored; the value follows the
     // `: ` separator. A line with no lone colon keeps the legacy
     // leading-`:`-stripped reading.
-    let rest = parts[2];
-    let data_part = if let Some(value) = rest.strip_prefix(": ") {
+    let rest = parts.next()?;
+    let data_part = if let Some(value) = rest.strip_prefix(b": ") {
         value
-    } else if let Some(pos) = rest.find(" : ") {
+    } else if let Some(pos) = rest.windows(3).position(|w| w == b" : ") {
         &rest[pos + 3..]
     } else {
-        rest.strip_prefix(':').unwrap_or(rest)
+        rest.strip_prefix(b":").unwrap_or(rest)
     };
-    let data = super::output::unescape_output(data_part);
 
     Some(TmuxNotification::ExtendedOutput {
         pane_id,
         delay_ms,
-        data,
+        data: unescape_output(data_part),
     })
 }
 

@@ -195,7 +195,7 @@ impl Terminal {
                 }
             }
             'q'
-                // DECSCUSR - Set Cursor Style OR DECSWBV - Set Warning Bell Volume
+                // DECSCUSR - Set Cursor Style
                 if _intermediates.contains(&b' ') => {
                     let mut iter = params.iter();
                     let n = iter.next().and_then(|p| p.first()).copied().unwrap_or(1);
@@ -211,9 +211,6 @@ impl Terminal {
                         6 => CursorStyle::SteadyBar,
                         _ => CursorStyle::BlinkingBlock,
                     };
-
-                    // Handle DECSWBV (VT520)
-                    self.bell_volumes.warning = n.min(8) as u8;
                 }
             's' => {
                 // SCOSC - Save Cursor
@@ -221,18 +218,11 @@ impl Terminal {
             }
             'u' => {
                 let mut iter = params.iter();
-                let ps = iter.next().and_then(|p| p.first()).copied();
-                // Treat None AND Some(0) as SCORC (Restore Cursor)
-                // This prioritizes ANSI/SCO restore over DECSMBV volume 0
-                if let Some(val) = ps {
-                    if val == 0 {
-                        self.restore_cursor();
-                        self.bell_volumes.margin = 0;
-                    } else {
-                        // DECSMBV - Set Margin Bell Volume: CSI Ps u
-                        self.bell_volumes.margin = val.min(8) as u8;
-                    }
-                } else {
+                let ps = iter.next().and_then(|p| p.first()).copied().unwrap_or(0);
+                if _intermediates.contains(&b' ') {
+                    // DECSMBV - Set Margin Bell Volume: CSI Ps SP u
+                    self.bell_volumes.margin = ps.min(8) as u8;
+                } else if ps == 0 {
                     // SCORC - Restore Cursor
                     self.restore_cursor();
                 }

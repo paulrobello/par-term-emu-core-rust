@@ -38,9 +38,6 @@ pub(super) fn handle_release_report(
         if is_stale(pane, header.source.as_deref(), header.seq) {
             return (ok_reply(id), None);
         }
-        if pane.metadata().get("agent").map(String::as_str) != Some(header.agent.as_str()) {
-            return (ok_reply(id), None);
-        }
         // A release carrying a session id that is not the claim's is a
         // nested agent's exit: the id is proof the reporter never owned
         // this claim (a v4 hook stamps its own session id on every report
@@ -51,6 +48,10 @@ pub(super) fn handle_release_report(
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        pane.release_kept_resume(&header.agent, proof);
+        if pane.metadata().get("agent").map(String::as_str) != Some(header.agent.as_str()) {
+            return (ok_reply(id), None);
+        }
         if let (Some(proof), Some(claimed)) = (proof, pane.agent_claim().and_then(|c| c.session_id))
         {
             if proof != claimed {

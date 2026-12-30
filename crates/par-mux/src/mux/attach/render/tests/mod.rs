@@ -28,6 +28,7 @@ mod chords;
 mod copy_mode_tests;
 mod hyperlinks;
 mod kitty;
+mod pane_cells;
 mod popup;
 mod replay_retry;
 mod scrollback_edit;
@@ -2378,7 +2379,15 @@ fn screen_guard_sequences_enable_and_disable_bracketed_paste() {
         enter.windows(8).any(|w| w == b"\x1b[?2032h"),
         "enter must enable drop-target reporting (DECSET 2032): {enter:?}"
     );
+    assert!(
+        enter.windows(8).any(|w| w == b"\x1b[?1004h"),
+        "enter must ask for focus reports: {enter:?}"
+    );
     let exit = super::RenderScreenGuard::exit_sequence().as_bytes();
+    assert!(
+        exit.windows(8).any(|w| w == b"\x1b[?1004l"),
+        "exit must stop focus reports: {exit:?}"
+    );
     assert!(
         exit.windows(8).any(|w| w == b"\x1b[?2004l"),
         "exit must disable DECSET 2004: {exit:?}"

@@ -299,11 +299,13 @@ impl TriggerState {
         departing
     }
 
-    /// Drop the primary screen's bookmarks above it, on lines no longer saved.
-    pub(crate) fn drop_saved_bookmarks(&self, bookmarks: &mut BookmarksState) {
+    /// Drop the primary screen's bookmarks on lines no longer saved: those
+    /// further back than the `stored` lines of the history.
+    pub(crate) fn drop_saved_bookmarks(&self, bookmarks: &mut BookmarksState, stored: usize) {
+        let oldest = -(stored as isize);
         bookmarks
             .bookmarks
-            .retain(|b| b.row >= 0 || self.alt_bookmarks.contains(&b.id));
+            .retain(|b| b.row >= oldest || self.alt_bookmarks.contains(&b.id));
     }
 
     /// Record that bookmark `id` was made on the alternate screen.

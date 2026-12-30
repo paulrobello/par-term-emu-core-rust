@@ -531,6 +531,15 @@ pub struct PersistPane {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub agent_launch_argv: Option<String>,
+    /// The pane was started through an agent resume and that agent has
+    /// ended: a restore gives it a shell, not the launch command, which
+    /// would submit the first prompt again. The start-command choice and an
+    /// `agent_session` both outrank it. Skipped when false.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub resumed_agent: bool,
 }
 
 /// The agent-session identity hooks write into pane metadata, persisted so

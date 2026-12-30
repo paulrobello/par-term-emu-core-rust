@@ -68,6 +68,7 @@ pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
                 )
             })?;
             validate_env_name(name, a.name)?;
+            validate_env_size(name, value, a.name)?;
             Ok((name.to_string(), value.to_string()))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -216,6 +217,21 @@ pub(crate) fn validate_env_name(name: &str, command: &str) -> Result<(), String>
     Ok(())
 }
 
+/// The longest `NAME=VALUE` string, closing NUL included, Linux will exec.
+const MAX_ENV_ASSIGNMENT: usize = 131_072;
+
+/// Refuse an assignment no program can be started with. The value is never
+/// named: it may be a secret, and the error reaches the daemon log.
+pub(crate) fn validate_env_size(name: &str, value: &str, command: &str) -> Result<(), String> {
+    let size = name.len() + value.len() + 2;
+    if size > MAX_ENV_ASSIGNMENT {
+        return Err(format!(
+            "{command}: {name}=VALUE is {size} bytes; the limit is {MAX_ENV_ASSIGNMENT}"
+        ));
+    }
+    Ok(())
+}
+
 /// `set-environment -t $N NAME VALUE` or `set-environment -t $N -u NAME`.
 /// Flags lead ([`split_leading_flags`]), so a VALUE that is literally `-u`
 /// or `-t` stays the value. The words after the flags go through
@@ -241,6 +257,9 @@ pub(super) fn parse_set_environment(a: &Args<'_>) -> Result<MuxCommand, String> 
     validate_env_name(&name, a.name)?;
     if value.as_deref().is_some_and(|v| v.contains('\0')) {
         return Err(format!("{}: value contains NUL", a.name));
+    }
+    if let Some(value) = &value {
+        validate_env_size(&name, value, a.name)?;
     }
     Ok(MuxCommand::SetEnvironment {
         session,

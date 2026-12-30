@@ -166,6 +166,12 @@ impl TrackedRows<'_> {
             .scroll_region_up_with_pen(n, top, bottom, self.bg, self.border_id);
         let saved = self.grid.total_lines_scrolled() - history;
         self.scan.shift_marks(false, n, top, bottom, saved);
+        if saved > 0 {
+            let stored = self.grid.scrollback_len();
+            self.scan
+                .triggers
+                .drop_saved_bookmarks(self.scan.bookmarks, stored);
+        }
         self.scan.triggers.shift_pending(false, n, top, bottom);
         saved
     }

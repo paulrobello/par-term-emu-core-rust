@@ -61,6 +61,15 @@ impl Terminal {
             debug::log_screen_switch(true, "use_alt_screen");
             self.alt_cursor = self.cursor;
             self.alt_screen_active = true;
+            let had_flags = self.keyboard_state.keyboard_flags != 0;
+            self.keyboard_state.enter_alternate();
+            if had_flags {
+                self.events
+                    .push(crate::terminal::TerminalEvent::ModeChanged(
+                        "keyboard_protocol".to_string(),
+                        false,
+                    ));
+            }
             self.graphics
                 .graphics_store
                 .set_active_buffer(PlacementBuffer::Alternate);
@@ -103,17 +112,18 @@ impl Terminal {
                 .set_active_buffer(PlacementBuffer::Primary);
             self.pending_wrap = false;
             self.invalidate_visible_screen();
-            // Reset keyboard protocol flags when exiting alternate screen
-            // TUI apps may enable Kitty keyboard protocol and fail to disable it on exit
-            if self.keyboard_state.keyboard_flags != 0 {
-                self.keyboard_state.keyboard_flags = 0;
+            // The alternate screen's keyboard flags and stack go with it, so a
+            // program that ends without its pop leaves none on in the shell.
+            let had_flags = self.keyboard_state.keyboard_flags != 0;
+            self.keyboard_state.leave_alternate();
+            let has_flags = self.keyboard_state.keyboard_flags != 0;
+            if had_flags != has_flags {
                 self.events
                     .push(crate::terminal::TerminalEvent::ModeChanged(
                         "keyboard_protocol".to_string(),
-                        false,
+                        has_flags,
                     ));
             }
-            self.keyboard_state.keyboard_stack_alt.clear();
             // Also reset modifyOtherKeys mode
             if self.keyboard_state.modify_other_keys_mode != 0 {
                 self.keyboard_state.modify_other_keys_mode = 0;
@@ -159,6 +169,16 @@ impl Terminal {
     /// Set mouse encoding
     pub fn set_mouse_encoding(&mut self, encoding: MouseEncoding) {
         self.modes.mouse_encoding = encoding;
+    }
+
+    /// Check if Sixel display mode (DECSDM, DECSET 80) is set.
+    pub fn sixel_display_mode(&self) -> bool {
+        self.modes.sixel_display_mode
+    }
+
+    /// Check if DECSACE selects the stream extent for DECCARA and DECRARA.
+    pub fn attribute_change_extent_is_stream(&self) -> bool {
+        self.modes.attribute_change_extent == super::AttributeChangeExtent::Stream
     }
 
     /// Check if focus tracking is enabled
@@ -329,5 +349,23 @@ impl Terminal {
         for set in self.tab_stops.iter_mut() {
             *set = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod accessor_tests {
+    use crate::terminal::Terminal;
+
+    #[test]
+    fn reads_sixel_display_mode_and_attribute_change_extent() {
+        let mut term = Terminal::new(20, 4);
+        assert!(!term.sixel_display_mode());
+        assert!(!term.attribute_change_extent_is_stream());
+        term.process(b"\x1b[?80h\x1b[1*x");
+        assert!(term.sixel_display_mode());
+        assert!(term.attribute_change_extent_is_stream());
+        term.process(b"\x1b[?80l\x1b[2*x");
+        assert!(!term.sixel_display_mode());
+        assert!(!term.attribute_change_extent_is_stream());
     }
 }

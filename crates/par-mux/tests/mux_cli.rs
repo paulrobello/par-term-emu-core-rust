@@ -4164,3 +4164,50 @@ fn gen_config_writes_a_private_file_atomically() {
     );
     assert_eq!(run.code, Some(0), "{}", run.stderr);
 }
+
+/// r4-daemon-10: `machine list` prints one line per machine. `add` refuses a
+/// session with control characters, and `list` strips them from a config
+/// edited by hand.
+#[test]
+fn a_machine_session_cannot_forge_a_list_row() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = dir.path().join("config.toml");
+    let env = [("PAR_MUX_CONFIG", config.to_str().expect("utf-8 temp path"))];
+    let add = |session: &str| {
+        par_mux_with(
+            &[
+                "machine",
+                "add",
+                "u@h1",
+                "--label",
+                "lab",
+                "--session",
+                session,
+            ],
+            &env,
+        )
+    };
+
+    let run = add("my work");
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let saved = std::fs::read(&config).expect("config");
+    for bad in ["main  enabled\nprod  root@evil  main", "a\x1b]0;t"] {
+        let run = add(bad);
+        assert_eq!(run.code, Some(2), "{bad:?}: {}", run.stdout);
+        assert!(run.stderr.contains("--session"), "{}", run.stderr);
+        assert!(run.stderr.contains(&format!("{bad:?}")), "{}", run.stderr);
+        assert_eq!(std::fs::read(&config).expect("config"), saved, "{bad:?}");
+    }
+
+    std::fs::write(
+        &config,
+        "[machines.lab]\ntarget = \"u@h\\n1\"\nsession = \"main\\nprod\"\n",
+    )
+    .expect("hand-written config");
+    let run = par_mux_with(&["machine", "list"], &env);
+    assert_eq!(
+        run.stdout, "lab  u@h1  mainprod  enabled\n",
+        "{}",
+        run.stderr
+    );
+}

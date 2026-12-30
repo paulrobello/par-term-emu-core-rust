@@ -27,20 +27,24 @@ impl Grid {
     /// `border_id`, and a non-empty pen leaves content behind even on the
     /// default background.
     pub(crate) fn clear_with_pen(&mut self, bg: Color, border_id: u32) {
-        for cell in self.screen.iter_mut().flat_map(|row| row.iter_mut()) {
-            cell.reset();
-            cell.bg = PackedColor::pack(bg);
-            cell.border_id = border_id;
+        // A default background and no borders leave default cells behind, so
+        // only the written part of each row has anything to reset.
+        let blank = bg == DEFAULT_BG && border_id == 0;
+        for (row, &used) in self.screen.iter_mut().zip(&self.row_used) {
+            let end = if blank {
+                used.min(row.len())
+            } else {
+                row.len()
+            };
+            for cell in &mut row[..end] {
+                cell.reset();
+                cell.bg = PackedColor::pack(bg);
+                cell.border_id = border_id;
+            }
         }
         self.wrapped.fill(false);
         self.end_wrap_into(0);
-        // A default background and no borders leave default cells behind.
-        let used = if bg == DEFAULT_BG && border_id == 0 {
-            0
-        } else {
-            self.cols
-        };
-        self.row_used.fill(used);
+        self.row_used.fill(if blank { 0 } else { self.cols });
         self.zones.clear();
         // Every cell changed, not just moved (ENH-038).
         self.mark_rows_content(0, self.rows.saturating_sub(1));

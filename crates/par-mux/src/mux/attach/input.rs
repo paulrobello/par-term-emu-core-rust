@@ -68,6 +68,10 @@ pub enum Token {
     /// stays in token order, so the path the host types right after it
     /// forwards to the focus THIS report set.
     Drop { col: u16, row: u16 },
+    /// The host's focus report (`CSI I`, `CSI O`), asked for with DECSET
+    /// 1004: `true` when its window gained focus. No key, so it disarms
+    /// nothing.
+    Focus(bool),
 }
 
 /// An SGR mouse report as the host terminal sent it (1-based coordinates).
@@ -640,6 +644,9 @@ impl InputParser {
             self.paste = true;
             return dropped;
         }
+        if data[2..params_end].is_empty() && matches!(final_byte, b'I' | b'O') {
+            return EscapeScan::Token(Token::Focus(final_byte == b'I'), consumed);
+        }
         match decode_key(final_byte, param_text) {
             Some(key) => EscapeScan::Token(Token::Key(key), consumed),
             None => dropped,
@@ -704,6 +711,15 @@ impl InputParser {
 fn decode_key(final_byte: u8, params: &[u8]) -> Option<TermKeyEvent> {
     let mut fields = params.split(|b| *b == b';');
     let mut first = sub_fields(fields.next());
+    // `CSI 27 ; modifiers ; code ~`: xterm's modifyOtherKeys spelling of
+    // the CSI u key.
+    let mut other = params.split(|b| *b == b';');
+    if final_byte == b'~' && sub_fields(other.next()).next() == Some(Some(27)) {
+        if let (Some(modifier), Some(code), None) = (other.next(), other.next(), other.next()) {
+            let number = |field| sub_fields(Some(field)).next().flatten();
+            return csi_key(b'u', number(code)?, number(modifier).unwrap_or(1));
+        }
+    }
     let mut second = sub_fields(fields.next());
     let code = first.next().flatten().unwrap_or(1);
     let shifted = first.next().flatten();

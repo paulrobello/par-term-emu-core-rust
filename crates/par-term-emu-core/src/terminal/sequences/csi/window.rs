@@ -9,8 +9,8 @@
 use crate::cursor::Cursor;
 use crate::grid::Grid;
 use crate::terminal::{
-    AttributeChangeExtent, HostConfig, MarginState, Terminal, TerminalModes, TextAttributes,
-    TitleState,
+    AttributeChangeExtent, EventBroker, HostConfig, MarginState, Terminal, TerminalEvent,
+    TerminalModes, TextAttributes, TitleState,
 };
 use vte::Params;
 
@@ -49,6 +49,7 @@ pub(super) fn window_ctx(term: &mut Terminal) -> WindowCtx<'_> {
             response: &mut term.response_buffer,
             host: &term.host,
             title_state: &mut term.title_state,
+            events: &mut term.events,
             warning_bell_volume: &mut term.bell_volumes.warning,
             pixel_size: (term.pixels.width, term.pixels.height),
             size,
@@ -277,6 +278,7 @@ struct XtwinopsCtx<'a> {
     response: &'a mut Vec<u8>,
     host: &'a HostConfig,
     title_state: &'a mut TitleState,
+    events: &'a mut EventBroker,
     warning_bell_volume: &'a mut u8,
     /// `(width, height)` in pixels.
     pixel_size: (usize, usize),
@@ -290,24 +292,22 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
         response,
         host,
         title_state,
+        events,
         warning_bell_volume,
         pixel_size,
         size,
     } = ctx;
     let (pixel_width, pixel_height) = pixel_size;
     let (cols, rows) = size;
-    // Window manipulation (XTWINOPS) or DECSWBV (Set Warning Bell Volume)
+    // With a space this is DECSWBV (Set Warning Bell Volume), CSI Ps SP t,
+    // never a window operation; without one it is XTWINOPS only.
     let mut iter = params.iter();
     let n = iter.next().and_then(|p| p.first()).copied().unwrap_or(0);
-
-    // DECSWBV - Set Warning Bell Volume: CSI Ps t or CSI Ps SP t
-    if params.iter().count() == 1 && (n <= 8 || intermediates.contains(&b' ')) {
-        *warning_bell_volume = n.min(8) as u8;
-        // If it was just a bell volume sequence, we can return early
-        // unless it's a value that overlaps with XTWINOPS (unlikely for n > 8)
-        if n > 8 {
-            return;
+    if intermediates.contains(&b' ') {
+        if params.iter().count() == 1 {
+            *warning_bell_volume = n.min(8) as u8;
         }
+        return;
     }
 
     match n {
@@ -389,17 +389,16 @@ fn handle_xtwinops(ctx: XtwinopsCtx<'_>, params: &Params, intermediates: &[u8]) 
         }
         22 => {
             // Push icon name and window title to stack
-            title_state.title_stack.push(title_state.title.clone());
+            title_state.push_title(title_state.title.clone());
         }
         23 => {
             // Pop icon name and window title from stack
-            if let Some(title) = title_state.title_stack.pop() {
-                title_state.title = title;
+            if let Some(title) = title_state.pop_title() {
+                events.push(TerminalEvent::TitleChanged(title));
             }
         }
-        0..=8 => {
-            // Remaining values (0, 7, 8) already handled above, but
-            // kept for match exhaustiveness/structure
+        0 | 7 | 8 | 12 | 15 | 17 | 20 | 21 => {
+            // Refresh, resize in characters and the rest: no-op.
         }
         _ => {
             // Ps >= 24: "resize to Ps lines" (DECSLPP) - no-op; a

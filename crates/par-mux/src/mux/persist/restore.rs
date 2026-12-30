@@ -208,6 +208,7 @@ impl MuxTree {
                             return Err(err);
                         }
                     };
+                    let mut held_because = None;
                     if let Some(error) = created.restore_error.take() {
                         failures += 1;
                         let error = error.to_string();
@@ -218,18 +219,27 @@ impl MuxTree {
                         );
                         let mut record = pane.clone();
                         record.terminal = None;
+                        held_because = Some(error);
                         created.pane.unrestored = Some(std::sync::Arc::new(record));
-                        cwd_fallbacks.entry(pane.id).or_default().push_str(&format!(
-                            "\r\npar-mux: this pane could not be restored ({}); its saved \
-                             state is kept and the next daemon start retries it\r\n",
-                            crate::mux::strip_controls(&error)
-                        ));
                     }
                     if let Some((_, note)) = demoted {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
                     if let Some(note) = superseded_note {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
+                    }
+                    // The failure notice goes last: a screen that already
+                    // ends with it gets no second copy of any note.
+                    if let Some(error) = held_because {
+                        if ends_with_retry_notice(pane) {
+                            cwd_fallbacks.remove(&pane.id);
+                        } else {
+                            cwd_fallbacks.entry(pane.id).or_default().push_str(&format!(
+                                "\r\npar-mux: this pane could not be restored ({}); its saved \
+                                 state is kept and {RETRY_NOTICE_END}\r\n",
+                                crate::mux::strip_controls(&error)
+                            ));
+                        }
                     }
                     if let Some(batches) = created.seeded.take() {
                         seeded.insert(PaneId(pane.id), batches);
@@ -251,7 +261,13 @@ impl MuxTree {
                     name: crate::mux::strip_controls(&session.name).into_owned(),
                     windows: Vec::new(),
                     active: session.active_window_index,
-                    env: session.env.clone(),
+                    env: {
+                        let mut env = session.env.clone();
+                        env.retain(|name, value| {
+                            crate::mux::command::validate_env_size(name, value, "restore").is_ok()
+                        });
+                        env
+                    },
                 },
                 session_windows,
             ));
@@ -418,6 +434,24 @@ impl MuxTree {
             }
         }
     }
+}
+
+/// The last words of the notice on a pane that could not be restored.
+const RETRY_NOTICE_END: &str = "the next daemon start retries it";
+
+/// Whether the saved screen of `pane` already ends with that notice. Rows are
+/// joined, so a notice that wrapped still matches.
+fn ends_with_retry_notice(pane: &PersistPane) -> bool {
+    pane.terminal.as_ref().is_some_and(|snapshot| {
+        let grid = if snapshot.alt_screen_active {
+            &snapshot.alt_grid
+        } else {
+            &snapshot.grid
+        };
+        let text: String = grid.cells.iter().map(|cell| cell.c()).collect();
+        text.trim_end_matches([' ', '\0'])
+            .ends_with(RETRY_NOTICE_END)
+    })
 }
 
 /// The highest saved id counter a restore resumes from.
@@ -720,6 +754,12 @@ fn spawn_restored_pane(
     spawn_env.extend(session.env.clone());
     // A NUL cannot cross exec, and one bad value must not fail the spawn.
     spawn_env.retain(|name, value| !name.contains('\0') && !value.contains('\0'));
+    // Nor can one too long for it.
+    spawn_env.retain(|name, value| {
+        crate::mux::command::validate_env_size(name, value, "restore")
+            .inspect_err(|err| log::warn!("par-mux: pane %{}: {err}; it is dropped", pane.id))
+            .is_ok()
+    });
     let resume_env = if via_start_command {
         pane.agent_session
             .as_ref()
@@ -749,6 +789,11 @@ fn spawn_restored_pane(
         output: None,
         seed: Some(TerminalSeed(&seed)),
     };
+    // The pane's resumed agent had ended: it comes back as a shell.
+    let shell_after_resume =
+        !pane.dead && pane.resumed_agent && pane.agent_session.is_none() && !via_start_command;
+    let resume_built = resume_argv.is_some();
+    let mut resume_started = false;
     let mut restore_error = None;
     let mut created = if pane.dead {
         factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, pane.exit_code)?
@@ -767,7 +812,18 @@ fn spawn_restored_pane(
                     created
                 })
         });
-        let original = || factory.create_pane(PaneId(pane.id), cols, rows, spawn_command, &context);
+        resume_started = matches!(resumed, Some(Ok(_)));
+        let original = || {
+            let command = spawn_command.filter(|_| !shell_after_resume);
+            factory
+                .create_pane(PaneId(pane.id), cols, rows, command, &context)
+                .map(|mut created| {
+                    if shell_after_resume {
+                        created.set_spawn_command(spawn_command.map(str::to_string));
+                    }
+                    created
+                })
+        };
         let spawned = match resumed {
             None => original(),
             Some(Err(err)) if !is_resource_shortage(&err) => {
@@ -794,7 +850,7 @@ fn spawn_restored_pane(
     let held = pane.dead || restore_error.is_some();
     if let Some(agent_session) = &pane.agent_session {
         restore_agent_claim(&mut created, agent_session);
-    } else if !pane.dead {
+    } else if !pane.dead && !shell_after_resume {
         // A scrape-tier claim (adopt-pane, or an agent-start whose agent
         // never reported identity) saves no agent_session, so nothing
         // above restored its label. Re-derive it from what the pane
@@ -805,6 +861,17 @@ fn spawn_restored_pane(
             agent_of_invocation(&crate::mux::scrape::ScrapeEngine::bundled(), spawn_command)
         {
             created.set_metadata("agent", &kind);
+        }
+    }
+    // No Windows resume leaves a shell behind, so none is marked there.
+    created.resumed_agent =
+        shell_after_resume || (pane.dead && pane.resumed_agent) || (cfg!(unix) && resume_started);
+    if resume_built && !held {
+        if let Some(session) = &pane.agent_session {
+            *created.kept_resume.lock() = Some(crate::mux::pane::KeptResume {
+                session: session.clone(),
+                launch_argv: pane.agent_launch_argv.clone(),
+            });
         }
     }
     if let Some(title) = &pane.user_title {

@@ -400,8 +400,10 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
 #### Mode Changed
 
 ```python
-{"type": "mode_changed", "mode": "DECCKM", "enabled": True}
+{"type": "mode_changed", "mode": "application_cursor", "enabled": True}
 ```
+
+`mode` is one of `alternate_screen`, `application_cursor`, `application_keypad`, `auto_wrap`, `bracketed_paste`, `cursor_visible`, `drop_target_reporting`, `focus_tracking`, `insert_mode`, `keyboard_protocol`, `line_feed_new_line_mode`, `lr_margins`, `modify_other_keys`, `mouse_any_event`, `mouse_button_event`, `mouse_normal`, `mouse_sgr`, `mouse_urxvt`, `mouse_utf8`, `mouse_x10`, `origin_mode`, `sixel_display_mode` or `synchronized_updates`.
 
 #### CWD Changed
 
@@ -567,7 +569,7 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
 {"type": "dirty_region", "first_row": 0, "last_row": 23}
 
 # Graphics Added
-{"type": "graphics_added", "row": 10}
+{"type": "graphics_added", "image_id": 1, "row": 10}
 
 # Screen Cleared
 {

@@ -11,9 +11,11 @@
 //!   `ESC [ A` arrows, `ESC O A` under application cursor keys, control
 //!   bytes for Ctrl+letters, `ESC` prefix for Alt.
 //! - Kitty disambiguate mode (flags & 1): `CSI unicode-codepoint;mods u`
-//!   for keys with Ctrl/Alt and for Enter/Tab/Backspace/Esc, per the kitty
-//!   keyboard protocol level 1 (text keys without Ctrl/Alt stay plain text
-//!   so typing is unaffected).
+//!   for keys with Ctrl/Alt and for Esc, per the kitty keyboard protocol
+//!   level 1. Text keys without Ctrl/Alt stay plain text so typing is
+//!   unaffected, and unmodified Enter/Tab/Backspace keep their legacy bytes
+//!   (unless flag 8 is set) so a shell stays usable after a program leaves
+//!   the flag set.
 //!
 //! Modifier bits follow the kitty protocol order: Shift=1, Alt=2, Ctrl=4,
 //! Super=8, Hyper=16, Meta=32, plus one side-info bit above them.
@@ -522,7 +524,11 @@ fn push_tilde_key(n: u8, m: u8, out: &mut Vec<u8>) {
 /// on the wire: 57426..57435 are KP_DELETE/KP_BEGIN and the media keys, and
 /// 57376..57387 are F13..F24. The PUA cast this encoder used before made a
 /// real Claude Code pane ignore forward delete entirely.
-fn encode_kitty(ev: &TermKeyEvent, out: &mut Vec<u8>) {
+///
+/// Unmodified Enter, Tab and Backspace are the protocol's exception: they send
+/// CR, TAB and DEL unless flag 8 (all keys as escape codes) is set, so `reset`
+/// can still be typed after a program exits without popping the flags.
+fn encode_kitty(ev: &TermKeyEvent, keyboard_flags: u16, out: &mut Vec<u8>) {
     match ev.key() {
         TermKey::Unknown => {}
         TermKey::Char => {
@@ -542,6 +548,15 @@ fn encode_kitty(ev: &TermKeyEvent, out: &mut Vec<u8>) {
                 return;
             }
             push_csi_u(c as u32, ev.xterm_mod(), out);
+        }
+        TermKey::Enter | TermKey::Tab | TermKey::Backspace
+            if keyboard_flags & 0x8 == 0 && ev.xterm_mod() == 1 =>
+        {
+            out.push(match ev.key() {
+                TermKey::Enter => b'\r',
+                TermKey::Tab => b'\t',
+                _ => 0x7f,
+            });
         }
         // The four keys whose table entry is a `CSI number u` spelling.
         TermKey::Escape | TermKey::Enter | TermKey::Tab | TermKey::Backspace => {
@@ -639,7 +654,7 @@ fn encode_with_modes(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(8);
     if keyboard_flags & 0x1 != 0 {
-        encode_kitty(ev, &mut out);
+        encode_kitty(ev, keyboard_flags, &mut out);
     } else {
         encode_legacy(ev, app_cursor, mok, opts, &mut out);
     }
@@ -777,18 +792,29 @@ mod tests {
             enc(&TermKeyEvent::char_('a', modifiers::CTRL), &t),
             b"\x1b[97;5u"
         );
-        // Enter/Tab/Backspace/Esc always CSI u.
-        assert_eq!(
-            enc(&TermKeyEvent::functional(TermKey::Enter, 0), &t),
-            b"\x1b[13u"
-        );
+        // Esc is CSI u. Unmodified Enter/Tab/Backspace keep their legacy
+        // bytes, so a shell still works after a program leaves the flag set.
+        for (key, legacy_byte, code) in [
+            (TermKey::Enter, b"\r", 13),
+            (TermKey::Tab, b"\t", 9),
+            (TermKey::Backspace, b"\x7f", 127),
+        ] {
+            let plain = TermKeyEvent::functional(key, 0);
+            assert_eq!(enc(&plain, &t), legacy_byte);
+            let right = TermKeyEvent::functional(key, modifiers::ALT_RIGHT);
+            assert_eq!(enc(&right, &t), legacy_byte, "ALT_RIGHT is side info");
+            assert_eq!(
+                enc(&TermKeyEvent::functional(key, modifiers::SHIFT), &t),
+                format!("\x1b[{code};2u").into_bytes()
+            );
+            // Flag 8 (all keys as escape codes) reports them as CSI u.
+            let mut all = legacy();
+            all.set_keyboard_flags(0x9);
+            assert_eq!(enc(&plain, &all), format!("\x1b[{code}u").into_bytes());
+        }
         assert_eq!(
             enc(&TermKeyEvent::functional(TermKey::Escape, 0), &t),
             b"\x1b[27u"
-        );
-        assert_eq!(
-            enc(&TermKeyEvent::functional(TermKey::Backspace, 0), &t),
-            b"\x1b[127u"
         );
         // Arrows unmodified stay CSI <final>; with modifiers they take the
         // `CSI 1;{mods} <final>` form — the spec's second disambiguate form,
@@ -1687,7 +1713,7 @@ mod tests {
         );
         assert_eq!(
             enc_with(&TermKeyEvent::functional(TermKey::Enter, 0), &t, &any),
-            b"\x1b[13u"
+            b"\r"
         );
         assert_eq!(
             enc_with(

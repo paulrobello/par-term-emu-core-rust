@@ -1,4 +1,6 @@
 use image::{Rgba, RgbaImage};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cell::{Cell, UnderlineStyle};
 use crate::cell_borders::{
@@ -267,9 +269,7 @@ impl Renderer {
                 } else {
                     // Use normal character-by-character rendering
                     for col in 0..grid.cols() {
-                        if let Some(cell) = grid.get(col, row) {
-                            self.render_cell(&mut image, cell, col, row)?;
-                        }
+                        self.render_cell(&mut image, grid, col, row)?;
                     }
                 }
             }
@@ -305,8 +305,9 @@ impl Renderer {
 
     /// The exclusive right edge a glyph at `col` may paint to, in canvas
     /// pixels. In the per-cell order the next cell that paints a background
-    /// covers whatever a glyph spills into it, a wide glyph's spacers paint
-    /// none, and the last cell on the row spills into the padding; a glyph
+    /// covers whatever a glyph spills into it, a wide glyph's spacers are
+    /// painted before it, and the last cell on the row spills into the
+    /// padding; a glyph
     /// clipped here draws the same pixels without the backgrounds between.
     fn glyph_right_edge(&self, grid: &Grid, col: usize, row: usize) -> u32 {
         (col + 1..grid.cols())
@@ -340,9 +341,7 @@ impl Renderer {
     /// Paint one row's cell backgrounds.
     fn render_row_backgrounds(&self, image: &mut RgbaImage, grid: &Grid, row: usize) {
         for col in 0..grid.cols() {
-            if let Some(cell) = grid.get(col, row) {
-                self.render_cell_background(image, cell, col, row);
-            }
+            self.render_cell_background(image, grid, col, row);
         }
     }
 
@@ -459,24 +458,37 @@ impl Renderer {
     fn render_cell(
         &mut self,
         image: &mut RgbaImage,
-        cell: &Cell,
+        grid: &Grid,
         col: usize,
         row: usize,
     ) -> ScreenshotResult<()> {
-        self.render_cell_background(image, cell, col, row);
+        self.render_cell_background(image, grid, col, row);
+        let Some(cell) = grid.get(col, row) else {
+            return Ok(());
+        };
         self.render_cell_text(image, cell, col, row, self.canvas_width, self.canvas_height)
     }
 
-    /// Paint a cell's background. Wide character spacers paint none: the
-    /// base cell's background does not extend into them.
-    fn render_cell_background(&self, image: &mut RgbaImage, cell: &Cell, col: usize, row: usize) {
-        if cell.flags.wide_char_spacer() {
-            return;
-        }
-        let x = col as u32 * self.cell_width + self.config.padding_px;
+    /// Paint a cell's background, and that of the spacer after a wide
+    /// character, from the spacer's own colours. A spacer paints nothing in
+    /// its own turn, which would erase the right half of the glyph.
+    fn render_cell_background(&self, image: &mut RgbaImage, grid: &Grid, col: usize, row: usize) {
         let y = row as u32 * self.cell_height + self.config.padding_px;
-        let (_, bg) = self.resolve_colors(cell);
-        self.render_background(image, x, y, bg);
+        let spacer = grid
+            .get(col + 1, row)
+            .filter(|c| c.flags.wide_char_spacer());
+        let cell = grid.get(col, row).filter(|c| !c.flags.wide_char_spacer());
+        let Some(cell) = cell else {
+            return;
+        };
+        for (col, cell) in [Some((col, cell)), spacer.map(|c| (col + 1, c))]
+            .into_iter()
+            .flatten()
+        {
+            let x = col as u32 * self.cell_width + self.config.padding_px;
+            let (_, bg) = self.resolve_colors(cell);
+            self.render_background(image, x, y, bg);
+        }
     }
 
     /// Paint a cell's glyph and text decorations, over its background.
@@ -494,8 +506,10 @@ impl Renderer {
         let x = col as u32 * self.cell_width + self.config.padding_px;
         let y = row as u32 * self.cell_height + self.config.padding_px;
 
-        // Skip wide character spacers
+        // A wide character spacer has no glyph, only its decorations.
         if cell.flags.wide_char_spacer() {
+            let (fg, _) = self.resolve_colors(cell);
+            self.render_decorations(image, cell, x, y, fg);
             return Ok(());
         }
 
@@ -503,26 +517,62 @@ impl Renderer {
         let (fg, bg) = self.resolve_colors(cell);
 
         // Render character (if not hidden)
-        if !cell.flags.hidden() && cell.c != ' ' {
-            self.render_char(
-                image,
-                cell.c,
-                GlyphDraw {
-                    x,
-                    y,
-                    fg,
-                    bold: cell.flags.bold(),
-                    clip_right,
-                    clip_bottom,
-                },
-                bg,
-                cell.flags.italic(),
-            )?;
+        if !cell.flags.hidden() {
+            let draw = GlyphDraw {
+                x,
+                y,
+                fg,
+                bold: cell.flags.bold(),
+                clip_right,
+                clip_bottom,
+            };
+            let italic = cell.flags.italic();
+            let (base, marks) = self.compose(cell);
+            if base != ' ' {
+                self.render_char(image, base, draw, bg, italic)?;
+            }
+            // A mark has no advance and sits left of its origin, so its pen
+            // position is where the base glyph ends.
+            let cells = if cell.flags.wide_char() { 2 } else { 1 };
+            let pen = GlyphDraw {
+                x: x + cells * self.cell_width,
+                ..draw
+            };
+            for mark in marks {
+                self.render_char(image, mark, pen, bg, italic)?;
+            }
         }
 
         self.render_decorations(image, cell, x, y, fg);
 
         Ok(())
+    }
+
+    /// The character to draw for a cell and the combining marks to draw
+    /// over it. A base and marks that the main font has composed (NFC) are
+    /// one character. What is left of the marks is drawn only when the main
+    /// font has it, so a selector or a joiner loads no fallback font. The
+    /// diacritics of a Kitty placeholder encode its row and column.
+    fn compose(&self, cell: &Cell) -> (char, Vec<char>) {
+        if cell.combining().is_empty() || cell.c == '\u{10EEEE}' {
+            return (cell.c, Vec::new());
+        }
+        let mut chars = std::iter::once(cell.c)
+            .chain(cell.combining().iter().copied())
+            .nfc();
+        let first = chars.next().unwrap_or(cell.c);
+        let (base, marks) = if first == cell.c || self.font_cache.main_font_has(first) {
+            (first, chars.collect())
+        } else {
+            (cell.c, cell.combining().to_vec())
+        };
+        let drawn = marks
+            .into_iter()
+            .filter(|&m| is_combining_mark(m) && self.font_cache.main_font_has(m))
+            // An enclosing keycap stays as it is.
+            .filter(|&m| m != '\u{20E3}')
+            .collect();
+        (base, drawn)
     }
 
     /// Paint a cell's underline, strikethrough and overline.
@@ -869,9 +919,13 @@ impl Renderer {
         }
     }
 
-    /// Whether a cell of a row with flags is shaped: it shows emoji only.
-    fn is_emoji_cell(cell: &Cell) -> bool {
-        !cell.flags.hidden() && is_emoji(cell.c) && cell.combining().iter().all(|&c| is_emoji(c))
+    /// Whether a cell of a row with flags is shaped: it shows emoji only,
+    /// and the shaped font has it. Any other is drawn as on any row.
+    fn is_emoji_cell(&mut self, cell: &Cell) -> bool {
+        !cell.flags.hidden()
+            && is_emoji(cell.c)
+            && cell.combining().iter().all(|&c| is_emoji(c))
+            && self.font_cache.emoji_font_has(cell.c)
     }
 
     /// Paint the text of a row with flag emojis over its backgrounds. Each
@@ -891,9 +945,14 @@ impl Renderer {
                 continue;
             };
             if cell.flags.wide_char_spacer() {
+                // An emoji's spacer is drawn with its run.
+                if col == 0 || run.last() != Some(&(col - 1)) {
+                    let (right, bottom) = (self.canvas_width, clip_bottom);
+                    self.render_cell_text(image, cell, col, row, right, bottom)?;
+                }
                 continue;
             }
-            if Self::is_emoji_cell(cell) {
+            if self.is_emoji_cell(cell) {
                 run.push(col);
                 continue;
             }
@@ -924,6 +983,13 @@ impl Renderer {
                 let x = col as u32 * self.cell_width + self.config.padding_px;
                 let (fg, _) = self.resolve_colors(cell);
                 self.render_decorations(image, cell, x, y, fg);
+                if let Some(spacer) = grid
+                    .get(col + 1, row)
+                    .filter(|c| c.flags.wide_char_spacer())
+                {
+                    let (fg, _) = self.resolve_colors(spacer);
+                    self.render_decorations(image, spacer, x + self.cell_width, y, fg);
+                }
                 cell.push_grapheme(&mut text);
                 byte_to_col.resize(text.len(), col);
             }
@@ -1210,9 +1276,31 @@ impl Renderer {
             .filter_map(|&(base_row, graphic, skip)| {
                 let source = graphic.source_rect()?;
                 let column = i64::try_from(graphic.position.0).unwrap_or(i64::MAX);
-                let left = pad.saturating_add(column.saturating_mul(cell_w));
-                let mut top = pad.saturating_add(base_row.saturating_mul(cell_h));
+                // Kitty X=/Y=: the start within the first cell, in the
+                // terminal's pixels. A clipped top has no vertical offset.
+                // A terminal never told its cell size holds the 1x2
+                // half-block one, which is no size in pixels.
+                let (term_w, term_h) = graphic
+                    .cell_dimensions
+                    .filter(|&size| size != (1, 2))
+                    .unwrap_or((self.cell_width, self.cell_height));
+                let scale = |offset: u32, term: u32, cell: i64| {
+                    let term = i64::from(term.max(1));
+                    i64::from(offset).min(term - 1) * cell / term
+                };
                 let placement = &graphic.placement;
+                let dx = scale(placement.x_offset, term_w, cell_w);
+                let dy = if skip > 0 {
+                    0
+                } else {
+                    scale(placement.y_offset, term_h, cell_h)
+                };
+                let left = pad
+                    .saturating_add(column.saturating_mul(cell_w))
+                    .saturating_add(dx);
+                let mut top = pad
+                    .saturating_add(base_row.saturating_mul(cell_h))
+                    .saturating_add(dy);
                 let scaled = [placement.columns, placement.rows]
                     .iter()
                     .any(|size| size.is_some_and(|cells| cells > 0));
@@ -1220,8 +1308,20 @@ impl Renderer {
                 // top, belong to skipped cell rows.
                 let (size, cut) = if scaled {
                     let (cols, rows) = graphic.cell_span(self.cell_width, self.cell_height);
+                    // An axis the placement sizes still ends at the edge
+                    // of its cells.
+                    let less = |asked: Option<u32>, offset: i64| {
+                        if asked.is_some_and(|cells| cells > 0) {
+                            offset
+                        } else {
+                            0
+                        }
+                    };
                     (
-                        (cols as i64 * cell_w, rows as i64 * cell_h),
+                        (
+                            cols as i64 * cell_w - less(placement.columns, dx),
+                            rows as i64 * cell_h - less(placement.rows, dy),
+                        ),
                         (skip as i64).saturating_mul(cell_h),
                     )
                 } else {
@@ -3033,8 +3133,8 @@ mod tests {
 
     /// A wide glyph spans its spacer and the last cell on a row spills into
     /// the padding, in both orders: the per-cell order's next background
-    /// begins at the next cell that paints one, which a spacer does not and
-    /// the padding never does. With no padding the canvas ends the spill.
+    /// begins at the next cell, a spacer's being painted before the glyph,
+    /// and the padding never has one. With no padding the canvas ends the spill.
     #[test]
     fn borders_layered_order_spans_a_wide_glyph_and_the_last_column_spill() {
         let mut r = border_renderer(3, 6);
@@ -3331,8 +3431,8 @@ mod tests {
     /// text decorations, a shaped Regional Indicator row and a wide cell
     /// over its spacer. The last two hide their fallback glyphs, because the
     /// renderer takes CJK and emoji from system fonts and the bytes would
-    /// differ per machine; what they pin is the row's backgrounds and the
-    /// spacer's lack of one. A digest that moves means the per-cell pixels
+    /// differ per machine; what they pin is the row's backgrounds, the
+    /// spacer's included. A digest that moves means the per-cell pixels
     /// moved, and the layered order's clip ([`Renderer::glyph_right_edge`])
     /// must be revisited with them.
     #[test]
@@ -3459,8 +3559,8 @@ mod tests {
                 g.set(1, 0, spacer);
                 g.set(2, 0, cover());
             }),
-            "bf034afb770328649c506059f6942a34766f9f6ab3a19e5d3eae686deb15ac2e",
-            "a wide cell over its spacer: the spacer paints no background"
+            "30e2a779ffc920a451b85d871d5a897a3b3c08286e2f88f4bfc43a2e4d5e1e5e",
+            "a wide cell and its spacer, which both paint their background"
         );
     }
 

@@ -4,7 +4,7 @@
 
 use super::control::{
     closing_flag, command, command_with_closing, pane_title, parse_cell_token, parse_cwd_token,
-    parse_cwdhost_token, parse_pane_info, MuxLines,
+    parse_cwdhost_token, parse_label_token, parse_pane_info, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
@@ -17,7 +17,7 @@ use crate::streaming::session::{
     RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
-use crate::terminal::Terminal;
+use crate::terminal::{keyboard_push_sequences, Terminal};
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -188,6 +188,9 @@ pub(super) struct MirrorLink {
     /// snapshot read under that lock names exactly how much of the stream it
     /// already holds (ST-022).
     pub(super) output_applied: Arc<AtomicU64>,
+    /// The pane's user title (`select-pane -T`), which stays over the
+    /// titles its program sets. Taken under the terminal's lock.
+    pub(super) label: Mutex<Option<String>>,
 }
 
 impl MirrorLink {
@@ -399,6 +402,46 @@ pub(super) fn cwd_changed_message(update: &CwdUpdate) -> ServerMessage {
     )
 }
 
+/// The pane's user title changed to `label`, empty for cleared: the mirror
+/// shows it, or the program's title again, and the viewers are told.
+pub(super) fn apply_user_title(
+    link: &MirrorLink,
+    label: String,
+    socket: &std::path::Path,
+    timeout: Duration,
+) {
+    let title = if label.is_empty() {
+        // The daemon holds the program's title; ask on a connection of its
+        // own, as a retarget does.
+        let asked = (|| -> io::Result<String> {
+            let stream = connect_local_stream_bounded(socket, Instant::now() + timeout)?;
+            let mut writer = stream.try_clone()?;
+            let reader = MuxLines::spawn(stream)?;
+            pane_title(&mut writer, &reader, link.pane(), timeout)
+        })();
+        match asked {
+            Ok(title) => title,
+            Err(err) => {
+                crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
+                *link.label.lock() = None;
+                return;
+            }
+        }
+    } else {
+        label.clone()
+    };
+    let changed = {
+        let mut term = link.terminal.write();
+        *link.label.lock() = (!label.is_empty()).then_some(label);
+        let changed = term.title() != title;
+        term.set_title(title.clone());
+        changed
+    };
+    if changed {
+        send_chunk(link, OutputChunk::event(ServerMessage::title(title)));
+    }
+}
+
 /// A pane's grid `(cols, rows)` and cell pixel size `(width, height)`.
 pub(super) type PaneMetrics = ((usize, usize), (u32, u32));
 
@@ -536,10 +579,13 @@ pub(super) fn history_flag(terminal: &Terminal, advertised: bool) -> String {
 pub(super) struct Seed {
     pub(super) screen: String,
     /// The sequences for what the screen does not carry: modifyOtherKeys,
-    /// pointer shape and badge. Empty when the pane has none of them.
+    /// the program's colours, pointer shape and badge. Empty when the pane has
+    /// none of them.
     state: String,
     /// The kitty keyboard flags the closing line names.
     keyboard: Option<u16>,
+    /// The flag stack under them (`kbdstack=`), empty when not named.
+    stack: Vec<u16>,
     pub(super) graphics: Vec<SeedGraphicFrame>,
     /// The replay fence (card 01a20beb); `None` from a daemon without one.
     pub(super) generation: Option<u64>,
@@ -551,6 +597,7 @@ impl Seed {
         Self {
             state: seed_state(lines, closing),
             keyboard: closing_flag(closing, "kbd").and_then(|flags| flags.try_into().ok()),
+            stack: seed_keyboard_stack(closing),
             screen,
             graphics,
             generation: closing_flag(closing, "gen"),
@@ -562,26 +609,80 @@ impl Seed {
     /// The state for a terminal just reset. The flags are pushed, so the
     /// program's own pop clears them.
     pub(super) fn pushed_state(&self) -> String {
-        match self.keyboard {
-            Some(flags) if flags != 0 => format!("\x1b[>{flags}u{}", self.state),
-            _ => self.state.clone(),
-        }
+        let keys = self.keyboard.map(|flags| pushed_flags(&self.stack, flags));
+        keys.unwrap_or_default() + &self.state
     }
+}
+
+/// The sequences for `flags` over `stack` on a screen that holds no keyboard
+/// state. Without a named stack the flags are one push.
+fn pushed_flags(stack: &[u16], flags: u16) -> String {
+    match (stack, flags) {
+        ([], 0) => String::new(),
+        ([], flags) => format!("\x1b[>{flags}u"),
+        (stack, flags) => keyboard_push_sequences(stack, flags),
+    }
+}
+
+/// The entries `kbdstack=` names, at most 16; none when it is malformed.
+fn seed_keyboard_stack(closing: &str) -> Vec<u16> {
+    closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("kbdstack="))
+        .and_then(|list| {
+            let entries = list.split(',').take(17).map(|n| n.parse().ok());
+            entries.collect::<Option<Vec<u16>>>()
+        })
+        .filter(|stack| stack.len() <= 16)
+        .unwrap_or_default()
 }
 
 /// The longest badge and pointer shape a seed may name, as base64.
 const MAX_SEED_BADGE_BYTES: usize = 8 * 1024;
 const MAX_SEED_POINTER_BYTES: usize = 88;
+/// 64 KiB of a user variable's name or value, as base64.
+const MAX_SEED_USER_VAR_BYTES: usize = 88 * 1024;
 
-/// The sequences that set what `closing` (`mok=`) and the graphics
-/// section (`%badge`, `%pointer`, base64) name. A program chooses the two
-/// section values, so one that could end its sequence early is dropped.
+/// The longest colour list a seed may name, as base64: every palette entry
+/// and the three default colours fit.
+const MAX_SEED_COLOR_BYTES: usize = 8 * 1024;
+
+/// The sequences `colors=` names, when every one of them sets a palette entry
+/// or a default colour to `#rrggbb`; nothing else reaches the mirror.
+fn seed_colors(closing: &str) -> Option<String> {
+    use base64::Engine as _;
+    let value = closing
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("colors="))
+        .filter(|value| value.len() <= MAX_SEED_COLOR_BYTES)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let sets_a_color = |sequence: &str| {
+        let body = sequence.strip_prefix("\x1b]")?.strip_suffix('\x07')?;
+        let (target, hex) = body.rsplit_once(";#")?;
+        let named = matches!(target, "10" | "11" | "12")
+            || target
+                .strip_prefix("4;")
+                .is_some_and(|index| index.parse::<u8>().is_ok());
+        (named && hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())
+    };
+    text.split_inclusive('\x07')
+        .all(|sequence| sets_a_color(sequence).is_some())
+        .then_some(text)
+}
+
+/// The sequences that set what `closing` (`mok=`, `colors=`) and the graphics
+/// section (`%modes`, `%uservar`, `%badge`, `%pointer`, base64) name. A program chooses
+/// the section values, so one that could end its sequence early is dropped.
 fn seed_state(lines: &[String], closing: &str) -> String {
     use base64::Engine as _;
     let mut state = String::new();
     if let Some(mode @ 1..=2) = closing_flag(closing, "mok") {
         state += &format!("\x1b[>4;{mode}m");
     }
+    state += &seed_colors(closing).unwrap_or_default();
     let section = lines
         .iter()
         .rposition(|line| line == GRAPHICS_SEED_BEGIN)
@@ -597,7 +698,25 @@ fn seed_state(lines: &[String], closing: &str) -> String {
         String::from_utf8(bytes).ok()
     };
     for line in section {
-        if let Some(value) = line.strip_prefix("%badge ") {
+        if let Some(modes) = line.strip_prefix("%modes ") {
+            for mode in modes.split_whitespace() {
+                match mode {
+                    "sdm=1" => state += "\x1b[?80h",
+                    "sace=1" => state += "\x1b[1*x",
+                    _ => {}
+                }
+            }
+        } else if let Some((name, value)) = line
+            .strip_prefix("%uservar ")
+            .and_then(|rest| rest.split_once(' '))
+        {
+            let name = text(name, MAX_SEED_USER_VAR_BYTES).filter(|name| {
+                !name.is_empty() && !name.contains(|c: char| c.is_control() || c == ';' || c == '=')
+            });
+            if let Some(name) = name.filter(|_| text(value, MAX_SEED_USER_VAR_BYTES).is_some()) {
+                state += &format!("\x1b]1337;SetUserVar={name}={value}\x07");
+            }
+        } else if let Some(value) = line.strip_prefix("%badge ") {
             if text(value, MAX_SEED_BADGE_BYTES).is_some() {
                 state += &format!("\x1b]1337;SetBadgeFormat={value}\x07");
             }
@@ -663,9 +782,20 @@ enum SeedKitty {
         image: u32,
         placement: Option<u32>,
         z: i32,
+        /// Set by a `%gfxchild` line.
+        parent: Option<SeedParent>,
     },
     /// A `%gfximage` line: stored data, shown nowhere.
     Stored { image: u32 },
+}
+
+/// The placement a relative one follows, and its offset from it in cells.
+#[derive(Clone, Copy)]
+struct SeedParent {
+    image: u32,
+    placement: Option<u32>,
+    dx: i32,
+    dy: i32,
 }
 
 /// Daemon placement ids plus this offset keep seed graphics out of the
@@ -743,20 +873,33 @@ fn parse_seed_graphic(line: &str) -> Option<SeedGraphicFrame> {
     })
 }
 
-/// Parse one `%gfxkitty <id> <image-id> <placement-id or -> <z>` line.
+/// Parse one `%gfxkitty <id> <image-id> <placement-id or -> <z>` line, or a
+/// `%gfxchild` line: the same four, then `<parent-image>
+/// <parent-placement or -> <dx> <dy>`.
 fn parse_seed_kitty(line: &str) -> Option<(u64, SeedKitty)> {
     let fields: Vec<&str> = line.split_whitespace().collect();
-    let ["%gfxkitty", id, image, placement, z] = fields[..] else {
-        return None;
+    let optional = |field: &str| match field {
+        "-" => Some(None),
+        id => id.parse().ok().map(Some),
     };
-    let placement = match placement {
-        "-" => None,
-        id => Some(id.parse().ok()?),
+    let (id, image, placement, z, parent) = match fields[..] {
+        ["%gfxkitty", id, image, placement, z] => (id, image, placement, z, None),
+        ["%gfxchild", id, image, placement, z, parent, pid, dx, dy] => {
+            let parent = SeedParent {
+                image: parent.parse().ok()?,
+                placement: optional(pid)?,
+                dx: dx.parse().ok()?,
+                dy: dy.parse().ok()?,
+            };
+            (id, image, placement, z, Some(parent))
+        }
+        _ => return None,
     };
     let kitty = SeedKitty::Placement {
         image: image.parse().ok()?,
-        placement,
+        placement: optional(placement)?,
         z: z.parse().ok()?,
+        parent,
     };
     Some((id.parse().ok()?, kitty))
 }
@@ -853,6 +996,7 @@ pub(super) fn ingest_graphics_seed(
             image,
             placement,
             z,
+            ..
         } = frame.kitty
         {
             // So that the program's later `a=d` and `a=p` by id find it.
@@ -869,6 +1013,33 @@ pub(super) fn ingest_graphics_seed(
             }
         }
         ingested.push(SEED_GRAPHICS_ID_OFFSET + frame.id);
+    }
+    // Once every placement has its ids. A child whose parent was left out is
+    // not made one: the store deletes a child without a parent.
+    for frame in frames {
+        let SeedKitty::Placement {
+            parent: Some(parent),
+            ..
+        } = frame.kitty
+        else {
+            continue;
+        };
+        let graphics = terminal.graphics_store_mut().all_graphics_mut();
+        let present = graphics.iter().any(|g| {
+            g.kitty_image_id == Some(parent.image)
+                && parent
+                    .placement
+                    .is_none_or(|p| g.kitty_placement_id == Some(p))
+        });
+        if let Some(graphic) = graphics
+            .iter_mut()
+            .find(|g| present && g.id == SEED_GRAPHICS_ID_OFFSET + frame.id)
+        {
+            graphic.parent_image_id = Some(parent.image);
+            graphic.parent_placement_id = parent.placement;
+            graphic.relative_x_offset = parent.dx;
+            graphic.relative_y_offset = parent.dy;
+        }
     }
     ingested
 }
@@ -1032,6 +1203,8 @@ fn apply_workspace_target(
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         term.set_title(target.title.clone());
+        *link.label.lock() = (parse_label_token(&target.status_line) && !target.title.is_empty())
+            .then(|| target.title.clone());
         retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         link.seeded_on_alt
@@ -1339,19 +1512,24 @@ fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
         && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
+/// Keyboard flags and their stack, modifyOtherKeys level, badge text, pointer shape and the
+/// program's colours.
+type NamedState = ((u16, Vec<u16>), u8, Option<String>, Option<String>, String);
+
 /// What a replay names beside the screen, as the mirror has it.
-fn named_state(term: &Terminal) -> (u16, u8, Option<String>, Option<String>) {
+fn named_state(term: &Terminal) -> NamedState {
     (
-        term.keyboard_flags(),
+        (term.keyboard_flags(), term.keyboard_stack().to_vec()),
         term.modify_other_keys_mode(),
-        term.badge_format().map(str::to_string),
+        term.evaluate_badge(),
         term.pointer_shape().map(str::to_string),
+        term.program_color_sequences(),
     )
 }
 
 /// Replace the mirror's screen with the pane's, when they differ: after a
 /// resize, and as the second replay after a retarget or respawn. The keyboard
-/// state, badge and pointer shape a reply names are applied either way, since
+/// state, colours, badge and pointer shape a reply names are applied either way, since
 /// a program can change them without drawing. One it does not name is kept:
 /// an older daemon sends no `%badge` or `%pointer` line.
 pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closing: &str) {
@@ -1362,6 +1540,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         screen,
         mut state,
         keyboard,
+        stack,
         graphics,
         generation,
     } = Seed::parse(reply, closing);
@@ -1370,11 +1549,6 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
     if closing_flag(closing, "mok") == Some(0) {
         state += "\x1b[>4;0m";
     }
-    // For the screen that stays: `=` changes the flags in place.
-    let sets = match keyboard {
-        Some(flags) => format!("\x1b[={flags}u{state}"),
-        None => state.clone(),
-    };
     let mut batches = Vec::new();
     // Taken before the terminal is locked.
     let pane = link.pane();
@@ -1405,6 +1579,17 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
                 } else {
                     Vec::new()
                 };
+                // For the screen that stays: `=` changes the flags in place.
+                // A terminal holding none gets them pushed, so that the
+                // program's pop clears them.
+                let none_held = term.keyboard_flags() == 0 && term.keyboard_stack().is_empty();
+                let sets = match keyboard {
+                    Some(flags) if none_held && (flags != 0 || !stack.is_empty()) => {
+                        pushed_flags(&stack, flags) + &state
+                    }
+                    Some(flags) => format!("\x1b[={flags}u{state}"),
+                    None => state.clone(),
+                };
                 let batch = term.process_deferred(sets.as_bytes());
                 term.drain_responses();
                 term.poll_events();
@@ -1425,9 +1610,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         let kept = unreplayed_state(&term);
         // Pushed once, so one pop of the program's clears them.
         let flags = match keyboard.unwrap_or_else(|| term.keyboard_flags()) {
-            0 if keyboard.is_some() => "\x1b[=0u".to_string(),
-            0 => String::new(),
-            flags => format!("\x1b[>{flags}u"),
+            0 if keyboard.is_some() && stack.is_empty() => "\x1b[=0u".to_string(),
+            flags => pushed_flags(&stack, flags),
         };
         term.reset();
         let cols = term.size().0;
@@ -1471,14 +1655,11 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
 }
 
 /// The messages for a badge or pointer shape that changed since `before`.
-fn named_changes(
-    before: &(u16, u8, Option<String>, Option<String>),
-    term: &Terminal,
-) -> Vec<OutputChunk> {
-    let (_, _, badge, pointer) = named_state(term);
+fn named_changes(before: &NamedState, term: &Terminal) -> Vec<OutputChunk> {
+    let (_, _, badge, pointer, _) = named_state(term);
     let mut told = Vec::new();
     if badge != before.2 {
-        told.push(ServerMessage::badge_changed(term.evaluate_badge()));
+        told.push(ServerMessage::badge_changed(badge));
     }
     if pointer != before.3 {
         told.push(ServerMessage::pointer_shape_changed(pointer));
@@ -1523,6 +1704,7 @@ pub(super) fn reseed_after_respawn(
         let title = pane_title(&mut writer, &reader, pane, timeout)?;
         let seed = seed_reply(&mut writer, &reader, pane, &link.history, timeout)?;
         Ok(WorkspaceTarget {
+            state: seed.pushed_state(),
             title,
             session: String::new(),
             pane,
@@ -1531,7 +1713,6 @@ pub(super) fn reseed_after_respawn(
             rows,
             status_line,
             screen: seed.screen,
-            state: seed.state,
             graphics: seed.graphics,
             generation: seed.generation,
         })
@@ -2245,6 +2426,71 @@ mod retarget_tests {
         }
     }
 
+    /// r4-mirror-07: a program can push between the two replays, so flags a
+    /// mirror without any takes from the second one are pushed too.
+    #[test]
+    fn flags_named_by_a_second_replay_leave_with_the_programs_pop() {
+        let link = buffering_link();
+        let reply = same_screen_reply(&link, &[]);
+        apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2 kbd=5");
+        let (mut viewer, _) = viewer_after(&link, b"");
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            assert_eq!(term.keyboard_flags(), 5, "{who}");
+            term.process(b"\x1b[<u");
+            assert_eq!(term.keyboard_flags(), 0, "{who} after the pop");
+        }
+    }
+
+    /// r4-mirror-05: a nested program's pop returns to the shell's flags on
+    /// the mirror and its viewers, whichever seed gave them.
+    #[test]
+    fn a_seeded_keyboard_stack_pops_to_the_outer_programs_flags() {
+        const CLOSING: &str = "%end 0 1 1 gen=2 kbdstack=1 kbd=5";
+        let retargeted = |link: &Arc<MirrorLink>| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: Seed::parse(&[], CLOSING).pushed_state(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        };
+        let redrawn_screen = |link: &Arc<MirrorLink>| {
+            apply_resize_seed(link, &["\x1b[Hseeded".to_string()], CLOSING)
+        };
+        let same = |link: &Arc<MirrorLink>| {
+            let reply = same_screen_reply(link, &[]);
+            apply_resize_seed(link, &reply, CLOSING)
+        };
+        for (apply, who) in [
+            (&retargeted as &dyn Fn(&Arc<MirrorLink>), "retarget"),
+            (&redrawn_screen, "resize"),
+            (&same, "same screen"),
+        ] {
+            let link = buffering_link();
+            apply(&link);
+            let (mut viewer, _) = viewer_after(&link, b"");
+            let mut mirror = link.terminal.write();
+            for (term, side) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+                assert_eq!(term.keyboard_flags(), 5, "{who} {side}");
+                term.process(b"\x1b[<u");
+                assert_eq!(term.keyboard_flags(), 1, "{who} {side} after the pop");
+            }
+        }
+    }
+
     /// r3-mirror-04: a seeded Kitty image is deleted and shown again by id
     /// as it is in the pane.
     #[test]
@@ -2293,6 +2539,185 @@ mod retarget_tests {
             }
             assert_eq!(shown(&seeded), shown(&source), "{command}");
         }
+    }
+
+    /// The colours a replay's closing line names, `OSC 11;#102030` here.
+    const NAMED: &str = "%end 0 1 1 gen=2 colors=G10xMTsjMTAyMDMwBw== kbd=0 mok=0";
+
+    /// r4-mirror-01: the programs' colours reach the mirror and its viewers
+    /// on every seed, the same screen's included.
+    #[test]
+    fn a_seed_names_the_programs_colours() {
+        let retargeted = |link: &Arc<MirrorLink>| {
+            apply_workspace_target(
+                link,
+                "s",
+                &None,
+                WorkspaceTarget {
+                    session: String::new(),
+                    pane: 2,
+                    window: "@0".to_string(),
+                    cols: 80,
+                    rows: 24,
+                    status_line: String::new(),
+                    screen: "seeded".to_string(),
+                    graphics: Vec::new(),
+                    state: Seed::parse(&[], NAMED).pushed_state(),
+                    generation: None,
+                    title: String::new(),
+                },
+            )
+        };
+        let redrawn_screen =
+            |link: &Arc<MirrorLink>| apply_resize_seed(link, &["\x1b[Hseeded".to_string()], NAMED);
+        let same = |link: &Arc<MirrorLink>| {
+            let reply = same_screen_reply(link, &[]);
+            apply_resize_seed(link, &reply, NAMED)
+        };
+        for (apply, who) in [
+            (&retargeted as &dyn Fn(&Arc<MirrorLink>), "retarget"),
+            (&redrawn_screen, "resize"),
+            (&same, "same screen"),
+        ] {
+            let link = buffering_link();
+            apply(&link);
+            let (viewer, _) = viewer_after(&link, b"");
+            for (term, side) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
+                assert_eq!(term.default_bg(), Color::Rgb(16, 32, 48), "{who} {side}");
+            }
+        }
+    }
+
+    /// Only the colour settings themselves are taken from `colors=`.
+    #[test]
+    fn a_malformed_colour_list_is_not_fed_to_the_mirror() {
+        use base64::Engine as _;
+        let state = |text: &str| {
+            let named = base64::engine::general_purpose::STANDARD.encode(text);
+            Seed::parse(&[], &format!("%end 0 1 1 gen=2 colors={named}")).pushed_state()
+        };
+        let good = "\x1b]4;255;#010203\x07\x1b]12;#0a0B0c\x07";
+        assert_eq!(state(good), good);
+        for bad in [
+            "INJECTED",
+            "\x1b]2;title\x07",
+            "\x1b]4;256;#010203\x07",
+            "\x1b]11;#01020\x07",
+            "\x1b]11;?\x07",
+            "\x1b]11;#010203\x07INJECTED",
+            "\x1b]11;#010203\x1b[2J\x07",
+        ] {
+            assert_eq!(state(bad), "", "{bad:?}");
+        }
+        let huge = "\x1b]11;#010203\x07".repeat(2000);
+        assert_eq!(state(&huge), "");
+        assert_eq!(Seed::parse(&[], "%end 0 1 1 colors=!!!").pushed_state(), "");
+    }
+
+    /// r4-mirror-04: a badge's user variable survives a resize re-seed, and a
+    /// new value with the same screen is told.
+    #[test]
+    fn a_seed_names_the_badges_user_variables() {
+        let reply = |value: &str| {
+            [
+                GRAPHICS_SEED_BEGIN.to_string(),
+                format!("%uservar YnJhbmNo {value}"),
+                // `on \(branch)`
+                "%badge b24gXChicmFuY2gp".to_string(),
+                GRAPHICS_SEED_END.to_string(),
+            ]
+        };
+        let link = buffering_link();
+        let mut lines = vec!["\x1b[Hseed".to_string()];
+        lines.extend(reply("bWFpbg=="));
+        apply_resize_seed(&link, &lines, "%end 0 1 1 gen=2");
+        let badge = |term: &Terminal| term.evaluate_badge();
+        assert_eq!(badge(&link.terminal.read()).as_deref(), Some("on main"));
+        assert_eq!(
+            badge(&viewer_after(&link, b"").0).as_deref(),
+            Some("on main")
+        );
+        let lines = same_screen_reply(&link, &reply("ZGV2"));
+        apply_resize_seed(&link, &lines, "%end 0 1 1 gen=3");
+        assert_eq!(badge(&link.terminal.read()).as_deref(), Some("on dev"));
+        let (viewer, events) = viewer_after(&link, b"");
+        assert_eq!(badge(&viewer).as_deref(), Some("on dev"));
+        assert!(events.iter().any(|message| matches!(
+            message,
+            ServerMessage::BadgeChanged { badge: Some(text) } if text == "on dev"
+        )));
+    }
+
+    /// r4-mirror-06: with the modes seeded, the program's later output lands
+    /// on the mirror where it does in the pane.
+    #[test]
+    fn a_seeded_mirror_has_the_sixel_display_and_extent_modes() {
+        let mut pane = Terminal::new(80, 24);
+        pane.process(b"\x1b[?80h\x1b[1*xone\r\ntwo\r\nthree");
+        let mut reply: Vec<String> = pane
+            .export_screen_restore_sequence()
+            .split('\n')
+            .map(str::to_string)
+            .collect();
+        reply.extend([
+            GRAPHICS_SEED_BEGIN.to_string(),
+            "%modes sdm=1 sace=1 later=9".to_string(),
+            GRAPHICS_SEED_END.to_string(),
+        ]);
+        let link = buffering_link();
+        apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2");
+        let (mut viewer, _) = viewer_after(&link, b"");
+        let later = b"\x1bPq#0;2;100;0;0#0!40~-!40~-!40~-!40~-\x1b\\AFTER\x1b[1;2;2;2;1$r";
+        pane.process(later);
+        let shown = |term: &Terminal| {
+            let images: Vec<_> = term.all_graphics().iter().map(|g| g.position).collect();
+            (images, term.export_screen_restore_sequence())
+        };
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            term.process(later);
+            assert_eq!(shown(term), shown(&pane), "{who}");
+        }
+    }
+
+    /// r4-mirror-11: a seeded relative placement goes and moves with its
+    /// parent, and stays when the parent was not seeded.
+    #[test]
+    fn a_seeded_child_follows_its_parent() {
+        let parent = [
+            "%gfx 1 0 1 1 1 /wAA/w==".to_string(),
+            "%gfxkitty 1 5 1 0".to_string(),
+        ];
+        let child = [
+            "%gfx 2 4 2 1 1 /wAA/w==".to_string(),
+            "%gfxchild 2 6 2 0 5 1 4 1".to_string(),
+        ];
+        let seeded = |lines: &[&[String]]| {
+            let mut section = vec![GRAPHICS_SEED_BEGIN.to_string()];
+            lines.iter().for_each(|l| section.extend_from_slice(l));
+            section.push(GRAPHICS_SEED_END.to_string());
+            let mut term = Terminal::new(80, 24);
+            ingest_graphics_seed(&mut term, &split_graphics_seed(&section).1);
+            term
+        };
+        let shown = |term: &Terminal| {
+            let mut all: Vec<_> = term
+                .all_graphics()
+                .iter()
+                .map(|g| (g.kitty_image_id, g.position))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let mut term = seeded(&[&child, &parent]);
+        assert_eq!(shown(&term), [(Some(5), (0, 1)), (Some(6), (4, 2))]);
+        term.process(b"\x1b[24;1H\n");
+        assert_eq!(shown(&term), [(Some(5), (0, 0)), (Some(6), (4, 1))]);
+        term.process(b"\x1b_Ga=d,d=I,i=5\x1b\\");
+        assert_eq!(shown(&term), []);
+        let mut alone = seeded(&[&child]);
+        alone.process(b"\x1b_Ga=T,f=24,s=1,v=1,i=9,C=1;AAAA\x1b\\\x1b_Ga=d,d=I,i=9\x1b\\");
+        assert_eq!(shown(&alone), [(Some(6), (4, 2))]);
     }
 
     /// The replay of `link`'s own screen, so only `flags` differs.

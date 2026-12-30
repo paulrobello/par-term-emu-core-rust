@@ -1921,7 +1921,7 @@ Tmux control mode notification.
 
 **Properties:**
 - `notification_type: str`: Notification type — one of the exact runtime strings: `begin`, `end`, `error`, `output`, `pane-damage`, `pane-mode-changed`, `window-pane-changed`, `window-close`, `unlinked-window-close`, `window-add`, `unlinked-window-add`, `window-renamed`, `unlinked-window-renamed`, `session-changed`, `client-session-changed`, `session-renamed`, `sessions-changed`, `workspaces-changed`, `config-changed`, `session-window-changed`, `client-detached`, `client-attached`, `client-left`, `exit`, `pause`, `extended-output`, `continue`, `subscription-changed`, `layout-change`, `paste-buffer-changed`, `paste-buffer-deleted`, `agent-state-changed`, `agent-released`, `agent-telemetry-changed`, `pane-title-changed`, `pane-border-color`, `pane-exited`, `pane-respawned`, `cell-size`, `notification`, `unknown`, `terminal-output`. The agent, pane-title, pane-border-color, pane-exited, pane-respawned, cell-size, notification, config-changed, client-attached and client-left types are par-mux-fed; compare against the hyphenated string exactly.
-- `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's own report) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
+- `source: str | None`: For `agent-state-changed`, who asserted the state: `"hook"` (the agent's hook), `"self"` (the pane's own report through the `report-state` verb) or `"scrape"` (a pattern matched pane content). `None` for every other notification type and for lines without a `source=` token
 - `workspace_id: str | None`: For `agent-state-changed`, the pane's owning workspace id (`+N`, the side panel's grouping key — the same value `list-agents`' `ws=` token reports). `None` when the daemon sent no `ws=` token
 - `pane_id: str | None`: Pane identifier (`%N`); set for every pane-scoped notification, including `pane-exited` (the held pane) and `pane-respawned` (the restarted pane)
 - `window_id: str | None`: Window identifier
@@ -2297,8 +2297,8 @@ StreamingConfig(
 - `web_root: str` - Web root directory for static files
 - `initial_cols: int` - Initial terminal columns (0=use terminal's current size)
 - `initial_rows: int` - Initial terminal rows (0=use terminal's current size)
-- `max_sessions: int` - Maximum concurrent terminal sessions (default 10; assign directly: `config.max_sessions = 10`)
-- `session_idle_timeout: int` - Idle session timeout in seconds (default 900; assign directly: `config.session_idle_timeout = 900`)
+- `max_sessions: int` - Maximum concurrent terminal sessions (default 10; assign directly: `config.max_sessions = 10`). No effect with the Python `StreamingServer`, which serves only the `default` session
+- `session_idle_timeout: int` - Idle session timeout in seconds (default 900; assign directly: `config.session_idle_timeout = 900`). No effect with the Python `StreamingServer`, which never reaps its `default` session
 - `max_clients_per_session: int` - Maximum clients per session (0=unlimited)
 - `input_rate_limit_bytes_per_sec: int` - Input rate limit in bytes/sec (default 1048576; 0=unlimited)
 - `api_key: str | None` - API key for authenticating API routes (masked in `__repr__`)
@@ -2401,6 +2401,10 @@ decode_server_message(data: bytes) -> dict
 
 Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields.
 
+**`connected` theme:**
+
+`theme` is `None` when the server sends none, else a dict with `name` (`str`), `background` and `foreground` (`(r, g, b)` tuples), and `normal` and `bright` (lists of eight `(r, g, b)` tuples). `encode_server_message("connected", theme=...)` takes the same dict.
+
 **`system_stats` message fields:**
 
 When `type` is `"system_stats"`, the dict contains:
@@ -2431,7 +2435,7 @@ Encode a client message to the binary protobuf wire format the server accepts on
 
 **Args:**
 - `message_type`: Client message type string (e.g. `"input"`, `"resize"`, `"subscribe"`). Unknown types raise `RuntimeError` listing the valid types.
-- `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize).
+- `**kwargs`: Message-specific fields (e.g. `data="ls\r"` for input, `cols=80, rows=24` for resize). The `data` of `"input"` takes `bytes` or `bytearray`, sent unchanged, or `str`, sent as UTF-8.
 
 **Returns:** The protobuf-encoded bytes.
 

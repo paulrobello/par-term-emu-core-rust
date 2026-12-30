@@ -324,6 +324,12 @@ pub(super) fn parse_reflow_token(line: &str) -> bool {
     line.split_whitespace().any(|t| t == "reflow=1")
 }
 
+/// Whether the row says the pane has a user title (`select-pane -T`). A
+/// daemon that pre-dates the token never says so.
+pub(super) fn parse_label_token(line: &str) -> bool {
+    line.split_whitespace().any(|t| t == "label=1")
+}
+
 /// Decode the row's `cwdhost=` tail token: the OSC 7 hostname riding the
 /// daemon's cwd. Absent (or a kernel-cwd/spawn-floor cwd) = local by
 /// construction.

@@ -591,6 +591,11 @@ pub struct Reply {
     /// its Kitty keyboard flags (`kbd=<flags>`) and modifyOtherKeys level
     /// (`mok=<level>`). `None` from a daemon that does not say.
     pub keyboard: Option<(u16, u8)>,
+    /// The colours a program set in the replayed pane, as the OSC 4, 10, 11
+    /// and 12 sequences of `Terminal::program_color_sequences` (`colors=` in
+    /// the closing line's flags, base64). Empty when it set none. `None` when
+    /// the token is missing (an older daemon), malformed or too large.
+    pub colors: Option<String>,
 }
 
 /// The daemon's flag space on a reply's closing line (`%end <command-number>
@@ -614,6 +619,48 @@ pub(crate) fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>
         }
     }
     (generation, reflow, keyboard.zip(modify_other_keys))
+}
+
+/// The longest colour token read: all 256 palette entries and the three
+/// defaults encode to less than 6 KiB.
+const MAX_COLORS_TOKEN_BYTES: usize = 8 * 1024;
+
+/// The `colors=<base64>` token among `tokens`: the program colours of a pane,
+/// on the closing line of its replay and on the seed header. Only complete
+/// colour sequences in the form `Terminal::program_color_sequences` writes are
+/// accepted, so the token carries nothing else into a terminal.
+pub(crate) fn colors_token<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Option<String> {
+    use base64::Engine as _;
+    let encoded = tokens.find_map(|token| token.strip_prefix("colors="))?;
+    if encoded.len() > MAX_COLORS_TOKEN_BYTES {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let sequences = String::from_utf8(decoded).ok()?;
+    sequences
+        .split_inclusive('\x07')
+        .all(is_color_sequence)
+        .then_some(sequences)
+}
+
+/// One `OSC 4;<index>;#rrggbb BEL` or `OSC 10|11|12;#rrggbb BEL`.
+fn is_color_sequence(sequence: &str) -> bool {
+    let Some(body) = sequence
+        .strip_prefix("\x1b]")
+        .and_then(|rest| rest.strip_suffix('\x07'))
+    else {
+        return false;
+    };
+    let Some((head, color)) = body.rsplit_once(";#") else {
+        return false;
+    };
+    let code_ok = match head.strip_prefix("4;") {
+        Some(index) => index.bytes().all(|b| b.is_ascii_digit()) && index.parse::<u8>().is_ok(),
+        None => matches!(head, "10" | "11" | "12"),
+    };
+    code_ok && color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The `cell=<width>x<height>` token of a replay reply's closing line.
@@ -779,6 +826,7 @@ fn notification_bytes(notification: &TmuxNotification) -> usize {
             N::SubscriptionChanged { name, value } => cap(name) + cap(value),
             N::PasteBufferChanged { name } | N::PasteBufferDeleted { name } => cap(name),
             N::Notification { title, body } => cap(title) + cap(body),
+            N::ReplyBody { data, .. } => data.capacity(),
             N::Unknown { line } => cap(line),
             N::TerminalOutput { data } => data.capacity(),
             N::SessionsChanged | N::WorkspacesChanged | N::ConfigChanged | N::Exit => 0,
@@ -863,6 +911,7 @@ fn reader_loop(
                     generation,
                     reflow,
                     keyboard,
+                    colors: colors_token(line.split_whitespace().skip(3)),
                 };
                 if reply_tx.send(reply).is_err() {
                     break;
@@ -1536,6 +1585,7 @@ mod tests {
                 generation: None,
                 reflow: false,
                 keyboard: None,
+                colors: None,
             },
             "mismatched framing numbers are content"
         );
@@ -1560,6 +1610,7 @@ mod tests {
                 generation: None,
                 reflow: false,
                 keyboard: None,
+                colors: None,
             }
         );
 
@@ -2198,6 +2249,40 @@ mod tests {
             data: vec![b'z'; 64 * 1024],
         };
         assert!(!notification_overflows(0, notification_bytes(&modest), 0));
+    }
+
+    #[test]
+    fn the_colors_token_carries_only_colour_sequences() {
+        use base64::Engine as _;
+        let read = |sequences: &str| {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(sequences);
+            let line = format!("%end 7 1 gen=4 colors={encoded}");
+            colors_token(line.split_whitespace().skip(3))
+        };
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 2);
+        terminal.process(b"\x1b]4;255;#010203\x07\x1b]10;#aabbcc\x07");
+        terminal.process(b"\x1b]11;#112233\x07\x1b]12;#445566\x07");
+        let all = terminal.program_color_sequences();
+        assert_eq!(all.matches('\x07').count(), 4);
+        assert_eq!(read(&all), Some(all.clone()));
+        assert_eq!(read(""), Some(String::new()), "no program colours");
+        for bad in [
+            "text",
+            "\x1b]10;#aabbcc",
+            "\x1b]10;#aabbcc\x07x",
+            "\x1b]52;c;aGk=\x07",
+            "\x1b]0;#aabbcc\x07",
+            "\x1b]4;256;#aabbcc\x07",
+            "\x1b]4;+1;#aabbcc\x07",
+            "\x1b]10;#aabbc\x07",
+            "\x1b]10;#aabbcg\x07",
+            "\x1b]10;#aabbcc\x1b[2J\x07",
+        ] {
+            assert_eq!(read(bad), None, "{bad:?}");
+        }
+        assert_eq!(read(&"\x1b]10;#aabbcc\x07".repeat(600)), None, "too large");
+        assert_eq!(colors_token(["colors=!!!"].into_iter()), None);
+        assert_eq!(colors_token(["gen=4"].into_iter()), None, "older daemon");
     }
 
     /// The closing line's flag space carries the replay fence and the

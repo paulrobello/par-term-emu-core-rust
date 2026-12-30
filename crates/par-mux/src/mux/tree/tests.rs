@@ -3662,3 +3662,22 @@ fn a_workspace_follow_leaves_a_streaming_mirror_on_its_pane() {
     assert_eq!(extent(&tree, w1), (50, 10));
     assert_eq!(extent(&tree, target), (80, 24));
 }
+
+/// r4-attach-05: a client's theme arriving after a program set its own
+/// background (OSC 11) leaves the program's, and OSC 111 then gives the
+/// client's.
+#[test]
+fn client_colors_keep_a_programs_own_background() {
+    let mut tree = tree();
+    tree.new_session("own", 80, 24).unwrap();
+    let pane = tree.panes.values().next().expect("pane");
+    pane.with_terminal_mut(|term| {
+        term.process(b"\x1b]11;#300000\x07");
+    });
+    tree.set_client_colors(None, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+    let pane = tree.panes.values().next().expect("pane");
+    let background = || pane.terminal().read().default_bg();
+    assert_eq!(background(), Color::Rgb(0x30, 0, 0));
+    pane.with_terminal_mut(|term| term.process(b"\x1b]111\x07"));
+    assert_eq!(background(), Color::Rgb(0x1e, 0x1e, 0x2e));
+}

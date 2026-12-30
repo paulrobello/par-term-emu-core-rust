@@ -4794,6 +4794,100 @@ fn the_seeds_keyboard_flags_leave_with_the_programs_pop() {
     assert_eq!(term.keyboard_flags(), 0, "after the pop");
 }
 
+/// r4-mirror-07: the respawn seed pushes the new program's keyboard flags.
+#[test]
+fn a_respawn_seeds_keyboard_flags_leave_with_the_programs_pop() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let respawned = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&respawned);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("refresh-client") && seen.load(Ordering::SeqCst) {
+            crate::mux::emit_block_flags(7, "seeded", true, "1 gen=1 kbd=5")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+
+    respawned.store(true, Ordering::SeqCst);
+    super::mirror::reseed_after_respawn(&link, "pane-1", &socket, Duration::from_secs(5), &None);
+
+    let mut term = link.terminal.write();
+    assert_eq!(term.keyboard_flags(), 5);
+    term.process(b"\x1b[<u");
+    assert_eq!(term.keyboard_flags(), 0, "after the pop");
+}
+
+/// r4-mirror-03: a `select-pane -T` title reaches the viewers and stays over
+/// the program's titles until it is cleared, on a new mirror too.
+#[cfg(unix)]
+#[test]
+fn a_user_title_stays_until_it_is_cleared() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let pane = pane
+        .split_whitespace()
+        .next()
+        .expect("a pane id")
+        .to_string();
+    let id = format!("pane-{}", &pane[1..]);
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, &id);
+    let mut updates = session.broadcast_tx.subscribe();
+    let mut told = Vec::new();
+    let mut titles = |told: &mut Vec<String>| {
+        while let Ok(message) = updates.try_recv() {
+            if let ServerMessage::Title { title } = message {
+                told.push(title);
+            }
+        }
+    };
+
+    control
+        .send(&format!("select-pane -t {pane} -T mylabel"))
+        .expect("set the label");
+    wait("the label", || {
+        titles(&mut told);
+        (told != ["mylabel"]).then(|| format!("told {told:?}"))
+    });
+
+    control
+        .send(&format!(
+            "send-keys -t {pane} -l \"printf '\\033]2;prog\\007'; echo DO''NE; cat\""
+        ))
+        .expect("type");
+    control
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("enter");
+    wait("the program's output", || {
+        let content = session.terminal.read().content();
+        (!content.contains("DONE")).then_some(content)
+    });
+    assert_eq!(session.terminal.read().title(), "mylabel");
+    let (_other, second) = scripted_factory(&socket);
+    let joined = mirror_session(&second, &id);
+    assert_eq!(joined.terminal.read().title(), "mylabel", "a new mirror");
+
+    control
+        .send(&format!("select-pane -t {pane} -T ''"))
+        .expect("clear the label");
+    wait("the program's title", || {
+        titles(&mut told);
+        (told.last().map(String::as_str) != Some("prog")).then(|| format!("told {told:?}"))
+    });
+    assert_eq!(told, ["mylabel", "prog"]);
+    for mirror in [&session, &joined] {
+        wait("both mirrors", || {
+            let title = mirror.terminal.read().title().to_string();
+            (title != "prog").then_some(title)
+        });
+    }
+}
+
 /// r3-mirror-08: a daemon that advertises `history` is asked for no more
 /// history than the mirror keeps.
 #[test]
@@ -4951,6 +5045,50 @@ fn a_new_mirror_has_the_keyboard_state_badge_and_pointer_of_its_pane() {
     assert_eq!(term.keyboard_flags(), 1);
     assert_eq!(term.evaluate_badge().as_deref(), Some("hello"));
     assert_eq!(term.pointer_shape(), Some("wait"));
+}
+
+/// r4-mirror-01: a mirror has the colours set before it connected.
+#[test]
+fn a_new_mirror_has_the_colours_its_pane_set() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            replay("colors=G10xMTsjMTAyMDMwBw== kbd=0 mok=0", "")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert_eq!(term.default_bg(), crate::color::Color::Rgb(16, 32, 48));
+}
+
+/// r4-mirror-04: a new mirror has the badge's user variable. A name that
+/// would end its sequence early is dropped.
+#[test]
+fn a_new_mirror_has_the_user_variables_of_its_badge() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    // `branch`=`main`, then the names `a=b` and `a;b`.
+    let (_dir, socket) = scripted(|line| {
+        if line.starts_with("refresh-client") {
+            let state = "%uservar YnJhbmNo bWFpbg==\n%uservar YT1i bWFpbg==\n\
+                         %uservar YTti bWFpbg==\n%badge b24gXChicmFuY2gp";
+            replay("", state)
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let term = session.terminal.read();
+    assert_eq!(term.evaluate_badge().as_deref(), Some("on main"));
+    assert_eq!(term.get_user_vars().len(), 1);
+    drop(term);
+    // r4-mirror-12: what the seed raised is not announced with later output.
+    assert!(session.terminal.write().poll_events().is_empty());
 }
 
 /// A program chooses these values: one that would end its sequence early is

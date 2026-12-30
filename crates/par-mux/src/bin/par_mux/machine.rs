@@ -72,6 +72,14 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             session,
         } => {
             refuse_option_target(&target)?;
+            // `machine list` prints the session as it is, one line each.
+            if let Some(session) = &session {
+                if par_mux::mux::strip_controls(session) != session.as_str() {
+                    return Err(format!(
+                        "--session {session:?} holds control or direction-changing characters"
+                    ));
+                }
+            }
             let label = label.unwrap_or_else(|| default_label(&target));
             let profile = MachineProfile {
                 target: target.clone(),
@@ -126,7 +134,10 @@ fn list_row(label: &str, profile: &MachineProfile) -> String {
     } else {
         "disabled"
     };
-    format!("{label}  {}  {session}  {state}\n", profile.target)
+    // A config edited by hand never went through `add`.
+    let target = par_mux::mux::strip_controls(&profile.target);
+    let session = par_mux::mux::strip_controls(session);
+    format!("{label}  {target}  {session}  {state}\n")
 }
 
 fn set_enabled(path: &std::path::Path, label: &str, enabled: bool) -> Result<String, String> {

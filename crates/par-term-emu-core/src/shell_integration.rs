@@ -11,6 +11,17 @@ pub enum ShellIntegrationMarker {
     CommandFinished,
 }
 
+/// cap: Bytes of the command text kept for shell integration marks and zones.
+const MAX_COMMAND_BYTES: usize = 4096;
+
+/// Cut a command text to [`MAX_COMMAND_BYTES`] at a character boundary.
+pub(crate) fn cut_command(command: &mut String) {
+    if command.len() > MAX_COMMAND_BYTES {
+        command.truncate(command.floor_char_boundary(MAX_COMMAND_BYTES));
+        command.shrink_to_fit();
+    }
+}
+
 /// Shell integration state
 #[derive(Debug, Clone)]
 pub struct ShellIntegration {
@@ -62,7 +73,8 @@ impl ShellIntegration {
     }
 
     /// Set the current command
-    pub fn set_command(&mut self, command: String) {
+    pub fn set_command(&mut self, mut command: String) {
+        cut_command(&mut command);
         self.current_command = Some(command);
         self.command_finished = false;
     }

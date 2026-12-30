@@ -12,8 +12,8 @@ use crate::mux::command::parse_command;
 use crate::mux::command::{parse_line, Line};
 use crate::mux::config::EffectiveConfig;
 use crate::mux::dispatch::{
-    dispatch_command, replay_reply_body_with_history, replay_reply_flags, workspace_roster_changed,
-    workspace_roster_fingerprint, Ctx,
+    dispatch_command, program_colors, replay_reply_body_with_history, replay_reply_flags,
+    workspace_roster_changed, workspace_roster_fingerprint, Ctx,
 };
 use crate::mux::emit::{emit, emit_block};
 use crate::mux::ids::{PaneId, WindowId};
@@ -414,14 +414,18 @@ impl MuxServer {
         // even when the hard limit itself is small.
         #[cfg(unix)]
         crate::mux::fd_reserve::arm();
-        prepare_socket_path(path)?;
-        let listener = Arc::new(bind_local_listener(path)?);
+        // The tree's programs are already running: a start that fails here
+        // takes them with it.
+        let tree = Arc::new(Mutex::new(tree));
+        let (listener, shutdown) = prepare_socket_path(path)
+            .and_then(|()| bind_local_listener(path))
+            .and_then(|listener| Ok((Arc::new(listener), ShutdownSignal::new()?)))
+            .inspect_err(|_| kill_panes(&tree))?;
         // PM-018: a save-failed marker left by a previous daemon on this
         // socket describes THAT daemon's exit, not this one's — drop it.
         let _ = std::fs::remove_file(save_failed_marker(path));
 
         let clients: Clients = Arc::new(Mutex::new(Vec::new()));
-        let tree = Arc::new(Mutex::new(tree));
         let output_epoch: OutputEpoch = Arc::default();
         wire_all_pane_outputs(&tree, &clients, &output_epoch);
 
@@ -430,7 +434,7 @@ impl MuxServer {
             path: path.to_path_buf(),
             tree,
             clients,
-            shutdown: ShutdownSignal::new()?,
+            shutdown,
             legacy_poll: AtomicBool::new(false),
             pane_connections: None,
             reader_admission: admission::ReaderAdmission::default(),
@@ -559,6 +563,9 @@ impl MuxServer {
         let exit = match exit {
             Ok(exit) => exit,
             Err(err) => {
+                // A hangup from a later drop is not enough for every
+                // program, and the next start resumes what still runs.
+                kill_panes(&self.tree);
                 release_socket_path(&self.path);
                 return Err(err);
             }

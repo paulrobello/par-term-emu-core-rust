@@ -93,6 +93,7 @@ fn window_and_session_targets_parse_as_names() {
             name: Some("logs".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
 }
@@ -373,6 +374,7 @@ fn quoted_names_may_look_like_flags() {
             name: Some("-s".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     // The name flag need not come first.
@@ -383,6 +385,7 @@ fn quoted_names_may_look_like_flags() {
             name: Some("two words".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
 }
@@ -407,6 +410,7 @@ fn new_window_keeps_a_quoted_name_whole() {
             name: Some("build and test".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     assert!(parse_command("new-window -t $0 -n ''").is_err());
@@ -764,6 +768,7 @@ fn parses_new_window_with_and_without_a_name() {
             name: Some("build".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     assert_eq!(
@@ -773,6 +778,7 @@ fn parses_new_window_with_and_without_a_name() {
             name: None,
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     // Bare new-window — the form tmux clients issue — targets the
@@ -784,6 +790,7 @@ fn parses_new_window_with_and_without_a_name() {
             name: None,
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
 }
@@ -1170,6 +1177,7 @@ fn split_and_new_window_targets_classify_every_sigil() {
             name: None,
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     assert_eq!(
@@ -1179,6 +1187,7 @@ fn split_and_new_window_targets_classify_every_sigil() {
             name: Some("logs".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     // A malformed sigil value keeps the invalid-target error, the
@@ -1210,6 +1219,7 @@ fn split_window_and_new_window_parse_a_start_directory() {
             name: Some("logs".into()),
             start_dir: Some("/tmp/my dir".into()),
             command: None,
+            transient: false,
         }
     );
     // An explicitly empty -c is a client bug, same rule as an empty
@@ -2024,6 +2034,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             name: None,
             start_dir: None,
             command: None,
+            transient: false,
         },
         MuxCommand::SelectWindow {
             window: Target::Id(WindowId(0)),
@@ -3158,6 +3169,7 @@ fn new_session_and_new_window_stop_reading_flags_at_the_start_command() {
             name: None,
             start_dir: None,
             command: Some("sh -c x -n y -t $9".into()),
+            transient: false,
         }
     );
     // A quoted `--` is still the separator: words compare after quote
@@ -3366,6 +3378,7 @@ fn flag_scan_skips_flags_inside_quoted_values() {
             name: Some("a -t b".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
     assert_eq!(
@@ -3388,6 +3401,7 @@ fn flag_scan_skips_flags_inside_quoted_values() {
             name: Some("-t".into()),
             start_dir: None,
             command: None,
+            transient: false,
         }
     );
 }
@@ -3704,6 +3718,7 @@ fn new_window_refuses_e_with_a_pointer() {
             name: None,
             start_dir: None,
             command: Some("env -e A=1".into()),
+            transient: false,
         }
     );
 }
@@ -4700,4 +4715,18 @@ fn select_layout_reads_a_quoted_target_with_a_space() {
     }
     assert!(parse_command("select-layout -t 'dev server' tiled extra").is_err());
     assert!(parse_command("select-layout -t 'dev server'").is_err());
+}
+
+/// r4-daemon-07: an assignment longer than Linux will exec is refused, and
+/// the refusal does not repeat the value.
+#[test]
+fn an_environment_assignment_is_limited_to_what_exec_accepts() {
+    // "BIG=" and the closing NUL leave this many bytes for the value.
+    let largest = "x".repeat(131_072 - 5);
+    for line in ["set-environment -t $0 BIG ", "new-session -e BIG="] {
+        parse_command(&format!("{line}{largest}")).expect("the largest size parses");
+        let err = parse_command(&format!("{line}{largest}x")).expect_err("one byte more");
+        assert!(err.contains("BIG") && err.contains("131073"), "{err}");
+        assert!(!err.contains("xxx"), "{err}");
+    }
 }

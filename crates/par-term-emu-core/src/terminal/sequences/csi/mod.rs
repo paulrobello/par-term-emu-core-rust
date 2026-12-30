@@ -142,7 +142,7 @@ impl Terminal {
                     && params.iter().next().and_then(|p| p.first()) == Some(&3)
                 {
                     self.triggers
-                        .drop_saved_bookmarks(&mut self.bookmarks_state);
+                        .drop_saved_bookmarks(&mut self.bookmarks_state, 0);
                 }
             }
             'S' | 'T' => {

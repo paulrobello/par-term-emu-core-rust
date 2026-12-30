@@ -824,3 +824,181 @@ fn an_orphaned_render_client_keeps_its_images_on_a_stop() {
     assert!(!after.contains("\x1b_Ga=d"), "{after:?}");
     host.killer.kill().ok();
 }
+
+/// SIGSTOP cannot be caught, so the client hands nothing back. The shell's
+/// own `stty` then stands for bash, which restores its modes. `back` is what
+/// the shell prints once it has the job back: the first stop ends the job's
+/// line, a later one ends an `fg` step.
+fn stop_uncaught(job: &mut Job, seen: &mut Vec<u8>, back: &str) {
+    signal(job.pid, libc::SIGSTOP);
+    read_until(&job.host, seen, "the shell did not get the job back", |b| {
+        String::from_utf8_lossy(b).contains(back)
+    });
+    // The terminal is still raw, where Enter is not a newline.
+    let from = seen.len();
+    job.host.to_child.write_all(b"stty sane\n").expect("type");
+    read_until(&job.host, seen, "stty", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("STEPDONE")
+    });
+    drain(&job.host, seen);
+    assert!(cooked(&job.host));
+}
+
+/// `bg` of a stopped job: it stops again and writes nothing.
+fn background(job: &mut Job, seen: &mut Vec<u8>, mode: &str) {
+    let from = seen.len();
+    step(job, "bg");
+    read_until(&job.host, seen, "bg", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("STEPDONE")
+    });
+    wait_state(job.pid, "stopped again", |s| s.starts_with('T'));
+    drain(&job.host, seen);
+    assert!(
+        !seen[from..].contains(&0x1b),
+        "{mode}: {:?}",
+        String::from_utf8_lossy(&seen[from..])
+    );
+    assert!(cooked(&job.host), "{mode}");
+}
+
+/// After SIGSTOP and `fg` the client takes the terminal again, with and
+/// without a `bg` in between.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_client_stopped_by_sigstop_sets_the_terminal_up_again() {
+    for (tag, mode, bg) in [
+        ("contpt", "passthrough", false),
+        ("contrd", "render", false),
+        ("contbgpt", "passthrough", true),
+        ("contbgrd", "render", true),
+    ] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let mut job = spawn_job(&fixture, &["-t", &pane], mode, DEFAULT_CLIENT_CONFIG);
+        let mut seen = Vec::new();
+        turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+        for (marker, back) in [("CONTONE", "STOPPEDJOB"), ("CONTTWO", "STEPDONE")] {
+            seen.clear();
+            stop_uncaught(&mut job, &mut seen, back);
+            if bg {
+                background(&mut job, &mut seen, mode);
+            }
+            resume(&mut job, &mut seen, &mut client, &pane, marker);
+            assert!(host_terminal(&seen).bracketed_paste(), "{tag}");
+        }
+    }
+}
+
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn the_session_picker_takes_the_terminal_again_after_sigstop() {
+    let (fixture, _daemon, mut client) = fixture_with_session("pickcont");
+    common::send(&mut client, "new-session -s other").expect("second session");
+    let config = "[client]\nsidebar-on-launch = false\nsession-picker = true\n";
+    let mut job = spawn_job(&fixture, &[], "passthrough", config);
+    let mut seen = Vec::new();
+    read_until(&job.host, &mut seen, "the picker", |b| {
+        String::from_utf8_lossy(b).contains("other")
+    });
+    drain(&job.host, &mut seen);
+    stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
+    let from = seen.len();
+    step(&mut job, "fg");
+    read_until(&job.host, &mut seen, "the picker again", |b| {
+        String::from_utf8_lossy(&b[from..]).contains("other")
+    });
+    assert!(!cooked(&job.host));
+}
+
+/// A wrapped job stopped, then `bg`: the whole job stops again, so that `fg`
+/// continues the client too, and a TERM ends it without a write.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_wrapped_client_survives_bg_then_fg_or_a_termination() {
+    for (tag, terminate) in [("wrapbg", false), ("wrapbgterm", true)] {
+        let (fixture, _daemon, mut client) = fixture_with_session(tag);
+        let pane = session_first_pane(&mut client, "$0");
+        let mut job = spawn_job_under(
+            &fixture,
+            &["-t", &pane],
+            "passthrough",
+            DEFAULT_CLIENT_CONFIG,
+            Some(WRAPPER),
+        );
+        let mut seen = Vec::new();
+        turn_modes_on(&job.host, &mut seen, &mut client, &pane);
+        // SAFETY: reads the group of the client this test started.
+        let group = unsafe { libc::getpgid(job.pid as libc::pid_t) };
+        // SAFETY: signals that group.
+        assert_eq!(unsafe { libc::kill(-group, libc::SIGTSTP) }, 0);
+        read_until(&job.host, &mut seen, "no stop", |b| {
+            String::from_utf8_lossy(b).contains("STOPPEDJOB")
+        });
+        wait_state(job.pid, "the client", |s| s.starts_with('T'));
+        drain(&job.host, &mut seen);
+        background(&mut job, &mut seen, tag);
+        wait_state(group as u32, "the wrapper", |s| s.starts_with('T'));
+        if terminate {
+            let from = seen.len();
+            signal(job.pid, libc::SIGTERM);
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::kill(-group, libc::SIGCONT) }, 0);
+            wait_state(job.pid, tag, |s| s.is_empty() || s.starts_with('Z'));
+            drain(&job.host, &mut seen);
+            assert!(
+                !seen[from..].contains(&0x1b),
+                "{:?}",
+                String::from_utf8_lossy(&seen[from..])
+            );
+            assert!(cooked(&job.host));
+        } else {
+            resume(&mut job, &mut seen, &mut client, &pane, "AFTERWRAPBG");
+        }
+    }
+}
+
+/// The delete of the host's images is part of what a client continued without
+/// a stop gives back before it sets the terminal up again.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_render_client_deletes_its_image_after_sigstop_bg_fg() {
+    let (fixture, _daemon, mut client) = fixture_with_session("contimg");
+    let pane = session_first_pane(&mut client, "$0");
+    let script = kitty_image_script(fixture.client_config_path().parent().expect("dir"));
+    let mut job = spawn_job(&fixture, &["-t", &pane], "render", KITTY_CLIENT_CONFIG);
+    let mut seen = Vec::new();
+    // Answer the launch probe as a terminal with kitty graphics does.
+    read_until(&job.host, &mut seen, "the probe", |b| {
+        output_contains(b, KITTY_QUERY_PREFIX) && output_contains(b, b"\x1b[c")
+    });
+    job.host
+        .to_child
+        .write_all(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c")
+        .expect("answer");
+    wait_drawn(&job.host, &mut seen);
+    client
+        .send(&format!(
+            "send-keys -t {pane} -l \"cat {}\"",
+            script.display()
+        ))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    read_until(&job.host, &mut seen, "the image", |b| {
+        output_contains(b, b"\x1b_Ga=p")
+    });
+    drain(&job.host, &mut seen);
+    stop_uncaught(&mut job, &mut seen, "STOPPEDJOB");
+    background(&mut job, &mut seen, "render");
+    let from = seen.len();
+    step(&mut job, "fg");
+    let find = |b: &[u8], needle: &[u8]| b.windows(needle.len()).position(|w| w == needle);
+    read_until(&job.host, &mut seen, "the image again", |b| {
+        find(&b[from..], b"\x1b_Ga=p").is_some()
+    });
+    let after = &seen[from..];
+    let deleted = find(after, b"\x1b_Ga=d").expect("the image is deleted");
+    let left = find(after, b"\x1b[?1049l").expect("the alternate screen is left");
+    assert!(deleted < left, "{:?}", String::from_utf8_lossy(after));
+}

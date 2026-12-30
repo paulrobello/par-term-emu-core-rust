@@ -7,6 +7,10 @@
 //! Reference: <https://iterm2.com/documentation-badges.html>
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+/// cap: Bytes of an evaluated badge text.
+const MAX_BADGE_BYTES: usize = 4096;
 
 /// Session variables that can be interpolated into badge format strings.
 ///
@@ -133,26 +137,35 @@ impl SessionVariables {
     ///
     /// Supports both `session.variable` and just `variable` syntax
     pub fn get(&self, name: &str) -> Option<String> {
+        self.lookup(name).map(Cow::into_owned)
+    }
+
+    /// [`SessionVariables::get`] without copying a stored value.
+    fn lookup(&self, name: &str) -> Option<Cow<'_, str>> {
         // Strip "session." prefix if present
         let var_name = name.strip_prefix("session.").unwrap_or(name);
 
         match var_name {
-            "hostname" => self.hostname.clone(),
-            "username" => self.username.clone(),
-            "path" => self.path.clone(),
-            "job" => self.job.clone(),
-            "lastCommand" | "last_command" => self.last_command.clone(),
-            "profileName" | "profile_name" => self.profile_name.clone(),
-            "tty" => self.tty.clone(),
-            "columns" | "cols" => Some(self.columns.to_string()),
-            "rows" => Some(self.rows.to_string()),
-            "bellCount" | "bell_count" => Some(self.bell_count.to_string()),
-            "selection" => self.selection.clone(),
-            "tmuxPaneTitle" | "tmux_pane_title" => self.tmux_pane_title.clone(),
-            "sessionName" | "session_name" | "name" => self.session_name.clone(),
-            "title" => self.title.clone(),
+            "hostname" => self.hostname.as_deref().map(Cow::Borrowed),
+            "username" => self.username.as_deref().map(Cow::Borrowed),
+            "path" => self.path.as_deref().map(Cow::Borrowed),
+            "job" => self.job.as_deref().map(Cow::Borrowed),
+            "lastCommand" | "last_command" => self.last_command.as_deref().map(Cow::Borrowed),
+            "profileName" | "profile_name" => self.profile_name.as_deref().map(Cow::Borrowed),
+            "tty" => self.tty.as_deref().map(Cow::Borrowed),
+            "columns" | "cols" => Some(Cow::Owned(self.columns.to_string())),
+            "rows" => Some(Cow::Owned(self.rows.to_string())),
+            "bellCount" | "bell_count" => Some(Cow::Owned(self.bell_count.to_string())),
+            "selection" => self.selection.as_deref().map(Cow::Borrowed),
+            "tmuxPaneTitle" | "tmux_pane_title" => {
+                self.tmux_pane_title.as_deref().map(Cow::Borrowed)
+            }
+            "sessionName" | "session_name" | "name" => {
+                self.session_name.as_deref().map(Cow::Borrowed)
+            }
+            "title" => self.title.as_deref().map(Cow::Borrowed),
             // Check custom variables
-            other => self.custom.get(other).cloned(),
+            other => self.custom.get(other).map(|v| Cow::Borrowed(v.as_str())),
         }
     }
 }
@@ -313,6 +326,9 @@ fn validate_badge_format(format: &str) -> Result<(), BadgeFormatError> {
 /// The evaluated string with all variables replaced by their values.
 /// Unknown variables are replaced with empty strings.
 ///
+/// The result is at most 4096 bytes: a longer one is cut there, at a
+/// character boundary.
+///
 /// # Example
 /// ```
 /// use par_term_emu_core::badge::{SessionVariables, evaluate_badge_format};
@@ -325,10 +341,13 @@ fn validate_badge_format(format: &str) -> Result<(), BadgeFormatError> {
 /// assert_eq!(result, "alice@server1");
 /// ```
 pub fn evaluate_badge_format(format: &str, vars: &SessionVariables) -> String {
-    let mut result = String::with_capacity(format.len());
+    let mut result = String::with_capacity(format.len().min(MAX_BADGE_BYTES));
     let mut chars = format.chars().peekable();
 
     while let Some(c) = chars.next() {
+        if result.len() > MAX_BADGE_BYTES {
+            break;
+        }
         if c == '\\' {
             if let Some(&next) = chars.peek() {
                 if next == '(' {
@@ -342,8 +361,10 @@ pub fn evaluate_badge_format(format: &str, vars: &SessionVariables) -> String {
                         var_name.push(inner);
                     }
                     // Substitute the variable
-                    if let Some(value) = vars.get(&var_name) {
-                        result.push_str(&value);
+                    if let Some(value) = vars.lookup(&var_name) {
+                        // One byte past the limit is enough to cut below.
+                        let room = MAX_BADGE_BYTES + 1 - result.len();
+                        result.push_str(&value[..value.ceil_char_boundary(room.min(value.len()))]);
                     }
                     // Unknown variables are silently replaced with empty string
                     continue;
@@ -371,7 +392,33 @@ pub fn evaluate_badge_format(format: &str, vars: &SessionVariables) -> String {
         }
     }
 
+    result.truncate(result.floor_char_boundary(MAX_BADGE_BYTES));
     result
+}
+
+/// The variable names a badge format refers to, in order and with repeats,
+/// each without its optional `session.` prefix. It reads the format as
+/// [`evaluate_badge_format`] does.
+pub fn badge_format_variables(format: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            continue;
+        }
+        match chars.peek() {
+            Some('(') => {
+                chars.next();
+                let name: String = chars.by_ref().take_while(|&c| c != ')').collect();
+                names.push(name.strip_prefix("session.").unwrap_or(&name).to_string());
+            }
+            Some('\\') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// Badge format change event
@@ -518,6 +565,26 @@ mod tests {
         let encoded = STANDARD.encode(r"\(user name)");
         let result = decode_badge_format(&encoded);
         assert!(matches!(result, Err(BadgeFormatError::UnsafeContent(_))));
+    }
+
+    #[test]
+    fn test_evaluate_badge_format_bounds_the_result() {
+        let mut vars = SessionVariables::new();
+        vars.set_custom("big", "a".repeat(700_000));
+        vars.set_custom("accent", "\u{e9}".repeat(4000));
+        let format = r"\(big)".repeat(1000);
+        assert_eq!(evaluate_badge_format(&format, &vars).len(), 4096);
+        assert_eq!(evaluate_badge_format(&"x".repeat(9000), &vars).len(), 4096);
+        let cut = evaluate_badge_format(r"a\(accent)tail", &vars);
+        assert_eq!(cut.len(), 4095);
+        assert!(cut.ends_with('\u{e9}'));
+    }
+
+    #[test]
+    fn test_badge_format_variables() {
+        let format = r"a \(session.username)@\(host) \\(no) \n \(host)";
+        assert_eq!(badge_format_variables(format), ["username", "host", "host"]);
+        assert!(badge_format_variables("plain (text)").is_empty());
     }
 
     #[test]

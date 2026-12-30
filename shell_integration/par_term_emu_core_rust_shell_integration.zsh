@@ -125,7 +125,8 @@ if [[ -o interactive ]]; then
     #
     # 1) A command is entered at the prompt and you press return:
     #    * par_term_emu_preexec is invoked
-    #      * PS1 is set to PAR_TERM_EMU_PRECMD_PS1
+    #      * PS1 is set to PAR_TERM_EMU_PRECMD_PS1, unless something else set
+    #        it during editing (a widget, a zle -F handler)
     #      * PAR_TERM_EMU_SHOULD_DECORATE_PROMPT is set to 1
     #    * The command executes (possibly reading or modifying PS1)
     #    * par_term_emu_precmd is invoked
@@ -218,8 +219,11 @@ if [[ -o interactive ]]; then
     par_term_emu_preexec() {
       setopt localoptions localtraps
       trap - DEBUG
-      # Restore PS1 to its raw value before command execution
-      typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
+      # Restore PS1 to its raw value before command execution. One that a
+      # widget or a zle -F handler set during editing is the user's: keep it.
+      if [[ "$PS1" == "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
+        typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
+      fi
       typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
       par_term_emu_before_cmd_executes "$1"
     }

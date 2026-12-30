@@ -870,7 +870,7 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
 - `render_grid(..)` / `save_grid(..)` - the lower-level form over a bare `Grid`, optional cursor, and graphics slice; draws no cell borders
 - `render_grid_with_borders(grid, cursor, graphics, borders, default_fg, config)` - the border-aware lower-level form: `borders` is the `BorderStore` the cells' border ids index and `default_fg` is the color a stroke's `fg` color resolves to. A screen with no bordered cell renders exactly what `render_grid` renders
 
-`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the text only, without the cursor, borders or graphics.
+`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the cell backgrounds and text, without the cursor, borders or graphics.
 
 #### Components
 
@@ -895,20 +895,20 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
    - **Features**:
      - Embedded JetBrains Mono font (no external dependencies)
      - Embedded Noto Emoji font for emoji support
-     - Automatic emoji font fallback (Apple Color Emoji, Segoe UI Emoji)
+     - Automatic emoji font fallback (Apple Color Emoji, Segoe UI Emoji), with a search of the later fonts for a glyph the selected one lacks
      - Color emoji rendering with RGBA output
-     - Glyph caching for performance (by character, size, bold, italic)
+     - Glyph caching for performance (by character, size, bold, italic; shaped glyphs by glyph ID, font and bold)
+     - Synthetic bold and italic; combining marks drawn over their base
      - Glyph-by-ID rendering for shaped text
    - **Embedded Fonts**: `JetBrainsMono-Regular.ttf`, `NotoEmoji-Regular.ttf`
 
 3. **Text Shaper** (`shaper.rs`)
    - **Library**: Swash (pure Rust text shaping and font rendering)
-   - **Purpose**: Handles complex text rendering with ligatures and multi-codepoint sequences
+   - **Purpose**: Shapes runs of emoji cells, so that multi-codepoint sequences such as flags become one glyph. Other text is rasterized character by character, and ligatures are not drawn
    - **Features**:
-     - Flag emoji support via Regional Indicator ligatures (🇺🇸 🇨🇳 🇯🇵)
-     - Multi-font support (Regular, Emoji, CJK) with automatic selection
-     - Positioned glyph output with advance/offset information
-     - Font run segmentation for mixed-script text
+     - Flag emoji from pairs of Regional Indicators (🇺🇸 🇨🇳 🇯🇵)
+     - Shapes with the emoji font only
+     - Glyph output with cluster and offset information
      - Pure Rust implementation (no C dependencies, no HarfBuzz)
 
 4. **Renderer** (`renderer.rs`)
@@ -1053,12 +1053,12 @@ graph TD
 ```mermaid
 graph TD
     A[Line with Regional<br/>Indicators detected]
-    B[Grid::row_text<br/>Extract line as string]
-    C[TextShaper::shape_line]
-    D[Split into font runs<br/>Regular/Emoji/CJK]
-    E[For each run:<br/>- Select font<br/>- Create shape context<br/>- Shape with swash<br/>- Extract glyph IDs + positions]
+    B[Take each run of<br/>adjacent emoji cells]
+    C[Collect the run's text]
+    D[TextShaper::shape_line]
+    E[For each run:<br/>- Shape with swash and the emoji font<br/>- Extract glyph IDs + positions]
     F[For each shaped glyph:<br/>- FontCache::get_glyph_by_id<br/>- Apply x_offset, y_offset<br/>- Render with alpha blending]
-    G[Complete line rendered<br/>with proper ligatures]
+    G[Line rendered with<br/>its flags joined]
 
     A --> B
     B --> C

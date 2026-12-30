@@ -1084,3 +1084,310 @@ fn a_state_directory_with_a_control_character_is_refused() {
     let out = output(par_mux(&fixture).arg("--state-dir").arg(&bad).arg("--stop"));
     assert!(out.status.success(), "{out:?}");
 }
+
+/// A daemon whose panes find a stand-in `claude` that records its arguments
+/// and runs until the `quit` file appears.
+struct Agents {
+    fixture: MuxFixture,
+    daemon: Option<DaemonGuard>,
+    shell: PathBuf,
+}
+
+/// The launch prompt of the first run, which no restore may submit again.
+const PROMPT: &str = "LAUNCHPROMPT";
+
+impl Agents {
+    fn new(tag: &str) -> Self {
+        let fixture = MuxFixture::new(tag);
+        std::fs::create_dir(fixture.dir().join("bin")).unwrap();
+        let agents = Agents {
+            fixture,
+            daemon: None,
+            shell: PathBuf::from("/bin/sh"),
+        };
+        let script = format!(
+            "#!/bin/bash\n{{ printf run; printf ' [%s]' \"$@\"; echo; }} >> {log}\necho READY\n\
+             while [ ! -e {quit} ]; do sleep 0.05; done\n",
+            log = agents.path("argv").display(),
+            quit = agents.path("quit").display(),
+        );
+        agents.script("claude", &script);
+        agents
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.fixture.dir().join(name)
+    }
+
+    fn script(&self, name: &str, text: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path("bin").join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn start(&mut self) {
+        std::fs::write(self.path("argv"), "").unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut command = foreground(&self.fixture, &[]);
+        command
+            .env("SHELL", &self.shell)
+            .env("PATH", format!("{}:{path}", self.path("bin").display()));
+        self.daemon = Some(spawn(command));
+        wait_listening(self.fixture.socket());
+    }
+
+    fn stop(&mut self) {
+        let out = output(par_mux(&self.fixture).arg("--stop"));
+        assert!(out.status.success(), "{out:?}");
+        let _ = self.daemon.take().expect("a daemon runs").wait();
+    }
+
+    fn restart(&mut self) {
+        self.stop();
+        self.start();
+    }
+
+    fn cmd(&self, line: &str) -> Vec<String> {
+        ok(&mut connect(&self.fixture), line)
+    }
+
+    fn argv(&self) -> String {
+        std::fs::read_to_string(self.path("argv")).unwrap_or_default()
+    }
+
+    /// The arguments of the next agent run.
+    fn ran(&self) -> String {
+        wait_until_true("the agent ran", || self.argv().ends_with('\n'));
+        self.argv()
+    }
+
+    fn screen(&self) -> String {
+        self.cmd("capture-pane -p -t %0").join("\n")
+    }
+
+    /// Launch `claude` with a prompt in `%0` and let its hook claim it.
+    fn launch(&mut self, flags: &str) {
+        self.start();
+        self.cmd(&format!(
+            "new-session -s s {flags} -- claude --model opus {PROMPT}"
+        ));
+        assert!(self.ran().contains(PROMPT));
+        self.claim("SID", 1);
+    }
+
+    fn report(&self, method: &str, extra: &str, seq: u64) {
+        let reply = report_line(
+            self.fixture.socket(),
+            &format!(
+                r#"{{"id":1,"method":"{method}","params":{{"pane_id":"%0","agent":"claude","seq":{seq},"source":"t"{extra}}}}}"#
+            ),
+        );
+        assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    }
+
+    fn claim(&self, sid: &str, seq: u64) {
+        self.report(
+            "pane.report_agent_session",
+            &format!(r#","agent_session_id":"{sid}""#),
+            seq,
+        );
+    }
+
+    /// A save taken from now on has landed.
+    fn saved(&self, mark: &str) {
+        self.cmd(&format!("rename-window -t @0 {mark}"));
+        wait_until_true("the save landed", || state_holds(&self.fixture, mark));
+    }
+
+    /// The running agent ends and the pane stays on a shell.
+    fn quit(&self) {
+        std::fs::write(self.path("quit"), "").unwrap();
+        wait_until_true("the agent ended", || self.screen().contains("agent exited"));
+        std::fs::remove_file(self.path("quit")).unwrap();
+    }
+
+    /// `%0` came back as a shell and no agent was started.
+    fn assert_shell(&self, what: &str) {
+        let out = self.path("shell");
+        let _ = std::fs::remove_file(&out);
+        let mut client = connect(&self.fixture);
+        type_line(&mut client, "%0", &format!("echo up > {}", out.display()));
+        wait_until_true("a shell or an agent", || {
+            out.exists() || !self.argv().is_empty()
+        });
+        assert_eq!(self.argv(), "", "{what}: an agent was started");
+    }
+}
+
+fn report_line(socket: &std::path::Path, json: &str) -> String {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+    stream
+        .set_read_timeout(Some(common::CEILING))
+        .expect("timeout");
+    writeln!(stream, "{json}").expect("write");
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).expect("reply");
+    reply
+}
+
+/// r4-daemon-12: a login shell that refuses the POSIX fallback text does not
+/// cost the pane its resume.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_shell_that_is_not_posix_does_not_run_the_resume_text() {
+    let mut agents = Agents::new("fish");
+    agents.shell = agents.script(
+        "fish",
+        "#!/bin/sh\n\
+         if [ \"$1\" = -c ]; then\n\
+           case \"$2\" in *'${'*) echo 'fish: ${ is not a valid variable' >&2; exit 127;; esac\n\
+           exec /bin/sh -c \"$2\"\n\
+         fi\n\
+         echo IN-FISH\n\
+         exec /bin/sh\n",
+    );
+    agents.launch("");
+    agents.restart();
+    assert!(
+        agents.ran().contains("[--resume] [SID]"),
+        "{}",
+        agents.argv()
+    );
+    std::fs::write(agents.path("quit"), "").unwrap();
+    wait_until_true("the pane lives on in the user's shell", || {
+        agents.screen().contains("IN-FISH")
+    });
+    agents.stop();
+}
+
+/// r4-daemon-03: a resume whose agent never came up keeps the conversation
+/// over further restarts.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_resume_that_could_not_run_is_retried_at_later_restarts() {
+    let mut agents = Agents::new("missing");
+    agents.launch("");
+    agents.stop();
+    let program = agents.path("bin").join("claude");
+    let aside = agents.path("claude.off");
+    std::fs::rename(&program, &aside).unwrap();
+    for mark in ["missing1", "missing2"] {
+        agents.start();
+        wait_until_true("the resume failed", || {
+            agents.screen().contains("agent resume failed")
+        });
+        agents.saved(mark);
+        agents.stop();
+    }
+    std::fs::rename(&aside, &program).unwrap();
+    agents.start();
+    let argv = agents.ran();
+    assert!(argv.contains("[--resume] [SID]"), "{argv}");
+    assert!(!argv.contains(PROMPT), "{argv}");
+    agents.stop();
+}
+
+/// r4-daemon-14: an agent that ran after a restart and then ended is neither
+/// resumed nor launched again; `respawn-pane` still runs the pane's command.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_whose_resumed_agent_ended_comes_back_as_a_shell() {
+    let mut agents = Agents::new("ended");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.saved("seen");
+    agents.quit();
+    for round in ["first", "second"] {
+        agents.restart();
+        agents.assert_shell(round);
+    }
+    agents.cmd("respawn-pane -k -t %0");
+    assert!(agents.ran().contains(PROMPT));
+    agents.stop();
+}
+
+/// The same when the agent's hook releases the claim.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_released_resumed_agent_is_not_launched_again() {
+    let mut agents = Agents::new("released");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.report("pane.release_agent", "", 2);
+    agents.quit();
+    for round in ["first", "second"] {
+        agents.restart();
+        agents.assert_shell(round);
+    }
+    agents.stop();
+}
+
+/// A new conversation in the pane of an ended one is the one resumed, and a
+/// shell again once it ends too.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_new_agent_in_a_resumed_pane_is_the_one_resumed() {
+    let mut agents = Agents::new("newagent");
+    agents.launch("");
+    agents.restart();
+    assert!(agents.ran().contains("[--resume] [SID]"));
+    agents.saved("seen");
+    agents.quit();
+    std::fs::write(agents.path("argv"), "").unwrap();
+    type_line(&mut connect(&agents.fixture), "%0", "claude");
+    agents.ran();
+    agents.claim("SID2", 5);
+    for _ in 0..2 {
+        agents.restart();
+        let argv = agents.ran();
+        assert!(argv.contains("[--resume] [SID2]"), "{argv}");
+        agents.saved("seen2");
+    }
+    agents.stop();
+}
+
+/// The start-command choice still re-runs the command after the agent ended.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_start_command_pane_reruns_its_command_after_the_agent_ended() {
+    let mut agents = Agents::new("startcmd");
+    agents.launch("--restore start-command");
+    for _ in 0..2 {
+        agents.restart();
+        assert!(agents.ran().contains(PROMPT));
+    }
+    agents.stop();
+}
+
+/// r4-attach-06: a transient window does not come back.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_transient_window_does_not_survive_a_restart() {
+    let mut agents = Agents::new("transient");
+    agents.start();
+    agents.cmd("new-session -s s -n first -- sleep 300");
+    agents.cmd("new-window -t s -n pop --transient -- sleep 300");
+    agents.cmd("new-window -t s -n last -- sleep 300");
+    agents.cmd("select-window -t last");
+    // A second session whose only window is transient.
+    agents.cmd("new-session -s only -n gone -- sleep 300");
+    agents.cmd("new-window -t only -n pop2 --transient -- sleep 300");
+    agents.cmd("kill-window -t gone");
+    // A user's pane in a transient window keeps the window.
+    agents.cmd("new-window -t s -n joined --transient -- sleep 300");
+    agents.cmd("split-window -t joined -- sleep 300");
+    agents.cmd("select-window -t last");
+    agents.restart();
+    let windows = agents.cmd("list-windows -a").join("\n");
+    assert!(!windows.contains("pop"), "{windows}");
+    assert!(windows.contains("joined"), "{windows}");
+    let sessions = agents.cmd("list-sessions").join("\n");
+    assert!(!sessions.contains("only"), "{sessions}");
+    let shown = agents.cmd("list-windows -t s -F '#{window_name}:#{window_active}'");
+    assert!(shown.contains(&"last:1".to_string()), "{shown:?}");
+    agents.stop();
+}

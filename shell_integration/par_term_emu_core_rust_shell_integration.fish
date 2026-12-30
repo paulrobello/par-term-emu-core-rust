@@ -62,15 +62,18 @@ if begin; status --is-interactive; and \
   function par_term_emu_preexec --on-event fish_preexec
     test $__par_term_emu_native_marks = 1; and return
     set -g __par_term_emu_ran 1
-    set -e __par_term_emu_exit
     set -l text (par_term_emu_strip_controls $argv[1])
     printf "\033]133;C;%s\007" "$text"
   end
 
-  # The command has ended. read draws the mode prompt while its command still
-  # runs, so only this event tells a prompt that the command is over.
+  # The command has ended: report it here, not from a prompt. After a syntax
+  # error fish draws its cached prompt text again, a mark in it included.
+  # A prompt drawn before this event is read asking for input.
   function par_term_emu_postexec --on-event fish_postexec
-    set -g __par_term_emu_exit $status
+    set -l code $status
+    set -q __par_term_emu_ran; or return
+    set -e __par_term_emu_ran
+    par_term_emu_status $code
   end
 
   # Set a user-defined variable
@@ -145,16 +148,8 @@ if begin; status --is-interactive; and \
     set -g __par_term_emu_saw_common 1
 
     # A command that has not ended is asking for input: this is no new prompt
-    if set -q __par_term_emu_ran; and not set -q __par_term_emu_exit
-      return
-    end
-
-    # Report the exit status once per command: a repaint runs this again, and
-    # a new shell has run no command to finish
     if set -q __par_term_emu_ran
-      set -e __par_term_emu_ran
-      par_term_emu_status $__par_term_emu_exit
-      set -e __par_term_emu_exit
+      return
     end
 
     # Send current directory and user vars

@@ -262,7 +262,7 @@ fn test_kitty_keyboard_alternate_screen_stacks() {
 
     // Pop from alternate stack
     term.process(b"\x1b[<1u");
-    assert_eq!(term.keyboard_flags(), 3);
+    assert_eq!(term.keyboard_flags(), 0);
 
     // Switch back to main screen
     term.process(b"\x1b[?1049l");
@@ -286,4 +286,75 @@ fn test_kitty_keyboard_reset() {
 
     // Flags should be reset to 0
     assert_eq!(term.keyboard_flags(), 0);
+}
+
+#[test]
+fn test_title_stack_is_bounded() {
+    for push in ["\x1b[22;2t", "\x1b]21\x1b\\", "\x1b]21;pushed\x1b\\"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(push.repeat(100_000).as_bytes());
+        assert_eq!(term.title_state.title_stack.len(), 10, "{push:?}");
+    }
+    // The newest entry pops first, and the oldest ones are gone.
+    let mut term = Terminal::new(80, 24);
+    for i in 0..15 {
+        term.process(format!("\x1b]21;{i}\x1b\\").as_bytes());
+    }
+    for want in (5..15).rev() {
+        term.process(b"\x1b[23t");
+        assert_eq!(term.title(), want.to_string());
+    }
+    term.process(b"\x1b[23t");
+    assert_eq!(term.title(), "5");
+}
+
+#[test]
+fn test_keyboard_stack_is_bounded() {
+    let mut term = Terminal::new(80, 24);
+    term.process("\x1b[>1u".repeat(100_000).as_bytes());
+    assert_eq!(term.keyboard_stack().len(), 4096);
+    for _ in 0..100_000 {
+        term.push_keyboard_flags(2);
+    }
+    term.push_keyboard_flags(3);
+    assert_eq!(term.keyboard_stack().len(), 4096);
+    term.pop_keyboard_flags(1);
+    assert_eq!(term.keyboard_flags(), 2);
+}
+
+#[test]
+fn test_leaving_the_alternate_screen_brings_back_the_main_keyboard_state() {
+    for mode in [47, 1047, 1049] {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b[=1u\x1b[>2u");
+        term.process(format!("\x1b[?{mode}h").as_bytes());
+        assert_eq!(term.keyboard_flags(), 0, "mode {mode}");
+        assert!(term.keyboard_stack().is_empty(), "mode {mode}");
+        // A full-screen program that ends without its pop.
+        term.process(b"\x1b[>5u\x1b[>7u");
+        term.poll_events();
+        term.process(format!("\x1b[?{mode}l").as_bytes());
+        assert_eq!(term.keyboard_flags(), 2, "mode {mode}");
+        assert_eq!(term.keyboard_stack(), [1], "mode {mode}");
+        // The flags stay on, so nothing turned off.
+        let events = term.poll_events();
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                TerminalEvent::ModeChanged(name, false) if name == "keyboard_protocol"
+            )),
+            "mode {mode}: {events:?}"
+        );
+        // The dropped alternate stack does not come back.
+        term.process(format!("\x1b[?{mode}h").as_bytes());
+        assert_eq!(term.keyboard_flags(), 0, "mode {mode}");
+        assert!(term.keyboard_stack().is_empty(), "mode {mode}");
+    }
+
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b[>1u\x1b[?1049h\x1b[>5u\x1bc");
+    assert_eq!(term.keyboard_flags(), 0);
+    term.process(b"\x1b[?1049h\x1b[?1049l");
+    assert_eq!(term.keyboard_flags(), 0);
+    assert!(term.keyboard_stack().is_empty());
 }

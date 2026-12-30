@@ -113,3 +113,36 @@ fn marks_stay_with_the_screen_they_were_made_on() {
     feed(&mut term, "\x1b[3;1H\n\n");
     assert_eq!(marks(&term), (vec![0], vec![0]));
 }
+
+#[test]
+fn test_bookmark_leaves_a_full_history_with_its_line() {
+    let marked = || {
+        let mut term = Terminal::with_scrollback(10, 3, 5);
+        term.process(b"KEEP\r\n");
+        term.add_bookmark(0, None);
+        term.process(b"a\r\nb\r\nc\r\n");
+        term
+    };
+    let rows =
+        |term: &Terminal| -> Vec<isize> { term.get_bookmarks().iter().map(|b| b.row).collect() };
+
+    let mut term = marked();
+    // Up to the oldest stored line the bookmark stays.
+    term.process(b"x\r\nx\r\nx\r\n");
+    assert_eq!(term.grid().scrollback_len(), 5);
+    assert_eq!(rows(&term), [-5]);
+    term.process(b"x\r\n");
+    assert!(rows(&term).is_empty());
+
+    let mut term = marked();
+    term.set_max_scrollback(1);
+    assert!(rows(&term).is_empty());
+
+    // A bookmark made on the alternate screen is not the history's.
+    let mut term = marked();
+    term.process(b"\x1b[?1049h");
+    term.add_bookmark(-20, None);
+    term.process(b"\x1b[?1049l");
+    term.set_max_scrollback(0);
+    assert_eq!(rows(&term), [-20]);
+}
