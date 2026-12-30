@@ -4,7 +4,7 @@
 
 use super::control::{
     command, negotiate_version, pane_title, parse_cell_token, parse_cwd_token, parse_cwdhost_token,
-    parse_label_token, parse_pane_info, parse_reflow_token, MuxLines,
+    parse_label_token, parse_pane_info, parse_reflow_token, DaemonId, MuxLines,
 };
 use super::mirror::{
     history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
@@ -312,6 +312,7 @@ impl SessionFactory for MuxSessionFactory {
             self.reply_timeout
                 .min(deadline.saturating_duration_since(Instant::now()))
         };
+        let daemon = DaemonId::of(&stream, &self.socket);
         let mut writer = stream
             .try_clone()
             .map_err(|e| fail("cannot clone stream", e))?;
@@ -437,6 +438,8 @@ impl SessionFactory for MuxSessionFactory {
             }),
             terminal: Arc::clone(&terminal),
             writer: Arc::clone(&writer),
+            daemon,
+            viewer_size: Mutex::new(None),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
@@ -540,17 +543,23 @@ impl SessionFactory for MuxSessionFactory {
         // workspace-active mirror's size contributions follow its
         // retarget.
         let resize_rx = session.get_resize_receiver();
-        let writer = Arc::clone(&link.writer);
         let link_for_resize = Arc::clone(&link);
         tokio::spawn(async move {
             let mut rx = resize_rx.lock().await;
             while let Some((cols, rows)) = rx.recv().await {
+                if link_for_resize.closed.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Stored before the write: with no connection to write on,
+                // the reconnect sends it.
+                *link_for_resize.viewer_size.lock() = Some((cols, rows));
                 // The writer mutex is shared with the input path and the
                 // socket write can block on the daemon: both stay off the
                 // runtime worker.
                 let pane = link_for_resize.pane();
-                let writer = Arc::clone(&writer);
-                let sent = tokio::task::spawn_blocking(move || {
+                let writer = Arc::clone(&link_for_resize.writer);
+                // A failed write is the drain's to notice.
+                let _ = tokio::task::spawn_blocking(move || {
                     let mut guard = writer.lock();
                     let stream = guard
                         .as_mut()
@@ -559,9 +568,6 @@ impl SessionFactory for MuxSessionFactory {
                         .and_then(|()| stream.flush())
                 })
                 .await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    break;
-                }
             }
         });
         Ok(())
@@ -571,7 +577,7 @@ impl SessionFactory for MuxSessionFactory {
         // The daemon owns the pane: teardown only detaches this mirror.
         self.pipes.write().remove(session_id);
         if let Some(link) = self.sessions.write().remove(session_id) {
-            link.closed.store(true, Ordering::Relaxed);
+            link.closed.store(true, Ordering::SeqCst);
             *link.sink.lock() = Sink::Closed;
             // The drain drops the connection (and the mirror's whole
             // terminal) as soon as the daemon answers this query.

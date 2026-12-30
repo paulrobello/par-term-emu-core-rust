@@ -9,6 +9,8 @@
 //!
 //! One connection per session, read in order by one reader thread whose
 //! lines feed first the handshake in `create_session`, then the drain thread.
+//! When it ends with no word about the pane (an eviction), the drain replaces
+//! it with one to the same daemon and redraws the mirror from a new replay.
 //! The seed (`refresh-client -t %N -G` — the screen replay plus the pane's
 //! graphics placements, with a plain-form retry when an older daemon
 //! rejects the flag) is read in `create_session` against a reply deadline,

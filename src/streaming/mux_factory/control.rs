@@ -13,12 +13,48 @@ use std::time::{Duration, Instant};
 /// How often a blocked input write looks at whether it is still wanted.
 const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// Which daemon is at the other end of a connection. Pane numbers start over
+/// with a new daemon, so a connection to another one must not be used for the
+/// same pane. The peer pid where the platform gives it (not macOS), and on
+/// Unix the socket file, which every daemon creates anew. Its birth time, not
+/// its change time: a `chmod` or `touch` must not make it another daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct DaemonId {
+    pid: Option<i64>,
+    socket: Option<(u64, u64, Option<std::time::SystemTime>)>,
+}
+
+impl DaemonId {
+    pub(super) fn of(stream: &LocalStream, socket: &std::path::Path) -> Self {
+        #[cfg(unix)]
+        use interprocess::local_socket::traits::StreamCommon as _;
+        let creds = stream.peer_creds().ok();
+        #[cfg(unix)]
+        let socket = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(socket)
+                .ok()
+                .map(|m| (m.dev(), m.ino(), m.created().ok()))
+        };
+        #[cfg(not(unix))]
+        let socket = {
+            let _ = socket;
+            None
+        };
+        Self {
+            pid: creds.and_then(|creds| creds.pid()).map(i64::from),
+            socket,
+        }
+    }
+}
+
 /// The connection a mirror's input goes out on, apart from the one its drain
 /// reads. The daemon runs `send-keys` on the connection's reader thread, and
 /// that blocks while the program does not read its input (STREAMSTATE-02).
 pub(super) struct InputConn {
     writer: LocalStream,
     stopped: Arc<AtomicBool>,
+    pub(super) daemon: DaemonId,
 }
 
 impl InputConn {
@@ -30,6 +66,7 @@ impl InputConn {
             Instant::now() + super::MUX_REPLY_TIMEOUT,
         )?;
         let reader = writer.try_clone()?;
+        let daemon = DaemonId::of(&writer, socket);
         // Named pipes take no timeout; there a blocked write just blocks.
         let _ = writer.set_send_timeout(Some(INPUT_SEND_TIMEOUT));
         let stopped = Arc::new(AtomicBool::new(false));
@@ -39,7 +76,11 @@ impl InputConn {
             .spawn(move || discard_replies(reader, &stop))?;
         // An older daemon refuses the flag and pushes output to be discarded.
         writeln!(writer, "{}", crate::mux::client::COMMAND_ONLY_PRELUDE)?;
-        Ok(Self { writer, stopped })
+        Ok(Self {
+            writer,
+            stopped,
+            daemon,
+        })
     }
 
     /// Write all of `bytes`, waiting as long as `abandoned` says no.

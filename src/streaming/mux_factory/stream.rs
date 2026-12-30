@@ -4,9 +4,9 @@
 
 use super::control::{block_number, closing_flag, InputConn, MuxLines};
 use super::mirror::{
-    apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
-    follow_active_workspace, publish_process_state, query_viewer_status, record_cwd,
-    reseed_after_respawn, Follow, MirrorLink, PaneMetrics, Sink,
+    adopt_redialed, apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
+    follow_active_workspace, publish_process_state, query_viewer_status, record_cwd, redial,
+    reseed_after_respawn, Follow, MirrorLink, PaneMetrics, RedialError, Sink, RESOLVE_WINDOW,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -16,6 +16,7 @@ use crate::streaming::server::StreamingServer;
 use crate::streaming::session::take_complete_utf8;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
+use crate::streaming::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
 use std::collections::VecDeque;
@@ -110,7 +111,13 @@ impl Write for SendKeysWriter {
         let pane = link.pane();
         let conn = match &mut self.conn {
             Some(conn) => conn,
-            none => none.insert(InputConn::open(&self.socket)?),
+            none => {
+                let conn = InputConn::open(&self.socket)?;
+                if conn.daemon != link.daemon {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                none.insert(conn)
+            }
         };
         for chunk in buf.chunks(INPUT_CHUNK) {
             let mut line = send_keys_line(pane, chunk);
@@ -165,6 +172,8 @@ pub(super) fn spawn_drain(
         reseed: Reseed::default(),
         hold: Hold::default(),
         pane_closed: false,
+        backoff: BACKOFF_INITIAL,
+        connected_at: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
         // the per-notification check allocates nothing (QA-004).
         pane_guard_buf: String::new(),
@@ -351,6 +360,10 @@ struct Drain {
     /// The daemon reported the pane gone, or said goodbye: the end of the
     /// stream is not a lost connection.
     pane_closed: bool,
+    /// The wait before the next reconnect, and when the connection in use
+    /// was opened.
+    backoff: Duration,
+    connected_at: Instant,
     pane_guard_buf: String,
 }
 
@@ -371,20 +384,26 @@ impl Drain {
             // Reply-scan filter prefix, hoisted: the per-line comparison
             // must not allocate (QA-004).
             let pane_prefix = format!("%{} ", self.link.pane());
-            if self.sync_cell_border_report().is_err()
-                || !self.poll_status()
-                || self.poll_reseed().is_err()
-            {
-                break;
-            }
-            let mut queue = if backlog.is_empty() {
-                match self.pull_batch() {
-                    Pull::Batch(queue) => queue,
-                    Pull::Idle => VecDeque::new(),
-                    Pull::Stop => break,
-                }
+            let written = self.sync_cell_border_report().is_ok()
+                && self.poll_status()
+                && self.poll_reseed().is_ok();
+            let pulled = if !backlog.is_empty() {
+                Pull::Batch(std::mem::take(&mut backlog))
+            } else if written {
+                self.pull_batch()
             } else {
-                std::mem::take(&mut backlog)
+                self.pull_rest()
+            };
+            let mut queue = match pulled {
+                Pull::Batch(queue) => queue,
+                Pull::Idle => VecDeque::new(),
+                Pull::Stop => match self.reconnect() {
+                    Some(pushed) => {
+                        backlog = pushed;
+                        continue;
+                    }
+                    None => break,
+                },
             };
             // No reply came: what was held goes out at the old size. Inside a
             // reply block the released lines would read as its body.
@@ -406,6 +425,84 @@ impl Drain {
         let pane_prefix = format!("%{} ", self.link.pane());
         while let Some(line) = held.pop_front() {
             self.handle_line(&pane_prefix, line, &mut held);
+        }
+    }
+
+    /// Replace a connection that ended with no word about the pane, which is
+    /// what an eviction looks like. Returns what the daemon pushed on the new
+    /// one, or `None` when the stream is over.
+    fn reconnect(&mut self) -> Option<VecDeque<String>> {
+        if self.link.closed.load(Ordering::Relaxed) || !self.link.alive.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.await_broadcaster();
+        self.link.writer.lock().take();
+        crate::debug_error!(
+            "STREAMING",
+            "mux connection for pane %{} ended, reconnecting",
+            self.link.pane()
+        );
+        // A connection that did not last is not replaced at once: each
+        // reconnect costs the daemon a replay.
+        let held = self.connected_at.elapsed();
+        if held < BACKOFF_STABLE && !self.pause(self.backoff) {
+            return None;
+        }
+        self.backoff = next_backoff(self.backoff, Some(held));
+        let deadline = Instant::now() + MUX_REPLY_TIMEOUT;
+        let resolve_by = Instant::now() + RESOLVE_WINDOW;
+        let mut wait = BACKOFF_INITIAL;
+        let redialed = loop {
+            match redial(&self.link, &self.socket, deadline, MUX_REPLY_TIMEOUT) {
+                Ok(redialed) => break redialed,
+                Err(RedialError::Replaced) => return None,
+                // Another kill can land between the commands that resolve the
+                // active pane: ask again.
+                Err(RedialError::PaneGone(err))
+                    if self.link.follows_active
+                        && err.kind() == io::ErrorKind::Other
+                        && Instant::now() < resolve_by => {}
+                Err(RedialError::PaneGone(err)) => {
+                    crate::debug_error!("STREAMING", "reconnect found no pane: {err}");
+                    self.end();
+                    return None;
+                }
+                Err(RedialError::Unreachable(err)) if Instant::now() >= deadline => {
+                    crate::debug_error!("STREAMING", "reconnect failed: {err}");
+                    return None;
+                }
+                Err(RedialError::Unreachable(_)) => {}
+            }
+            if !self.pause(wait) {
+                return None;
+            }
+            wait = next_backoff(wait, None);
+        };
+        // What belonged to the old connection.
+        self.parser = TmuxControlParser::new(true);
+        self.reply_scan = ReplyScan::default();
+        self.hold = Hold::default();
+        self.reseed = Reseed::default();
+        self.reported_borders = None;
+        self.next_status = Instant::now();
+        let (reader, open) = adopt_redialed(&self.link, &self.session_id, &self.server, redialed);
+        self.reader = reader;
+        self.connected_at = Instant::now();
+        open.then(|| self.reader.pushed.take().unwrap_or_default().into())
+    }
+
+    /// Sleep for `wait`; `false` as soon as the link is closed.
+    fn pause(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if self.link.closed.load(Ordering::Relaxed) {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
         }
     }
 
@@ -522,6 +619,23 @@ impl Drain {
             }
         }
         Pull::Batch(queue)
+    }
+
+    /// What is left to read on a connection that takes no more writes. The
+    /// daemon's `%exit` can still be on its way.
+    fn pull_rest(&mut self) -> Pull {
+        let mut queue = VecDeque::new();
+        while let Ok(Ok(line)) = self.reader.rx.recv_timeout(Duration::from_secs(1)) {
+            queue.push_back(line);
+            if queue.len() >= RESIZE_HOLD_LINES {
+                break;
+            }
+        }
+        if queue.is_empty() {
+            Pull::Stop
+        } else {
+            Pull::Batch(queue)
+        }
     }
 
     /// Run one line through the reply scan, then dispatch the notifications
@@ -1204,6 +1318,8 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            daemon: Default::default(),
+            viewer_size: Default::default(),
             pending_utf8: Mutex::new(Vec::new()),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
@@ -1428,6 +1544,8 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            daemon: Default::default(),
+            viewer_size: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             sink: Mutex::new(Sink::Closed),
@@ -2137,6 +2255,8 @@ pub(super) mod tests {
             reseed: Reseed::default(),
             hold: Hold::default(),
             pane_closed: false,
+            backoff: BACKOFF_INITIAL,
+            connected_at: Instant::now(),
             pane_guard_buf: String::new(),
         };
         let (lines, sent) = numbered(3);
