@@ -501,7 +501,7 @@ mod bounds_tests {
             let _ = done.send(ok);
         });
         assert!(rendered
-            .recv_timeout(std::time::Duration::from_secs(20))
+            .recv_timeout(crate::test_time::TEST_DEADLINE)
             .expect("the renderer must visit only on-canvas cells"));
     }
 

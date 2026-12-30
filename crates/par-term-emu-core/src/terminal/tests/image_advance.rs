@@ -202,7 +202,12 @@ fn a_tall_image_adjusts_the_other_placements_once() {
         term.process(&tall);
         start.elapsed()
     };
-    let (alone, crowded) = (feed(0), feed(990));
+    // The two are sampled in turn, so that host load reaches both.
+    let (mut alone, mut crowded) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        alone = alone.min(feed(0));
+        crowded = crowded.min(feed(990));
+    }
     let limit = alone * 5 + std::time::Duration::from_millis(500);
     assert!(
         crowded < limit,

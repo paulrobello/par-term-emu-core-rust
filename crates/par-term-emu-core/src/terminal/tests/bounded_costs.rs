@@ -1,22 +1,8 @@
 //! Costs that program output must not be able to grow (x2-02, x2-03).
 
 use crate::terminal::Terminal;
-use std::time::{Duration, Instant};
-
-/// Assert that the fastest `full` run stays under `limit` times the fastest
-/// `base` run. The two are sampled in turn, and again after a miss: load on
-/// the host disturbs some samples, a real slowdown is in all of them.
-fn assert_within(limit: u32, base: impl Fn() -> Duration, full: impl Fn() -> Duration) {
-    let (mut fastest_base, mut fastest_full) = (Duration::MAX, Duration::MAX);
-    for sample in 1..=30 {
-        fastest_base = fastest_base.min(base());
-        fastest_full = fastest_full.min(full());
-        if sample >= 3 && fastest_full < fastest_base * limit {
-            return;
-        }
-    }
-    panic!("{fastest_full:?} against {fastest_base:?}, limit {limit}x");
-}
+use crate::test_time::assert_within;
+use std::time::Instant;
 
 const CYCLE: &[u8] = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07";
 

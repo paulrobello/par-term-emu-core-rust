@@ -567,35 +567,36 @@ fn placeholder_cells_skip_unicode_normalization() {
 
 #[test]
 fn placeholder_cells_render_at_scale_quickly() {
-    // Smoke check: a 40x20 placeholder rectangle (800 cells × 4 chars =
-    // 3200 prints) must complete promptly. Before the fast path, NFC
-    // normalization on each char + per-combining-mark grapheme normalize
-    // pushed this into hundreds of milliseconds; after, it should be
-    // sub-10ms. We assert << 200ms to leave headroom for slow CI.
+    // A 40x20 placeholder rectangle (800 cells x 4 chars = 3200 prints). The
+    // fast path skips normalizing and measuring the cell at each mark, so it
+    // costs far less than the same marks on an ordinary character.
     use crate::graphics::placeholder::{number_to_diacritic, PLACEHOLDER_CHAR};
+    use crate::unicode_normalization_config::NormalizationForm;
 
-    let mut term = Terminal::new(80, 24);
-    let mut buf = String::with_capacity(40 * 20 * 8);
-    for r in 0..20u16 {
-        for c in 0..40u16 {
-            buf.push(PLACEHOLDER_CHAR);
-            buf.push(number_to_diacritic(r).unwrap());
-            buf.push(number_to_diacritic(c).unwrap());
-            buf.push(number_to_diacritic(0).unwrap());
+    let rectangle = |base: char| {
+        let mut buf = String::with_capacity(40 * 20 * 8);
+        for r in 0..20u16 {
+            for c in 0..40u16 {
+                buf.push(base);
+                buf.push(number_to_diacritic(r).unwrap());
+                buf.push(number_to_diacritic(c).unwrap());
+                buf.push(number_to_diacritic(0).unwrap());
+            }
+            buf.push('\r');
+            buf.push('\n');
         }
-        buf.push('\r');
-        buf.push('\n');
-    }
-
-    let start = std::time::Instant::now();
-    term.process(buf.as_bytes());
-    let elapsed = start.elapsed();
-
-    assert!(
-        elapsed < std::time::Duration::from_millis(200),
-        "40x20 placeholder rect took {:?}, expected < 200ms",
-        elapsed
-    );
+        buf
+    };
+    let (placeholders, ordinary) = (rectangle(PLACEHOLDER_CHAR), rectangle('x'));
+    let time = |buf: &str| {
+        let mut term = Terminal::new(80, 24);
+        term.set_normalization_form(NormalizationForm::NFC);
+        let start = std::time::Instant::now();
+        term.process(buf.as_bytes());
+        start.elapsed()
+    };
+    // The placeholders take under two thirds of the ordinary time.
+    crate::test_time::assert_within(1, || time(&ordinary) * 2, || time(&placeholders) * 3);
 }
 
 #[test]
@@ -1188,10 +1189,22 @@ fn a_flood_of_blank_iterm_images_is_bounded() {
 #[test]
 fn a_flood_of_blank_webp_images_is_bounded() {
     let mut term = Terminal::new(80, 24);
-    let webp = flat_image(4000, 4000, image::ImageFormat::WebP);
+    let webp = flat_image(1000, 1000, image::ImageFormat::WebP);
     let command = kitty_image_command("i=1,q=2", &webp);
-    let allowed = (64 * 1024 * 1024 + 20 * command.len() * 1024) / (4000 * 4000);
-    assert!(decodes(&mut term, &command, 20) <= allowed);
+    // The starting allowance is spent, so that the flood has only what its
+    // own bytes earn and few images are really decoded.
+    term.output_budget
+        .budget
+        .spend_pixels(crate::graphics::MAX_IMAGE_PIXELS)
+        .unwrap();
+    let allowed = 20 * command.len() * 1024 / (1000 * 1000);
+    let decoded = decodes(&mut term, &command, 20);
+    println!(
+        "{} bytes, {decoded} decoded, {allowed} allowed",
+        command.len()
+    );
+    assert!((1..20).contains(&allowed), "{allowed}");
+    assert!((1..=allowed).contains(&decoded), "{decoded} of {allowed}");
 }
 
 #[test]
