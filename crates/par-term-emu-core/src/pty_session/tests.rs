@@ -3401,7 +3401,15 @@ fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
 fn drop_joins_its_threads(session: PtySession) {
     let queue = Arc::downgrade(session.input_queue.as_ref().expect("queue"));
     let writer = Arc::downgrade(session.writer.as_ref().expect("writer"));
+    let dropping = std::time::Instant::now();
     drop(session);
+    // A drop that waits out one of its 2 s bounds takes longer than this,
+    // even when the thread it gave up on has ended since.
+    let took = dropping.elapsed();
+    assert!(
+        took < std::time::Duration::from_millis(1900),
+        "drop took {took:?}"
+    );
     assert!(queue.upgrade().is_none(), "the reader outlived the drop");
     assert!(
         writer.upgrade().is_none(),
