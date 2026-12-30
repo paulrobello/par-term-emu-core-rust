@@ -1545,6 +1545,48 @@ async fn a_head_request_over_http2_gets_no_content() {
     }
 }
 
+/// RFC 9110 8.6: a `Content-Length` in an answer to HEAD is the one of GET.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_answer_names_the_length_of_the_get_answer() {
+    use tower::ServiceExt;
+    let running = start(|_| {});
+    let app = running.server.build_http_app();
+    for version in [axum::http::Version::HTTP_11, axum::http::Version::HTTP_2] {
+        for path in ["/sessions", "/a.js", "/", "/none"] {
+            let ask = |method: &str| {
+                let request = axum::http::Request::builder()
+                    .method(method)
+                    .version(version)
+                    .uri(format!("http://127.0.0.1:{}{path}", running.port))
+                    .header("host", format!("127.0.0.1:{}", running.port))
+                    .body(axum::body::Body::empty())
+                    .expect("request");
+                let app = app.clone();
+                async move {
+                    let response = app.oneshot(request).await.expect("infallible");
+                    let named = response.headers().get("content-length").map(|value| {
+                        let text = value.to_str().expect("text");
+                        text.parse::<usize>().expect("a length")
+                    });
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                        .await
+                        .expect("body");
+                    (named, body.len())
+                }
+            };
+            let (_, sent) = ask("GET").await;
+            let (named, content) = ask("HEAD").await;
+            assert_eq!(content, 0, "{version:?} {path}");
+            if let Some(named) = named {
+                assert_eq!(named, sent, "{version:?} {path}");
+            }
+            if path == "/sessions" {
+                assert!(named.is_some_and(|n| n > 0), "{version:?}: {named:?}");
+            }
+        }
+    }
+}
+
 /// An HTTP/2 connection with nothing in flight is closed; a WebSocket that is
 /// as quiet is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

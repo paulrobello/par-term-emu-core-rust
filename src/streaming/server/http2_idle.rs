@@ -6,7 +6,9 @@
 use super::stall::Progress;
 use super::{Duration, WS_HANDSHAKE_TIMEOUT};
 use axum::body::Bytes;
+use axum::body::HttpBody as _;
 use axum::extract::Request;
+use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
 use axum_server::ConnectionShutdown;
@@ -70,11 +72,22 @@ impl Drop for InFlight {
 /// by then.
 ///
 /// As the outermost layer it also takes the content off every answer to HEAD:
-/// axum does that for method routes only, and HTTP/2 forbids the DATA.
+/// axum does that for method routes only, and HTTP/2 forbids the DATA. The
+/// length axum would name is put in first: it measures the body it gets from
+/// here.
 pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Response {
     let head = request.method() == axum::http::Method::HEAD;
     let without_content = |response: Response| match head {
-        true => response.map(|_| axum::body::Body::empty()),
+        true => {
+            let (mut parts, body) = response.into_parts();
+            if let Some(length) = body.size_hint().exact() {
+                parts
+                    .headers
+                    .entry(header::CONTENT_LENGTH)
+                    .or_insert_with(|| length.into());
+            }
+            Response::from_parts(parts, axum::body::Body::empty())
+        }
         false => response,
     };
     let extensions = request.extensions();
