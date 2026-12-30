@@ -298,6 +298,11 @@ If you already use bash-preexec or have custom DEBUG traps:
 1. Source shell integration **after** other prompt customizations. In zsh, and
    in bash beside bash-preexec, a `precmd` hook added later that sets `PS1`
    leaves the first prompt unmarked.
+2. Other scripts that mark `PS1` (WezTerm's, iTerm2's, VS Code's) can be
+   sourced before or after this one. The integration takes its marks off `PS1`
+   ahead of the other hooks. A hook that is later put at the front of
+   `preexec_functions` or `precmd_functions` still sees them, and the prompt can
+   then grow.
 2. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
 3. In bash, your `DEBUG` trap does not run for the script's own commands, the
    last `PROMPT_COMMAND` entry included, so a trap that waits for that entry to

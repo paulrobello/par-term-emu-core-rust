@@ -5,6 +5,7 @@ the PTY.
 """
 
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -418,3 +419,46 @@ def test_encoding_leaves_an_unset_locale_alone(
     expected = b"LEN=2" if "LC_ALL" in env else b"LEN=1"
     assert expected + b"\r\n" in seen, seen
     assert b"warning" not in seen, seen
+
+
+# Stand-ins that wrap PS1 the way the real terminal scripts do.
+# WezTerm: a precmd hook wraps PS1, a preexec hook puts the saved one back if
+# PS1 is still the wrapped one.
+_WEZTERM = r"""
+w_run=
+w_pre() { if [ "$w_run" != 0 ]; then w_save="$PS1"; PS1="\[\e]133;P;k=i\a\]$PS1\[\e]133;B\a\]"; w_check="$PS1"; fi; w_run=0; }
+w_exec() { if [ -n "${w_save+1}" ] && [ "${w_check-}" = "$PS1" ]; then PS1="$w_save"; unset w_save; fi; w_run=1; }
+precmd_functions+=(w_pre)
+preexec_functions+=(w_exec)
+"""
+# iTerm2: restore PS1 if unchanged, take a changed one for the user's, wrap it.
+# No preexec runs for an empty line.
+_ITERM2 = r"""
+i_restore() { if [ -n "${i_orig+1}" ] && [ "$PS1" = "$i_prev" ]; then PS1="$i_orig"; fi; }
+i_pre() { i_restore; [ "$PS1" = "${i_prev-}" ] || i_orig="$PS1"; PS1="\[\e]133;A\a\]$i_orig\[\e]133;B\a\]"; i_prev="$PS1"; }
+precmd_functions+=(i_pre)
+preexec_functions+=(i_restore)
+"""
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("other", [_WEZTERM, _ITERM2], ids=["wezterm", "iterm2"])
+def test_prompt_keeps_its_size_beside_another_marking_script(
+    bash: str, where: str, other: str, tmp_path: Path
+) -> None:
+    before, after = (other, "") if where == "before" else ("", other)
+    lines = ["true"] * 4 + [""] * 4 + ["true", "", "echo SIZE-DONE"]
+    results = _session(bash, tmp_path, before, lines, after=after)
+
+    # A read can end at the first of two end marks, so measure each prompt in
+    # the whole stream: from the directory report to the end of the input line.
+    stream = b"".join(results)
+    drawn = re.findall(rb"\x1b\]7;file://[^\x07]*\x07(.*?)\n", stream, re.DOTALL)
+    sizes = [len(p) for p in drawn]
+    assert len(sizes) >= len(lines) - 1, stream
+    # sizes[n] is the prompt at which lines[n + 1] was typed
+    commands, empty = sizes[1:3], sizes[4:7]
+    assert len(set(commands)) == 1, sizes
+    assert len(set(empty)) == 1, sizes
+    assert sizes[8] == empty[0], sizes

@@ -132,9 +132,10 @@ if [[ -o interactive ]]; then
     # Zsh prompt lifecycle:
     #
     # 1) A command is entered at the prompt and you press return:
-    #    * par_term_emu_preexec is invoked
+    #    * par_term_emu_restore_ps1 is invoked, ahead of other preexec hooks
     #      * PS1 is set to PAR_TERM_EMU_PRECMD_PS1, unless something else set
     #        it during editing (a widget, a zle -F handler)
+    #    * par_term_emu_preexec is invoked
     #      * PAR_TERM_EMU_SHOULD_DECORATE_PROMPT is set to 1
     #    * The command executes (possibly reading or modifying PS1)
     #    * par_term_emu_precmd is invoked
@@ -222,16 +223,23 @@ if [[ -o interactive ]]; then
       par_term_emu_run_last
     }
 
+    # Restore PS1 to its raw value before command execution. One that a widget
+    # or a zle -F handler set during editing is the user's: keep it. Runs ahead
+    # of the other preexec hooks: a script that wraps PS1 too (WezTerm's,
+    # iTerm2's) then finds its own text, not ours around it.
+    par_term_emu_restore_ps1() {
+      setopt localoptions localtraps
+      trap - DEBUG
+      if [[ "$PS1" == "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
+        typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
+      fi
+    }
+
     # Called before each command execution (not run if you press ^C)
     # $1: the full command line (provided by zsh's preexec hook)
     par_term_emu_preexec() {
       setopt localoptions localtraps
       trap - DEBUG
-      # Restore PS1 to its raw value before command execution. One that a
-      # widget or a zle -F handler set during editing is the user's: keep it.
-      if [[ "$PS1" == "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
-        typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
-      fi
       typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
       par_term_emu_before_cmd_executes "$1"
     }
@@ -249,7 +257,8 @@ if [[ -o interactive ]]; then
     # Register our functions with zsh's hook arrays
     # += keeps every hook under ksharrays, where $array is its first element
     precmd_functions+=(par_term_emu_precmd)
-    preexec_functions+=(par_term_emu_preexec)
+    preexec_functions=(par_term_emu_restore_ps1
+      ${preexec_functions+"${preexec_functions[@]}"} par_term_emu_preexec)
 
     # Send initial state
     par_term_emu_print_state_data

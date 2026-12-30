@@ -790,8 +790,13 @@ __par_term_emu_first_prompt() {
     __par_term_emu_prompt_command
 }
 
-# Install our functions
-preexec_functions+=(__par_term_emu_preexec)
+# Install our functions. PS1 loses our marks ahead of every other hook: a script
+# that wraps PS1 too (WezTerm's, iTerm2's) then finds its own text, not ours
+# around it. The ${a[@]+...} form is for bash 3.2 under set -u.
+preexec_functions=(__par_term_emu_restore_ps1
+    ${preexec_functions[@]+"${preexec_functions[@]}"} __par_term_emu_preexec)
+precmd_functions=(__par_term_emu_restore_ps1
+    ${precmd_functions[@]+"${precmd_functions[@]}"})
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
 # prompt function to it, ahead of __bp_interactive_mode.
 if ! declare -F __bp_arrange_prompt_command > /dev/null; then
