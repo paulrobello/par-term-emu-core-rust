@@ -394,7 +394,7 @@ Detailed contents:
 - **Character Sets**: The designated and active character sets
 - **Repeat Character**: What `CSI b` (REP) would repeat
 - **Keyboard Stack**: The kitty keyboard flags pushed with `CSI > u`
-- **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured)
+- **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured, nor is a Kitty command over 64 KiB that interrupts another open sequence, together with that sequence)
 - **Metadata**: Timestamp, terminal dimensions, estimated size
 
 Wide characters and Unicode combining characters are preserved exactly. Graphics placeholder characters are kept, but the image they stand for is not (see [Limitations](#limitations)).
