@@ -2,10 +2,10 @@
 //! subscribe, mouse, focus, paste, selection, clipboard.
 
 use super::*;
+use crate::streaming::client::encode_frame;
 use crate::streaming::session::{
-    default_tab_stops, trim_history, OutputCut, UploadClaimed, RESET_PROGRAM_COLORS,
+    default_tab_stops, trim_history, OutputCut, OutputPosition, UploadClaimed, RESET_PROGRAM_COLORS,
 };
-use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
 /// pipe, or the refusal reply (read-only connection, or no mux backing).
@@ -16,6 +16,50 @@ enum UploadAdmission {
 
 /// The bundled frontend rejects a snapshot above 1 MiB.
 const MAX_REFRESH_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// Half the cores stay free for serving viewers.
+static SNAPSHOT_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Arc::new(tokio::sync::Semaphore::new((cores / 2).max(1)))
+    });
+
+/// One turn at building a whole-history reply, for [`off_runtime`].
+pub(super) async fn snapshot_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
+    Arc::clone(&SNAPSHOT_SLOTS).acquire_owned().await.ok()
+}
+
+/// Run `build` on the blocking pool: a whole-history export and its encoding
+/// would hold a runtime worker that other viewers need. `None` if it failed,
+/// which ends the connection.
+pub(super) async fn off_runtime<T: Send + 'static>(
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    build: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let built = tokio::task::spawn_blocking(move || {
+        // Held by the work itself: a caller that goes away must not free
+        // the slot while it still runs.
+        let _slot = slot;
+        build()
+    })
+    .await;
+    built
+        .map_err(|e| crate::debug_error!("STREAMING", "Failed to build a reply: {}", e))
+        .ok()
+}
+
+/// The wire bytes of `messages`, in order; one that cannot be encoded is
+/// logged and left out.
+pub(super) fn encode_frames(messages: impl IntoIterator<Item = ServerMessage>) -> Vec<Vec<u8>> {
+    messages
+        .into_iter()
+        .filter_map(|msg| {
+            encode_frame(&msg)
+                .map_err(|e| crate::debug_error!("STREAMING", "Failed to encode a reply: {}", e))
+                .ok()
+        })
+        .collect()
+}
 
 impl StreamingServer {
     /// Build the refresh reply from the session's current visible terminal
@@ -32,7 +76,8 @@ impl StreamingServer {
         // A reset keeps our terminal's custom tab stops. The prefix goes on
         // after the trim, which needs the restore sequence at the start.
         let (cols, rows) = terminal.size();
-        let tabs = default_tab_stops(cols);
+        let hidden = crate::streaming::session::hidden_keyboard_sequences(terminal);
+        let tabs = default_tab_stops(cols) + &hidden;
         // The reset keeps the viewer's default colors.
         let colors = terminal.program_color_sequences();
         let keys = crate::streaming::session::keyboard_state_sequences(terminal);
@@ -53,12 +98,23 @@ impl StreamingServer {
     /// images) and the viewer's new cut. The caller applies the viewer's
     /// subscription filter.
     /// `output` is the connection's own broadcast receiver.
+    #[cfg(test)]
     pub(crate) fn refresh_replies(
         session: &StreamSessionState,
         with_borders: bool,
-        output: &broadcast::Receiver<ServerMessage>,
+        output: &tokio::sync::broadcast::Receiver<ServerMessage>,
     ) -> (Vec<ServerMessage>, OutputCut) {
-        session.resnapshot(output, |terminal| {
+        Self::refresh_replies_at(session, with_borders, session.output_position(output))
+    }
+
+    /// [`Self::refresh_replies`] for a position read earlier, off the thread
+    /// that holds the receiver.
+    pub(super) fn refresh_replies_at(
+        session: &StreamSessionState,
+        with_borders: bool,
+        at: OutputPosition,
+    ) -> (Vec<ServerMessage>, OutputCut) {
+        session.resnapshot_at(at, |terminal| {
             let mut replies = Self::build_refresh_replies(terminal, with_borders);
             // The client resets on a refresh, which drops its images. Sent
             // oldest first, so a later image is drawn over an earlier one.

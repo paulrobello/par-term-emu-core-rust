@@ -445,6 +445,11 @@ trait WsTransport: Send {
     fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<ClientMessage>>> + Send;
     /// Send one server message.
     fn send(&mut self, msg: ServerMessage) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// Send one server message already encoded.
+    fn send_encoded(
+        &mut self,
+        bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Whether any frame arrived since the last call. `recv` returns only
     /// client messages, so this is where the answer to a ping shows.
     fn take_heard(&mut self) -> bool;
@@ -478,6 +483,13 @@ where
 
     fn send(&mut self, msg: ServerMessage) -> impl std::future::Future<Output = Result<()>> + Send {
         Client::send(self, msg)
+    }
+
+    fn send_encoded(
+        &mut self,
+        bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        Client::send_encoded(self, bytes)
     }
 
     fn take_heard(&mut self) -> bool {
@@ -548,10 +560,11 @@ impl WsTransport for AxumTransport {
     }
 
     async fn send(&mut self, msg: ServerMessage) -> Result<()> {
-        let encode_started = std::time::Instant::now();
-        let bytes = encode_server_message(&msg)?;
-        crate::streaming::metrics::Metrics::global()
-            .record_encode_latency_ms(encode_started.elapsed().as_secs_f64() * 1000.0);
+        let bytes = crate::streaming::client::encode_frame(&msg)?;
+        self.send_encoded(bytes).await
+    }
+
+    async fn send_encoded(&mut self, bytes: Vec<u8>) -> Result<()> {
         self.socket
             .send(axum::extract::ws::Message::Binary(bytes.into()))
             .await
@@ -1122,5 +1135,9 @@ mod pass2_tests;
 #[cfg(test)]
 pub(crate) mod refresh_tests;
 
+#[cfg(test)]
+mod keepalive_tests;
+#[cfg(test)]
+mod offload_tests;
 #[cfg(test)]
 mod teardown_tests;

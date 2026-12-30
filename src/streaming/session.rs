@@ -628,6 +628,9 @@ fn pending_input(terminal: &Terminal) -> String {
 /// number of queued resizes above the text bytes so one atomic read sees both.
 pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
 
+/// One queued input chunk: the pane shown when it was accepted, and its bytes.
+pub(crate) type QueuedInput = (Option<u32>, Vec<u8>);
+
 /// What opens a full-screen push to a client that may stand inside an
 /// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
 /// payload.
@@ -638,18 +641,49 @@ fn opens_with_reset(data: &str) -> bool {
     data.starts_with(SCREEN_RESET) || data.starts_with("\x1bc")
 }
 
-/// The keyboard protocol state a screen restore leaves to its caller: the
-/// flag stack, so the viewer follows a program's pop, and the current flags.
+/// The main screen's keyboard state while the alternate screen is shown, to go
+/// ahead of a screen restore: it is applied before the restore enters the
+/// alternate screen, and leaving it brings it back. Empty otherwise.
+pub(crate) fn hidden_keyboard_sequences(terminal: &Terminal) -> String {
+    terminal
+        .hidden_keyboard_state()
+        .map_or_else(String::new, |(stack, flags)| {
+            keyboard_push_sequences(newest_keyboard_entries(stack), flags)
+        })
+}
+
+/// Bounds what one program's pushes can add to a frame.
+fn newest_keyboard_entries(stack: &[u16]) -> &[u16] {
+    &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..]
+}
+
+/// The protocol state a screen restore leaves to its caller: the keyboard flag
+/// stack, so the viewer follows a program's pop, the current flags, and the
+/// modes that change what later output does. The web page relies on
+/// `CSI > 4 ;` being in every refresh, so it is written even when it is 0.
 pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
-    let stack = terminal.keyboard_stack();
-    // Bounds what one program's pushes can add to a frame.
-    let newest = &stack[stack.len().saturating_sub(MAX_REPLAYED_KEYBOARD_ENTRIES)..];
+    let newest = newest_keyboard_entries(terminal.keyboard_stack());
     let mut out = keyboard_push_sequences(newest, terminal.keyboard_flags());
     out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
+    // Only when on: every frame that carries this follows a reset.
+    if terminal.sixel_display_mode() {
+        out.push_str("\x1b[?80h");
+    }
+    if terminal.attribute_change_extent_is_stream() {
+        out.push_str("\x1b[1*x");
+    }
     out
 }
 
 const MAX_REPLAYED_KEYBOARD_ENTRIES: usize = 16;
+
+/// Where one viewer's subscription stood: the session's broadcast count and
+/// the messages its receiver held.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutputPosition {
+    sent: u64,
+    queued: usize,
+}
 
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
@@ -760,7 +794,7 @@ pub struct StreamSessionState {
     /// Bounded (QA-131): [`Self::queued_input_bytes`] caps the total size
     /// of the queued chunks, so a client feeding a child that never reads
     /// stdin drops input instead of growing session memory without limit.
-    pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
+    pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<QueuedInput>>>,
     /// Bytes currently sitting in the PTY input queue (QA-131), plus
     /// [`INPUT_CHUNK_OVERHEAD`] per chunk. Counted up by
     /// [`Self::enqueue_pty_input`], down by the drain task as it takes
@@ -1365,9 +1399,10 @@ impl StreamSessionState {
         }
         let room = FRAME_BUDGET.saturating_sub(borders.as_ref().map_or(0, border_bytes));
         // A client may reuse a reset terminal, which keeps its tab stops.
-        let screen = self
-            .send_initial_screen
-            .then(|| default_tab_stops(cols) + "\0" + &terminal.export_screen_restore_sequence());
+        let screen = self.send_initial_screen.then(|| {
+            let prefix = default_tab_stops(cols) + &hidden_keyboard_sequences(&terminal);
+            prefix + "\0" + &terminal.export_screen_restore_sequence()
+        });
         let colors = screen.as_ref().map_or_else(String::new, |_| {
             terminal.program_color_sequences() + &keyboard_state_sequences(&terminal)
         });
@@ -1462,15 +1497,34 @@ impl StreamSessionState {
     /// The broadcast position is read first, so nothing sent in between can
     /// be lost. A receiver that has lagged reports more than it holds, and
     /// its next `recv` fails with `Lagged`, which replaces this cut.
+    #[cfg(test)]
     pub(crate) fn resnapshot<T>(
         &self,
         rx: &broadcast::Receiver<ServerMessage>,
         snapshot: impl FnOnce(&Terminal) -> T,
     ) -> (T, OutputCut) {
-        let (sent, queued) = {
-            let sent = self.output_sent.lock();
-            (*sent, rx.len())
-        };
+        self.resnapshot_at(self.output_position(rx), snapshot)
+    }
+
+    /// Where the subscription `rx` stands, for [`Self::resnapshot_at`].
+    pub(crate) fn output_position(
+        &self,
+        rx: &broadcast::Receiver<ServerMessage>,
+    ) -> OutputPosition {
+        let sent = self.output_sent.lock();
+        OutputPosition {
+            sent: *sent,
+            queued: rx.len(),
+        }
+    }
+
+    /// [`Self::resnapshot`] for a position read before, on the task that owns
+    /// the receiver.
+    pub(crate) fn resnapshot_at<T>(
+        &self,
+        OutputPosition { sent, queued }: OutputPosition,
+        snapshot: impl FnOnce(&Terminal) -> T,
+    ) -> (T, OutputCut) {
         let terminal = self.terminal.read();
         let cut = self
             .output_applied
@@ -1495,11 +1549,17 @@ impl StreamSessionState {
     /// The frames for a viewer that lagged, and the cut for what follows. A
     /// counted session leads with the size, since the covered resizes are
     /// dropped and the restore carries none.
+    #[cfg(test)]
     pub(crate) fn lag_resync(
         &self,
         rx: &broadcast::Receiver<ServerMessage>,
     ) -> (Vec<ServerMessage>, OutputCut) {
-        self.resnapshot(rx, |terminal| {
+        self.lag_resync_at(self.output_position(rx))
+    }
+
+    /// [`Self::lag_resync`] for a position read before.
+    pub(crate) fn lag_resync_at(&self, at: OutputPosition) -> (Vec<ServerMessage>, OutputCut) {
+        self.resnapshot_at(at, |terminal| {
             let mut frames = Vec::new();
             if self.output_applied.read().is_some() {
                 let (cols, rows) = terminal.size();
@@ -1558,7 +1618,7 @@ impl StreamSessionState {
     fn screen_resync_locked(terminal: &Terminal) -> ServerMessage {
         // The restore describes a fresh terminal, so reset the stale one
         // first: modes turned off in the lost frames would otherwise stay.
-        let tabs = default_tab_stops(terminal.size().0);
+        let tabs = default_tab_stops(terminal.size().0) + &hidden_keyboard_sequences(terminal);
         // A reset keeps a viewer's default colors.
         let colors = terminal.program_color_sequences();
         let keys = keyboard_state_sequences(terminal);
@@ -1783,7 +1843,7 @@ impl StreamSessionState {
         // std's condvar wakeup has no runtime context to lose.
         let mut guard = self.pty_input_tx.write();
         if guard.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let (tx, rx) = std::sync::mpsc::channel::<QueuedInput>();
             let weak = Arc::downgrade(self);
             // A detached std thread: it owns one blocking job for the
             // session's lifetime and exits when the channel closes (the
@@ -1817,12 +1877,12 @@ impl StreamSessionState {
     /// Body of the per-session drain thread: write each queued chunk to the
     /// session's PTY writer, in queue order, until the channel closes or the
     /// session is dropped.
-    fn drain_pty_input(weak: &std::sync::Weak<Self>, rx: &std::sync::mpsc::Receiver<Vec<u8>>) {
+    fn drain_pty_input(weak: &std::sync::Weak<Self>, rx: &std::sync::mpsc::Receiver<QueuedInput>) {
         use std::io::Write;
         use std::sync::mpsc::RecvTimeoutError;
         loop {
-            let bytes = match rx.recv_timeout(DRAIN_IDLE_WAKE) {
-                Ok(bytes) => bytes,
+            let (pane, bytes) = match rx.recv_timeout(DRAIN_IDLE_WAKE) {
+                Ok(queued) => queued,
                 // An idle wake only checks for a dropped session; the
                 // strong count avoids keeping the session alive to check.
                 Err(RecvTimeoutError::Timeout) => {
@@ -1873,6 +1933,12 @@ impl StreamSessionState {
                     );
                 }
             };
+            // Read after the lock wait, which a pane switch can end: what
+            // was typed at the old pane's program is not for the new one.
+            if pane != session.shown_pane() {
+                session.note_dropped_input(bytes.len(), "the shown pane changed");
+                continue;
+            }
             if let Err(e) = w.write_all(&bytes).and_then(|_| w.flush()) {
                 crate::debug_error!(
                     "STREAMING",
@@ -1896,7 +1962,11 @@ impl StreamSessionState {
     /// Enqueue one chunk under the QA-131 budget, dropping and counting on
     /// overflow instead of blocking or growing. Returns whether it was
     /// queued.
-    fn try_enqueue_pty_input(&self, tx: &std::sync::mpsc::Sender<Vec<u8>>, bytes: Vec<u8>) -> bool {
+    fn try_enqueue_pty_input(
+        &self,
+        tx: &std::sync::mpsc::Sender<QueuedInput>,
+        bytes: Vec<u8>,
+    ) -> bool {
         let len = bytes.len();
         let cost = len + INPUT_CHUNK_OVERHEAD;
         let reserved =
@@ -1908,7 +1978,7 @@ impl StreamSessionState {
             self.note_dropped_input(len, "over the byte budget");
             return false;
         }
-        if tx.send(bytes).is_err() {
+        if tx.send((self.shown_pane(), bytes)).is_err() {
             self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);
             // The drain task is gone (session dropped): the write side
             // closing is an error condition, not backpressure.
@@ -1922,6 +1992,12 @@ impl StreamSessionState {
             return false;
         }
         true
+    }
+
+    /// The pane a workspace-following mirror shows; `None` for every other
+    /// session.
+    fn shown_pane(&self) -> Option<u32> {
+        self.connected_pane.read().as_ref().map(|pane| *pane.lock())
     }
 
     /// Count a dropped input chunk in metrics and log it, at most once per
@@ -3220,6 +3296,98 @@ mod tests {
         assert_eq!(directory(), None);
     }
 
+    /// A viewer that joins now, one that refreshes and one that lagged, each
+    /// holding what `session` sent it.
+    fn late_viewers(
+        session: &StreamSessionState,
+        terminal: &RwLock<Terminal>,
+    ) -> [(&'static str, Terminal); 3] {
+        let (ServerMessage::Connected { initial_screen, .. }, ..) =
+            session.join_output("viewer", false, false)
+        else {
+            panic!("connect message");
+        };
+        let mut joined = Terminal::new(80, 24);
+        joined.process(initial_screen.expect("a screen").as_bytes());
+
+        let replies = crate::streaming::server::StreamingServer::build_refresh_replies(
+            &terminal.read(),
+            false,
+        );
+        let Some(ServerMessage::Refresh { screen_content, .. }) = replies.first() else {
+            panic!("refresh");
+        };
+        let mut refreshed = Terminal::new(80, 24);
+        refreshed.process(screen_content.as_bytes());
+
+        let mut lagged = Terminal::new(80, 24);
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                lagged.process(data.as_bytes());
+            }
+        }
+        [
+            ("join", joined),
+            ("refresh", refreshed),
+            ("lag resync", lagged),
+        ]
+    }
+
+    /// A viewer that arrives while a full-screen program runs has the shell's
+    /// keyboard flags again when the program ends.
+    #[test]
+    fn late_viewers_get_the_main_screens_keyboard_state() {
+        let (session, terminal) = producing_session();
+        terminal
+            .write()
+            .process(b"\x1b[>3u\x1b[>5uMAIN\x1b[?1049h\x1b[2JALT\x1b[>8u");
+        for (name, mut viewer) in late_viewers(&session, &terminal) {
+            assert_eq!(viewer.keyboard_flags(), 8, "{name}");
+            viewer.process(b"\x1b[?1049l");
+            assert_eq!(viewer.keyboard_flags(), 5, "{name}");
+            viewer.process(b"\x1b[<u");
+            assert_eq!(viewer.keyboard_flags(), 3, "{name}");
+        }
+    }
+
+    /// Sixel display mode and the DECSACE extent change what later output
+    /// does, so a late viewer has to hold them.
+    #[test]
+    fn late_viewers_get_the_sixel_display_mode_and_the_decsace_extent() {
+        let (session, terminal) = producing_session();
+        let mut text = "\x1b[H".to_string() + &"x".repeat(160);
+        text.push_str("\x1b[?80h\x1b[1*x\x1b[5;1H");
+        terminal.write().process(text.as_bytes());
+        let after: &[u8] = b"\x1b[1;5;2;10;7$r\x1bPq#0;2;100;0;0#0!40~-!40~-!40~-\x1b\\AFTER";
+        let seen = |term: &Terminal| {
+            let reversed = (0..2)
+                .flat_map(|row| (0..80).map(move |col| (col, row)))
+                .filter(|&(col, row)| {
+                    let cell = term.active_grid().get(col, row);
+                    cell.is_some_and(|cell| cell.flags().reverse())
+                })
+                .count();
+            (reversed, term.cursor().row)
+        };
+        let viewers = late_viewers(&session, &terminal);
+        terminal.write().process(after);
+        let want = seen(&terminal.read());
+        for (name, mut viewer) in viewers {
+            viewer.process(after);
+            assert_eq!(seen(&viewer), want, "{name}");
+        }
+    }
+
+    /// With both modes off nothing is added.
+    #[test]
+    fn modes_that_are_off_add_nothing_to_the_replayed_state() {
+        let terminal = Terminal::new(80, 24);
+        assert_eq!(
+            keyboard_state_sequences(&terminal),
+            keyboard_push_sequences(&[], 0) + "\x1b[>4;0m"
+        );
+    }
+
     /// A viewer gets the whole keyboard stack, so it follows a nested
     /// program's pop back to the shell's flags. Only the newest 16 entries
     /// are sent.
@@ -4327,6 +4495,34 @@ mod tests {
 
         wait_for_bytes(&sink, b"12");
         assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
+    }
+
+    /// Input queued for the pane that was shown is not typed into the pane
+    /// shown after a switch.
+    #[test]
+    fn input_queued_before_a_pane_switch_is_dropped() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "switch".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let shown = Arc::new(Mutex::new(1));
+        *session.connected_pane.write() = Some(Arc::clone(&shown));
+        let sink = SharedSink::default();
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(sink.clone())));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        session.send_input(b"old".to_vec());
+        session.send_input(b"queued".to_vec());
+        *shown.lock() = 2;
+        session.send_input(b"new".to_vec());
+        drop(held);
+
+        wait_for_bytes(&sink, b"new");
+        assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 2);
     }
 
     /// Small frames that arrive faster than the pane reads all reach the PTY,

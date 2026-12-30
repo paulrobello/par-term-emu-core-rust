@@ -9,6 +9,15 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use uuid::Uuid;
 
+/// The wire bytes of one server message, with the encode time recorded.
+pub(crate) fn encode_frame(msg: &ServerMessage) -> Result<Vec<u8>> {
+    let encode_started = std::time::Instant::now();
+    let data = encode_server_message(msg)?;
+    crate::streaming::metrics::Metrics::global()
+        .record_encode_latency_ms(encode_started.elapsed().as_secs_f64() * 1000.0);
+    Ok(data)
+}
+
 /// Represents a connected WebSocket client.
 ///
 /// Generic over the underlying transport stream `S` so the same client
@@ -65,10 +74,12 @@ where
 
     /// Send a message to this client using binary protobuf encoding
     pub async fn send(&mut self, msg: ServerMessage) -> Result<()> {
-        let encode_started = std::time::Instant::now();
-        let data = encode_server_message(&msg)?;
-        crate::streaming::metrics::Metrics::global()
-            .record_encode_latency_ms(encode_started.elapsed().as_secs_f64() * 1000.0);
+        let data = encode_frame(&msg)?;
+        self.send_encoded(data).await
+    }
+
+    /// Send a message [`encode_frame`] has already encoded.
+    pub(crate) async fn send_encoded(&mut self, data: Vec<u8>) -> Result<()> {
         self.ws
             .send(Message::Binary(data.into()))
             .await
