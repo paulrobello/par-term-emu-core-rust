@@ -1042,7 +1042,8 @@ impl Drain {
                 .fetch_add(text.len() as u64, Ordering::Release);
             send_chunk(link, OutputChunk::plain(text));
         }
-        link.alive.store(false, Ordering::Relaxed);
+        // Pairs with the load in `MirrorLink::refuses_input`.
+        link.alive.store(false, Ordering::Release);
         link.writer.lock().take();
         if !link.closed.load(Ordering::Relaxed) {
             if let Some(server) = self.server.as_ref().and_then(std::sync::Weak::upgrade) {
