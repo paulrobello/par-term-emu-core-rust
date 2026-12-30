@@ -164,7 +164,7 @@ Every other release is documented in [CHANGELOG.md](CHANGELOG.md).
 - **Semantic Buffer Zones** - OSC 133 FinalTerm markers partition scrollback into prompt, command, and output zones
 - **Command Output Capture** - Extract text from specific command execution blocks via `get_command_output()` and `get_command_outputs()`
 - **Semantic Snapshot API** - Structured terminal state extraction via `get_semantic_snapshot()` for AI/LLM consumption, with configurable scope (visible, recent, full) and JSON output
-- **Kitty Keyboard Protocol** - Progressive keyboard enhancement with auto-reset on alternate screen exit
+- **Kitty Keyboard Protocol** - Progressive keyboard enhancement with separate flags and stacks for the main and alternate screens
 - **Synchronized Updates (DEC 2026)** - Flicker-free rendering
 - **Tmux Control Protocol** - Control mode integration support
 - **Observer API** - Push-based event delivery with sync callbacks and async queues; convenience wrappers for common patterns (bell, title, CWD, command completion, zone changes)

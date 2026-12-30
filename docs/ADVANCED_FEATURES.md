@@ -1416,7 +1416,7 @@ term.process_str("\x1b[?2026l")
 
 ## Kitty Keyboard Protocol
 
-Progressive enhancement for keyboard handling with flags for disambiguation and event reporting. Flags reset when exiting the alternate screen buffer to prevent TUI applications from leaving the keyboard in a bad state.
+Progressive enhancement for keyboard handling with flags for disambiguation and event reporting. Each screen has its own keyboard flags and a stack of 4096 entries. Leaving the alternate screen drops that screen's flags and brings back the main screen's.
 
 ### Usage
 
@@ -1444,7 +1444,7 @@ term.push_keyboard_flags(flags)
 term.pop_keyboard_flags(count=1)
 ```
 
-> **Note:** Keyboard protocol flags are automatically reset when exiting alternate screen buffer. This ensures TUI applications that fail to properly disable the protocol don't leave the terminal in a bad state.
+> **Note:** Each screen has its own keyboard flags and a stack of 4096 entries. Leaving the alternate screen drops that screen's flags and brings back the main screen's. A full-screen program that ends without its pop therefore leaves nothing behind in the shell.
 
 ### Flag Meanings
 
@@ -1464,7 +1464,7 @@ term.pop_keyboard_flags(count=1)
 - Full keyboard event handling in TUI apps
 - Game controls in terminal
 
-> **Note:** Flags are maintained separately for main and alternate screen buffers with independent stacks. Flags automatically reset when exiting alternate screen to prevent TUI apps from leaving keyboard in bad state.
+> **Note:** A push past 4096 entries drops the oldest.
 
 ## Underline Styles
 

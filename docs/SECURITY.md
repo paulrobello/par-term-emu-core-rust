@@ -1177,8 +1177,11 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
   and withhold its message, which can carry pane content.
 - Terminal state that program output can grow is bounded: 32 combining
   marks per cell, the OSC 8 link table, user variables, pending
-  notifications, named progress bars, the event queue (by bytes) and an
-  unfinished synchronized update (2 MiB or one second).
+  notifications, named progress bars, the event queue (by bytes), an
+  unfinished synchronized update (2 MiB or one second), the window title
+  stack (10 titles), each screen's Kitty keyboard stack (4096 entries), the
+  evaluated badge and the command text of shell integration zones (4096 bytes
+  each).
 - Cursor movement after a Kitty placement stops after 1024 line feeds, so one
   placement with huge row counts cannot stall the parser.
 - OSC data is capped (`DEFAULT_MAX_OSC_DATA_LENGTH`, configurable via

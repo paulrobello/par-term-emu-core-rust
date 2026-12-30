@@ -310,8 +310,8 @@ The screenshot module implements a sophisticated multi-tier font fallback system
 - **Noto Emoji** (~409KB) - Monochrome emoji fallback for universal compatibility
 
 **Tier 4: Graceful Degradation**
-- Characters not found in any font render as tofu boxes (□)
-- This only occurs if embedded fonts fail to load (extremely rare)
+- A glyph that the selected emoji font and the main font lack is searched in the rest of the emoji font list, then in the embedded Noto Emoji
+- A character no font has draws the main font's missing-glyph box; white space, control, format and private use characters draw no box
 
 ### CJK Font Paths
 
@@ -373,6 +373,7 @@ fn try_load_cjk_font(&mut self) { /* loads ALL available CJK fonts in priority o
 5. CJK font fallback: tries each loaded font until glyph is found
 6. Font choices cached per character (`cjk_font_cache: HashMap<char, usize>`) for performance
 7. Glyph cache: `LruCache<(char, u32, bool, bool), CachedGlyph>` for rendered glyphs (LRU-bounded via the `lru` crate)
+8. A glyph the selected emoji font and the main font lack is searched in the later fonts, each file read once and only when reached
 
 ### Potential Enhancement: Optional Color Emoji Embedding
 
