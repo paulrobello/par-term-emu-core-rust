@@ -4,6 +4,7 @@
 //! 934 progress bars are free functions over the notification state, the
 //! progress state, and the event broker, not `&mut Terminal`.
 
+use super::join_params;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
 use crate::debug;
@@ -35,7 +36,7 @@ pub(crate) fn handle_osc_notify(
                     handle_osc9_progress(progress, &params[2..]);
                 } else {
                     // The parser split the text at every `;`.
-                    if let Ok(text) = String::from_utf8(params[1..].join(&b';')) {
+                    if let Ok(text) = String::from_utf8(join_params(params, 1)) {
                         let notification =
                             Notification::new(String::new(), text.trim().to_string());
                         notifications.enqueue(notification);
@@ -48,7 +49,7 @@ pub(crate) fn handle_osc_notify(
                 if action == "notify" {
                     if let (Ok(title), Ok(message)) = (
                         std::str::from_utf8(params[2]),
-                        String::from_utf8(params[3..].join(&b';')),
+                        String::from_utf8(join_params(params, 3)),
                     ) {
                         let notification = Notification::new(title.to_string(), message);
                         notifications.enqueue(notification);
@@ -58,6 +59,10 @@ pub(crate) fn handle_osc_notify(
         }
         "934" => {
             handle_osc934(progress, events, params);
+        }
+        "99" if params.len() > 2 => {
+            let payload = join_params(params, 2);
+            handle_osc99(notifications, &[params[1], &payload]);
         }
         "99" => {
             handle_osc99(notifications, &params[1..]);

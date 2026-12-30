@@ -3,6 +3,7 @@
 //! Capability boundary (ARC-002): the handler takes only the title state and
 //! the event broker, not `&mut Terminal`.
 
+use super::join_params;
 use crate::terminal::{EventBroker, TerminalEvent, TitleState};
 
 /// OSC 0/2 (set title), OSC 21 (push title), OSC 23 (pop title).
@@ -14,8 +15,7 @@ pub(crate) fn handle_osc_title(
 ) {
     match command {
         "0" | "2" if params.len() >= 2 => {
-            if let Ok(title) = std::str::from_utf8(params[1]) {
-                let new_title = title.to_string();
+            if let Ok(new_title) = String::from_utf8(join_params(params, 1)) {
                 if title_state.title != new_title {
                     title_state.title = new_title.clone();
                     events.push(TerminalEvent::TitleChanged(new_title));
@@ -24,8 +24,8 @@ pub(crate) fn handle_osc_title(
         }
         "21" => {
             if params.len() >= 2 {
-                if let Ok(title) = std::str::from_utf8(params[1]) {
-                    title_state.push_title(title.to_string());
+                if let Ok(title) = String::from_utf8(join_params(params, 1)) {
+                    title_state.push_title(title);
                 }
             } else {
                 title_state.push_title(title_state.title.clone());

@@ -227,6 +227,12 @@ const OSC133_C: &[u8] = b"133;C;";
 const OSC4: &[u8] = b"4;";
 const OSC104: &[u8] = b"104;";
 
+/// The starts of the commands whose text may hold any number of `;`: titles,
+/// the working directory, hyperlinks and notifications.
+const OSC_TEXT: [&[u8]; 8] = [
+    b"0;", b"2;", b"7;", b"8;", b"9;", b"21;", b"99;", b"777;",
+];
+
 /// Stands for a `;` inside the last OSC parameter vte keeps: a byte UTF-8
 /// text never holds.
 pub(crate) const FOLDED_SEMICOLON: u8 = 0xFF;
@@ -1622,8 +1628,9 @@ impl Terminal {
 
     /// Whether the `;` the guard just passed has to reach vte as
     /// [`FOLDED_SEMICOLON`]. vte keeps 16 OSC parameters and drops the text
-    /// after the last one; the command of a `133;C` mark may hold any number
-    /// of `;`, and OSC 4 and 104 take any number of operands, so for these
+    /// after the last one; the command of a `133;C` mark and the text of the
+    /// [`OSC_TEXT`] commands may hold any number of `;`, and OSC 4 and 104
+    /// take any number of operands, so for these
     /// the `;` from the 16th on stay inside that parameter.
     fn osc_folds_semicolon(&self) -> bool {
         let s = &self.security_state;
@@ -1631,6 +1638,7 @@ impl Terminal {
             && s.osc_semicolons >= 16
             && [OSC133_C, OSC4, OSC104]
                 .iter()
+                .chain(&OSC_TEXT)
                 .any(|start| s.osc_prefix.starts_with(start))
     }
 

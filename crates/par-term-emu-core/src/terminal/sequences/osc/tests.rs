@@ -2460,7 +2460,7 @@ fn osc133_c_keeps_a_command_with_many_semicolons() {
     let id = term.active_grid().get(0, 0).unwrap().flags.hyperlink_id;
     assert_eq!(
         term.get_hyperlink_url(id.unwrap().get()),
-        Some(format!("u{}", ";a".repeat(13)))
+        Some(format!("u{}", ";a".repeat(20)))
     );
 }
 
@@ -2976,4 +2976,51 @@ fn a_bad_entry_does_not_stop_the_others() {
     assert_eq!(term.drain_responses(), b"");
     term.process(b"\x1b]104;x;3;;200\x07");
     assert_eq!(term.program_color_sequences(), "");
+}
+
+/// vte splits an OSC at each `;` and keeps 16 parameters; a text with more
+/// arrives whole, also when it spans two reads.
+#[test]
+fn osc_text_keeps_every_semicolon() {
+    let text = (0..=20).map(|i| i.to_string()).collect::<Vec<_>>().join(";");
+    let run = |sequence: String| {
+        let mut term = Terminal::new(80, 5);
+        term.set_accept_osc7(true);
+        let (first, second) = sequence.as_bytes().split_at(sequence.len() / 2 + 11);
+        term.process(first);
+        term.process(second);
+        term
+    };
+
+    for command in ["0", "2"] {
+        let term = run(format!("\x1b]{command};{text}\x07"));
+        assert_eq!(term.title(), text, "OSC {command}");
+    }
+    let mut term = run(format!("\x1b]21;{text}\x07"));
+    term.process(b"\x1b]23\x07");
+    assert_eq!(term.title(), text, "OSC 21");
+
+    let term = run(format!("\x1b]7;file:///tmp/{text}\x07"));
+    assert_eq!(term.shell_integration().cwd(), Some(&*format!("/tmp/{text}")));
+
+    let mut term = run(format!("\x1b]8;;http://e/{text}\x07"));
+    let url = term.poll_events().into_iter().find_map(|event| match event {
+        crate::terminal::TerminalEvent::HyperlinkAdded { url, .. } => Some(url),
+        _ => None,
+    });
+    assert_eq!(url, Some(format!("http://e/{text}")), "OSC 8");
+
+    for sequence in [
+        format!("\x1b]9;{text}\x07"),
+        format!("\x1b]99;;{text}\x07"),
+        format!("\x1b]777;notify;t;{text}\x07"),
+    ] {
+        let term = run(sequence.clone());
+        let messages: Vec<&str> = term
+            .notifications()
+            .iter()
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(messages, [text.as_str()], "{sequence:?}");
+    }
 }
