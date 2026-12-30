@@ -108,9 +108,12 @@ fn marks_stay_with_the_screen_they_were_made_on() {
     let mut term = marking_terminal(20, 3, 100);
     feed(&mut term, "ERROR");
     feed(&mut term, "\x1b[?1049h\x1b[2;1HERROR alt");
-    assert_eq!(marks(&term), (vec![0, 1], vec![0, 1]));
+    // Highlights are the shown screen's, bookmarks those of both.
+    assert_eq!(marks(&term), (vec![1], vec![0, 1]));
     // The alternate screen scrolls: only its own marks move.
     feed(&mut term, "\x1b[3;1H\n\n");
+    assert_eq!(marks(&term), (vec![], vec![0]));
+    feed(&mut term, "\x1b[?1049l");
     assert_eq!(marks(&term), (vec![0], vec![0]));
 }
 

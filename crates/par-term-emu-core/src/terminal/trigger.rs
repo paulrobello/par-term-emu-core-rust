@@ -346,6 +346,11 @@ impl TriggerState {
         self.pending_trigger_rows.drain().collect()
     }
 
+    /// The alternate screen was blanked: its highlights go with its text.
+    pub(crate) fn drop_alt_highlights(&mut self) {
+        self.trigger_highlights.retain(|(on_alt, _)| !on_alt);
+    }
+
     /// Drop every pending row without scanning it.
     pub(crate) fn clear_pending(&mut self) {
         self.pending_trigger_rows.clear();
@@ -718,14 +723,15 @@ impl TriggerEngine {
         }
     }
 
-    /// Get active trigger highlights (filters expired ones)
+    /// Get the active trigger highlights of the screen shown (filters expired
+    /// ones). The other screen's are kept for its return.
     pub fn get_trigger_highlights(term: &Terminal) -> Vec<TriggerHighlight> {
         let now = crate::text_utils::unix_millis();
         term.triggers
             .trigger_highlights
             .iter()
+            .filter(|(on_alt, h)| *on_alt == term.alt_screen_active && h.expiry > now)
             .map(|(_, h)| h)
-            .filter(|h| h.expiry > now)
             .cloned()
             .collect()
     }
@@ -1678,5 +1684,57 @@ mod tests {
         // An empty match has no width.
         assert_eq!(match_cols("ab", "q*"), (0, 0));
         assert_eq!(match_cols("ab", "$"), (2, 2));
+    }
+
+    fn highlighting(pattern: &str) -> Terminal {
+        let mut term = Terminal::new(20, 3);
+        let action = TriggerAction::Highlight {
+            fg: None,
+            bg: Some((255, 0, 0)),
+            duration_ms: 0,
+        };
+        TriggerEngine::add_trigger(&mut term, "h".into(), pattern.into(), vec![action]).unwrap();
+        term
+    }
+
+    fn print(term: &mut Terminal, bytes: &str) {
+        term.process(bytes.as_bytes());
+        TriggerEngine::process_trigger_scans(term);
+    }
+
+    /// `(row, col_start, col_end)` of the highlights shown.
+    fn shown(term: &Terminal) -> Vec<(usize, usize, usize)> {
+        TriggerEngine::get_trigger_highlights(term)
+            .iter()
+            .map(|h| (h.row, h.col_start, h.col_end))
+            .collect()
+    }
+
+    #[test]
+    fn highlights_are_those_of_the_screen_shown() {
+        let mut term = highlighting("ERR");
+        print(&mut term, "ERR");
+        print(&mut term, "\x1b[?1049h");
+        assert_eq!(shown(&term), []);
+        print(&mut term, "\x1b[2;1HERR");
+        assert_eq!(shown(&term), [(1, 0, 3)]);
+        // Mode 47 keeps the alternate screen's contents and highlights.
+        print(&mut term, "\x1b[?47l");
+        assert_eq!(shown(&term), [(0, 0, 3)]);
+        print(&mut term, "\x1b[?47h");
+        assert_eq!(shown(&term), [(1, 0, 3)]);
+        // A repeated 1049h blanks the screen: the same text printed again
+        // without a trigger firing has no old highlight under it.
+        for blank in ["\x1b[?1049h", "\x1b[?1047l\x1b[?47h", "\x1b[?47l\x1b[?1047h"] {
+            print(&mut term, "\x1b[2;1HERR");
+            assert!(!shown(&term).is_empty());
+            print(&mut term, blank);
+            term.triggers.trigger_registry.set_enabled(1, false);
+            print(&mut term, "\x1b[2;1HERR");
+            assert_eq!(shown(&term), [], "{blank:?}");
+            term.triggers.trigger_registry.set_enabled(1, true);
+        }
+        print(&mut term, "\x1b[?1049l");
+        assert_eq!(shown(&term), [(0, 0, 3)]);
     }
 }
