@@ -63,7 +63,7 @@ impl PaneSnapshotParts {
         if let Some(reported) = self.terminal.read().current_directory() {
             return Some(std::path::PathBuf::from(reported));
         }
-        if let Some(live) = self.child_pid.and_then(process_cwd) {
+        if let Some(live) = self.child_pid.and_then(crate::mux::dir_check::live_cwd) {
             return Some(live);
         }
         // The floor: neither the shell's OSC 7 nor the child's live cwd
@@ -91,7 +91,7 @@ impl PaneSnapshotParts {
     /// [`Self::cwd`], which keeps the OSC 7 preference where trust is not
     /// load-bearing (persistence and session restore).
     pub(crate) fn probe_cwd(&self) -> Option<std::path::PathBuf> {
-        self.child_pid.and_then(process_cwd)
+        self.child_pid.and_then(crate::mux::dir_check::live_cwd)
     }
 
     /// The number of the pane these parts came from.

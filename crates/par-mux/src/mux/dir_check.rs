@@ -59,10 +59,44 @@ pub(crate) fn check_dirs(paths: impl IntoIterator<Item = PathBuf>) -> HashMap<Pa
 
 /// The first candidate, in the given order, that is a directory and answers.
 pub(crate) fn first_usable_dir(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    // The plain spelling follows its marked one, so a directory really named
+    // that way wins.
+    let candidates: Vec<PathBuf> = candidates
+        .into_iter()
+        .flat_map(|dir| {
+            let plain = without_deleted_mark(&dir);
+            std::iter::once(dir).chain(plain)
+        })
+        .collect();
     let found = check_dirs(candidates.iter().cloned());
     candidates
         .into_iter()
         .find(|dir| matches!(found.get(dir), Some(DirState::Usable { .. })))
+}
+
+/// The live cwd of process `pid`, as [`crate::mux::pane::process_cwd`] reads
+/// it, in its plain spelling. It asks the file system, so never call it with
+/// the tree lock held.
+pub(crate) fn live_cwd(pid: u32) -> Option<PathBuf> {
+    let cwd = crate::mux::pane::process_cwd(pid)?;
+    match without_deleted_mark(&cwd) {
+        Some(plain) if matches!(cwd.try_exists(), Ok(false)) => Some(plain),
+        _ => Some(cwd),
+    }
+}
+
+/// `path` without the ` (deleted)` that Linux appends to the cwd link of a
+/// process whose directory was removed. `None` when it has no such ending.
+#[cfg(target_os = "linux")]
+fn without_deleted_mark(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn without_deleted_mark(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// The check itself. Runs on its own thread.
@@ -186,5 +220,34 @@ mod tests {
             first_usable_dir(vec![hung.path().into()]),
             Some(hung.path().to_path_buf())
         );
+    }
+
+    /// r6-daemon-09: Linux appends ` (deleted)` to the cwd of a process whose
+    /// directory was removed, also when it has been made again since.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_remade_directory_has_its_plain_path_and_a_literal_name_is_kept() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let remade = root.path().join("build");
+        let literal = root.path().join("x (deleted)");
+        for (dir, remake) in [(&remade, true), (&literal, false)] {
+            std::fs::create_dir(dir).expect("mkdir");
+            let mut child = std::process::Command::new("sleep")
+                .arg("600")
+                .current_dir(dir)
+                .spawn()
+                .expect("spawn sleep");
+            if remake {
+                std::fs::remove_dir(dir).expect("rmdir");
+                std::fs::create_dir(dir).expect("mkdir again");
+            }
+            let cwd = live_cwd(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(cwd.as_deref(), Some(dir.as_path()));
+            let marked = PathBuf::from(format!("{} (deleted)", dir.display()));
+            let read = if remake { marked } else { dir.clone() };
+            assert_eq!(first_usable_dir(vec![read]).as_deref(), Some(dir.as_path()));
+        }
     }
 }

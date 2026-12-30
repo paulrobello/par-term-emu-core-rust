@@ -129,7 +129,7 @@ fn resolve_agent_env(
     // back to the pane cwd.
     agent.agent_cwd = agent_pid
         .and_then(|pid| u32::try_from(pid).ok())
-        .and_then(crate::mux::pane::process_cwd)
+        .and_then(crate::mux::dir_check::live_cwd)
         .map(|dir| dir.to_string_lossy().into_owned());
     let fresh = agent_pid
         .and_then(crate::mux::foreground::read_env)

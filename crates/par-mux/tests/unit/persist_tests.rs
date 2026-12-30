@@ -2142,7 +2142,7 @@ fn a_dead_panes_cwd_survives_restore_for_respawn() {
         state.sessions[0].windows[0].panes[0].cwd.as_deref(),
         Some("/tmp")
     );
-    let mut restored = MuxTree::from_persist_state_with_policy(
+    let restored = MuxTree::from_persist_state_with_policy(
         &state,
         Box::new(RecordingFactory::default()),
         true,
