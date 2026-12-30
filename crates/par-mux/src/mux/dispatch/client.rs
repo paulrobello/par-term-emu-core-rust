@@ -217,10 +217,11 @@ fn pane_replay_flags(
     generation: u64,
     dead: bool,
 ) -> String {
-    let (colors, stack, keyboard, modify_other_keys) = if dead {
-        (String::new(), String::new(), 0, 0)
+    let (hidden, colors, stack, keyboard, modify_other_keys) = if dead {
+        (String::new(), String::new(), String::new(), 0, 0)
     } else {
         (
+            hidden_keyboard_token(terminal),
             program_colors(terminal),
             keyboard_stack_token(terminal),
             terminal.keyboard_flags(),
@@ -230,6 +231,7 @@ fn pane_replay_flags(
     closing_line_flags(
         terminal,
         generation,
+        &hidden,
         &colors,
         &stack,
         keyboard,
@@ -251,7 +253,8 @@ fn pane_replay_flags(
 /// after every change to the pane's row count. A client that rebuilds its
 /// mirror from the replay has no other source for the keyboard state; both
 /// tokens are written when zero, so that a missing token means a daemon that
-/// does not say. `cell=<width>x<height>` is the pane terminal's cell size in
+/// does not say. `kbdmain=` is the main screen's keyboard state while the
+/// alternate screen is shown (see [`hidden_keyboard_token`]). `cell=<width>x<height>` is the pane terminal's cell size in
 /// pixels, which a mirror's image spans follow, written once a client has
 /// reported one. Read under the same guard as the body.
 pub(crate) fn replay_reply_flags(
@@ -261,6 +264,7 @@ pub(crate) fn replay_reply_flags(
     closing_line_flags(
         terminal,
         generation,
+        &hidden_keyboard_token(terminal),
         &program_colors(terminal),
         &keyboard_stack_token(terminal),
         terminal.keyboard_flags(),
@@ -289,6 +293,23 @@ fn keyboard_stack_token(terminal: &par_term_emu_core::terminal::Terminal) -> Str
     format!(" kbdstack={}", entries.join(","))
 }
 
+/// ` kbdmain=<n,n,...>`: the main screen's keyboard state while the alternate
+/// screen is shown, the newest entries of its stack (oldest first) and then
+/// its flags. Empty when there is none, see
+/// [`Terminal::hidden_keyboard_state`](par_term_emu_core::terminal::Terminal::hidden_keyboard_state).
+pub(crate) fn hidden_keyboard_token(terminal: &par_term_emu_core::terminal::Terminal) -> String {
+    let Some((stack, flags)) = terminal.hidden_keyboard_state() else {
+        return String::new();
+    };
+    let newest = &stack[stack.len().saturating_sub(MAX_SEEDED_KEYBOARD_ENTRIES)..];
+    let entries: Vec<String> = newest
+        .iter()
+        .chain(std::iter::once(&flags))
+        .map(u16::to_string)
+        .collect();
+    format!(" kbdmain={}", entries.join(","))
+}
+
 /// The most keyboard stack entries a replay names.
 /// cap: Kitty keyboard stack entries a pane replay names.
 const MAX_SEEDED_KEYBOARD_ENTRIES: usize = 16;
@@ -296,6 +317,7 @@ const MAX_SEEDED_KEYBOARD_ENTRIES: usize = 16;
 fn closing_line_flags(
     terminal: &par_term_emu_core::terminal::Terminal,
     generation: u64,
+    hidden: &str,
     colors: &str,
     stack: &str,
     keyboard: u16,
@@ -306,7 +328,7 @@ fn closing_line_flags(
         flags.push_str(" reflow=1");
     }
     flags.push_str(&format!(
-        " colors={colors}{stack} kbd={keyboard} mok={modify_other_keys}"
+        "{hidden} colors={colors}{stack} kbd={keyboard} mok={modify_other_keys}"
     ));
     // 1x2 is the placeholder of a terminal no client has told a size: a
     // mirror keeps its own then.
@@ -1245,6 +1267,32 @@ mod replay_flag_tests {
         let flags = pane_replay_flags(&terminal, 4, false);
         let want = " kbdstack=3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 kbd=19 ";
         assert!(flags.contains(want), "{flags}");
+    }
+
+    /// r5-new-code-02: on the alternate screen the main screen's pair is
+    /// named ahead of the visible screen's, and never for a dead pane.
+    #[test]
+    fn replay_flags_name_the_hidden_screens_keyboard_state() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        terminal.process(b"\x1b[>5u\x1b[?1049h");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            "1 gen=4 kbdmain=0,5 colors= kbd=0 mok=0"
+        );
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, true),
+            "1 gen=4 colors= kbd=0 mok=0"
+        );
+        terminal.set_hidden_keyboard_state(&[], 5);
+        assert_eq!(hidden_keyboard_token(&terminal), " kbdmain=5");
+        let long: Vec<u16> = (1..20).collect();
+        terminal.set_hidden_keyboard_state(&long, 20);
+        assert_eq!(
+            hidden_keyboard_token(&terminal),
+            " kbdmain=4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20"
+        );
+        terminal.process(b"\x1b[?1049l");
+        assert_eq!(hidden_keyboard_token(&terminal), "");
     }
 
     /// The replay body leaves program colours out, so the closing line names
