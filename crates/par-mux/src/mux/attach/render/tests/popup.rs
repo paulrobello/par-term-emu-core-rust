@@ -858,6 +858,7 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("s.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let (read_all, held) = std::sync::mpsc::channel::<()>();
     let daemon = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
         stream
@@ -887,11 +888,8 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
             .write_all(b"%output %9 gen=10 STALE\n%output %9 gen=11 +fresh\n")
             .expect("output");
         // Held open until the client has read everything.
-        let _ = next_eof(&stream);
+        let _ = held.recv_timeout(crate::mux::test_wait::CEILING);
     });
-    fn next_eof(stream: &std::os::unix::net::UnixStream) -> std::io::Result<usize> {
-        std::io::Read::read(&mut &*stream, &mut [0u8; 64])
-    }
 
     let (_rx, mut conn, mut session) = popup_session("popupreplay");
     session.modals.popup_opener = super::super::popup::open_stream;
@@ -920,5 +918,6 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
     );
     session.close_popup(&mut conn);
     drop(session);
+    drop(read_all);
     daemon.join().expect("daemon");
 }

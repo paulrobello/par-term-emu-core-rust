@@ -1231,9 +1231,8 @@ async fn test_auth_middleware_failures_escalate_throttle_counter() {
 }
 
 /// Upper limit on a failure that must pay only the 50 ms base delay. The
-/// escalation it would pay otherwise is 400 ms; the room above 50 ms is for a
-/// loaded or virtualized host.
-const BASE_DELAY_LIMIT: Duration = Duration::from_millis(300);
+/// escalation it would pay otherwise is the 5 s ceiling.
+const BASE_DELAY_LIMIT: Duration = Duration::from_secs(3);
 
 /// ST-004 (adversarial round 2): the failed-auth backoff is per source —
 /// one source's consecutive failures never delay another source's request.
@@ -1263,6 +1262,11 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
         assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     }
 
+    // Far enough up the ladder that its next delay is the 5 s ceiling.
+    for _ in 0..8 {
+        throttle.lock().record_failure(Some(attacker.ip()));
+    }
+
     // A different source's first failure must pay only the base delay.
     let (status, victim_elapsed) = timed_auth_request(
         auth_config.clone(),
@@ -1273,13 +1277,14 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    // timing: under the 5 s the other source's escalation would cost.
     assert!(
         victim_elapsed < BASE_DELAY_LIMIT,
         "a source with no prior failures must not pay another source's escalation (took {victim_elapsed:?})"
     );
 
     // The attacker's own escalation is intact: its next failure still pays
-    // the accumulated delay (400 ms after three failures).
+    // the accumulated delay (the ceiling after eleven failures).
     let (_, attacker_elapsed) =
         timed_auth_request(auth_config, Arc::clone(&throttle), attacker, None, "/ok").await;
     assert!(
@@ -1290,7 +1295,7 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
         throttle
             .lock()
             .consecutive_failures_for(Some(attacker.ip())),
-        4
+        12
     );
 }
 
@@ -1319,6 +1324,11 @@ async fn test_auth_backoff_resets_after_successful_auth() {
         assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     }
 
+    // Far enough up the ladder that its next delay is the 5 s ceiling.
+    for _ in 0..8 {
+        throttle.lock().record_failure(Some(client.ip()));
+    }
+
     // A correct Bearer key from the same source authenticates.
     let (status, _) = timed_auth_request(
         auth_config.clone(),
@@ -1338,6 +1348,7 @@ async fn test_auth_backoff_resets_after_successful_auth() {
     let (status, fail_elapsed) =
         timed_auth_request(auth_config, Arc::clone(&throttle), client, None, "/ok").await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    // timing: under the 5 s a failure count that survived would cost.
     assert!(
         fail_elapsed < BASE_DELAY_LIMIT,
         "a failed auth after a success must pay the base delay, not the accumulated escalation (took {fail_elapsed:?})"
