@@ -1220,6 +1220,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     term.parser.registerEscHandler({ final: 'c' }, () => {
       // A reset inside refresh content is part of the restore.
       if (!restoringModesRef.current) inputModesRef.current.clear();
+      // xterm.js keeps CSI 20 h through a reset; the server's terminal ends it,
+      // and sends it with a screen only while the mode is on.
+      term.options.convertEol = false;
       // xterm.js drops both buffers on a reset without disposing their
       // markers, so it keeps every OSC 8 link on them. A marker removes itself
       // from the list, hence the copy.
