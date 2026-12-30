@@ -22,6 +22,7 @@ import {
   createUploadChunkMessage,
   createUploadCommitMessage,
   createUploadAbortMessage,
+  type DropCell,
 } from './protocol';
 import type { ClientMessage } from './proto/terminal_pb';
 
@@ -102,6 +103,7 @@ export class PaneUploader {
   private totalBytes = 0;
   private sentBytes = 0;
   private staged: Uint8Array | null = null;
+  private dropCell: DropCell | undefined;
   private startAcked = false;
   // Counts starts, so a loop asleep since an earlier one can tell.
   private generation = 0;
@@ -128,8 +130,9 @@ export class PaneUploader {
   /**
    * Begin uploading `file`. Over-cap files are rejected with a visible
    * message and zero network traffic. One upload runs at a time.
+   * `dropCell` is where a dropped file landed.
    */
-  start(file: UploadFile): void {
+  start(file: UploadFile, dropCell?: DropCell): void {
     if (this.active) {
       this.callbacks.onState({
         phase: 'rejected',
@@ -152,6 +155,7 @@ export class PaneUploader {
     this.totalBytes = file.size;
     this.sentBytes = 0;
     this.staged = null;
+    this.dropCell = dropCell;
     this.callbacks.onState({
       phase: 'starting',
       filename: this.filename,
@@ -314,7 +318,7 @@ export class PaneUploader {
       if (!tabHidden()) await yieldFn();
     }
     if (this.stale(generation)) return;
-    this.callbacks.send(createUploadCommitMessage());
+    this.callbacks.send(createUploadCommitMessage(this.dropCell));
     this.callbacks.onState({
       phase: 'settling',
       filename: this.filename,

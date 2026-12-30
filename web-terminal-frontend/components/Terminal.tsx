@@ -15,6 +15,7 @@ import {
   createInputBytesMessage,
   createPasteMessage,
   themeToXtermOptions,
+  type DropCell,
   type ClientMessage,
 } from '@/lib/protocol';
 import { TerminalConnection } from '@/lib/terminal-connection';
@@ -376,6 +377,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // Modes the last refresh re-applied: xterm.js may not hear their changes from
   // the output, so later messages about them are written to it too.
   const reappliedModesRef = useRef<Set<string>>(new Set());
+  // Whether this socket's server takes the cell of a dropped file.
+  const dropCellSupportedRef = useRef(false);
   // False until this socket's Connected frame has been handled.
   const greetedRef = useRef(false);
   // A warning to repeat after the refresh that would otherwise erase it.
@@ -1232,9 +1235,21 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // because xterm's textarea handler stops the event and sends the text
     // itself, unsanitized.
     // Without the access and the socket the uploader would wait for ever.
-    const uploadFile = (file: File): void => {
+    const uploadFile = (file: File, cell?: DropCell): void => {
       if (accessRef.current !== 'readwrite' || !connectionRef.current?.isOpen()) return;
-      getUploader().start(toUploadFile(file));
+      getUploader().start(toUploadFile(file), cell);
+    };
+    // The cell of the pane's screen under a drop. A view scrolled into history
+    // shows other lines there, so it has none.
+    const dropCellAt = (e: DragEvent): DropCell | undefined => {
+      const buffer = term.buffer.active;
+      if (!dropCellSupportedRef.current || buffer.viewportY !== buffer.baseY) return;
+      const rect = term.element?.querySelector('.xterm-screen')?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) return;
+      return {
+        col: clamp(Math.floor(((e.clientX - rect.left) * term.cols) / rect.width) + 1, 1, term.cols),
+        row: clamp(Math.floor(((e.clientY - rect.top) * term.rows) / rect.height) + 1, 1, term.rows),
+      };
     };
     const handlePaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text');
@@ -1275,7 +1290,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (!hasFiles(e)) return;
       e.preventDefault();
       const file = e.dataTransfer?.files[0];
-      if (file && shell?.contains(e.target as Node)) uploadFile(file);
+      if (file && shell?.contains(e.target as Node)) uploadFile(file, dropCellAt(e));
     };
     window.addEventListener('dragover', handleDragOver);
     window.addEventListener('drop', handleDrop);
@@ -1371,6 +1386,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           if (newStatus !== 'connected') {
             setAccess('unknown');
             greetedRef.current = false;
+            dropCellSupportedRef.current = false;
             droppedWarningRef.current = '';
           }
           // 'connecting' too: replacing a socket reports no close of the old one.
@@ -1445,6 +1461,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           }
 
           setAccess(connected.readonly ? 'readonly' : 'readwrite');
+          dropCellSupportedRef.current = connected.dropCellSupported === true;
           sessionNameRef.current = connected.sessionId;
           setSessionName(connected.sessionId);
           propsRef.current.onSessionChange?.(connected.sessionId);

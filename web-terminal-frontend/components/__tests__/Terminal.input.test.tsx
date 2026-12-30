@@ -21,6 +21,8 @@ vi.mock('@/lib/terminal-connection', () => ({
     isOpen() { return true; }
     connect() { xterm.connects += 1; }
     send(msg: Sent) { sent.push(msg); }
+    ping() {}
+    unackedBytes() { return 0; }
     cancelRetry() {}
     stopHeartbeat() {}
     dispose() {}
@@ -37,6 +39,7 @@ const xterm = vi.hoisted(() => ({
   connects: 0,
   focused: 0,
   applicationCursor: false,
+  active: null as null | { baseY: number; viewportY: number },
   options: {} as Record<string, unknown>,
 }));
 
@@ -46,7 +49,10 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24;
     options: Record<string, unknown> = {};
     element: HTMLElement | null = null;
-    constructor() { xterm.options = this.options; }
+    constructor() {
+      xterm.options = this.options;
+      queueMicrotask(() => { xterm.active = this.buffer.active; });
+    }
     parser = {
       registerCsiHandler: () => true,
       registerOscHandler: (id: number, fn: (data: string) => boolean) => { xterm.osc.set(id, fn); },
@@ -558,5 +564,85 @@ describe('on-screen cursor keys', () => {
     const press = mountKeyboard();
     xterm.applicationCursor = true;
     for (const data of ['\x1b[1;5A', '\x1b[5~', 'a', 'x\x1b[A']) expect(press(data)).toBe(data);
+  });
+});
+
+// A program that asked for drop reports gets the cell the file was dropped on.
+describe('the cell of a dropped file', () => {
+  const commit = () =>
+    sent.find((m) => m.message.case === 'uploadCommit')?.message.value as
+      | { dropCol?: number; dropRow?: number }
+      | undefined;
+  const connectTo = (dropCellSupported?: boolean) =>
+    act(() => {
+      callbacks[0].onConnected?.({ sessionId: 's', cols: 80, rows: 24, graphics: [], dropCellSupported } as never);
+      vi.advanceTimersByTime(20);
+      sent.length = 0;
+    });
+  /** The grid drawn 800x480 pixels at (100, 50): cells are 10x20. */
+  const grid = () => {
+    const screen = document.createElement('div');
+    screen.className = 'xterm-screen';
+    screen.getBoundingClientRect = () => ({ left: 100, top: 50, width: 800, height: 480 }) as DOMRect;
+    xterm.textarea?.parentElement?.appendChild(screen);
+  };
+  const file = () => new File(['x'], 'a.txt');
+  const drop = (clientX: number, clientY: number) => {
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperties(event, {
+      dataTransfer: { value: { types: ['Files'], files: [file()] } },
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+    });
+    act(() => { xterm.textarea?.dispatchEvent(event); });
+  };
+  const finish = async () => {
+    await act(async () => {
+      callbacks[0].onUploadStarted?.({ uploadId: 1n } as never);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    return commit();
+  };
+
+  beforeEach(() => { connectTo(true); grid(); });
+
+  it.each([
+    ['inside the grid', 125, 95, 3, 3],
+    ['left of and above it', 0, 0, 1, 1],
+    ['right of and below it', 5000, 5000, 80, 24],
+  ])('is sent for a drop %s', async (_where, x, y, col, row) => {
+    drop(x, y);
+    expect(await finish()).toMatchObject({ dropCol: col, dropRow: row });
+  });
+
+  it('stays with its upload when a second drop is refused', async () => {
+    drop(125, 95);
+    drop(500, 300);
+    expect(await finish()).toMatchObject({ dropCol: 3, dropRow: 3 });
+  });
+
+  const expectNoCell = (message: ReturnType<typeof commit>) => {
+    expect(message).toBeDefined();
+    expect(message?.dropCol).toBeUndefined();
+    expect(message?.dropRow).toBeUndefined();
+  };
+
+  it('is not sent to a server that does not say it takes one', async () => {
+    connectTo(undefined);
+    drop(125, 95);
+    expectNoCell(await finish());
+  });
+
+  it('is not sent while the view is scrolled into history', async () => {
+    Object.assign(xterm.active as object, { baseY: 10, viewportY: 4 });
+    drop(125, 95);
+    expectNoCell(await finish());
+  });
+
+  it('is not sent for a pasted file', async () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '', files: [file()] } });
+    act(() => { xterm.textarea?.dispatchEvent(event); });
+    expectNoCell(await finish());
   });
 });
