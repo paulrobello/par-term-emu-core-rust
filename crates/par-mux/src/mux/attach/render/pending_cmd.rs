@@ -13,7 +13,7 @@
 //! command was written from such a navigation or from the continuation of
 //! an owed reply. Nothing else holds input.
 
-use super::WindowSession;
+use super::{Modal, WindowSession};
 use crate::mux::attach::conn::{AttachConn, INTERACTIVE_TIMEOUT};
 use crate::mux::attach::input::Token;
 use crate::mux::client::Reply;
@@ -133,9 +133,12 @@ impl WindowSession {
         }
     }
 
-    /// Whether input must wait: a navigation is unresolved.
+    /// Whether input must wait: a navigation is unresolved, or a picker
+    /// was told to take a row it does not have yet.
     pub(super) fn input_held(&self) -> bool {
-        !self.pending_cmds.expired && !self.pending_cmds.owed.is_empty()
+        !self.pending_cmds.expired
+            && (!self.pending_cmds.owed.is_empty()
+                || matches!(&self.modals.current, Modal::Picker(picker) if picker.activate))
     }
 
     /// Put the unrouted tail of the run being routed ahead of the input
@@ -160,6 +163,9 @@ impl WindowSession {
         if expired {
             self.pending_cmds.expired = true;
             self.pending_cmds.owed.clear();
+            if let Modal::Picker(picker) = &mut self.modals.current {
+                picker.activate = false;
+            }
         }
         let mut detach = false;
         while !detach && !self.input_held() {

@@ -773,6 +773,9 @@ struct PickerState {
     /// When set, this is the WORKSPACE picker: the queried
     /// `(id, name, active)` roster its rows compose from.
     workspaces: Option<Vec<(String, String, bool)>>,
+    /// Enter arrived before the roster: take the selected row once the
+    /// rows are in.
+    activate: bool,
     /// When set, this is the COMMAND palette: `(action index, label)`
     /// rows over [`crate::mux::attach::panels::PALETTE_ACTIONS`], filterable
     /// like any picker list.

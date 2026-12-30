@@ -60,7 +60,7 @@ impl WindowSession {
             for (index, (sid, name)) in sessions.into_iter().enumerate() {
                 let slots = std::rc::Rc::clone(&slots);
                 let command = format!("list-windows -t {sid}");
-                let sent = s.send_then_tracking(c, &command, move |s, _c, listed| {
+                let sent = s.send_then_tracking(c, &command, move |s, c, listed| {
                     let mut windows: Vec<(String, String)> = Vec::new();
                     let mut active_window: Option<String> = None;
                     if listed.ok {
@@ -92,7 +92,7 @@ impl WindowSession {
                     }
                     let entries: Vec<PickerEntry> = slots.drain(..).flatten().collect();
                     drop(slots);
-                    s.fill_session_picker(query, entries);
+                    s.fill_session_picker(c, query, entries);
                 });
                 if sent.is_none() {
                     s.leave_picker();
@@ -125,7 +125,12 @@ impl WindowSession {
     }
 
     /// The window roster landed: fill the waiting picker.
-    fn fill_session_picker(&mut self, query: u64, entries: Vec<PickerEntry>) {
+    fn fill_session_picker(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        query: u64,
+        entries: Vec<PickerEntry>,
+    ) {
         if !self.picker_awaits(query) {
             return;
         }
@@ -154,6 +159,16 @@ impl WindowSession {
             picker.selected = selected;
         }
         self.refresh_picker();
+        self.take_early_enter(conn);
+    }
+
+    /// The rows are in: act on an Enter that came before them.
+    fn take_early_enter(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        if let Modal::Picker(picker) = &mut self.modals.current {
+            if std::mem::take(&mut picker.activate) {
+                self.picker_activate(conn);
+            }
+        }
     }
 
     /// The palette overlay's title.
@@ -284,7 +299,7 @@ impl WindowSession {
 
     fn query_workspaces(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let query = PICKER_QUERY.fetch_add(1, Ordering::Relaxed);
-        let sent = self.send_then_tracking(conn, "list-workspaces", move |s, _c, reply| {
+        let sent = self.send_then_tracking(conn, "list-workspaces", move |s, c, reply| {
             if !s.picker_awaits(query) {
                 return;
             }
@@ -308,6 +323,7 @@ impl WindowSession {
                 picker.workspaces = Some(workspaces);
             }
             s.refresh_picker();
+            s.take_early_enter(c);
         });
         if sent.is_some() {
             self.open_waiting_picker(query, Some(Vec::new()));
@@ -400,6 +416,13 @@ impl WindowSession {
 
     /// The selected row of the picker.
     fn activate_row(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        if matches!(&self.modals.current, Modal::Picker(p) if p.awaiting.is_some()) {
+            self.start_hold();
+            if let Modal::Picker(picker) = &mut self.modals.current {
+                picker.activate = true;
+            }
+            return;
+        }
         let Modal::Picker(picker) = &self.modals.current else {
             return;
         };

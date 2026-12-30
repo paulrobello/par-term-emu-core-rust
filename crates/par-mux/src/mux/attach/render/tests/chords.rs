@@ -4392,29 +4392,38 @@ fn text_in_the_chords_run_reaches_the_dialog() {
     assert!(sent.iter().all(|l| !l.starts_with("send-keys")), "{sent:?}");
 }
 
-/// The pickers that open on a daemon reply take the text and the keys
-/// typed before the reply, and keep the typed filter when the rows land.
+/// r6-attach-02: text and Enter typed before the rows arrive filter them
+/// and take the row; what follows waits for the landing.
 #[test]
 fn a_picker_takes_text_typed_before_its_rows_arrive() {
-    for (key, typed) in [(b'w', "logs"), (b'J', "logs"), (b'g', "beta")] {
+    for (key, typed, lands) in [
+        (b'w', "logs", "switch-client -t @1"),
+        (b'J', "logs", "list-panes -t @1"),
+        (b'g', "beta", "select-workspace -t +1"),
+    ] {
         let (rx, mut conn, mut session) = two_pane_session("picker-early", picker_roster_script());
         let mut run = vec![crate::mux::attach::C_B, key];
         run.extend_from_slice(typed.as_bytes());
-        // Enter before the rows: nothing to pick yet.
-        run.push(b'\r');
+        run.extend_from_slice(b"\rls");
         session.route_plain(&run, &mut conn);
         assert!(session.is_picker(), "{}: open at once", key as char);
-        assert_eq!(session.picker().filter, typed);
+        assert_eq!(session.picker().filter, typed, "nothing after Enter");
         settle(&mut session, &mut conn);
-        assert!(session.is_picker(), "{}: still up", key as char);
-        assert_eq!(session.picker().filter, typed, "the filter is kept");
-        assert_eq!(session.picker().refs.len(), 1, "the rows are filtered");
+        assert!(!session.is_picker(), "{}: the row is taken", key as char);
         let sent = drained(&rx);
-        assert!(
-            sent.iter().all(|l| l.starts_with("list-")),
-            "nothing picked, nothing to the pane: {sent:?}"
-        );
+        let landed = sent.iter().position(|l| l == lands);
+        let text = sent.iter().position(|l| l.starts_with("send-keys"));
+        assert!(landed.is_some() && landed < text, "{sent:?}");
+        assert!(sent[text.unwrap()].ends_with("-H 6c 73"), "{sent:?}");
     }
+
+    // No matching row: the picker stays, and what followed filters it.
+    let (rx, mut conn, mut session) = two_pane_session("picker-none", picker_roster_script());
+    session.route_plain(b"\x02wzz\rq", &mut conn);
+    settle(&mut session, &mut conn);
+    assert!(session.is_picker());
+    assert_eq!(session.picker().filter, "zzq");
+    assert!(drained(&rx).iter().all(|l| l.starts_with("list-")));
 }
 
 /// A reply for a picker that was closed or replaced changes nothing, and a
