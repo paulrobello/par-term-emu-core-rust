@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `machine_config::machines_from` returns `Machines` (`good` and `bad` entries)
   instead of a map. Update struct literals and exhaustive matches. (`0dba4a91`,
   `9a15b6ce`, `cc0c6550`)
-- par-mux: the `-G` section of a replay gains `%badge`, `%pointer`, `%gfxkitty`
+- par-mux: the `-G` section of a replay gains `%badge`, `%pointer`, `%gfxkitty`,
   `%gfximage`, `%modes`, `%uservar` and `%gfxchild` lines, and can be present
   for a pane with no placements. A client that parses the section must use or
   skip them. (`21f45a70`, `5774428a`, `e2df5a28`, `86a6658d`, `208425f2`)
@@ -57,8 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   held dead with its screen (`%pane-exited`) for a plain `respawn-pane` to
   retry; the old program no longer keeps running. (`87494970`, `1e641012`)
 - Rust, par-mux: `MuxCommand::NewWindow` has the new field `transient`, and the
-  saved pane record has `resumed_agent`. Update struct literals and exhaustive
-  patterns. (`fdb8f524`, `890a79a5`)
+  saved pane record has `resumed_agent`, `Reply` has `colors` and `PaneInfoRow`
+  has `label`. Update struct literals and exhaustive patterns. (`fdb8f524`,
+  `890a79a5`, `a21219c9`, `7b8cd27b`)
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337
@@ -75,8 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: a bracketed machine target that begins with `-` once the brackets
   are gone is refused, by `machine add` and by the `--machine` relay.
   (`f943860f`)
-- Output from one program can no longer exhaust the memory of a host or the
-  par-mux daemon. The window title stack keeps 10 titles and each Kitty
+- Four kinds of state that a program's output could grow without limit are
+  bounded. The window title stack keeps 10 titles and each Kitty
   keyboard stack 4096 entries (the oldest is dropped), an evaluated badge and
   the command text of a shell integration zone are cut at 4096 bytes.
   (`824f2c6c`, `4ef1ff00`, `931cf49e`)

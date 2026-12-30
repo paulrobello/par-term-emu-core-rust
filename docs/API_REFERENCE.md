@@ -240,8 +240,6 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 
 Each screen has its own keyboard flags and a stack of 4096 entries (a further push drops the oldest). Leaving the alternate screen drops its flags and brings back the main screen's.
 
-**Note:** Flags are maintained separately for main and alternate screen buffers with independent stacks. Automatically reset when exiting alternate screen.
-
 #### modifyOtherKeys (XTerm Extension)
 - `modify_other_keys_mode() -> int`: Get current mode (0=disabled, 1=special keys, 2=all keys)
 - `set_modify_other_keys_mode(mode: int)`: Set mode directly (values > 2 clamped to 2)
@@ -1153,7 +1151,7 @@ These functions are also available as top-level imports from the package.
 - `on_command_complete(terminal, callback) -> int`: Register callback for command completion events. Fires when a shell integration `command_finished` event is received (OSC 133;D). Internally subscribes to `shell_integration` events and filters for `command_finished`.
 - `on_zone_change(terminal, callback) -> int`: Register callback for zone lifecycle events. Fires on `zone_opened`, `zone_closed`, and `zone_scrolled_out` events.
 - `on_cwd_change(terminal, callback) -> int`: Register callback for working directory changes. Fires when OSC 7 updates the current working directory (`cwd_changed` events). OSC 7 is ignored until `set_accept_osc7(True)`.
-- `on_title_change(terminal, callback) -> int`: Register callback for terminal title changes. Fires when OSC 0/2 updates the terminal title (`title_changed` events).
+- `on_title_change(terminal, callback) -> int`: Register callback for terminal title changes. Fires when OSC 0/2 updates the terminal title or a pop (`CSI 23 t`, OSC 23) restores a different one (`title_changed` events).
 - `on_bell(terminal, callback) -> int`: Register callback for bell events. Fires when BEL (0x07) or other bell sequences are processed (`bell` events).
 
 **Example:**
