@@ -469,8 +469,10 @@ def test_prompt_keeps_its_size_beside_another_marking_script(
     "before",
     [
         "export PS0='[run]'\nexport PROMPT_COMMAND=:",
-        "bash_preexec_imported=defined\n__bp_interactive_mode() { :; }\n"
-        "export PROMPT_COMMAND=__bp_interactive_mode",
+        (
+            "bash_preexec_imported=defined\n__bp_interactive_mode() { :; }\n"
+            "export PROMPT_COMMAND=__bp_interactive_mode"
+        ),
     ],
     ids=["exported", "beside-bash-preexec"],
 )

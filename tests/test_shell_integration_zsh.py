@@ -49,9 +49,7 @@ def _session(
     import pty
 
     assert ZSH is not None
-    (home / ".zshrc").write_text(
-        f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n'
-    )
+    (home / ".zshrc").write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(
@@ -184,7 +182,7 @@ def test_prompt_keeps_its_size_beside_another_marking_script(
 ) -> None:
     # nounset would stop the stand-in itself on its unset variables
     other = "w_save= w_check=\n" + _WRAPPER if options else _WRAPPER
-    rc = f'{options}\n{other if where == "before" else ""}'
+    rc = f"{options}\n{other if where == 'before' else ''}"
     lines = ["true"] * 4 + [""] * 4 + ["echo SIZE-DONE"]
     after = other if where == "after" else ""
     results = _session(tmp_path, rc, lines, after=after)
