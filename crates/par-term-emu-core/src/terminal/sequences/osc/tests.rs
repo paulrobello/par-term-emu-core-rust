@@ -3024,3 +3024,49 @@ fn osc_text_keeps_every_semicolon() {
         assert_eq!(messages, [text.as_str()], "{sequence:?}");
     }
 }
+
+/// (title, message) of every notification the sequences raise.
+fn osc99_notifications(sequences: &[&str]) -> Vec<(String, String)> {
+    let mut term = Terminal::new(80, 5);
+    for metadata_and_payload in sequences {
+        term.process(format!("\x1b]99;{metadata_and_payload}\x1b\\").as_bytes());
+    }
+    term.notifications()
+        .iter()
+        .map(|n| (n.title.clone(), n.message.clone()))
+        .collect()
+}
+
+/// Payload types other than `title` and `body` are not text to show.
+#[test]
+fn osc99_control_payloads_are_not_notifications() {
+    let done = || vec![(String::new(), "Build done".to_string())];
+    for control in ["?", "close", "alive", "icon", "buttons", "future"] {
+        let lone = format!("i=a:p={control};eA==");
+        assert_eq!(osc99_notifications(&[&lone]), [], "{control}");
+        // A later title still arrives, and only the title.
+        let got = osc99_notifications(&[&lone, "i=a;Build done"]);
+        assert_eq!(got, done(), "{control} before");
+    }
+    // `?`, `close` and `alive` leave a pending notification alone.
+    for control in ["?", "close", "alive"] {
+        let message = format!("i=a:p={control};x");
+        let got = osc99_notifications(&["i=a:d=0;Build ", &message, "i=a;done"]);
+        assert_eq!(got, done(), "{control}");
+        let got = osc99_notifications(&["i=a:d=0;Build done", &message]);
+        assert_eq!(got, [], "{control} finishes nothing");
+    }
+    // Icon data is dropped, but `d=1` on it finishes the notification.
+    for icon in ["i=a:p=icon:e=1;iVBORw0K", "i=a:p=icon:e=1;not base64!"] {
+        assert_eq!(osc99_notifications(&["i=a:d=0;Build done", icon]), done());
+        let first = icon.replace("p=icon", "d=0:p=icon");
+        assert_eq!(osc99_notifications(&[&first, "i=a;Build done"]), done());
+    }
+}
+
+#[test]
+fn osc99_empty_notification_is_ignored() {
+    for empty in [";", "i=a;", "i=a:p=body;", "i=a:d=1:p=icon;eA=="] {
+        assert_eq!(osc99_notifications(&[empty]), [], "{empty:?}");
+    }
+}

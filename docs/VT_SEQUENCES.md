@@ -421,7 +421,7 @@ iTerm2/VSCode compatible shell integration markers:
 `<metadata>` is zero or more colon-separated `key=value` pairs:
 - `i=ID` - notification id; shared ids group/update chunks
 - `d=0/1` - done: `0` = more chunks follow, `1` = last chunk (default `1`)
-- `p=title/body` - payload type (default `title`)
+- `p=title/body` - payload type (default `title`). Other types are ignored: `?`, `close` and `alive` do nothing, the payload of `icon`, `buttons` or an unknown type is dropped while the rest of the message applies, and a notification with no title and no body is not shown
 - `e=0/1` - encoding: `0` raw (default), `1` base64
 - `u=0/1/2` - urgency: `0` low, `1` normal (default), `2` critical
 - `a=action,action` - comma-separated actions (e.g. `focus,report,close`)
