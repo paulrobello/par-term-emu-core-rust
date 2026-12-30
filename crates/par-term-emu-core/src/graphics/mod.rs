@@ -97,6 +97,8 @@ thread_local! {
 ///
 /// With a `budget`, the declared pixels are spent from its decode allowance
 /// before the decode, and an image the allowance cannot pay for is refused.
+/// A JPEG pays them `1 + scans / 32` times: each scan of a progressive one
+/// is another pass over the image.
 pub(crate) fn decode_bounded_rgba(
     data: &[u8],
     budget: Option<&OutputMemoryBudget>,
@@ -118,7 +120,9 @@ pub(crate) fn decode_bounded_rgba(
             })
     };
 
-    let (w, h) = reader()?
+    let probe = reader()?;
+    let jpeg = probe.format() == Some(image::ImageFormat::Jpeg);
+    let (w, h) = probe
         .into_dimensions()
         .map_err(|e| GraphicsError::ImageError(e.to_string()))?;
     let (w, h) = (w as usize, h as usize);
@@ -132,7 +136,13 @@ pub(crate) fn decode_bounded_rgba(
         return Err(GraphicsError::ImageTooLarge(pixels, MAX_IMAGE_PIXELS));
     }
 
-    spend_decode_allowance(budget, pixels)?;
+    // Every start-of-scan marker (FF DA) in the data, wherever it stands.
+    let scans = if jpeg {
+        data.windows(2).filter(|w| w == &[0xff, 0xda]).count()
+    } else {
+        0
+    };
+    spend_decode_allowance(budget, pixels.saturating_mul(1 + scans / 32))?;
 
     #[cfg(test)]
     IMAGE_DECODES.set(IMAGE_DECODES.get() + 1);
@@ -143,7 +153,42 @@ pub(crate) fn decode_bounded_rgba(
     let img = reader
         .decode()
         .map_err(|e| GraphicsError::ImageError(e.to_string()))?;
-    Ok(img.to_rgba8())
+    Ok(into_rgba8(img))
+}
+
+/// `img.into_rgba8()`, with a plain loop for grey pixels: the generic
+/// conversion of the image crate takes several times the decode.
+fn into_rgba8(img: image::DynamicImage) -> image::RgbaImage {
+    use image::DynamicImage as Image;
+    // The image crate's rounding from 16 to 8 bits.
+    let narrow = |v: u16| ((u32::from(v) + 128) / 257) as u8;
+    let (width, height) = (img.width(), img.height());
+    // Collected, not written into a zeroed buffer: that loop was not
+    // vectorised in the release library.
+    let pixels: Vec<[u8; 4]> = match &img {
+        Image::ImageLuma8(grey) => grey.as_raw().iter().map(|&l| [l, l, l, 255]).collect(),
+        Image::ImageLumaA8(grey) => grey
+            .as_raw()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        Image::ImageLuma16(grey) => grey
+            .as_raw()
+            .iter()
+            .map(|&l| [narrow(l), narrow(l), narrow(l), 255])
+            .collect(),
+        Image::ImageLumaA16(grey) => grey
+            .as_raw()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| [narrow(p[0]), narrow(p[0]), narrow(p[0]), narrow(p[1])])
+            .collect(),
+        _ => return img.into_rgba8(),
+    };
+    image::RgbaImage::from_raw(width, height, pixels.into_flattened()).unwrap_or_default()
 }
 
 /// Base64 as image protocols accept it: padded or not, and whatever the bits
