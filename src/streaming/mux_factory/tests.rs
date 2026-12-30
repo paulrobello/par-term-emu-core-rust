@@ -8,6 +8,7 @@ use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::SessionFactory;
 use crate::streaming::session::StreamSessionState;
 use crate::terminal::Terminal;
+use std::collections::HashSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -5657,13 +5658,12 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
     control
         .send(&format!("send-keys -t {reader} -l {}", "k".repeat(fill)))
         .expect("fill the tty");
-    // No write here blocks: all 80 lines together are under 4 kB, against a
-    // socket that holds 8 kB at the least (macOS). Most are unread at the
-    // switch: behind the full tty the daemon queues 16 chunks and blocks on
-    // the next.
+    // No write here blocks: behind the full tty the daemon queues and answers
+    // 16 chunks and blocks on the next, which is then unanswered at the
+    // switch.
     let chunk = [b'm'; 8];
     let mut tail = 0;
-    for _ in 0..80 {
+    for _ in 0..17 {
         writer.lock().write_all(&chunk).expect("input write");
         tail += chunk.len();
     }
@@ -5849,4 +5849,70 @@ fn a_dial_with_no_pane_left_is_refused_at_once() {
         assert!(err.contains(text), "{err}");
         assert_eq!(count(&log, asked), 1, "{id}");
     }
+}
+
+/// r6-streamer-02: a paste cut by a switch is closed on its own connection,
+/// and what is typed after the way back goes behind it.
+#[test]
+fn a_paste_cut_by_a_switch_is_closed_ahead_of_later_input() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            let first = seen.lock().is_empty();
+            seen.lock()
+                .push((std::thread::current().id(), line.to_string()));
+            // The first pane's program does not read yet.
+            let deadline = Instant::now() + CEILING;
+            while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        answer_for(line)
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    let writer = session.pty_writer.read().clone().expect("a writer");
+    let show = |pane| {
+        let mut target = link.target.lock();
+        target.pane = pane;
+    };
+    let paste = [&b"\x1b[200~"[..], &[b'a'; 200 * 1024], b"\x1b[201~"].concat();
+    std::thread::scope(|scope| {
+        let pasting = scope.spawn(|| writer.lock().write_all(&paste));
+        wait("the first line of the paste", || {
+            log.lock().is_empty().then(String::new)
+        });
+        show(2);
+        assert!(pasting.join().expect("paste").is_err(), "not given up");
+        writer.lock().write_all(b"b").expect("the new pane");
+        show(1);
+        let typing = scope.spawn(|| writer.lock().write_all(b"c"));
+        read.store(true, Ordering::SeqCst);
+        typing.join().expect("typing").expect("write");
+    });
+    wait("every line", || {
+        let lines = log.lock().len();
+        (lines < 4).then(|| format!("{lines} lines"))
+    });
+    let log = log.lock();
+    let first: Vec<&str> = log
+        .iter()
+        .filter(|(_, line)| line.starts_with("send-keys -t %1 "))
+        .map(|(_, line)| line.as_str())
+        .collect();
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert!(first[0].starts_with("send-keys -t %1 -H 1b 5b 32 30 30 7e 61"));
+    assert_eq!(first[1], "send-keys -t %1 -H 1b 5b 32 30 31 7e");
+    assert_eq!(first[2], "send-keys -t %1 -H 63");
+    let connections: HashSet<_> = log
+        .iter()
+        .filter(|(_, line)| line.starts_with("send-keys -t %1 "))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(connections.len(), 1, "one connection for one pane");
 }

@@ -3,9 +3,10 @@
 
 use crate::mux::LocalStream;
 use interprocess::TryClone as _;
+use parking_lot::{Condvar, Mutex};
 use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,17 +56,28 @@ pub(super) struct InputConn {
     writer: LocalStream,
     replies: Arc<ExpectedReplies>,
     pub(super) daemon: DaemonId,
+    /// Part of a line is out.
+    cut: bool,
 }
 
-/// What an [`InputConn`]'s reader still waits for. Closing the connection
-/// loses the commands the daemon has not read, so the reader stays until each
-/// whole command has its reply.
+/// What an [`InputConn`]'s reader has seen and still waits for. Closing the
+/// connection loses the commands the daemon has not read, so the reader stays
+/// until each whole command has its reply.
 #[derive(Default)]
 struct ExpectedReplies {
+    state: Mutex<Replies>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Replies {
     /// Commands written in full.
-    sent: AtomicUsize,
+    sent: usize,
+    answered: usize,
     /// The connection is dropped: stop once `sent` replies are in.
-    dropped: AtomicBool,
+    dropped: bool,
+    /// The reader stopped: no further reply is seen.
+    closed: bool,
 }
 
 impl InputConn {
@@ -80,11 +92,9 @@ impl InputConn {
         let daemon = DaemonId::of(&writer, socket);
         // Named pipes take no timeout; there a blocked write just blocks.
         let _ = writer.set_send_timeout(Some(INPUT_SEND_TIMEOUT));
+        let replies = Arc::new(ExpectedReplies::default());
         // The prelude is one.
-        let replies = Arc::new(ExpectedReplies {
-            sent: AtomicUsize::new(1),
-            dropped: AtomicBool::new(false),
-        });
+        replies.state.lock().sent = 1;
         let expected = Arc::clone(&replies);
         std::thread::Builder::new()
             .name("mux-input-reader".to_string())
@@ -95,42 +105,80 @@ impl InputConn {
             writer,
             replies,
             daemon,
+            cut: false,
         })
     }
 
-    /// Write one command line, all of `bytes`, waiting as long as `abandoned`
+    /// Whether every command sent has its reply.
+    pub(super) fn is_idle(&self) -> bool {
+        let state = self.replies.state.lock();
+        state.answered >= state.sent
+    }
+
+    /// Whether nothing more can be sent: a line was cut short, or the daemon
+    /// closed the connection.
+    pub(super) fn is_broken(&self) -> bool {
+        self.cut || self.replies.state.lock().closed
+    }
+
+    /// Write one command line once every earlier one is answered, so that a
+    /// send given up has written nothing of it. Waits as long as `abandoned`
     /// says no.
-    pub(super) fn send(
-        &mut self,
-        mut bytes: &[u8],
-        abandoned: impl Fn() -> bool,
-    ) -> io::Result<()> {
+    pub(super) fn send(&mut self, line: &[u8], abandoned: impl Fn() -> bool) -> io::Result<()> {
+        {
+            let mut state = self.replies.state.lock();
+            while state.answered < state.sent {
+                if state.closed {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                let waited = self
+                    .replies
+                    .changed
+                    .wait_for(&mut state, INPUT_SEND_TIMEOUT);
+                if waited.timed_out() && abandoned() {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+            }
+        }
+        self.queue(line, abandoned)
+    }
+
+    /// Write one command line, all of `line`, behind whatever is unanswered.
+    pub(super) fn queue(&mut self, line: &[u8], abandoned: impl Fn() -> bool) -> io::Result<()> {
         use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
-        while !bytes.is_empty() {
+        let mut bytes = line;
+        let failed = loop {
+            if bytes.is_empty() {
+                self.replies.state.lock().sent += 1;
+                return Ok(());
+            }
             match self.writer.write(bytes) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(0) => break io::ErrorKind::WriteZero.into(),
                 Ok(sent) => bytes = &bytes[sent..],
                 Err(err) if matches!(err.kind(), Interrupted | TimedOut | WouldBlock) => {
                     if abandoned() {
-                        return Err(io::ErrorKind::BrokenPipe.into());
+                        break io::ErrorKind::BrokenPipe.into();
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => break err,
             }
-        }
-        self.replies.sent.fetch_add(1, Ordering::Release);
-        Ok(())
+        };
+        self.cut = true;
+        Err(failed)
     }
 }
 
 impl Drop for InputConn {
     fn drop(&mut self) {
-        // One more reply, which also wakes the reader. A command cut short
-        // and this one make one line, and so one reply.
-        self.replies.sent.fetch_add(1, Ordering::Release);
-        self.replies.dropped.store(true, Ordering::Release);
+        {
+            // One more reply, which also wakes the reader. A command cut
+            // short and this one make one line, and so one reply.
+            let mut state = self.replies.state.lock();
+            state.sent += 1;
+            state.dropped = true;
+        }
         if writeln!(self.writer, "list-panes").is_err() {
-            self.replies.sent.fetch_sub(1, Ordering::Release);
+            self.replies.state.lock().sent -= 1;
         }
     }
 }
@@ -139,30 +187,32 @@ impl Drop for InputConn {
 /// commands it refused: a rejected `send-keys` has no other trace.
 fn discard_replies(stream: LocalStream, expected: &ExpectedReplies) {
     let mut reply = Vec::new();
-    let mut answered = 0usize;
     for line in BufReader::new(stream).split(b'\n') {
         let Ok(line) = line else { break };
         if line.starts_with(b"%begin") {
             reply.clear();
         } else if line.starts_with(b"%end") || line.starts_with(b"%error") {
-            answered += 1;
+            let mut state = expected.state.lock();
+            state.answered += 1;
             // The first reply is the prelude's.
-            if line.starts_with(b"%error") && answered > 1 {
+            if line.starts_with(b"%error") && state.answered > 1 {
                 crate::debug_error!(
                     "STREAMING",
                     "mux daemon rejected pane input: {}",
                     reply.join(" | ")
                 );
             }
+            expected.changed.notify_all();
         } else if !line.starts_with(b"%") && reply.len() < 4 {
             reply.push(String::from_utf8_lossy(&line).into_owned());
         }
-        if expected.dropped.load(Ordering::Acquire)
-            && answered >= expected.sent.load(Ordering::Acquire)
-        {
+        let state = expected.state.lock();
+        if state.dropped && state.answered >= state.sent {
             break;
         }
     }
+    expected.state.lock().closed = true;
+    expected.changed.notify_all();
 }
 
 /// Daemon lines buffered between the reader thread and their consumer. When

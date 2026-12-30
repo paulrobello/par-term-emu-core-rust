@@ -522,7 +522,7 @@ impl SessionFactory for MuxSessionFactory {
         let input: Box<dyn Write + Send> = Box::new(SendKeysWriter {
             link: Arc::clone(&link),
             socket: self.socket.clone(),
-            conn: None,
+            conns: HashMap::new(),
         });
         Ok(SessionFactoryResult {
             terminal,
