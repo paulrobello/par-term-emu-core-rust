@@ -6,6 +6,7 @@ A shell that is not installed is skipped.
 import glob
 import os
 import re
+import select
 import signal
 import struct
 import subprocess
@@ -13,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import WAIT
 from test_advr3_shell import (
     BASHES,
     FISH,
@@ -33,6 +35,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix PT
 if sys.platform != "win32":
     import fcntl
     import termios
+import time
 
 ALL_BASHES = sorted({*BASHES, *glob.glob("/opt/bashes/*/bin/bash")})
 ARRAY_BASHES = [b for b in ALL_BASHES if _major_minor(b) >= (5, 1)]
@@ -347,7 +350,7 @@ def test_bash_scalar_prompt_command_stays_scalar(bash: str, tmp_path: Path) -> N
         env={"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"},
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        timeout=30,
+        timeout=WAIT,
         check=True,
     )
 
@@ -428,7 +431,7 @@ def _fish(home: Path, command: str) -> bytes:
         [str(FISH), "--no-config", "-i", "-c", command],
         env=env,
         capture_output=True,
-        timeout=15,
+        timeout=WAIT,
         check=True,
     ).stdout
 
@@ -616,7 +619,7 @@ def _until_prompt(sh: Shell, line: str) -> bytes:
 
 
 @pytest.mark.skipif(not os.path.exists(BLE_SH), reason="needs ble.sh")
-@pytest.mark.timeout(90)  # ble.sh builds its cache on the first load
+@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize("bash", BASH4)
 @pytest.mark.parametrize("order", ["ble-first", "ble-last", "noattach"])
 def test_bash_blesh_empty_line_is_not_a_command(
@@ -668,7 +671,10 @@ def test_bash_due_signal_trap_does_not_end_the_shell(
         for i in range(3):
             os.kill(sh.pid, signum)
             out = sh.run(f"echo word{i}")
-            assert f"word{i}\r\n".encode() in out, out
+            # The signal can make readline redraw the prompt it is at, ahead
+            # of the typed line.
+            while f"word{i}\r\n".encode() not in out.rsplit(PROMPT_END, 2)[-2]:
+                out += sh.read_until(PROMPT_END)
             # Below 4.4 there is no PS0, so a trap at the prompt reads as one.
             if _major_minor(bash) >= (4, 4):
                 assert _marks(out, b"C") == [f"echo word{i}".encode()], out
@@ -709,6 +715,27 @@ def test_bash_bound_key_is_not_a_command(bash: str, trap: str, tmp_path: Path) -
     assert _marks(ran, b"C") == [b"echo picked"], ran
 
 
+def _next_prompt(sh: Shell) -> bytes:
+    """Read to the next prompt, waking a readline that sat on a signal.
+
+    bash can take a ^C that arrives after it drew the prompt but before it
+    waits for input, and then acts on it only when the next byte comes. Ctrl-A
+    on an empty line is such a byte and changes nothing. Plain bash does the
+    same without the integration script.
+    """
+    out = b""
+    deadline = time.monotonic() + WAIT
+    woken = time.monotonic()
+    while PROMPT_END not in out:
+        assert time.monotonic() < deadline, f"no prompt: {out!r}"
+        if select.select([sh.fd], [], [], 0.05)[0]:
+            out += os.read(sh.fd, 65536)
+        elif time.monotonic() - woken > 1.0:
+            os.write(sh.fd, b"\x01")
+            woken = time.monotonic()
+    return out
+
+
 # r3-embed-02: a trap that runs at the prompt is no command either.
 @pytest.mark.parametrize("bash", PS0_BASHES)
 @pytest.mark.parametrize("event", ["resize", "interrupt"])
@@ -727,7 +754,7 @@ def test_bash_trap_at_the_prompt_is_not_a_command(
             os.write(sh.fd, b"\r")
         else:
             os.write(sh.fd, b"\x03")
-        seen = sh.read_until(PROMPT_END)
+        seen = _next_prompt(sh)
         seen += sh.run("echo two")
     finally:
         sh.close()
@@ -814,7 +841,7 @@ def test_zsh_prompt_set_by_a_widget_survives_enter(tmp_path: Path) -> None:
 
 # r4-embed-05
 @pytest.mark.skipif(FISH is None, reason="needs fish")
-@pytest.mark.timeout(60)
+@pytest.mark.timeout(90)  # CI's --timeout=5 overrides the ini limit
 @pytest.mark.parametrize(
     "mode",
     ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
@@ -830,11 +857,12 @@ def test_fish_syntax_error_does_not_finish_a_command_again(
     rc.write_text(f"{mode}\nsource '{SCRIPTS['fish']}'\n")
     sh = _Fish(tmp_path)
     try:
-        sh.settle()
+        sh.settle(lambda out: PROMPT_END in out)
         failed = sh.send(b"false\r")
-        error = sh.send(b"echo )\r")
+        # fish refuses the line: an error message, and no command runs.
+        error = sh.send(b"echo )\r", lambda out: b"fish: " in out)
         # Ctrl-U drops the refused line.
-        sh.send(b"\x15")
+        sh.send(b"\x15", bool)
         after = sh.send(b"true\r")
     finally:
         sh.close()
