@@ -5648,23 +5648,35 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
         .cloned()
         .expect("a mux-backed session accepts input");
 
-    // Small enough for the socket to hold, so no write blocks, and far over
-    // what the tty holds: the daemon has most of it unread at the switch.
-    let chunk = [b'k'; 512];
-    let mut sent = 0;
+    // One command fills the tty: it is one chunk of the daemon's input queue,
+    // so it is answered at once, and the pane's drain thread then stays
+    // blocked on it until `go` exists.
+    let fill = 200 * 1024;
+    control
+        .send(&format!("send-keys -t {reader} -l {}", "k".repeat(fill)))
+        .expect("fill the tty");
+    // No write here blocks: all 80 lines together are under 4 kB, against a
+    // socket that holds 8 kB at the least (macOS). Most are unread at the
+    // switch: behind the full tty the daemon queues 16 chunks and blocks on
+    // the next.
+    let chunk = [b'm'; 8];
+    let mut tail = 0;
     for _ in 0..80 {
         writer.lock().write_all(&chunk).expect("input write");
-        sent += chunk.len();
+        tail += chunk.len();
     }
     select_and_wait(&mut control, &link, &shell);
     writer.lock().write_all(b"echo NEW''PANE\r").expect("write");
     wait_pane(&mut control, &shell, "NEWPANE");
     std::fs::write(&go, "").expect("let the first pane read");
 
+    let sent = fill + tail;
     wait("every key in the first pane", || {
         let got = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
         (got != sent).then(|| format!("{got} of {sent}"))
     });
+    let got = std::fs::read(&file).expect("the pane's input");
+    assert!(got[fill..].iter().all(|&byte| byte == b'm'));
 }
 
 /// r5-new-code-01: a new mirror of a pane on the alternate screen has the

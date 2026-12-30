@@ -1168,7 +1168,8 @@ const RESOLVE_PAUSE: Duration = Duration::from_millis(20);
 /// Resolve the daemon's active workspace pane over its own short-lived
 /// connection, with everything the re-seed needs, or `None` when the
 /// followed pane is already the active one. Errors leave the current pane
-/// mirrored: the next `%workspaces-changed` retries.
+/// mirrored: the next notification that the active pane may have moved
+/// retries.
 fn resolve_workspace_target(
     socket: &std::path::Path,
     link: &MirrorLink,
