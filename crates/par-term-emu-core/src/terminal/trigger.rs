@@ -1191,18 +1191,17 @@ fn byte_offsets_to_grid_cols(
                 .get(start_char_idx)
                 .copied()
                 .unwrap_or(start_char_idx);
-            // For end_col (exclusive), we need the column *after* the last matched char.
-            // If end_char_idx points past the last char, use one past the last mapped column.
-            let end_col = if end_char_idx > 0 && end_char_idx <= mapping.len() {
-                if end_char_idx < mapping.len() {
-                    // Next character's grid column = exclusive end
-                    mapping[end_char_idx]
-                } else {
-                    // Past the last character: use last mapped column + 1
-                    mapping[end_char_idx - 1] + 1
-                }
-            } else if end_char_idx == 0 {
-                mapping.first().copied().unwrap_or(0)
+            // The end (exclusive) is the next column behind the last matched
+            // character's: a mark or variation selector that follows it in
+            // the text is mapped to the same cell. An empty match has no width.
+            let end_col = if end_byte == start_byte {
+                start_col
+            } else if let Some(&last) = mapping.get(end_char_idx.wrapping_sub(1)) {
+                mapping[end_char_idx..]
+                    .iter()
+                    .copied()
+                    .find(|&col| col != last)
+                    .unwrap_or(last + 1)
             } else {
                 end_char_idx
             };
@@ -1652,5 +1651,32 @@ mod tests {
         // "ERROR" at bytes 2..7, chars 2..7 -> grid cols 3..8
         assert_eq!(matches[0].col, 3);
         assert_eq!(matches[0].end_col, 8);
+    }
+
+    /// The `(col, end_col)` of the first match of `pattern` on a screen
+    /// showing `line`.
+    fn match_cols(line: &str, pattern: &str) -> (usize, usize) {
+        let mut term = Terminal::new(20, 3);
+        TriggerEngine::add_trigger(&mut term, "t".into(), pattern.into(), vec![]).unwrap();
+        term.process(line.as_bytes());
+        TriggerEngine::process_trigger_scans(&mut term);
+        let matches = TriggerEngine::poll_trigger_matches(&mut term);
+        assert_eq!(matches.len(), 1, "{pattern:?} on {line:?}");
+        (matches[0].col, matches[0].end_col)
+    }
+
+    #[test]
+    fn a_match_covers_the_cell_of_a_mark_behind_it() {
+        for mark in ["\u{301}", "\u{301}\u{302}", "\u{fe0e}"] {
+            assert_eq!(match_cols(&format!("x{mark}yz"), "x"), (0, 1), "{mark:?}");
+            assert_eq!(match_cols(&format!("ax{mark}b"), "x"), (1, 2), "{mark:?}");
+            assert_eq!(match_cols(&format!("abx{mark}"), "x"), (2, 3), "{mark:?}");
+        }
+        assert_eq!(match_cols("漢\u{301}b", "漢"), (0, 2));
+        assert_eq!(match_cols("漢e\u{301}", "漢"), (0, 2));
+        assert_eq!(match_cols("漢e\u{301}", "漢e"), (0, 3));
+        // An empty match has no width.
+        assert_eq!(match_cols("ab", "q*"), (0, 0));
+        assert_eq!(match_cols("ab", "$"), (2, 2));
     }
 }
