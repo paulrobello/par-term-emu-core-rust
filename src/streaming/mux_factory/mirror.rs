@@ -1484,13 +1484,16 @@ pub(super) fn redrawn(term: &Terminal, replay: &str) -> String {
 /// What a reset drops and a replay does not name, as the sequences that set it
 /// again on a terminal just reset. The caller sets the keyboard flags.
 fn unreplayed_state(term: &Terminal) -> impl Fn() -> String {
+    let saved = term.saved_state_sequences();
     let title = term.title().to_string();
     let pointer = term.pointer_shape().map(str::to_string);
     let other_keys = term.modify_other_keys_mode();
     let colors = term.program_color_sequences();
     move || {
-        let mut out = String::new();
-        if !title.is_empty() {
+        // The saved titles and palettes first: the current ones go over what
+        // building them leaves, an empty title too.
+        let mut out = saved.clone();
+        if !title.is_empty() || !saved.is_empty() {
             out += &format!("\x1b]2;{title}\x07");
         }
         if let Some(shape) = &pointer {
@@ -1657,6 +1660,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         }
         let kept = unreplayed_state(&term);
         let closed = cut_off_zone(&term);
+        // Part of `kept`, and pushed after the history it must leave room for.
+        let saved_len = term.saved_state_sequences().len();
         // The same program's: its own remove has to find them.
         let bars: Vec<_> = term.named_progress_bars().values().cloned().collect();
         // Pushed once, so one pop of the program's clears them.
@@ -1680,7 +1685,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         // Cut and counted under the lock, for a joiner's snapshot.
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
-        let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
+        let budget = screen_frame_budget().saturating_sub(saved_len);
+        let restore = trim_history(term.export_screen_restore_sequence(), budget);
         let push = format!("{SCREEN_RESET}{tabs}{restore}{kept}");
         {
             // Before the replay, which reads each frame's pane from it.
@@ -2484,6 +2490,50 @@ mod retarget_tests {
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
+    }
+
+    /// r5-mirror-04: the reset of a resize seed keeps the saved titles and
+    /// palettes, so the program's pops find them on the mirror and a viewer.
+    #[test]
+    fn a_resize_seed_keeps_the_saved_titles_and_palettes() {
+        let state: &[u8] = b"\x1b]2;outer\x07\x1b[22t\x1b]11;#010101\x07\x1b[#P\
+            \x1b]2;inner\x07\x1b[22t\x1b]11;#020202\x07\x1b[#P\
+            \x1b]2;now\x07\x1b]11;#030303\x07";
+        let link = buffering_link();
+        link.terminal.write().process(state);
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(state);
+
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+
+        let push = match &*link.sink.lock() {
+            Sink::Buffering(chunks) => chunks.last().expect("push").data.clone(),
+            _ => panic!("buffering sink"),
+        };
+        viewer.process(push.as_bytes());
+        let mut mirror = link.terminal.write();
+        for (term, who) in [(&mut *mirror, "mirror"), (&mut viewer, "viewer")] {
+            assert_eq!(term.title(), "now", "{who}");
+            assert_eq!(term.default_bg(), Color::Rgb(3, 3, 3), "{who}");
+            for (title, shade) in [("inner", 2), ("outer", 1)] {
+                term.process(b"\x1b[23t\x1b[#Q");
+                assert_eq!(term.title(), title, "{who}");
+                assert_eq!(term.default_bg(), Color::Rgb(shade, shade, shade), "{who}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_seed_without_saved_state_pushes_no_title_or_stack() {
+        let link = buffering_link();
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], "%end 0 1 1 gen=2");
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let push = &chunks.last().expect("push").data;
+        for absent in ["\x1b]2;", "\x1b[22t", "\x1b[#P"] {
+            assert!(!push.contains(absent), "{push:?}");
+        }
     }
 
     /// The messages queued on `link`, each as its `Debug` text, and `reset`
