@@ -322,7 +322,7 @@ fn killing_a_hup_ignoring_pane_reaps_it_and_returns_promptly() {
         .expect("doomed pane exists")
         .child_pid()
         .expect("child pid");
-    let ready = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let ready = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         let screen = tree
             .pane(doomed)
@@ -340,25 +340,23 @@ fn killing_a_hup_ignoring_pane_reaps_it_and_returns_promptly() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
 
-    let started = std::time::Instant::now();
+    // The kill thread is held, so a child still there at return proves the
+    // kill left this thread, which holds the tree lock. An inline kill
+    // returns with the child reaped.
+    let (release, held) = std::sync::mpsc::channel();
+    crate::mux::tree::kill::HOLD_KILL.set(Some(held));
     tree.kill_pane(doomed).expect("kill succeeds");
-    let elapsed = started.elapsed();
-    // An inline kill cannot return before SIGKILL and the reap, so a child
-    // still present at return proves the kill was detached however slowly
-    // a loaded machine ran the call. The wall-clock bound covers the rare
-    // case where the detached thread outran the sample.
-    let present_at_return = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
     assert!(
-        present_at_return || elapsed < std::time::Duration::from_millis(150),
-        "kill_pane held the tree lock through the SIGHUP grace poll: {elapsed:?}, \
-         child already reaped at return"
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 },
+        "kill_pane reaped the child on the caller's thread"
     );
+    drop(release);
 
     // A reaped child vanishes from the process table; a zombie keeps
     // answering signal 0 until someone waits for it. The detached kill
     // needs a moment, so poll to a deadline instead of asserting at
     // once — the assertion is that it EVER goes away, promptly.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         let gone = unsafe { libc::kill(pid as libc::pid_t, 0) != 0 };
         if gone {
@@ -1524,7 +1522,7 @@ fn respawn_of_a_dead_pane_without_osc7_defers_the_cwd() {
     let pane = tree
         .split_pane(first, SplitDirection::Vertical, 0.5, Some("exit 3"))
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         let p = tree.pane_mut(pane).unwrap();
         if !p.poll_running() {
@@ -1588,7 +1586,7 @@ fn respawn_does_not_forward_the_old_processes_exit_output() {
     tree.pane_mut(pane).unwrap().on_output(tagged(0));
     // Read the marker off the screen, not the sink: the shell can print
     // it before `on_output` registers, since `split_pane` spawns first.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     while !tree
         .pane(pane)
         .unwrap()

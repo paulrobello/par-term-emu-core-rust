@@ -102,6 +102,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`aff006f7`)
 
 ### Fixed
+- Streaming: a viewer that joins while its session closes, or lags past the
+  `shutdown` message, receives it and is disconnected. It stayed connected and
+  counted. (`5dc9e35e`, `28158b35`)
+- par-mux (Unix): a SIGTERM sent just after the daemon starts listening takes
+  the clean shutdown path. It ended the daemon with no final save and left the
+  socket and the registry entry. (`04e1c1d9`)
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
   no longer sometimes leaves the client stopped with the terminal still in raw
   mode. SIGTTIN and SIGTTOU now give the terminal back as SIGTSTP does. On
@@ -440,6 +446,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments survive the logout or reboot race; and a pane that cannot be
   restored keeps one notice. (`b829d73a`, `890a79a5`, `770361f3`, `2481aa28`,
   `5e323d5a`)
+- par-mux attach: a render client no longer exits with `resize report failed`
+  when the daemon closes its connection during a resize. It reconnects.
+  (`0e5907db`, `52424a17`)
+- par-mux attach: continuing a client stopped by SIGSTOP with `bg` no longer
+  clears the shell's screen. (`e77b8747`)
+- Web terminal: after a workspace switch the page no longer turns the old pane's
+  mouse and paste modes on again, which typed mouse reports into the new pane's
+  shell. (`26355d0c`)
+- Tests: the Rust and Python suites wait for conditions with 60 s and 90 s
+  ceilings instead of short deadlines, so a busy machine no longer fails them,
+  and `make test-timing-check` stops new short ones. (`5b77eab8`, `75b9b0b1`,
+  `1a35867d`, `d27a15a3`)
 - par-mux attach: with shared dividers (`pane-borders` off, `pane-gaps` 0,
   `scrollbar-gutter` off) the divider no longer hides the last column of a left
   pane and the last row of a top pane. The daemon reserves them.
@@ -542,11 +560,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kitty `i=0` and `P=0` mean no id and no parent, and a gap set on the root
   frame no longer becomes the gap of frames sent without `z=`.
 - A Sixel colour definition also selects the colour.
-- Web terminal: after a workspace switch the page no longer restores the
-  previous pane's mouse and paste modes, it wraps where the pane does after an
-  erase or tab at the last column, and it gives emoji the width the pane does.
-  A dropped file reports its cell to a program that asked for drop reports, and
-  colours taken back with XTPOPCOLORS or a full reset are restored.
+- Web terminal: the page wraps where the pane does after an erase or tab at the
+  last column, and it gives emoji the width the pane does. A dropped file reports
+  its cell to a program that asked for drop reports, and colours taken back with
+  XTPOPCOLORS or a full reset are restored.
 - Shell integration: bash no longer hangs after `set -k`, a readonly `LC_ALL`
   causes no errors or lost marks in bash and zsh, a nested shell of one with
   `set -a` or `all_export` is marked, and fish 3.1 and older mark a command

@@ -176,7 +176,7 @@ async fn a_slow_mirror_teardown_delays_no_other_id() {
     setup.entered.recv().expect("teardown started");
     let other = named("b");
     tokio::time::timeout(
-        Duration::from_secs(20),
+        std::time::Duration::from_secs(90),
         server.resolve_session_off_runtime(&other),
     )
     .await

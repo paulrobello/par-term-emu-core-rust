@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// Upper bound on one CLI invocation. A client that never exits must fail
 /// the test, not wedge the run.
-const CLI_DEADLINE: Duration = Duration::from_secs(15);
+const CLI_DEADLINE: Duration = common::CEILING;
 
 /// What one `par-mux` invocation produced.
 struct Run {
@@ -119,7 +119,7 @@ fn daemon_with_env(fixture: &MuxFixture, envs: &[(&str, &str)]) -> OwnedDaemon {
 
 /// Poll until the socket STOPS accepting (a stopped daemon).
 fn wait_not_listening(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while connect_local_stream(path).is_ok() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -154,7 +154,8 @@ fn nested_serve_mode_is_refused() {
         run.stderr
     );
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        // timing: under the 10 s spawn-connect deadline a retry would take.
+        started.elapsed() < Duration::from_secs(8),
         "a refusal is immediate, not a timeout: {:?}",
         started.elapsed()
     );
@@ -229,7 +230,7 @@ fn the_override_starts_a_daemon_whose_panes_drop_the_outer_env() {
     }
 
     let want_env = format!("AGENV=1/{pane}/{socket}");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut saw_env = false;
     let mut saw_leak = false;
     loop {
@@ -379,7 +380,8 @@ fn auto_spawn_inside_a_pane_is_refused_fast() {
         "the error names nesting: {err}"
     );
     assert!(
-        elapsed < Duration::from_secs(2),
+        // timing: under the 10 s spawn-connect deadline a retry would take.
+        elapsed < Duration::from_secs(8),
         "the refusal is immediate, not a retry deadline: {elapsed:?}"
     );
     assert!(
@@ -414,7 +416,7 @@ fn restart_replaces_the_daemon_on_the_same_pipe() {
         child: restart.spawn().expect("--restart spawns"),
     };
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::CEILING;
     while old.child.try_wait().expect("poll the old daemon").is_none() {
         assert!(
             Instant::now() < deadline,

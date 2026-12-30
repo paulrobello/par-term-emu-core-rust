@@ -275,7 +275,7 @@ fn resync_size_reports_the_target_window_before_the_replay() {
     let report = loop {
         match _daemon
             .received
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
         {
             Ok((name, line)) if name == "refresh-client" && line.contains("-t %0") => {
                 break line;
@@ -312,7 +312,7 @@ fn resync_selects_the_shown_pane_before_the_size_report() {
     let mut sent = Vec::new();
     while let Ok((name, line)) = _daemon
         .received
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(crate::mux::test_wait::CEILING)
     {
         if name == "select-pane" || (name == "refresh-client" && line.contains("-t %3")) {
             sent.push(line);
@@ -349,7 +349,7 @@ fn resync_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
     let report = loop {
         match _daemon
             .received
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
         {
             Ok((name, line)) if name == "refresh-client" && line.contains("-t %3 -C") => {
                 break line;

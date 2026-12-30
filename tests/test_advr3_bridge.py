@@ -5,6 +5,7 @@ import sys
 import time
 
 import pytest
+from conftest import WAIT
 from par_term_emu_core_rust import PtyTerminal, Terminal
 
 try:
@@ -17,7 +18,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh")
 
 
 def _wait(ready, what: str) -> None:
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + WAIT
     while not ready():
         assert time.monotonic() < deadline, f"never saw {what}"
         time.sleep(0.001)
@@ -32,7 +33,7 @@ async def _read_until(client, screen: Terminal, marker: str) -> None:
             elif message["type"] == "output":
                 screen.process_str(message["data"])
 
-    await asyncio.wait_for(read(), 5)
+    await asyncio.wait_for(read(), WAIT)
 
 
 def _joins(cases: list[tuple[bytes, bytes]]) -> list[tuple[str, str]]:
@@ -47,7 +48,9 @@ def _joins(cases: list[tuple[bytes, bytes]]) -> list[tuple[str, str]]:
         for i, (before, after) in enumerate(cases):
             pty.write(b"\x1b[H\x1b[2J#%d " % i + before)
             _wait(lambda tag=f"#{i}": tag in pty.content(), "the first half")
-            async with websockets.connect(f"ws://{server.addr}") as client:
+            async with websockets.connect(
+                f"ws://{server.addr}", open_timeout=WAIT
+            ) as client:
                 viewer = Terminal(40, 5)
                 # The snapshot is taken before the second half is written.
                 greeting = decode_server_message(await client.recv())

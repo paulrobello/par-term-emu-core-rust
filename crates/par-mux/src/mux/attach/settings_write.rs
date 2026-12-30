@@ -612,7 +612,7 @@ mod tests {
             ));
         });
         let err = result
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the write blocked on the FIFO")
             .unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");

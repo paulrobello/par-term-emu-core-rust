@@ -37,7 +37,7 @@ fn a_reconnecting_client_resyncs_the_pane_screen() {
             .send(&format!("send-keys -t %0 '{marker_cmd}' Enter"))
             .expect("send-keys");
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + common::CEILING;
         let mut saw = false;
         while Instant::now() < deadline && !saw {
             // Debug of Output renders the payload as byte numbers, so match
@@ -137,7 +137,7 @@ fn a_reattached_client_receives_a_seed_that_replays_state_and_survives_output() 
             .send(&format!("send-keys -t %0 '{tui}' Enter"))
             .expect("send-keys");
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + common::CEILING;
         let mut saw = false;
         while Instant::now() < deadline && !saw {
             if let Ok(TmuxNotification::Output { data, .. }) = client
@@ -159,7 +159,7 @@ fn a_reattached_client_receives_a_seed_that_replays_state_and_survives_output() 
     // ECHOED the TUI command — under load the pane emulator may not have
     // digested the tail (the hidden cursor) when the first client drops,
     // so poll until the seed carries the full state.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let seed = loop {
         let seed = client
             .send("refresh-client -t %0")
@@ -197,7 +197,7 @@ fn a_reattached_client_receives_a_seed_that_replays_state_and_survives_output() 
     client
         .send("send-keys -t %0 g Enter")
         .expect("release the second frame");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::CEILING;
     let mut saw = false;
     while Instant::now() < deadline && !saw {
         if let Ok(TmuxNotification::Output { data, .. }) = client

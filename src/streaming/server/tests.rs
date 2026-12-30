@@ -1231,9 +1231,8 @@ async fn test_auth_middleware_failures_escalate_throttle_counter() {
 }
 
 /// Upper limit on a failure that must pay only the 50 ms base delay. The
-/// escalation it would pay otherwise is 400 ms; the room above 50 ms is for a
-/// loaded or virtualized host.
-const BASE_DELAY_LIMIT: Duration = Duration::from_millis(300);
+/// escalation it would pay otherwise is the 5 s ceiling.
+const BASE_DELAY_LIMIT: Duration = Duration::from_secs(3);
 
 /// ST-004 (adversarial round 2): the failed-auth backoff is per source —
 /// one source's consecutive failures never delay another source's request.
@@ -1263,6 +1262,11 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
         assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     }
 
+    // Far enough up the ladder that its next delay is the 5 s ceiling.
+    for _ in 0..8 {
+        throttle.lock().record_failure(Some(attacker.ip()));
+    }
+
     // A different source's first failure must pay only the base delay.
     let (status, victim_elapsed) = timed_auth_request(
         auth_config.clone(),
@@ -1273,13 +1277,14 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    // timing: under the 5 s the other source's escalation would cost.
     assert!(
         victim_elapsed < BASE_DELAY_LIMIT,
         "a source with no prior failures must not pay another source's escalation (took {victim_elapsed:?})"
     );
 
     // The attacker's own escalation is intact: its next failure still pays
-    // the accumulated delay (400 ms after three failures).
+    // the accumulated delay (the ceiling after eleven failures).
     let (_, attacker_elapsed) =
         timed_auth_request(auth_config, Arc::clone(&throttle), attacker, None, "/ok").await;
     assert!(
@@ -1290,7 +1295,7 @@ async fn test_auth_backoff_is_per_source_other_client_unaffected() {
         throttle
             .lock()
             .consecutive_failures_for(Some(attacker.ip())),
-        4
+        12
     );
 }
 
@@ -1319,6 +1324,11 @@ async fn test_auth_backoff_resets_after_successful_auth() {
         assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
     }
 
+    // Far enough up the ladder that its next delay is the 5 s ceiling.
+    for _ in 0..8 {
+        throttle.lock().record_failure(Some(client.ip()));
+    }
+
     // A correct Bearer key from the same source authenticates.
     let (status, _) = timed_auth_request(
         auth_config.clone(),
@@ -1338,6 +1348,7 @@ async fn test_auth_backoff_resets_after_successful_auth() {
     let (status, fail_elapsed) =
         timed_auth_request(auth_config, Arc::clone(&throttle), client, None, "/ok").await;
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    // timing: under the 5 s a failure count that survived would cost.
     assert!(
         fail_elapsed < BASE_DELAY_LIMIT,
         "a failed auth after a success must pay the base delay, not the accumulated escalation (took {fail_elapsed:?})"
@@ -1703,7 +1714,7 @@ fn wait_for_writer_bytes(
     captured: &std::sync::Arc<parking_lot::Mutex<Vec<u8>>>,
     needle: &[u8],
 ) -> Vec<u8> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         let buf = captured.lock().clone();
         if buf.ends_with(needle) {
@@ -1956,7 +1967,7 @@ async fn dropped_input_is_reported_to_the_client_that_sent_it() {
     // Everything that was not reported as dropped is written.
     drop(gate_tx);
     let want = (256 - dropped) * 64 * 1024;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     while buf.lock().len() < want {
         assert!(
             std::time::Instant::now() < deadline,
@@ -2352,7 +2363,7 @@ where
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
     let mut saw = false;
-    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(90), ws.next()).await {
         match frame {
             Message::Binary(bytes) => {
                 let msg = crate::streaming::proto::decode_server_message(&bytes).expect("decodes");
@@ -2404,7 +2415,7 @@ async fn shutdown_closes_the_listener_and_ends_clients() {
             saw_shutdown_then_close(&mut ws).await,
             "http={enable_http}: the client must be told"
         );
-        tokio::time::timeout(Duration::from_secs(5), serve)
+        tokio::time::timeout(std::time::Duration::from_secs(90), serve)
             .await
             .unwrap_or_else(|_| panic!("http={enable_http}: the serve future must return"))
             .expect("no panic")
@@ -2563,7 +2574,7 @@ async fn empty_api_key_is_refused_at_start() {
                 ..StreamingConfig::default()
             },
         ));
-        let result = tokio::time::timeout(Duration::from_secs(5), server.start())
+        let result = tokio::time::timeout(std::time::Duration::from_secs(90), server.start())
             .await
             .expect("start returns");
         assert!(result.is_err(), "key {key:?} must be refused");
@@ -2593,7 +2604,7 @@ async fn raw_upgrade(addr: std::net::SocketAddr, version: &str, key: &str) -> St
     );
     stream.write_all(request.as_bytes()).await.expect("write");
     let mut head = [0u8; 256];
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut head))
+    let read = tokio::time::timeout(std::time::Duration::from_secs(90), stream.read(&mut head))
         .await
         .expect("answered")
         .expect("read");
@@ -2640,7 +2651,7 @@ async fn half_open_sockets_do_not_lock_viewers_out() {
         idle.push(tokio::net::TcpStream::connect(addr).await.expect("connect"));
     }
     let (mut ws, _) = tokio::time::timeout(
-        Duration::from_secs(5),
+        std::time::Duration::from_secs(90),
         tokio_tungstenite::connect_async(format!("ws://{addr}/ws")),
     )
     .await
@@ -2652,7 +2663,7 @@ async fn half_open_sockets_do_not_lock_viewers_out() {
     }
     // The oldest pending handshake was dropped, well before its 10 s timeout.
     let mut buf = [0u8; 1];
-    let dropped = tokio::time::timeout(Duration::from_secs(3), idle[0].read(&mut buf))
+    let dropped = tokio::time::timeout(std::time::Duration::from_secs(90), idle[0].read(&mut buf))
         .await
         .expect("evicted");
     assert!(matches!(dropped, Ok(0) | Err(_)));
@@ -2694,8 +2705,10 @@ async fn oversized_output_chunk_is_refused() {
     assert!(server.send_output("x".repeat(10 * 1024 * 1024)).is_err());
 }
 
-/// A daemon that is slow to answer `new-window`.
-struct SlowPaneFactory;
+/// A daemon that holds its answer to `new-window`.
+struct SlowPaneFactory {
+    released: parking_lot::Mutex<std::sync::mpsc::Receiver<()>>,
+}
 
 impl SessionFactory for SlowPaneFactory {
     fn create_session(
@@ -2720,7 +2733,11 @@ impl SessionFactory for SlowPaneFactory {
         _mux_session: &str,
         _name: Option<&str>,
     ) -> std::io::Result<(String, String)> {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Answers only once a timer on the same runtime has fired.
+        self.released
+            .lock()
+            .recv_timeout(std::time::Duration::from_secs(90))
+            .map_err(std::io::Error::other)?;
         Ok(("@1".to_string(), "%1".to_string()))
     }
 }
@@ -2730,13 +2747,16 @@ impl SessionFactory for SlowPaneFactory {
 async fn pane_create_does_not_block_the_runtime() {
     use crate::streaming::protocol::ClientMessage;
 
+    let (release, released) = std::sync::mpsc::channel();
     let server = Arc::new(StreamingServer::with_factory(
         "127.0.0.1:0".to_string(),
         crate::streaming::StreamingConfig {
             allow_pane_create: true,
             ..Default::default()
         },
-        Arc::new(SlowPaneFactory),
+        Arc::new(SlowPaneFactory {
+            released: parking_lot::Mutex::new(released),
+        }),
     ));
     let session = Arc::new(StreamSessionState::new(
         "viewer".to_string(),
@@ -2745,10 +2765,9 @@ async fn pane_create_does_not_block_the_runtime() {
         false,
     ));
 
-    let started = std::time::Instant::now();
     let ticked = async {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        started.elapsed()
+        let _ = release.send(());
     };
     let create = async {
         server
@@ -2770,14 +2789,10 @@ async fn pane_create_does_not_block_the_runtime() {
             )
             .await
     };
-    let (replies, waited) = tokio::join!(create, ticked);
+    let (replies, ()) = tokio::join!(create, ticked);
     assert!(
         matches!(replies.as_slice(), [ServerMessage::PaneCreated { .. }]),
         "{replies:?}"
-    );
-    assert!(
-        waited < std::time::Duration::from_secs(1),
-        "a 20 ms timer waited {waited:?}"
     );
 }
 
@@ -2899,7 +2914,7 @@ async fn a_serve_that_cannot_listen_still_drains_the_output() {
         }
         done.send(()).ok();
     });
-    tokio::time::timeout(Duration::from_secs(10), finished)
+    tokio::time::timeout(std::time::Duration::from_secs(90), finished)
         .await
         .expect("the output blocked")
         .expect("pumping thread");

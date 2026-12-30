@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from conftest import WAIT
 from par_term_emu_core_rust import Terminal
 
 
@@ -214,7 +215,7 @@ def _animated_source() -> Terminal:
     return term
 
 
-def _ticks(term: Terminal, deadline_s: float = 2.0) -> list:
+def _ticks(term: Terminal, deadline_s: float = WAIT) -> list:
     """Poll until an animation changes a frame, or the deadline passes."""
     end = time.monotonic() + deadline_s
     while time.monotonic() < end:

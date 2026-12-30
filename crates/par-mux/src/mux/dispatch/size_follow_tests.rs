@@ -120,7 +120,7 @@ fn a_refit_to_the_held_size_sends_no_sigwinch() {
     .unwrap();
     let log = || std::fs::read_to_string(dir.path().join("log")).unwrap_or_default();
     let wait = |what: &str, done: &dyn Fn() -> bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while !done() {
             assert!(std::time::Instant::now() < deadline, "{what}: {:?}", log());
             std::thread::yield_now();

@@ -434,7 +434,7 @@ fn frames_until(
     sink: &mut RecordingSink,
     done: impl Fn(&str) -> bool,
 ) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     loop {
         session.frame_graphics(sink, false);
         let out = text(&sink.raw);

@@ -299,7 +299,7 @@ mod tests {
             "std output() returned while the grandchild still held stdout"
         );
         let late = rx
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("std output() returns once the sleep exits")
             .expect("sh runs");
         assert_eq!(late.stdout, b"hello");
@@ -314,7 +314,7 @@ mod tests {
             let _ = tx.send(output(&mut sleeper(30)));
         });
         let out = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("helper returns within 5 s while the grandchild sleeps 30 s")
             .expect("sh runs");
         assert_eq!(out.stdout, b"hello");

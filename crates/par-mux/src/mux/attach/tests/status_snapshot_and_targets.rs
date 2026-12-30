@@ -134,7 +134,7 @@ fn passthrough_status_refresh_keeps_the_legacy_round_without_the_feature() {
     recorded(&daemon.received, 3);
 
     session.refresh_status();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut names = Vec::new();
     while std::time::Instant::now() < deadline {
         match daemon
@@ -175,7 +175,7 @@ fn passthrough_status_snapshot_refusal_falls_back_to_legacy() {
     recorded(&daemon.received, 3);
 
     session.refresh_status();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut saw_snapshot = false;
     let mut saw_pane_info = false;
     while std::time::Instant::now() < deadline {

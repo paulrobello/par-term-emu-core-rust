@@ -52,6 +52,7 @@ fn trace_pane_sizes(
     }
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
+        // timing: observation window.
         let deadline = start + Duration::from_secs(6);
         let mut probes: Vec<PaneProbe> = panes
             .into_iter()

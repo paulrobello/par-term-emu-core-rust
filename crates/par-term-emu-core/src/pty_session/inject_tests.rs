@@ -183,7 +183,7 @@ fn a_starting_reader_waits_for_an_injection_without_the_terminal() {
     assert!(rig
         .session
         .terminal
-        .try_write_for(Duration::from_secs(5))
+        .try_write_for(crate::test_time::TEST_DEADLINE)
         .is_some());
     drop(delivery);
     starting.join().expect("anchor");

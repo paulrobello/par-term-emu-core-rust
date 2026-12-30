@@ -1500,7 +1500,7 @@ mod tests {
         let mut text = String::new();
         let mut frames = 0;
         loop {
-            let msg = time::timeout(Duration::from_secs(10), rx.recv())
+            let msg = time::timeout(Duration::from_secs(90), rx.recv())
                 .await
                 .expect("the last frame")
                 .expect("broadcast open");
@@ -1544,7 +1544,7 @@ mod tests {
         std::fs::write(dir.join("job.sh"), script).expect("script");
         let line = format!("cd {} && sh job.sh &\n", dir.display());
         pty.lock().write(line.as_bytes()).expect("write");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while !dir.join("ready").exists() {
             assert!(Instant::now() < deadline, "the job did not start");
             time::sleep(Duration::from_millis(20)).await;
@@ -1564,6 +1564,8 @@ mod tests {
         let begun = Instant::now();
         factory.teardown_all();
         assert!(dir.path().join("saved").exists(), "killed mid-cleanup");
+        // The job needs 0.5 s; the grace is not waited out once it has exited.
+        // timing: the grace is the contract.
         assert!(begun.elapsed() < HANGUP_GRACE, "waited past the last exit");
         assert!(session_members(&[leader]).is_empty());
     }
@@ -1602,7 +1604,7 @@ mod tests {
         assert!(results
             .iter()
             .any(|r| matches!(r, Err(StreamingError::SessionExists(_)))));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while fs::read_to_string(&count).map_or(0, |c| c.lines().count()) == 0 {
             assert!(Instant::now() < deadline, "the shell did not run");
             std::thread::sleep(Duration::from_millis(20));
@@ -1655,7 +1657,7 @@ mod tests {
             true,
         ));
         factory.setup_session("a", &session).expect("setup");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         let text = loop {
             let text = std::fs::read_to_string(&runs).unwrap_or_default();
             if text.lines().count() >= 2 {
@@ -1706,7 +1708,7 @@ mod tests {
         pty.lock()
             .write(b"sh -c \"trap '' HUP; sleep 300; :\" & sleep 300\n")
             .expect("write");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while session_members(&[leader]).len() < 4 {
             assert!(Instant::now() < deadline, "jobs did not start");
             time::sleep(Duration::from_millis(50)).await;
@@ -1721,7 +1723,7 @@ mod tests {
         // SAFETY: signal 0 only asks whether the pid still exists.
         let shell_left = unsafe { libc::kill(leader as libc::pid_t, 0) } == 0;
         assert!(!shell_left, "the shell was not reaped");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(90);
         while !session_members(&[leader]).is_empty() {
             assert!(Instant::now() < deadline, "a job survived teardown");
             time::sleep(Duration::from_millis(50)).await;

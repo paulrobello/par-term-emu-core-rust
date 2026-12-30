@@ -12,7 +12,6 @@ This test verifies the complete resize signal chain:
 import os
 import sys
 import tempfile
-import time
 
 import pytest
 from conftest import wait_for
@@ -71,7 +70,7 @@ with open(log_file, 'w') as f:
     f.flush()
 
 # Keep running for a few seconds
-for i in range(50):
+for i in range(1200):
     time.sleep(0.1)
 
 # Log final size
@@ -157,27 +156,23 @@ import struct
 import termios
 import sys
 import time
+import os
 
 log_file = "{log_file}"
-count = [0]
+# The second SIGWINCH of a resize can interrupt the handler: one unbuffered
+# append per line keeps the lines whole.
+log_fd = os.open(log_file, os.O_WRONLY | os.O_APPEND)
 
 def sigwinch_handler(signum, frame):
-    count[0] += 1
-    with open(log_file, 'a') as f:
-        f.write(f'SIGWINCH:{{count[0]}}\\n')
-        f.flush()
+    result = fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b'\\x00' * 8)
+    rows, cols, _, _ = struct.unpack('HHHH', result)
+    os.write(log_fd, f'SIGWINCH:{{cols}}x{{rows}}\\n'.encode())
 
 signal.signal(signal.SIGWINCH, sigwinch_handler)
+os.write(log_fd, b'STARTED\\n')
 
-with open(log_file, 'w') as f:
-    f.write('STARTED\\n')
-    f.flush()
-
-time.sleep(2)
-
-with open(log_file, 'a') as f:
-    f.write(f'TOTAL:{{count[0]}}\\n')
-    f.flush()
+for i in range(1200):
+    time.sleep(0.1)
 """
 
         term = PtyTerminal(80, 24)
@@ -185,24 +180,17 @@ with open(log_file, 'a') as f:
 
         assert wait_for(lambda: "STARTED" in read_log(log_file))
 
-        # Perform multiple resizes. The 100ms pacing is load-bearing, not a
-        # wait: SIGWINCH is a standard (non-queued) signal, so resizes fired
-        # back-to-back can coalesce into one delivery and undercount.
+        # A resize can reach the child as one SIGWINCH or as two, so the log is
+        # matched on the size, after what it held before the resize.
         sizes = [(90, 25), (100, 30), (110, 35), (120, 40), (100, 30)]
         for cols, rows in sizes:
+            start = len(read_log(log_file))
             term.resize(cols, rows)
-            time.sleep(0.1)
-
-        # Wait for the child to log its total (it sleeps ~2s before writing it)
-        assert wait_for(lambda: "TOTAL:" in read_log(log_file), timeout=5)
-
-        # Check that we got SIGWINCH signals
-        content = read_log(log_file)
-        # We should see multiple SIGWINCH entries
-        sigwinch_count = content.count("SIGWINCH:")
-        assert sigwinch_count >= 3, (
-            f"Expected at least 3 SIGWINCH signals, got {sigwinch_count}: {content}"
-        )
+            line = f"SIGWINCH:{cols}x{rows}\n"
+            wait_for(
+                lambda start=start, line=line: line in read_log(log_file)[start:],
+                description=f"the child to log {cols}x{rows}",
+            )
 
         term.kill()
 

@@ -728,7 +728,7 @@ pub(crate) fn test_kernel_exposes_child_env() -> bool {
         .spawn()
         .expect("probe sh spawns");
     let pid = child.id() as i32;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let capable = loop {
         if let Some(env) = read_env(pid) {
             if env.iter().any(|(k, _)| k == "PAR_MUX_PROBE_ENV") {
@@ -1099,7 +1099,7 @@ mod tests {
             .spawn()
             .expect("sh spawns");
         let pid = child.id() as i32;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let argv = loop {
             match read_argv(pid) {
                 Some(argv) if argv.iter().any(|a| a.contains("sleep")) => break argv,
@@ -1299,7 +1299,7 @@ mod tests {
             .spawn()
             .expect("sh spawns");
         let pid = child.id() as i32;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let env = loop {
             match read_env(pid) {
                 Some(env) if env.iter().any(|(k, _)| k == "PAR_TEST_ENV") => break env,

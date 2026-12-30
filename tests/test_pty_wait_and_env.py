@@ -4,6 +4,7 @@ import sys
 import time
 
 import pytest
+from conftest import WAIT
 from par_term_emu_core_rust import PtyTerminal
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh")
@@ -33,9 +34,9 @@ def test_wait_is_bounded_when_a_grandchild_keeps_the_pty_open() -> None:
     started = time.monotonic()
     # Linux keeps the PTY open for the grandchild, so there this runs into the
     # bound. macOS revokes the tty when the session leader exits.
-    out = run(term, "trap '' HUP; sleep 30 & echo FINAL")
+    out = run(term, "trap '' HUP; sleep 120 & echo FINAL")
     assert "FINAL" in out
-    assert time.monotonic() - started < 20.0
+    assert time.monotonic() - started < WAIT
 
 
 def test_spawn_env_does_not_reach_the_next_spawn() -> None:

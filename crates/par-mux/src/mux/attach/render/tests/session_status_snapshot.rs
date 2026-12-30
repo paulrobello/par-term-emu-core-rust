@@ -310,17 +310,12 @@ fn status_snapshot_issues_without_blocking_and_applies_on_dispatch() {
     drained(&rx);
 
     session.status_inflight.dirty = true;
-    let started = std::time::Instant::now();
     assert_eq!(session.refresh_status(&mut conn), EventOutcome::Continue);
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(200),
-        "the snapshot writes without waiting: {:?}",
-        started.elapsed()
-    );
     assert!(
         !session.status_inflight.dirty,
         "the issue consumed the dirty mark"
     );
+    // A refresh that waited for the reply would leave nothing in flight.
     assert!(
         session.status_inflight.flight.is_some(),
         "the reply is owed: one snapshot in flight"

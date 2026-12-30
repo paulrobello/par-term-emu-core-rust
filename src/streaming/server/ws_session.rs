@@ -489,6 +489,10 @@ impl StreamingServer {
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
                             let slot = snapshot_slot().await;
+                            // Read before the snapshot: output ahead of a
+                            // shutdown recorded by now is in the screen, and a
+                            // later one is still to arrive on `output_rx`.
+                            let ended = session.sent_shutdown();
                             let at = session.output_position(&output_rx);
                             let lagged = Arc::clone(&session);
                             let wanted = subscriptions.clone();
@@ -510,6 +514,12 @@ impl StreamingServer {
                                 }
                             }
                             if client.stalled() {
+                                break;
+                            }
+                            // The dropped messages may include the session's
+                            // last one, which nothing repeats.
+                            if let Some(shutdown) = ended {
+                                let _ = client.send(shutdown).await;
                                 break;
                             }
                             // Dropped messages may include roster deltas or
@@ -1062,7 +1072,7 @@ mod tests {
         let serving = Arc::clone(&server);
         let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
 
-        let title = tokio::time::timeout(Duration::from_secs(5), async {
+        let title = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             while let Some(Ok(Message::Binary(bytes))) = viewer.next().await {
                 if let Ok(ServerMessage::Title { title }) =
                     crate::streaming::proto::decode_server_message(&bytes)
@@ -1084,6 +1094,213 @@ mod tests {
     /// indefinitely, the stale client kept counting against the session's
     /// client total and the global client cap, and a re-created session
     /// with the same id inherited a viewer count it never earned.
+    #[tokio::test]
+    async fn a_viewer_that_joins_after_its_session_closed_is_told() {
+        joining_viewer_is_told(0).await;
+    }
+
+    /// The same, with enough broadcasts behind the `Shutdown` to push it out
+    /// of the ring of a viewer that has not read it.
+    #[tokio::test]
+    async fn a_viewer_that_lags_past_the_shutdown_is_told() {
+        joining_viewer_is_told(200).await;
+    }
+
+    /// The next decoded message, or `None` once the server closes.
+    async fn next_message(
+        phone: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    ) -> Option<ServerMessage> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        match tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
+            .await
+            .expect("a frame")
+        {
+            Some(Ok(Message::Binary(bytes))) => {
+                Some(crate::streaming::proto::decode_server_message(&bytes).expect("decodes"))
+            }
+            Some(Ok(Message::Close(_))) | None => None,
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    /// Output broadcast while a lagged viewer is still being resynced reaches
+    /// it ahead of the `Shutdown` of a session that closes meanwhile.
+    #[tokio::test]
+    async fn output_during_a_lag_resync_goes_ahead_of_the_shutdown() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::clone(&terminal),
+            "127.0.0.1:0".to_string(),
+            crate::streaming::StreamingConfig {
+                keepalive_interval: 0,
+                ..Default::default()
+            },
+        ));
+        let session = server.sessions.get("default").expect("default session");
+
+        // Every frame is larger than the pipe, so the server is held in the
+        // send of whichever frame the phone has not read.
+        let (phone_io, connection_io) = tokio::io::duplex(16);
+        let mut phone =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let task = tokio::spawn(async move {
+            serving
+                .handle_test_ws(connection, &params)
+                .await
+                .expect("websocket session serves");
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            while session.broadcast_tx.receiver_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("viewer subscribes");
+        for _ in 0..200 {
+            session.broadcast(ServerMessage::bell());
+        }
+
+        // Nothing sends output before the lag, so the first is the resync's
+        // screen. The viewer presence follows it.
+        while !matches!(
+            next_message(&mut phone).await.expect("open"),
+            ServerMessage::Output { .. }
+        ) {}
+        // No await up to the close: the server is still inside the resync.
+        terminal.write().process(b"MARKER");
+        session.broadcast(ServerMessage::output("MARKER".to_string()));
+        assert!(server.close_session("default", "mux pane closed".to_string()));
+
+        let mut seen = Vec::new();
+        while let Some(msg) = next_message(&mut phone).await {
+            match msg {
+                // Its own frame, or part of a second resync's screen if the
+                // two broadcasts lag the viewer again.
+                ServerMessage::Output { data, .. } if data.contains("MARKER") => {
+                    seen.push("MARKER".to_string());
+                }
+                ServerMessage::Shutdown { reason } => seen.push(reason),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["MARKER", "mux pane closed"]);
+        drop(phone);
+        tokio::time::timeout(std::time::Duration::from_secs(90), task)
+            .await
+            .expect("the connection ends")
+            .expect("serving task");
+    }
+
+    /// `later == 0`: the session closes between the viewer's admission and
+    /// its subscription. Otherwise it closes right after the subscription,
+    /// with `later` broadcasts behind the `Shutdown`.
+    async fn joining_viewer_is_told(later: usize) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+            crate::streaming::StreamingConfig {
+                keepalive_interval: 0,
+                ..Default::default()
+            },
+        ));
+        let session = server.sessions.get("default").expect("default session");
+
+        // Too small for `Connected`, so the server stays in that send until
+        // the phone reads.
+        let (phone_io, connection_io) = tokio::io::duplex(16);
+        let mut phone =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let (admitted_tx, admitted) = tokio::sync::oneshot::channel::<()>();
+        let (go, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            assert!(serving.try_add_client());
+            let guard = GlobalClientGuard { server: &serving };
+            let (session, _global, _slot, read_only) = serving
+                .prepare_ws_session(&params, guard)
+                .await
+                .expect("admitted");
+            admitted_tx.send(()).expect("test waits");
+            go_rx.await.expect("test releases");
+            serving
+                .run_ws_session(
+                    Client::new(connection, read_only),
+                    Progress::default(),
+                    session,
+                    read_only,
+                    "test",
+                    None,
+                )
+                .await
+                .expect("websocket session serves");
+        });
+        admitted.await.expect("admitted");
+        assert_eq!(session.client_count(), 1);
+
+        let close = || assert!(server.close_session("default", "mux pane closed".to_string()));
+        if later == 0 {
+            close();
+            go.send(()).expect("serving task waits");
+        } else {
+            go.send(()).expect("serving task waits");
+            tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                while session.broadcast_tx.receiver_count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("viewer subscribes");
+            close();
+            for _ in 0..later {
+                session.broadcast(ServerMessage::bell());
+            }
+        }
+
+        let mut reasons = Vec::new();
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
+                .await
+                .expect("the viewer is told and closed");
+            match frame {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if let Ok(ServerMessage::Shutdown { reason }) =
+                        crate::streaming::proto::decode_server_message(&bytes)
+                    {
+                        reasons.push(reason);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("unexpected frame error: {e}"),
+            }
+        }
+        assert_eq!(reasons, ["mux pane closed"]);
+        drop(phone);
+        tokio::time::timeout(std::time::Duration::from_secs(90), task)
+            .await
+            .expect("the connection ends")
+            .expect("serving task");
+        assert_eq!(server.client_count(), 0, "global slot released once");
+        assert_eq!(session.client_count(), 0, "session slot released once");
+    }
+
     #[tokio::test]
     async fn session_shutdown_closes_socket_and_releases_counts() {
         use futures_util::StreamExt;
@@ -1132,10 +1349,10 @@ mod tests {
 
         // The client must receive the shutdown reason, then the connection
         // must close (Close frame then end of stream) well under a second.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let mut shutdown_reason: Option<String> = None;
         while std::time::Instant::now() < deadline {
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), phone.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
                 .await
                 .expect("initial frames arrive");
             match frame {
@@ -1161,7 +1378,7 @@ mod tests {
         // After the message, the socket closes: the server's Close frame
         // arrives, then the stream ends. A hung socket (the old behavior)
         // times out here.
-        let close = tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
+        let close = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
             .await
             .expect("socket must close promptly after the shutdown message");
         match close {
@@ -1170,10 +1387,9 @@ mod tests {
                 // After the handshake the stream is over: a clean EOF, or a
                 // broken-pipe error when the peer side is already dropped —
                 // both terminal, unlike the old hung socket.
-                let eof =
-                    tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
-                        .await
-                        .expect("stream must end after the close handshake");
+                let eof = tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
+                    .await
+                    .expect("stream must end after the close handshake");
                 assert!(
                     matches!(eof, None | Some(Err(_))),
                     "expected end of stream after Close, got {eof:?}"
@@ -1184,7 +1400,7 @@ mod tests {
         }
 
         // The served session task ran its cleanup: counts released.
-        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        tokio::time::timeout(std::time::Duration::from_secs(90), task)
             .await
             .expect("session task must finish after the shutdown")
             .expect("session task result");

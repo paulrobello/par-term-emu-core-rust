@@ -7,13 +7,14 @@ Clients connect with close_timeout=1: when a test closes while unread broadcast
 messages are still queued client-side, the websockets library's assembler hits
 its queue bounds and pauses its reader, so close() blocks for the full
 close_timeout regardless of server behavior (the server breaks its session loop
-and replies with a Close frame promptly). Keep close_timeout small so the
-suite's 5s per-test timeout is not exceeded.
+and replies with a Close frame promptly). Keep close_timeout small for those,
+and use WAIT where the test asserts on the close handshake itself.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import signal
 import socket
@@ -22,7 +23,7 @@ import time
 
 import pytest
 import pytest_asyncio
-from conftest import wait_for
+from conftest import WAIT, wait_for
 
 # Streaming is optional, so skip all tests if not available. websockets is a
 # separate optional dependency; par_term_emu_core_rust always exposes the
@@ -47,6 +48,25 @@ except (RuntimeError, TypeError):
 
 
 # Fixtures
+
+connect = functools.partial(websockets.connect, close_timeout=1, open_timeout=WAIT)
+
+
+async def read_output(websocket, marker: str, seen: str = "") -> str:
+    """Read output messages until ``marker`` shows; return all of their text."""
+    async with asyncio.timeout(WAIT):
+        while marker not in seen:
+            message = decode_server_message(await websocket.recv())
+            if message["type"] == "output":
+                seen += message["data"]
+    return seen
+
+
+async def read_greeting(websocket) -> dict:
+    message = await asyncio.wait_for(websocket.recv(), timeout=WAIT)
+    decoded = decode_server_message(message)
+    assert decoded["type"] == "connected"
+    return decoded
 
 
 def port_open(port: int) -> bool:
@@ -280,20 +300,15 @@ async def test_websocket_connection(streaming_server):
 
     uri = f"ws://127.0.0.1:{port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
+    async with connect(uri) as websocket:
         # Should be connected
         assert websocket.state.name == "OPEN"
 
-        # Should receive initial screen (if configured)
-        try:
-            message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
-            assert message is not None
-        except TimeoutError:
-            pass  # OK if no initial screen
+        await read_greeting(websocket)
 
 
 @pytest.mark.asyncio
-async def test_websocket_close_handshake(streaming_server):
+async def test_websocket_close_handshake(pty_terminal, streaming_server):
     """Server replies with a Close frame instead of dropping TCP (RFC 6455).
 
     The server echoes the client's close code, so a normal close completes
@@ -309,12 +324,10 @@ async def test_websocket_close_handshake(streaming_server):
     _server, port = streaming_server
     uri = f"ws://127.0.0.1:{port}"
 
-    websocket = await websockets.connect(uri, close_timeout=1)
-    while True:
-        try:
-            await asyncio.wait_for(websocket.recv(), timeout=0.2)
-        except TimeoutError:
-            break  # queue drained, shell idle
+    websocket = await connect(uri, close_timeout=WAIT)
+    await read_greeting(websocket)
+    pty_terminal.write_str("echo drai''ned\n")
+    await read_output(websocket, "drained")
     await websocket.close()
     assert websocket.close_code == 1000, (
         f"expected proper close handshake (1000), got {websocket.close_code}"
@@ -338,12 +351,10 @@ async def test_websocket_close_handshake_http(pty_terminal, streaming_port):
     try:
         uri = f"ws://127.0.0.1:{streaming_port}/ws"
 
-        websocket = await websockets.connect(uri, close_timeout=1)
-        while True:
-            try:
-                await asyncio.wait_for(websocket.recv(), timeout=0.2)
-            except TimeoutError:
-                break  # queue drained, shell idle
+        websocket = await connect(uri, close_timeout=WAIT)
+        await read_greeting(websocket)
+        pty_terminal.write_str("echo drai''ned\n")
+        await read_output(websocket, "drained")
         await websocket.close()
         assert websocket.close_code == 1000, (
             f"expected proper close handshake (1000), got {websocket.close_code}"
@@ -362,22 +373,22 @@ async def test_websocket_receive_output(streaming_server):
 
     uri = f"ws://127.0.0.1:{port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
+    async with connect(uri) as websocket:
         # Send command to terminal
         # Note: We can't directly access pty_terminal here, so this is a simplified test
 
         # Wait for any output
         try:
-            message = await asyncio.wait_for(websocket.recv(), timeout=2.0)
+            message = await asyncio.wait_for(websocket.recv(), timeout=WAIT)
             # Messages are binary frames: 1-byte compression flag + protobuf
             assert isinstance(message, bytes)
             decoded = decode_server_message(message)
             assert decoded["type"]
         except TimeoutError:
             # The server sends the Connected frame unconditionally on accept
-            # (server.rs build_connect_message), so a silent 2s window means
+            # (server.rs build_connect_message), so a silent window means
             # a real defect, not a race.
-            pytest.fail("No output received within 2s of connecting")
+            pytest.fail("No output received after connecting")
 
 
 @pytest.mark.asyncio
@@ -391,7 +402,7 @@ async def test_websocket_multiple_clients(streaming_server):
     clients = []
     try:
         for i in range(3):
-            client = await websockets.connect(uri, close_timeout=1)
+            client = await connect(uri)
             clients.append(client)
 
         # All should be connected
@@ -413,7 +424,7 @@ async def test_websocket_client_disconnect(streaming_server):
     uri = f"ws://127.0.0.1:{port}"
 
     # Connect
-    websocket = await websockets.connect(uri, close_timeout=1)
+    websocket = await connect(uri)
     assert websocket.state.name == "OPEN"
 
     # Disconnect
@@ -421,7 +432,7 @@ async def test_websocket_client_disconnect(streaming_server):
     assert websocket.state.name == "CLOSED"
 
     # Reconnect
-    websocket = await websockets.connect(uri, close_timeout=1)
+    websocket = await connect(uri)
     assert websocket.state.name == "OPEN"
     await websocket.close()
 
@@ -439,31 +450,19 @@ async def test_broadcast_to_all_clients(pty_terminal, streaming_port):
     uri = f"ws://127.0.0.1:{streaming_port}"
 
     # Connect two clients
-    client1 = await websockets.connect(uri, close_timeout=1)
-    client2 = await websockets.connect(uri, close_timeout=1)
+    client1 = await connect(uri)
+    client2 = await connect(uri)
 
     try:
+        await read_greeting(client1)
+        await read_greeting(client2)
         # Send output through terminal
         test_message = "Hello, World!\n"
         pty_terminal.write_str(test_message)
 
-        # Both clients should receive the output
-        # This is a simplified test - actual output may include ANSI codes
-        received = []
-        try:
-            msg1 = await asyncio.wait_for(client1.recv(), timeout=1.0)
-            received.append(msg1)
-        except TimeoutError:
-            pass
-
-        try:
-            msg2 = await asyncio.wait_for(client2.recv(), timeout=1.0)
-            received.append(msg2)
-        except TimeoutError:
-            pass
-
-        # At least one client should have received something
-        assert len(received) > 0
+        # Both clients receive what the shell echoes.
+        await read_output(client1, "Hello, World!")
+        await read_output(client2, "Hello, World!")
 
     finally:
         await client1.close()
@@ -483,8 +482,8 @@ async def test_max_clients_limit(pty_terminal, streaming_port):
     wait_for(lambda: port_open(streaming_port))
 
     uri = f"ws://127.0.0.1:{streaming_port}"
-    client1 = await websockets.connect(uri, close_timeout=1)
-    client2 = await websockets.connect(uri, close_timeout=1)
+    client1 = await connect(uri)
+    client2 = await connect(uri)
     try:
         assert client1.state.name == "OPEN"
         assert client2.state.name == "OPEN"
@@ -495,12 +494,12 @@ async def test_max_clients_limit(pty_terminal, streaming_port):
         # closes the stream right after it completes.
         third_refused = False
         try:
-            third = await websockets.connect(uri, close_timeout=1)
+            third = await connect(uri)
         except (websockets.exceptions.WebSocketException, EOFError, OSError):
             third_refused = True
         else:
             try:
-                await asyncio.wait_for(third.recv(), timeout=2.0)
+                await asyncio.wait_for(third.recv(), timeout=WAIT)
             except websockets.exceptions.ConnectionClosed:
                 third_refused = True
         assert third_refused, "the third client is refused past max_clients=2"
@@ -521,10 +520,10 @@ async def test_send_initial_screen_enabled(pty_terminal, streaming_port):
 
     uri = f"ws://127.0.0.1:{streaming_port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
+    async with connect(uri) as websocket:
         # The first message is `connected`; with send_initial_screen enabled
         # it carries the screen dump in its initial_screen field
-        message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
+        message = await asyncio.wait_for(websocket.recv(), timeout=WAIT)
         decoded = decode_server_message(message)
         assert decoded["type"] == "connected"
         assert decoded.get("initial_screen")
@@ -542,10 +541,10 @@ async def test_send_initial_screen_disabled(pty_terminal, streaming_port):
 
     uri = f"ws://127.0.0.1:{streaming_port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
+    async with connect(uri) as websocket:
         # A client always receives the `connected` message; with
         # send_initial_screen disabled it must arrive without screen content
-        message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
+        message = await asyncio.wait_for(websocket.recv(), timeout=WAIT)
         decoded = decode_server_message(message)
         assert decoded["type"] == "connected"
         assert not decoded.get("initial_screen")
@@ -593,40 +592,38 @@ async def test_declaring_viewer_receives_border_rows_with_its_refresh(
     wait_for(lambda: port_open(streaming_port))
 
     uri = f"ws://127.0.0.1:{streaming_port}"
-    async with websockets.connect(uri, close_timeout=1) as websocket:
-        message = await asyncio.wait_for(websocket.recv(), timeout=2.0)
+    async with connect(uri) as websocket:
+        message = await asyncio.wait_for(websocket.recv(), timeout=WAIT)
         assert decode_server_message(message)["type"] == "connected"
         await websocket.send(
             encode_client_message("cell_border_support", features=BORDER_FEATURES)
         )
+
+        async def refresh() -> None:
+            await websocket.send(encode_client_message("refresh"))
+            while decode_server_message(await websocket.recv())["type"] != "refresh":
+                pass
+
+        async with asyncio.timeout(WAIT):
+            # Client messages are handled in order, so the answer to this
+            # refresh means the declaration is in force.
+            await refresh()
         # A top edge on row 2, columns 2-5, painted by the shell. The move
         # that follows parks the cursor on an empty row: a shell prints its
         # next prompt wherever the cursor is, and bash would print it over
         # the painted cells (zsh starts a new line instead).
         pty_terminal.write_str(
             "printf "
-            "'\\033[2;2H\\033P1+bcell-border;set;3;16;fg;0;0;1;4\\033\\\\\\033[20;1H'\n"
+            "'\\033[2;2H\\033P1+bcell-border;set;3;16;fg;0;0;1;4\\033\\\\\\033[20;1H'"
+            "; echo paint''ed\n"
         )
-        border_rows = None
-        deadline = asyncio.get_running_loop().time() + 10.0
-        while border_rows is None and asyncio.get_running_loop().time() < deadline:
-            await websocket.send(encode_client_message("refresh"))
-            # Drain until the snapshot that follows the refresh, or until the
-            # stream goes quiet, then ask again: the shell may still be
-            # echoing the command.
-            quiet = asyncio.get_running_loop().time() + 1.0
-            while asyncio.get_running_loop().time() < quiet:
-                try:
-                    message = await asyncio.wait_for(websocket.recv(), timeout=0.5)
-                except TimeoutError:
-                    continue
-                decoded = decode_server_message(message)
-                # A snapshot taken before the shell drew anything has no
-                # bordered rows, and the dict then carries no `rows` key.
-                if decoded["type"] == "cell_borders" and decoded.get("rows"):
-                    border_rows = decoded
-                    break
-        assert border_rows is not None, (
+        await read_output(websocket, "painted")
+        async with asyncio.timeout(WAIT):
+            await refresh()
+            # The borders of a refresh follow its screen.
+            border_rows = decode_server_message(await websocket.recv())
+            assert border_rows["type"] == "cell_borders", border_rows
+        assert border_rows.get("rows"), (
             "the declaring viewer receives a border snapshot with rows"
         )
         row = next(r for r in border_rows["rows"] if r["row"] == 1)
@@ -649,18 +646,18 @@ async def test_terminal_resize_notification(pty_terminal, streaming_port):
 
     uri = f"ws://127.0.0.1:{streaming_port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
-        # Resize terminal
+    async with connect(uri) as websocket:
+        await read_greeting(websocket)
         pty_terminal.resize(100, 30)
+        # Announcing a resize is the caller's job.
+        server.send_resize(100, 30)
 
-        # Client might receive resize notification
-        # (Implementation-specific behavior)
-        try:
-            message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
-            # If we received something, validate it
-            assert message is not None
-        except TimeoutError:
-            pass  # Resize notifications may not be implemented
+        async with asyncio.timeout(WAIT):
+            while True:
+                decoded = decode_server_message(await websocket.recv())
+                if decoded["type"] == "resize":
+                    break
+        assert (decoded["cols"], decoded["rows"]) == (100, 30)
 
     server.shutdown("test shutdown")
 
@@ -681,7 +678,7 @@ def test_server_bind_error_duplicate_port(pty_terminal, streaming_port):
         server2.start()
 
     assert port_open(streaming_port), "server1 still owns the port"
-    with socket.create_connection(("127.0.0.1", streaming_port), timeout=2.0):
+    with socket.create_connection(("127.0.0.1", streaming_port), timeout=WAIT):
         pass
     server1.shutdown("test shutdown")
     pty_terminal2.kill()
@@ -707,10 +704,6 @@ def test_server_operations_after_stop(pty_terminal, streaming_port):
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-# The 5s suite default is standalone-tuned; under hook/full-suite load the
-# paced writes and server delivery overshoot it, so give this test its own
-# generous budget.
-@pytest.mark.timeout(30)
 async def test_high_throughput_output(pty_terminal, streaming_port):
     """Test streaming with high-throughput output."""
     server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
@@ -719,29 +712,15 @@ async def test_high_throughput_output(pty_terminal, streaming_port):
 
     uri = f"ws://127.0.0.1:{streaming_port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
+    async with connect(uri) as websocket:
+        await read_greeting(websocket)
         # Generate lots of output (the 10ms pacing spreads the writes)
         for i in range(50):
             pty_terminal.write_str(f"Line {i}: " + "X" * 70 + "\n")
             await asyncio.sleep(0.01)
 
-        # Drain toward 10 messages until a deadline, not a fixed small wait:
-        # under load the server thread's event loop can lag delivery past any
-        # single short recv timeout, which used to fail the first probe and
-        # the assert even though output was streaming. The regression guard
-        # is that high-throughput output streams at all, not how fast.
-        messages_received = 0
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 15.0
-        while messages_received < 10 and loop.time() < deadline:
-            try:
-                await asyncio.wait_for(websocket.recv(), timeout=1.0)
-                messages_received += 1
-            except TimeoutError:
-                pass
-
-        # Should have received at least some messages
-        assert messages_received > 0
+        # The guard is that all of it streams, not how fast.
+        await read_output(websocket, "Line 49")
 
     server.shutdown("test shutdown")
 
@@ -758,14 +737,10 @@ async def test_many_clients_sequential(pty_terminal, streaming_port):
 
     # Connect and disconnect many clients
     for i in range(20):
-        client = await websockets.connect(uri, close_timeout=1)
+        client = await connect(uri)
         assert client.state.name == "OPEN"
 
-        # Receive any initial data
-        try:
-            await asyncio.wait_for(client.recv(), timeout=0.1)
-        except TimeoutError:
-            pass
+        await read_greeting(client)
 
         await client.close()
         await asyncio.sleep(0.05)
@@ -785,28 +760,18 @@ async def test_full_session_workflow(pty_terminal, streaming_port):
 
     uri = f"ws://127.0.0.1:{streaming_port}"
 
-    async with websockets.connect(uri, close_timeout=1) as websocket:
-        # Execute some commands
+    async with connect(uri) as websocket:
+        await read_greeting(websocket)
+        # Each command with what only its output shows, not the typed line.
         commands = [
-            "echo 'Hello from streaming test'",
-            "pwd",
-            "echo 'Goodbye'",
+            ("echo 'Hello from' streaming test", "Hello from streaming test"),
+            ("pwd; echo pw''d-done", "pwd-done"),
+            ("echo Good''bye", "Goodbye"),
         ]
 
-        for cmd in commands:
+        for cmd, output in commands:
             pty_terminal.write_str(cmd + "\n")
-
-            # Collect output
-            output_chunks = []
-            try:
-                for _ in range(3):
-                    chunk = await asyncio.wait_for(websocket.recv(), timeout=1.0)
-                    output_chunks.append(chunk)
-            except TimeoutError:
-                pass
-
-            # Should have received some output
-            assert len(output_chunks) > 0
+            await read_output(websocket, output)
 
     server.shutdown("test shutdown")
 
@@ -826,25 +791,12 @@ async def test_concurrent_read_write(pty_terminal, streaming_port):
             pty_terminal.write_str(f"Output {i}\n")
             await asyncio.sleep(0.1)
 
-    async def read_from_websocket(websocket):
-        """Read from WebSocket."""
-        messages = []
-        try:
-            for _ in range(15):
-                msg = await asyncio.wait_for(websocket.recv(), timeout=0.2)
-                messages.append(msg)
-        except TimeoutError:
-            pass
-        return messages
-
-    async with websockets.connect(uri, close_timeout=1) as websocket:
-        # Run concurrently
+    async with connect(uri) as websocket:
+        await read_greeting(websocket)
+        # Run concurrently; the last write reaches the client.
         write_task = asyncio.create_task(write_output())
-        messages = await read_from_websocket(websocket)
+        await read_output(websocket, "Output 9")
         await write_task
-
-        # Should have received multiple messages
-        assert len(messages) > 0
 
     server.shutdown("test shutdown")
 
@@ -930,7 +882,7 @@ async def test_two_servers_on_one_terminal_both_receive_output(streaming_port):
     pty = PtyTerminal(80, 24)
     script = "stty -echo; printf ready; while read x; do echo mark-$x; done"
     pty.spawn("/bin/sh", args=["-c", script])
-    assert pty.wait_for_text("ready", timeout=5.0)
+    assert pty.wait_for_text("ready", timeout=WAIT)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         other_port = sock.getsockname()[1]
@@ -946,15 +898,15 @@ async def test_two_servers_on_one_terminal_both_receive_output(streaming_port):
             server.start()
             wait_for(lambda port=port: port_open(port))
         async with (
-            websockets.connect(f"ws://127.0.0.1:{ports[0]}", close_timeout=1) as first,
-            websockets.connect(f"ws://127.0.0.1:{ports[1]}", close_timeout=1) as second,
+            connect(f"ws://127.0.0.1:{ports[0]}") as first,
+            connect(f"ws://127.0.0.1:{ports[1]}") as second,
         ):
             # Each greeting means that client is subscribed.
             for websocket in (first, second):
-                await asyncio.wait_for(websocket.recv(), timeout=2.0)
+                await asyncio.wait_for(websocket.recv(), timeout=WAIT)
             pty.write_str("one\n")
-            await asyncio.wait_for(answer(first, b"mark-one"), timeout=3.0)
-            await asyncio.wait_for(answer(second, b"mark-one"), timeout=3.0)
+            await asyncio.wait_for(answer(first, b"mark-one"), timeout=WAIT)
+            await asyncio.wait_for(answer(second, b"mark-one"), timeout=WAIT)
     finally:
         for server in servers:
             server.shutdown("done")
@@ -965,11 +917,11 @@ def _input_reaches_a_child_spawned_now(term, server) -> bool:
     """Spawn a child that reports the line it reads and send it one."""
     term.spawn(
         "/bin/sh",
-        args=["-c", "stty -echo; printf ready; read x; echo got-$x; sleep 20"],
+        args=["-c", "stty -echo; printf ready; read x; echo got-$x; sleep 120"],
     )
-    assert term.wait_for_text("ready", timeout=5.0)
+    assert term.wait_for_text("ready", timeout=WAIT)
     server.send_input(b"hi\n")
-    return term.wait_for_text("got-hi", timeout=5.0)
+    return term.wait_for_text("got-hi", timeout=WAIT)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
@@ -978,7 +930,7 @@ def test_server_input_follows_the_terminals_child(respawn):
     """Input reaches a child spawned or respawned after the server was made."""
     with PtyTerminal(80, 24) as term:
         if respawn:
-            term.spawn("/bin/sh", args=["-c", "sleep 20"])
+            term.spawn("/bin/sh", args=["-c", "sleep 120"])
         server = StreamingServer(term, "127.0.0.1:0")
         server.start()
         try:
@@ -997,16 +949,14 @@ async def test_invalid_utf8_does_not_hold_back_later_output():
         server = StreamingServer(term, "127.0.0.1:0")
         server.start()
         try:
-            async with websockets.connect(
-                f"ws://{server.addr}", close_timeout=1
-            ) as client:
-                await asyncio.wait_for(client.recv(), 3)  # greeting
+            async with connect(f"ws://{server.addr}") as client:
+                await asyncio.wait_for(client.recv(), WAIT)  # greeting
                 term.spawn(
                     "/bin/sh",
-                    args=["-c", "printf 'BEFORE\\377AFTER-PROMPT> '; sleep 20"],
+                    args=["-c", "printf 'BEFORE\\377AFTER-PROMPT> '; sleep 120"],
                 )
                 seen = ""
-                async with asyncio.timeout(3):
+                async with asyncio.timeout(WAIT):
                     while "AFTER-PROMPT> " not in seen:
                         message = decode_server_message(await client.recv())
                         if message["type"] == "output":
@@ -1030,7 +980,7 @@ def test_forked_child_can_exit_holding_a_server(leave):
             del server
         os._exit(0)
     done, status = 0, 0
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + WAIT
     while not done and time.monotonic() < deadline:
         done, status = os.waitpid(pid, os.WNOHANG)
         time.sleep(0.01)
@@ -1044,7 +994,6 @@ def test_forked_child_can_exit_holding_a_server(leave):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
-@pytest.mark.timeout(30)
 def test_server_start_in_a_forked_child_is_refused(pty_terminal, streaming_port):
     """The runtime threads stay in the parent, so a child must not bind."""
     server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
@@ -1058,7 +1007,7 @@ def test_server_start_in_a_forked_child_is_refused(pty_terminal, streaming_port)
                 code = 0
         finally:
             os._exit(code)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + WAIT
     done, status = os.waitpid(pid, os.WNOHANG)
     while not done and time.monotonic() < deadline:
         time.sleep(0.01)

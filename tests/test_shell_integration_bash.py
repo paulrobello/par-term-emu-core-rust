@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
 import pytest
+from conftest import WAIT, needs_en_us_utf8
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="needs a Unix PTY and bash"
@@ -33,10 +34,10 @@ BASHES = sorted(
 def _read_prompt(fd: int) -> bytes:
     """Read until a decorated prompt has been drawn."""
     out = b""
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + WAIT
     while PROMPT_END not in out:
         if time.monotonic() > deadline:
-            raise AssertionError(f"no prompt within 15 s: {out!r}")
+            raise AssertionError(f"no prompt within {WAIT:.0f} s: {out!r}")
         if select.select([fd], [], [], 0.05)[0]:
             out += os.read(fd, 65536)
     return out
@@ -160,6 +161,7 @@ def test_working_directory_is_percent_encoded(
     assert _osc7_path(seen) == str(target)
 
 
+@needs_en_us_utf8
 @pytest.mark.parametrize("bash", BASHES)
 def test_encoding_leaves_the_locale_alone(bash: str, tmp_path: Path) -> None:
     (seen,) = _session(
@@ -395,8 +397,13 @@ def test_every_prompt_command_runs_once_per_prompt(
 @pytest.mark.parametrize("bash", BASHES)
 @pytest.mark.parametrize(
     "env",
-    [{"LANG": "en_US.UTF-8"}, {"LC_CTYPE": "en_US.UTF-8"}, {"LC_ALL": "xx_XX.UTF-8"}],
-    ids=["LANG", "LC_CTYPE", "missing-locale"],
+    [
+        pytest.param({"LANG": "en_US.UTF-8"}, marks=needs_en_us_utf8, id="LANG"),
+        pytest.param(
+            {"LC_CTYPE": "en_US.UTF-8"}, marks=needs_en_us_utf8, id="LC_CTYPE"
+        ),
+        pytest.param({"LC_ALL": "xx_XX.UTF-8"}, id="missing-locale"),
+    ],
 )
 def test_encoding_leaves_an_unset_locale_alone(
     bash: str, env: dict[str, str], tmp_path: Path

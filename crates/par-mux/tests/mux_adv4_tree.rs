@@ -127,7 +127,7 @@ fn a_stop_right_after_a_kill_leaves_no_process() {
     wait_until_true("the daemon exited", || {
         guard.try_wait().expect("try_wait").is_some()
     });
-    let left = survivors(&pids, Duration::from_secs(2));
+    let left = survivors(&pids, common::CEILING);
     assert!(left.is_empty(), "alive after the daemon exited: {left:?}");
 }
 
@@ -142,6 +142,6 @@ fn load_layout_kills_the_replaced_panes_programs() {
     let pids = stubborn_windows(&fixture, &mut client, 2);
     ok(&mut client, "save-layout l");
     ok(&mut client, "load-layout -f l");
-    let left = survivors(&pids, Duration::from_secs(5));
+    let left = survivors(&pids, common::CEILING);
     assert!(left.is_empty(), "alive after load-layout -f: {left:?}");
 }

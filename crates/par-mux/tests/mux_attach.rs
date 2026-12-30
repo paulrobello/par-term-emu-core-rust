@@ -312,6 +312,11 @@ impl Write for SharedWriter {
 /// plain text then reads `reloadconfig`, and only the screen holds the
 /// phrase. The screen is rebuilt only when both cheaper checks miss.
 fn output_contains(bytes: &[u8], needle: &[u8]) -> bool {
+    stream_contains(bytes, needle) || screen_contains(bytes, &String::from_utf8_lossy(needle))
+}
+
+/// The raw and escape-stripped halves of [`output_contains`].
+fn stream_contains(bytes: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return false;
     }
@@ -319,10 +324,21 @@ fn output_contains(bytes: &[u8], needle: &[u8]) -> bool {
         return true;
     }
     let text_needle = String::from_utf8_lossy(needle);
-    if plain_text(bytes).contains(text_needle.as_ref()) {
-        return true;
-    }
-    screen_contains(bytes, &text_needle)
+    plain_text(bytes).contains(text_needle.as_ref())
+}
+
+/// [`output_contains`] for a wait loop, which has already searched the
+/// first `from` bytes. Searching everything again after each read is
+/// quadratic: a wait on a few hundred KiB of paint fell behind the client
+/// and expired with the needle still unread. The screen walk keeps its own
+/// tail bound.
+fn arrived(bytes: &[u8], from: usize, needle: &[u8]) -> bool {
+    // Room for a needle painted one cell at a time. The window opens on an
+    // escape, so the tail of a sequence never reads as text.
+    let back = from.saturating_sub(4096 + needle.len());
+    let start = bytes[..back].iter().rposition(|&b| b == 0x1b).unwrap_or(0);
+    stream_contains(&bytes[start..], needle)
+        || (!needle.is_empty() && screen_contains(bytes, &String::from_utf8_lossy(needle)))
 }
 
 #[cfg(unix)]
@@ -359,13 +375,13 @@ fn screen_contains(_bytes: &[u8], _text: &str) -> bool {
 fn wait_for_output(host: &AttachHost, needle: &[u8], deadline: Duration) -> Vec<u8> {
     let end = Instant::now() + deadline;
     let mut collected: Vec<u8> = Vec::new();
-    let mut checked = usize::MAX;
+    let mut checked = 0;
     loop {
         if checked != collected.len() {
-            checked = collected.len();
-            if output_contains(&collected, needle) {
+            if arrived(&collected, checked, needle) {
                 return collected;
             }
+            checked = collected.len();
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -399,13 +415,13 @@ fn expect_output(host: &AttachHost, needle: &[u8], deadline: Duration, what: &st
     let text_needle = String::from_utf8_lossy(needle).into_owned();
     let end = Instant::now() + deadline;
     let mut collected: Vec<u8> = Vec::new();
-    let mut checked = usize::MAX;
+    let mut checked = 0;
     loop {
         if checked != collected.len() {
-            checked = collected.len();
-            if output_contains(&collected, needle) {
+            if arrived(&collected, checked, needle) {
                 return collected;
             }
+            checked = collected.len();
         }
         let left = end.saturating_duration_since(Instant::now());
         assert!(
@@ -425,6 +441,17 @@ fn expect_output(host: &AttachHost, needle: &[u8], deadline: Duration, what: &st
             ),
         }
     }
+}
+
+/// Type a command through the client and wait for its output: the client has
+/// finished starting and its pump handles input.
+#[cfg(unix)]
+fn expect_pumping(host: &mut AttachHost) {
+    host.to_child
+        .write_all(b"echo PUMP\"\"ING\r")
+        .expect("type");
+    host.to_child.flush().expect("flush");
+    expect_output(host, b"PUMPING", common::CEILING, "the client pumps input");
 }
 
 /// A pane's visible screen has the EXECUTED output of `echo <marker>`: the
@@ -508,8 +535,10 @@ fn expect_screen(
     what: &str,
 ) {
     let end = Instant::now() + common::CEILING;
+    let mut walk = ScreenWalk::new(24, 80);
     loop {
-        let screen = reconstructed_screen(all, 24, 80).0;
+        walk.feed(all);
+        let screen = walk.screen();
         if ready(&screen) {
             return;
         }
@@ -643,88 +672,129 @@ fn reconstructed_screen(
     rows: u16,
     cols: u16,
 ) -> (Vec<String>, Vec<std::collections::BTreeSet<String>>) {
-    let mut grid = vec![vec![b' '; cols as usize]; rows as usize];
-    let mut ever: Vec<std::collections::BTreeSet<String>> = (0..rows)
-        .map(|_| std::collections::BTreeSet::new())
-        .collect();
-    // The live 1-based cursor a terminal keeps: a CUP sets it, every
-    // glyph advances it by its width, and glyphs following a mid-run SGR
-    // (a style change without a re-address — the run-length encoding's
-    // normal shape) land where the cursor already is. The per-cell
-    // spelling CUP'd every glyph; this walk reads both identically.
-    let mut cur: Option<(u16, u16)> = None;
-    let mut pending: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b != 0x1b {
-            pending.push(b);
-            place_pending(&mut pending, &mut cur, &mut |ch, pos| {
-                let (r, c) = ((pos.0 - 1) as usize, (pos.1 - 1) as usize);
-                if r < rows as usize && c < cols as usize {
-                    let mut buf = [0u8; 4];
-                    grid[r][c] = *ch.encode_utf8(&mut buf).as_bytes().first().unwrap_or(&b' ');
-                    ever[r].insert(String::from_utf8_lossy(&grid[r]).into_owned());
-                }
-            });
-            i += 1;
-            continue;
+    let mut walk = ScreenWalk::new(rows, cols);
+    walk.feed(bytes);
+    (walk.screen(), walk.ever)
+}
+
+/// [`reconstructed_screen`] kept between reads. A wait loop that walked the
+/// whole stream after every read was quadratic and fell behind the client.
+#[cfg(unix)]
+struct ScreenWalk {
+    grid: Vec<Vec<u8>>,
+    ever: Vec<std::collections::BTreeSet<String>>,
+    cur: Option<(u16, u16)>,
+    pending: Vec<u8>,
+    /// Bytes of the stream already walked.
+    done: usize,
+}
+
+#[cfg(unix)]
+impl ScreenWalk {
+    fn new(rows: u16, cols: u16) -> Self {
+        Self {
+            grid: vec![vec![b' '; cols as usize]; rows as usize],
+            ever: (0..rows).map(|_| Default::default()).collect(),
+            // The live 1-based cursor a terminal keeps: a CUP sets it,
+            // every glyph advances it by its width, and glyphs following a
+            // mid-run SGR (a style change without a re-address) land where
+            // the cursor already is.
+            cur: None,
+            pending: Vec::new(),
+            done: 0,
         }
-        pending.clear();
-        if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            // CSI: parameters and intermediates up to the final byte.
-            let mut j = i + 2;
-            while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
-                j += 1;
-            }
-            if j < bytes.len() {
-                let params = &bytes[i + 2..j];
-                if bytes[j] == b'H' {
-                    let text = String::from_utf8_lossy(params);
-                    let mut parts = text.split(';');
-                    let (row, col) = (
-                        parts.next().and_then(|r| r.parse::<u16>().ok()),
-                        parts.next().and_then(|c| c.parse::<u16>().ok()),
-                    );
-                    cur = match (row, col) {
-                        (Some(r), Some(c)) => Some((r, c)),
-                        _ => None,
-                    };
-                }
-                // Any other CSI (SGR runs, DECSCUSR, DECTCEM) never moves
-                // the cursor.
-                i = j + 1;
+    }
+
+    fn screen(&self) -> Vec<String> {
+        self.grid
+            .iter()
+            .map(|row| String::from_utf8_lossy(row).into_owned())
+            .collect()
+    }
+
+    /// Walk what `bytes`, the whole stream so far, adds. An escape sequence
+    /// cut at its end waits for the next call.
+    fn feed(&mut self, bytes: &[u8]) {
+        let Self {
+            grid,
+            ever,
+            cur,
+            pending,
+            done,
+        } = self;
+        let (rows, cols) = (grid.len(), grid[0].len());
+        let mut i = *done;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b != 0x1b {
+                pending.push(b);
+                place_pending(pending, cur, &mut |ch, pos| {
+                    let (r, c) = ((pos.0 - 1) as usize, (pos.1 - 1) as usize);
+                    if r < rows && c < cols {
+                        let mut buf = [0u8; 4];
+                        grid[r][c] = *ch.encode_utf8(&mut buf).as_bytes().first().unwrap_or(&b' ');
+                        ever[r].insert(String::from_utf8_lossy(&grid[r]).into_owned());
+                    }
+                });
+                i += 1;
                 continue;
             }
-            i = bytes.len();
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i + 1] == b']' {
-            // OSC: swallow through BEL or ST (ESC \).
-            let mut j = i + 2;
-            while j < bytes.len() {
-                if bytes[j] == 0x07 {
+            pending.clear();
+            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                // CSI: parameters and intermediates up to the final byte.
+                let mut j = i + 2;
+                while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
                     j += 1;
-                    break;
                 }
-                if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
-                    j += 2;
-                    break;
+                if j < bytes.len() {
+                    let params = &bytes[i + 2..j];
+                    if bytes[j] == b'H' {
+                        let text = String::from_utf8_lossy(params);
+                        let mut parts = text.split(';');
+                        let (row, col) = (
+                            parts.next().and_then(|r| r.parse::<u16>().ok()),
+                            parts.next().and_then(|c| c.parse::<u16>().ok()),
+                        );
+                        *cur = match (row, col) {
+                            (Some(r), Some(c)) => Some((r, c)),
+                            _ => None,
+                        };
+                    }
+                    // Any other CSI (SGR runs, DECSCUSR, DECTCEM) never moves
+                    // the cursor.
+                    i = j + 1;
+                    continue;
                 }
-                j += 1;
+                break;
             }
-            i = j;
-            continue;
+            if i + 1 < bytes.len() && bytes[i + 1] == b']' {
+                // OSC: swallow through BEL or ST (ESC \).
+                let mut j = i + 2;
+                let mut end = None;
+                while j < bytes.len() {
+                    if bytes[j] == 0x07 {
+                        end = Some(j + 1);
+                        break;
+                    }
+                    if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                        end = Some(j + 2);
+                        break;
+                    }
+                    j += 1;
+                }
+                let Some(end) = end else { break };
+                i = end;
+                continue;
+            }
+            if i + 1 == bytes.len() {
+                break;
+            }
+            // A bare ESC (or an ESC-prefixed sequence the walk does not
+            // model): step past it.
+            i += 1;
         }
-        // A bare ESC (or an ESC-prefixed sequence the walk does not
-        // model): step past it.
-        i += 1;
+        *done = i;
     }
-    let final_grid: Vec<String> = grid
-        .into_iter()
-        .map(|row| String::from_utf8_lossy(&row).into_owned())
-        .collect();
-    (final_grid, ever)
 }
 
 /// One hook report over its own one-line connection — the send-one-JSON,
@@ -831,7 +901,7 @@ fn session_picker_pick_attaches(mode: &str, tag: &str, ready: &[u8]) {
         "the client attached after the pick",
     );
     let pane = session_first_pane(&mut client, "second");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         host.to_child
             .write_all(b"echo PICKED-MARKER\r")
@@ -1118,7 +1188,7 @@ fn row24_furthest_col_on(bytes: &[u8], row_want: u16) -> usize {
 /// typed after it are read.
 #[cfg(unix)]
 fn wait_pane_output(client: &mut par_mux::mux::MuxClient, pane: &str) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         let screen = common::send(client, &format!("capture-pane -t {pane}"))
             .expect("capture-pane")
@@ -1184,7 +1254,7 @@ fn split_with_right_marker(client: &mut par_mux::mux::MuxClient, marker: &str) -
 /// `pane` (QA-232's capture barrier for helpers holding only the client).
 #[cfg(unix)]
 fn wait_pane_echo(client: &mut par_mux::mux::MuxClient, pane: &str, marker: &str) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         let screen = common::send(client, &format!("capture-pane -t {pane}"))
             .expect("capture-pane")
@@ -1330,19 +1400,17 @@ fn screen_until(
     done: impl Fn(&str) -> bool,
 ) -> String {
     let end = std::time::Instant::now() + deadline;
+    let mut walk = ScreenWalk::new(24, 80);
     loop {
-        let (grid, _) = reconstructed_screen(all, 24, 80);
-        let shown = grid.join("\n");
+        walk.feed(all);
+        let shown = walk.screen().join("\n");
         if done(&shown) || std::time::Instant::now() >= end {
             return shown;
         }
         match host.output_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(bytes) => all.extend_from_slice(&bytes),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let (grid, _) = reconstructed_screen(all, 24, 80);
-                return grid.join("\n");
-            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return shown,
         }
     }
 }
@@ -1359,10 +1427,11 @@ fn panel_ever_contains(
     deadline: Duration,
 ) -> bool {
     let end = Instant::now() + deadline;
+    let mut walk = ScreenWalk::new(24, 80);
     loop {
-        let (_, ever) = reconstructed_screen(all, 24, 80);
+        walk.feed(all);
         // Row 0 is the tab strip, not the panel.
-        let seen = ever.iter().skip(1).any(|snapshots| {
+        let seen = walk.ever.iter().skip(1).any(|snapshots| {
             snapshots
                 .iter()
                 .any(|row| row.chars().take(width).collect::<String>().contains(needle))
@@ -1391,7 +1460,9 @@ fn screen_stable(host: &AttachHost, all: &mut Vec<u8>, stable: Duration, deadlin
     // hang ceiling, not a latency budget.
     let deadline = deadline.max(common::CEILING);
     let end = Instant::now() + deadline;
-    let mut last = reconstructed_screen(all, 24, 80).0;
+    let mut walk = ScreenWalk::new(24, 80);
+    walk.feed(all);
+    let mut last = walk.screen();
     let mut since = Instant::now();
     loop {
         if since.elapsed() >= stable {
@@ -1404,7 +1475,8 @@ fn screen_stable(host: &AttachHost, all: &mut Vec<u8>, stable: Duration, deadlin
         match host.output_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(bytes) => {
                 all.extend_from_slice(&bytes);
-                let now = reconstructed_screen(all, 24, 80).0;
+                walk.feed(all);
+                let now = walk.screen();
                 if now != last {
                     last = now;
                     since = Instant::now();
@@ -1701,7 +1773,7 @@ fn passthrough_flood_round_trip(shape: HostShape) {
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
 
-    let got = wait_for_output(&host, END, Duration::from_secs(60));
+    let got = expect_output(&host, END, Duration::from_secs(60), "awaiting end");
     // Let the tail (and any trailing status draw) land.
     // output settle: collect the trailing redraw burst before draining
     std::thread::sleep(Duration::from_millis(300));
@@ -1813,7 +1885,7 @@ fn flood_short_lines_do_not_evict_a_lagging_observer() {
         // post-flood drain reads; both are content-asserted, and a 200 ms
         // here died on WouldBlock during the registration reply at host
         // load 60+ (2026-11-13 synthetic-load evidence run).
-        .set_read_timeout(Some(Duration::from_millis(5000)))
+        .set_read_timeout(Some(common::CEILING))
         .expect("read timeout installs");
     let mut observer_writer = observer.try_clone().expect("clone for write");
     std::io::Write::write_all(&mut observer_writer, b"list-panes\n").expect("register");
@@ -1838,9 +1910,16 @@ fn flood_short_lines_do_not_evict_a_lagging_observer() {
     // the 90 s CEILING; harness override 30s x 12 in .config/nextest.toml)
     // because the sleep pacing stretches under host load — measured
     // gate-run failure at the 90 s ceiling, 2026-11-13.
+    // Perl paces with select, so a loaded host does not fork 5000 sleeps.
+    let flood_script = payload_path.with_file_name("flood.pl");
+    std::fs::write(
+        &flood_script,
+        "$| = 1; for (0..4999) { printf \"frag-%05d\\n\", $_; select(undef, undef, undef, 0.001) }\n",
+    )
+    .expect("write flood script");
     let flood_cmd = format!(
-        "i=0; while [ $i -lt 5000 ]; do printf frag-%05d\\n $i; sleep 0.001; i=$((i+1)); \
-         done; cat {}",
+        "perl {}; cat {}",
+        flood_script.display(),
         payload_path.display()
     );
     client

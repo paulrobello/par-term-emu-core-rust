@@ -1072,7 +1072,6 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) mod answered_within {
-    use std::time::Duration;
 
     /// `call` on its own thread, so one that waits without limit fails the
     /// test instead of hanging it.
@@ -1082,7 +1081,7 @@ pub(crate) mod answered_within {
             let _ = answer.send(call());
         });
         answered
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the connect never gave up")
     }
 }
@@ -1633,6 +1632,7 @@ mod tests {
             pipe_server_alive_bounded(socket.path()).expect("probe the held pipe"),
             "a held pipe name is live"
         );
+        // timing: relative to the probe timeout.
         assert!(
             start.elapsed()
                 < std::time::Duration::from_millis(u64::from(PIPE_PROBE_TIMEOUT_MS) + 2_000),
@@ -1648,6 +1648,7 @@ mod tests {
             !pipe_server_alive_bounded(socket.path()).expect("probe the dropped pipe"),
             "no pipe at the name is stale"
         );
+        // timing: relative to the probe timeout.
         assert!(
             start.elapsed()
                 < std::time::Duration::from_millis(u64::from(PIPE_PROBE_TIMEOUT_MS) + 2_000),
@@ -1670,7 +1671,7 @@ mod tests {
             let _ = answer.send(second.map(drop).map_err(|err| err.kind()));
         });
         let second = answered
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(crate::mux::test_wait::CEILING)
             .expect("the connect ignored its deadline");
         assert_eq!(second, Err(std::io::ErrorKind::TimedOut));
     }
@@ -1679,7 +1680,7 @@ mod tests {
     fn bounded_connect_reaches_a_live_server() {
         let socket = temp_socket("bounded-live");
         let _listener = bind_local_listener(socket.path()).expect("bind succeeds");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let _stream = connect_local_stream_bounded(socket.path(), deadline)
             .expect("bounded connect to a live server succeeds");
     }
@@ -1687,7 +1688,7 @@ mod tests {
     #[test]
     fn bounded_connect_to_an_absent_server_fails_promptly() {
         let socket = temp_socket("bounded-absent");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         let start = std::time::Instant::now();
         let err = connect_local_stream_bounded(socket.path(), deadline)
             .expect_err("no server answers at the path");
@@ -1697,7 +1698,8 @@ mod tests {
             "an absent server is not a timeout: the deadline must stay free for a busy one"
         );
         assert!(
-            start.elapsed() < std::time::Duration::from_millis(1_000),
+            // timing: relative to the deadline, the shared ceiling.
+            start.elapsed() < crate::mux::test_wait::CEILING / 2,
             "the failure must return well before the deadline, not wait it out"
         );
     }

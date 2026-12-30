@@ -1016,6 +1016,7 @@ mod username_timing_tests {
             };
             // The fastest sample is the least disturbed one: a loaded host
             // needs more of them, and an unequal cost never converges.
+            // timing: an expired deadline only ends the retry rounds.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             let (mut right, mut wrong) = (sample("admin"), sample("nobody"));
             for round in 1.. {

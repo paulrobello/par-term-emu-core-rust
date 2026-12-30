@@ -1304,7 +1304,7 @@ mod tests {
             .expect("pane exists")
             .child_pid()
             .expect("the split spawned a child");
-        let visible_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let visible_by = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         loop {
             match ProcessTable::snapshot().map(|table| table.agent_alive(child, "sleep")) {
                 Some(Liveness::Matches) => break,

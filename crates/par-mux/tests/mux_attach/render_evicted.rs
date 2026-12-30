@@ -16,7 +16,8 @@ fn an_evicted_render_client_reconnects_and_repaints() {
     let pane = session_first_pane(&mut client, "$0");
     let (mut host, _) = spawn_attach_render(&fixture, &[]);
     expect_output(&host, b"t", Duration::from_secs(10), "attached");
-    wait_for_output(&host, b"\x00-never", Duration::from_millis(500));
+    // Echoed input proves the startup is over and the pump runs.
+    expect_pumping(&mut host);
 
     let pid = host.child.process_id().expect("pid") as libc::pid_t;
     // SAFETY: signals the child this test spawned and still owns.

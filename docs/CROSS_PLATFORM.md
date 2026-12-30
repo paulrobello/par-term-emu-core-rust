@@ -427,7 +427,7 @@ Run Python tests on all platforms using pytest:
 
 ```bash
 # All tests with timeout protection
-uv run pytest tests/ -v --timeout=5 --timeout-method=thread
+uv run pytest tests/ -v
 
 # Exclude platform-specific PTY tests (if problematic in CI)
 uv run pytest tests/ --ignore=tests/test_pty.py
@@ -607,7 +607,7 @@ A full manual dispatch (`workflow_dispatch` with the default `os-scope: all`) cr
 - 30-minute timeout per job (Windows legs run 15-25 minutes cold)
 - Executes:
   - Rust library tests across the root crate (with `ffi`, `streaming`, and `python-test` feature sets) and the `par-term-emu-core` member
-  - Python tests: `pytest tests/` (5-second per-test timeout with `--timeout-method=thread`, PTY-family files excluded — see Exclusions below)
+  - Python tests: `pytest tests/` (the 90-second per-test limit comes from `pyproject.toml`, PTY-family files excluded — see Exclusions below)
 
 **2. Mux Test Job**
 - Same runner matrix as the Test job; 20-minute timeout
@@ -654,14 +654,14 @@ Linux uses `timeout` wrapper:
 ```yaml
 - name: Run Python tests (Linux)
   if: runner.os == 'Linux'
-  run: timeout 300 uv run pytest tests/ -v --timeout=5 --timeout-method=thread
+  run: timeout 300 uv run pytest tests/ -v
 ```
 
 macOS and Windows run pytest directly:
 ```yaml
 - name: Run Python tests (macOS)
   if: runner.os == 'macOS'
-  run: uv run pytest tests/ -v --timeout=5 --timeout-method=thread
+  run: uv run pytest tests/ -v
 ```
 
 ### CI Best Practices

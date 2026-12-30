@@ -56,7 +56,7 @@ with open(log_file, 'w') as f:
 
 # Poll size every 100ms and log any changes
 last_size = (cols, rows)
-for i in range(50):  # 5 seconds total
+for i in range(1200):  # outlives every wait
     time.sleep(0.1)
     cols, rows = get_size()
     if (cols, rows) != last_size:

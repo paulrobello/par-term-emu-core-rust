@@ -284,7 +284,6 @@ class TestScreenshotEdgeCases:
         png_bytes = term.screenshot()
         assert len(png_bytes) > 0
 
-    @pytest.mark.timeout(30)
     def test_very_large_terminal(self):
         """Test screenshot of large terminal.
 

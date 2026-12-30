@@ -99,7 +99,7 @@ impl Control {
     fn command(&mut self, line: &str) -> Vec<String> {
         writeln!(self.0, "{line}").expect("write command");
         self.0.flush().expect("flush");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + common::CEILING;
         let mut out = Vec::new();
         loop {
             let mut buf = String::new();

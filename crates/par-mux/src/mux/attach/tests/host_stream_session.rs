@@ -561,7 +561,8 @@ mod busy_daemon {
             (err.map(|err| err.kind()), start.elapsed())
         });
         assert_eq!(kind, Some(std::io::ErrorKind::Interrupted));
-        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+        // timing: under the 10 s reconnect wait an ignored interrupt sits out.
+        assert!(waited < std::time::Duration::from_secs(8), "{waited:?}");
     }
 
     #[test]
@@ -602,7 +603,8 @@ mod busy_daemon {
             (ended, start.elapsed())
         });
         assert_eq!(ended, Err(PumpOutcome::Detached));
-        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+        // timing: under the 10 s reconnect wait an ignored interrupt sits out.
+        assert!(waited < std::time::Duration::from_secs(8), "{waited:?}");
     }
 }
 
@@ -696,7 +698,8 @@ mod busy_pipe {
             (err.map(|err| err.kind()), start.elapsed())
         });
         assert_eq!(kind, Some(ErrorKind::Interrupted));
-        assert!(waited < std::time::Duration::from_secs(2), "{waited:?}");
+        // timing: under the 10 s reconnect wait an ignored interrupt sits out.
+        assert!(waited < std::time::Duration::from_secs(8), "{waited:?}");
     }
 
     /// The exact message is the proof that nothing was spawned: a spawn

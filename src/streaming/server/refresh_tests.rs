@@ -60,7 +60,7 @@ impl Viewer {
         let mut others = Vec::new();
         mark_end(session).await;
         loop {
-            let received = tokio::time::timeout(Duration::from_secs(10), self.rx.recv())
+            let received = tokio::time::timeout(std::time::Duration::from_secs(90), self.rx.recv())
                 .await
                 .unwrap_or_else(|_| panic!("no END: {}", text(&self.screen)));
             match received {
@@ -89,7 +89,7 @@ impl Viewer {
 
 /// Once the broadcaster has sent all output, send a title after it.
 async fn mark_end(session: &StreamSessionState) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
         while !session.all_sent() {
             tokio::task::yield_now().await;
         }
@@ -341,7 +341,7 @@ async fn socket_refresh(enable_http: bool) {
     let mut screen = drawn(80, 24, "");
     let mut refreshed = false;
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(90), socket.next())
             .await
             .unwrap_or_else(|_| panic!("no END: {}", text(&screen)))
             .expect("open")
@@ -414,7 +414,7 @@ async fn a_refresh_sends_no_image_to_a_viewer_without_graphics() {
         ));
         let serve = tokio::spawn(Arc::clone(&server).start());
         let url = format!("ws://127.0.0.1:{port}");
-        let mut socket = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut socket = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             loop {
                 match tokio_tungstenite::connect_async(&url).await {
                     Ok((socket, _)) => break socket,
@@ -438,7 +438,7 @@ async fn a_refresh_sends_no_image_to_a_viewer_without_graphics() {
         // The pong follows every reply of the refresh.
         let mut seen = 0;
         loop {
-            let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(90), socket.next())
                 .await
                 .expect("frame in time")
                 .expect("open")

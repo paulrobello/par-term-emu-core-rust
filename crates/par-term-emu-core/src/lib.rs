@@ -63,6 +63,8 @@ pub mod shell_integration;
 /// Sixel graphics parsing for DEC VT340-compatible terminals.
 pub mod sixel;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_time;
 pub mod text_utils;
 pub mod tmux_control;
 pub mod unicode_normalization_config;

@@ -48,7 +48,7 @@ impl Rig {
         loop {
             let (name, line) = self
                 .rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(crate::mux::test_wait::CEILING)
                 .expect("the marker");
             match name.as_str() {
                 "list-sessions" => return out,
@@ -315,7 +315,7 @@ fn a_reconnect_reports_the_setting() {
     let mut sink = RecordingSink::default();
     rig.session
         .reconnect(&mut rig.conn, &mut sink, &mut || false);
-    let told = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(5)).ok())
+    let told = std::iter::from_fn(|| rx.recv_timeout(crate::mux::test_wait::CEILING).ok())
         .find(|line| line.starts_with("set-client-colors"));
     assert_eq!(
         told.as_deref(),

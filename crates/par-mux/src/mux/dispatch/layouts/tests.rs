@@ -160,7 +160,7 @@ impl Fixture {
         let replacements = self.pids().split_off(1);
         assert!(!replacements.is_empty(), "a replacement ran");
         let left = || replacements.iter().any(|&pid| alive(pid));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
         while left() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

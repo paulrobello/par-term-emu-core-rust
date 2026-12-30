@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
 import pytest
+from conftest import WAIT, needs_en_us_utf8
 
 ZSH = shutil.which("zsh")
 
@@ -27,10 +28,10 @@ PROMPT_END = b"\x1b]133;B\x07"
 def _read_prompt(fd: int) -> bytes:
     """Read until a decorated prompt has been drawn."""
     out = b""
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + WAIT
     while PROMPT_END not in out:
         if time.monotonic() > deadline:
-            raise AssertionError(f"no prompt within 15 s: {out!r}")
+            raise AssertionError(f"no prompt within {WAIT:.0f} s: {out!r}")
         if select.select([fd], [], [], 0.05)[0]:
             out += os.read(fd, 65536)
     return out
@@ -99,6 +100,7 @@ def test_working_directory_is_percent_encoded(
     assert unquote_to_bytes(url[url.index(b"/") :]).decode() == str(target)
 
 
+@needs_en_us_utf8
 def test_command_text_cannot_end_its_marker(tmp_path: Path) -> None:
     _, ran, user_var = _session(
         tmp_path,
@@ -126,6 +128,7 @@ preexec_functions=(c d)"""
     assert b"\x1b]133;C;true\x07" in ran, ran
 
 
+@needs_en_us_utf8
 @pytest.mark.parametrize("variable", ["LANG", "LC_CTYPE"])
 def test_encoding_leaves_an_unset_locale_alone(variable: str, tmp_path: Path) -> None:
     import pty

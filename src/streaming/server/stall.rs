@@ -523,6 +523,7 @@ mod tests {
         let sent =
             while_progressing(server.write_all(&[7u8; 1024]), &progress, limit, &shutdown).await;
         assert!(sent.is_none());
+        // timing: paused clock.
         assert!(started.elapsed() < limit + Duration::from_secs(1));
     }
 

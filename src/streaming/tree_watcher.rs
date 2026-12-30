@@ -512,7 +512,8 @@ mod tests {
     }
 
     fn next(rx: &Receiver<ServerMessage>) -> ServerMessage {
-        rx.recv_timeout(Duration::from_secs(10)).expect("message")
+        rx.recv_timeout(std::time::Duration::from_secs(90))
+            .expect("message")
     }
 
     fn workspaces(msg: ServerMessage) -> Vec<MuxTreeWorkspace> {

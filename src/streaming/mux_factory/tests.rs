@@ -52,7 +52,7 @@ fn place_image(_id: u32, _payload: &str) -> String {
 
 /// Bound on the graceful exit of [`daemon`]'s serving thread. Only a
 /// wedged `run()` exceeds it, and by then the test is over anyway.
-const SERVING_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVING_EXIT_TIMEOUT: Duration = std::time::Duration::from_secs(90);
 
 /// Owns [`daemon`]'s serving thread: Drop raises the shutdown flag and
 /// joins — bounded — so a finished test cannot leak a detached daemon
@@ -160,7 +160,7 @@ fn probe_child_cwd() -> bool {
     // tempfile says /var/...); compare canonical forms or macOS never
     // matches and the probe false-negatives there.
     let expected = dir.path().canonicalize().expect("canonical probe dir");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     let capable = loop {
         if pane.persistence_cwd().as_deref() == Some(expected.as_path()) {
             break true;
@@ -3039,6 +3039,7 @@ fn create_session_times_out_against_a_silent_daemon() {
     };
     assert!(err.contains("no reply"), "unexpected error: {err}");
     assert!(
+        // timing: relative to the timeout under test.
         elapsed >= timeout && elapsed < timeout + Duration::from_secs(5),
         "create_session returned after {elapsed:?}, deadline {timeout:?}"
     );
@@ -4055,7 +4056,7 @@ fn a_paste_nobody_reads_does_not_freeze_the_mirror() {
     session.send_input(paste.into_bytes());
 
     // Past the once-a-second status poll several times over.
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     while tick() < before + 40 {
         assert!(
             Instant::now() < deadline,
@@ -4129,7 +4130,7 @@ fn collect_until(
     mut done: impl FnMut(&[ServerMessage]) -> bool,
 ) -> Vec<ServerMessage> {
     let mut seen = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + std::time::Duration::from_secs(90);
     while !done(&seen) {
         match updates.try_recv() {
             Ok(msg) => seen.push(msg),
@@ -4427,7 +4428,7 @@ mod busy_pipe {
             let _ = answer.send(call().err().map(|err| err.kind()));
         });
         answered
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the connect never gave up")
     }
 
@@ -5159,6 +5160,7 @@ fn a_stalled_handshake_delays_only_its_own_id_and_only_once() {
             assert!(err.contains("no reply to"), "{err}");
         }
         let limit = MUX_CONNECT_DEADLINE + MUX_CONNECT_DEADLINE / 2;
+        // timing: relative to the connect deadline.
         assert!(started.elapsed() < limit, "{:?}", started.elapsed());
     });
     assert!(factory.handshakes.lock().is_empty(), "unused entries");

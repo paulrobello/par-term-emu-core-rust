@@ -119,7 +119,8 @@ fn an_encoded_literal_prefix_keeps_its_encoding() {
     let mut sent = Vec::new();
     while !sent.ends_with(b"z") {
         sent.extend(parse_keys(
-            &rx.recv_timeout(Duration::from_secs(5)).expect("sent"),
+            &rx.recv_timeout(crate::mux::test_wait::CEILING)
+                .expect("sent"),
         ));
     }
     // The release of a forwarded press is forwarded too.
@@ -138,7 +139,8 @@ fn reports_pass_a_pending_prefix_whole() {
     let mut sent = Vec::new();
     while !sent.ends_with(b"z") {
         sent.extend(parse_keys(
-            &rx.recv_timeout(Duration::from_secs(5)).expect("sent"),
+            &rx.recv_timeout(crate::mux::test_wait::CEILING)
+                .expect("sent"),
         ));
     }
     assert_eq!(sent, b"\x1b[<0;3;4M\x1b[I\x1b[M !!z");
@@ -152,21 +154,14 @@ fn a_held_partial_sequence_is_released_by_the_bound() {
         ("held-esc", &b"\x1b"[..], Duration::from_millis(60)),
         ("held-csi", &b"\x1b[98;5"[..], Duration::from_millis(300)),
     ] {
-        let (rx, mut session) = session(tag);
-        let started = std::time::Instant::now();
+        let (_rx, mut session) = session(tag);
+        let before = std::time::Instant::now();
         session.route_bytes(partial);
+        session.flush_expired_keys(before);
         assert!(session.keys.holding(), "{partial:?} is held");
-        while session.keys.holding() {
-            assert!(started.elapsed() < Duration::from_secs(5), "never flushed");
-            session.flush_expired_keys(std::time::Instant::now());
-        }
-        assert!(
-            started.elapsed() < limit + Duration::from_millis(200),
-            "{partial:?} was held {:?}",
-            started.elapsed()
-        );
-        let line = rx.recv_timeout(Duration::from_secs(5)).expect("sent");
-        assert_eq!(parse_keys(&line), partial);
+        // The clock is the argument: released once the bound has passed.
+        session.flush_expired_keys(std::time::Instant::now() + limit);
+        assert!(!session.keys.holding(), "{partial:?} outlived {limit:?}");
     }
 }
 

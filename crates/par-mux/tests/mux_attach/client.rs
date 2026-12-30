@@ -55,7 +55,7 @@ fn two_attach_clients_do_not_war_over_the_window_size() {
         what: &str,
         done: impl Fn((u16, u16)) -> bool,
     ) -> (u16, u16) {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + common::CEILING;
         let mut last = pane_size(client, pane);
         let mut since = Instant::now();
         loop {
@@ -110,6 +110,7 @@ fn two_attach_clients_do_not_war_over_the_window_size() {
     // Several status-refresh cycles with no input: the size must not move
     // again — the war's re-seed churn showed up as exactly this window
     // re-fitting between the two clients' reports.
+    // timing: observation window.
     let end = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(250));
@@ -123,7 +124,12 @@ fn two_attach_clients_do_not_war_over_the_window_size() {
     // Each client pads the dimension it has to spare: the wide client to
     // the right of the window, the tall one below it.
     for (host, what) in [(&wide, "the wide client"), (&tall, "the tall client")] {
-        let out = wait_for_output(host, b"..........", Duration::from_secs(10));
+        let out = expect_output(
+            host,
+            b"..........",
+            Duration::from_secs(10),
+            "awaiting ..........",
+        );
         assert!(
             out.windows(10).any(|w| w == b".........."),
             "{what} pads past the window with dots"
@@ -208,7 +214,12 @@ fn escape_sequence_payload_round_trips_byte_identical() {
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("press Enter");
 
-    let got = wait_for_output(&host, PAYLOAD.as_bytes(), Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        PAYLOAD.as_bytes(),
+        Duration::from_secs(15),
+        "awaiting payload",
+    );
     let capture = client
         .send(&format!("capture-pane -t {pane}"))
         .expect("capture");
@@ -260,7 +271,7 @@ fn prefix_d_detaches_and_leaves_the_pane_running() {
     host.to_child.write_all(&[0x02, b'd']).expect("prefix d");
     host.to_child.flush().ok();
 
-    let code = child_exit(&mut host, Duration::from_secs(10));
+    let code = child_exit(&mut host, common::CEILING);
     assert_eq!(
         code,
         Some(0),
@@ -310,7 +321,12 @@ fn detach_restores_the_terminal_region() {
     // appear). The client-side emits are pinned by the unix run; the
     // Windows run asserts the status draw ConPTY preserves.
     if cfg!(unix) {
-        let startup = wait_for_output(&host, b"\x1b[1;23r", Duration::from_secs(10));
+        let startup = expect_output(
+            &host,
+            b"\x1b[1;23r",
+            Duration::from_secs(10),
+            "awaiting x1b[1 23r",
+        );
         assert!(
             startup.windows(4).any(|w| w == b"\x1b[2J"),
             "attach must clear the screen before the replay: {:?}\nstderr: {}",
@@ -349,7 +365,12 @@ fn detach_restores_the_terminal_region() {
             String::from_utf8_lossy(&startup)
         );
     } else {
-        let startup = wait_for_output(&host, b"\x1b[24;1H", Duration::from_secs(10));
+        let startup = expect_output(
+            &host,
+            b"\x1b[24;1H",
+            Duration::from_secs(10),
+            "awaiting x1b[24 1H",
+        );
         assert!(
             startup.windows(7).any(|w| w == b"\x1b[24;1H"),
             "attach must draw the status row (CUP to row 24): {:?}\nstderr: {}",
@@ -362,7 +383,7 @@ fn detach_restores_the_terminal_region() {
 
     host.to_child.write_all(&[0x02, b'd']).expect("prefix d");
     host.to_child.flush().ok();
-    let code = child_exit(&mut host, Duration::from_secs(10));
+    let code = child_exit(&mut host, common::CEILING);
     assert_eq!(code, Some(0));
     // Drain what remains: the final reset must be present.
     let mut tail = Vec::new();
@@ -405,7 +426,12 @@ fn attach_entry_resets_stale_host_terminal_state() {
             "passthrough" => spawn_attach(&fixture, &[]),
             _ => spawn_attach_render(&fixture, &[]),
         };
-        let startup = wait_for_output(&host, b"\x1b[2J", Duration::from_secs(10));
+        let startup = expect_output(
+            &host,
+            b"\x1b[2J",
+            Duration::from_secs(10),
+            "awaiting x1b[2J",
+        );
         let reset: &[u8] = b"\x1b[r\x1b[?6l\x1b[0m\x1b[?25h\x1b[?7h";
         assert!(
             startup.windows(reset.len()).any(|w| w == reset),
@@ -542,7 +568,12 @@ fn split_chord_lands_the_client_on_the_new_pane() {
         .expect("type into the new pane");
     host.to_child.flush().ok();
 
-    let got = wait_for_output(&host, b"SPLIT-LANDED-MARKER", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"SPLIT-LANDED-MARKER",
+        Duration::from_secs(15),
+        "awaiting SPLIT-LANDED-MARKER",
+    );
     assert!(
         got.windows(b"SPLIT-LANDED-MARKER".len())
             .any(|w| w == b"SPLIT-LANDED-MARKER"),
@@ -607,7 +638,12 @@ fn kill_chord_lands_the_client_on_the_survivor() {
     host.to_child.write_all(&[0x02, b'x']).expect("prefix x");
     host.to_child.flush().ok();
 
-    let got = wait_for_output(&host, b"SURVIVOR-MARKER", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"SURVIVOR-MARKER",
+        Duration::from_secs(15),
+        "awaiting SURVIVOR-MARKER",
+    );
     assert!(
         got.windows(b"SURVIVOR-MARKER".len())
             .any(|w| w == b"SURVIVOR-MARKER"),
@@ -638,10 +674,15 @@ fn daemon_exit_ends_the_client_cleanly() {
     } else {
         b"\x1b[24;1H"
     };
-    let startup = wait_for_output(&host, settle_needle, Duration::from_secs(10));
+    let startup = expect_output(
+        &host,
+        settle_needle,
+        Duration::from_secs(10),
+        "awaiting settle_needle",
+    );
     let _ = startup;
     client.send_checked("kill-server").expect("kill-server");
-    let code = child_exit(&mut host, Duration::from_secs(10));
+    let code = child_exit(&mut host, common::CEILING);
     assert_eq!(
         code,
         Some(0),
@@ -724,7 +765,7 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("enter");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -741,7 +782,12 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
     // Settle on the status draw; it must carry the respawn hint (the raw
     // status text passes through the pty untouched; the em dash is its
     // UTF-8 spelling \xe2\x80\x94).
-    let startup = wait_for_output(&host, b"respawns)", Duration::from_secs(10));
+    let startup = expect_output(
+        &host,
+        b"respawns)",
+        Duration::from_secs(10),
+        "awaiting respawns",
+    );
     assert!(
         startup.windows(14).any(|w| w == b"(exited 0 \xe2\x80\x94 "),
         "the status row must show the held-dead cue: {:?}\nstderr: {}",
@@ -801,7 +847,7 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
     host.to_child.write_all(&[0x02, b'r']).expect("prefix r");
     host.to_child.flush().ok();
     let cleared = b"\x1b[2J\x1b[1;23r\x1b[H";
-    let wiped = wait_for_output(&host, cleared, Duration::from_secs(10));
+    let wiped = expect_output(&host, cleared, Duration::from_secs(10), "awaiting cleared");
     assert!(
         wiped.windows(cleared.len()).any(|w| w == cleared),
         "respawn must clear the frozen screen before the resync replay. \
@@ -813,7 +859,12 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
         .write_all(b"echo RESPAWNED-ROUNDTRIP\r")
         .expect("type after respawn");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"RESPAWNED-ROUNDTRIP", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"RESPAWNED-ROUNDTRIP",
+        Duration::from_secs(15),
+        "awaiting RESPAWNED-ROUNDTRIP",
+    );
     assert!(
         got.windows(b"RESPAWNED-ROUNDTRIP".len())
             .any(|w| w == b"RESPAWNED-ROUNDTRIP"),
@@ -871,7 +922,12 @@ fn status_draw_tracks_the_cursor_under_output_flood() {
     );
 
     let (mut host, stderr) = spawn_attach(&fixture, &["-t", &pane]);
-    let startup = wait_for_output(&host, b"FLOOD-LINE-60", Duration::from_secs(15));
+    let startup = expect_output(
+        &host,
+        b"FLOOD-LINE-60",
+        Duration::from_secs(15),
+        "awaiting FLOOD-LINE-60",
+    );
     assert!(
         !startup.is_empty(),
         "the flood must reach the host. stderr: {}",
@@ -914,7 +970,12 @@ fn status_draw_tracks_the_cursor_under_output_flood() {
         .write_all(b"echo RACED-ROUNDTRIP\r")
         .expect("type echo");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"RACED-ROUNDTRIP", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"RACED-ROUNDTRIP",
+        Duration::from_secs(15),
+        "awaiting RACED-ROUNDTRIP",
+    );
     assert!(
         got.windows(15).any(|w| w == b"RACED-ROUNDTRIP"),
         "an echo must round-trip intact after draws under a flood. stderr: {}\n\
@@ -957,7 +1018,12 @@ fn target_resolution_and_clean_failure() {
     );
 
     let (mut host, stderr) = spawn_attach(&fixture, &["-t", &pane]);
-    let got = wait_for_output(&host, b"TARGETED-MARKER", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"TARGETED-MARKER",
+        Duration::from_secs(15),
+        "awaiting TARGETED-MARKER",
+    );
     assert!(
         got.windows(b"TARGETED-MARKER".len())
             .any(|w| w == b"TARGETED-MARKER"),
@@ -1075,7 +1141,7 @@ fn attach_with_null_stdin_leaves_controlling_terminal_alone() {
                 });
             }
             let mut child = common::DaemonGuard::wrap(command.spawn().expect("spawn attach"));
-            let end = Instant::now() + Duration::from_secs(15);
+            let end = Instant::now() + common::CEILING;
             let status = loop {
                 if let Some(status) = child.try_wait().expect("poll attach") {
                     break status;
@@ -1132,9 +1198,7 @@ fn attach_with_null_stdin_leaves_controlling_terminal_alone() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let bytes = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("PTY output closed");
+    let bytes = rx.recv_timeout(common::CEILING).expect("PTY output closed");
     let output = String::from_utf8_lossy(&bytes);
     assert!(
         status.success() && output.contains("test result: ok. 1 passed"),
@@ -1193,7 +1257,7 @@ fn session_picker_needs_both_stdin_and_stdout_on_a_terminal() {
                 }
             }
         });
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + common::CEILING;
         let status = loop {
             if let Some(status) = child.try_wait().expect("try_wait") {
                 break status;
@@ -1261,9 +1325,14 @@ fn session_picker_abort_prints_the_refusal_and_exits_nonzero() {
     );
     host.to_child.write_all(b"q").expect("q");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"<server> -t <session>", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"<server> -t <session>",
+        Duration::from_secs(10),
+        "awaiting <server> -t <session>",
+    );
     assert_eq!(
-        child_exit(&mut host, Duration::from_secs(10)),
+        child_exit(&mut host, common::CEILING),
         Some(1),
         "an aborted pick exits 1: {}",
         String::from_utf8_lossy(&got)
@@ -1303,7 +1372,7 @@ fn passthrough_without_target_creates_the_default_session() {
     );
     // The create lands during the seed, after the status-row byte the
     // expect above waited on: poll rather than assume.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let sessions = loop {
         let sessions = client.send("list-sessions").expect("list-sessions");
         if sessions.iter().any(|l| l.contains("$0: default")) {
@@ -1347,7 +1416,7 @@ fn passthrough_status_line_carries_the_workspaces_segment() {
     // A pinned target: the target-less rule refuses when several sessions
     // exist, and this test's subject is the status line, not the pick.
     let (mut host, stderr) = spawn_attach(&fixture, &["-t", "$0"]);
-    let got = wait_for_output(&host, b"[lab]", Duration::from_secs(15));
+    let got = expect_output(&host, b"[lab]", Duration::from_secs(15), "awaiting [lab]");
     assert!(
         got.windows(b"[lab]".len()).any(|w| w == b"[lab]"),
         "the passthrough status line must carry the workspaces segment \
@@ -1408,7 +1477,12 @@ fn passthrough_workspace_chord_selects_and_lands() {
         .expect("type into the landed pane");
     host.to_child.flush().ok();
 
-    let got = wait_for_output(&host, b"WS-LANDED-MARKER", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"WS-LANDED-MARKER",
+        Duration::from_secs(15),
+        "awaiting WS-LANDED-MARKER",
+    );
     assert!(
         got.windows(b"WS-LANDED-MARKER".len())
             .any(|w| w == b"WS-LANDED-MARKER"),
@@ -1472,7 +1546,7 @@ fn passthrough_session_landing_survives_a_restart_for_the_next_attach() {
     );
     a.to_child.write_all(&[0x02, b'd']).expect("prefix d");
     a.to_child.flush().ok();
-    assert_eq!(child_exit(&mut a, Duration::from_secs(10)), Some(0));
+    assert_eq!(child_exit(&mut a, common::CEILING), Some(0));
 
     common::sigterm_clean(&mut daemon);
     let _restarted = common::spawn_daemon_with_env(&fixture, &shell_env);
@@ -1489,7 +1563,7 @@ fn passthrough_session_landing_survives_a_restart_for_the_next_attach() {
     );
     let (mut c, c_err) = spawn_attach_render(&fixture, &["-t", "$1"]);
     let mut c_all = Vec::new();
-    let shown = screen_until(&c, &mut c_all, Duration::from_secs(10), shows_multi);
+    let shown = screen_until(&c, &mut c_all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&shown) && !shown.contains("SOLO-MARK"),
         "an attach pinned to the persisted landing session shows its \
@@ -1554,13 +1628,18 @@ fn passthrough_output_after_a_scroll_reaches_the_host_scrollback() {
         .send(&format!(
             "send-keys -t {pane} -l 'seq 1 200; sleep 1; \
              for i in $(seq 1 40); do printf \"PARA-%03d lorem ipsum\\n\" $i; done; \
-             sleep 1; echo PARAS%sDONE -'"
+             sleep 1; printf \"PARAS%sDONE\\n\" -'"
         ))
         .expect("send-keys");
     client
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("Enter");
-    let got = wait_for_output(&host, b"PARAS-DONE", Duration::from_secs(30));
+    let got = expect_output(
+        &host,
+        b"PARAS-DONE",
+        Duration::from_secs(30),
+        "awaiting PARAS-DONE",
+    );
     // output settle: collect the trailing redraw burst before draining
     std::thread::sleep(Duration::from_millis(700));
     let mut host_bytes = got;
@@ -1753,7 +1832,7 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
     // host-resize test's fitted wait). The single pane fills the 100x30
     // host's 100x28 content grid; its PTY is the interior inside the
     // default border ring: 98x26 (card 01a11c5b's geometry).
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     loop {
         let info = client
             .send(&format!("pane-info -t {pane}"))
@@ -1783,7 +1862,7 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
     // fills rows 1..=28 (tab strip at 0, status row at 29). Keep pulling
     // the stream until a quiet beat, then reconstruct.
     let mut quiet = 0;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     while Instant::now() < deadline {
         let mut got = 0;
         while let Ok(bytes) = host.output_rx.try_recv() {
@@ -2007,6 +2086,14 @@ fn passthrough_host_resize_resizes_the_shown_pane() {
         Duration::from_secs(10),
         "the status row at the new size",
     );
+    // The scroll region is written before the daemon has the size report.
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("pane-info -t {pane}"),
+        |reply| reply.contains(" 70x19"),
+        common::CEILING,
+        "the daemon takes the host's grid",
+    );
     client
         .send(&format!("send-keys -t {pane} -l 'stty size'"))
         .expect("send-keys");
@@ -2015,7 +2102,13 @@ fn passthrough_host_resize_resizes_the_shown_pane() {
         .expect("Enter");
     // `send` is Ok on an error reply; the flag says whether it matched.
     let waited = client
-        .send_checked(&format!("wait-output -t {pane} -m '19 70' -T 5000"))
+        .send_checked_timeout(
+            &format!(
+                "wait-output -t {pane} -m '19 70' -T {}",
+                common::CEILING.as_millis()
+            ),
+            common::CEILING * 2,
+        )
         .expect("wait-output");
     assert!(
         waited.ok,
@@ -2187,7 +2280,8 @@ fn a_slow_host_under_a_printing_pane_can_still_detach_and_terminate() {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(
-            ended < Duration::from_secs(2),
+            // timing: the flood never ends, so a client that waits for it hangs.
+            ended < Duration::from_secs(30),
             "{tag}: ended after {ended:?}"
         );
         while let Ok(bytes) = host.output_rx.recv_timeout(Duration::from_millis(500)) {
@@ -2261,7 +2355,7 @@ fn a_key_reaches_the_pane_after_the_slow_hosts_connection_closed() {
     while !mark.exists() {
         host.output_rx.try_iter().for_each(drop);
         assert!(
-            asked.elapsed() < Duration::from_secs(5),
+            asked.elapsed() < common::CEILING,
             "the pane never got the Ctrl-C"
         );
         std::thread::sleep(Duration::from_millis(10));

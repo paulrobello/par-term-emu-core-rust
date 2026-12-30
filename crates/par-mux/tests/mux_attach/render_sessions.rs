@@ -27,13 +27,7 @@ fn wait_shell_ready(
     // A pane created lines earlier may still be spawning: keys written
     // before the shell reads are lost, so first wait for the shell's own
     // first output (a prompt) before sending anything into it.
-    common::wait_daemon(
-        fixture.socket(),
-        &format!("capture-pane -t {pane}"),
-        |screen: &str| !screen.trim().is_empty(),
-        Duration::from_secs(10),
-        "the fresh pane's shell prints its first prompt",
-    );
+    common::wait_prompt(fixture.socket(), &pane);
     let marker = format!("{tag}-READY");
     echo_marker(client, &pane, &marker);
     common::wait_daemon(
@@ -87,7 +81,12 @@ fn render_mode_without_target_attaches_the_only_session() {
 
     // No -t anywhere: resolution is entirely the client's job.
     let (mut host, stderr) = spawn_attach_render(&fixture, &[]);
-    let got = wait_for_output(&host, b"NO-TARGET-MARKER", Duration::from_secs(15));
+    let got = expect_output(
+        &host,
+        b"NO-TARGET-MARKER",
+        Duration::from_secs(15),
+        "awaiting NO-TARGET-MARKER",
+    );
     assert!(
         !got.is_empty(),
         "the render client with no -t must attach the session's pane and \
@@ -147,9 +146,14 @@ fn render_mode_without_target_refuses_when_several_sessions_exist() {
     // refusal text rides the OUTPUT stream (the `stderr` buffer is a
     // placeholder the harness never fills).
     // The hint ends the refusal, so the roster is in by then.
-    let got = wait_for_output(&host, b"<server> -t <session>", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"<server> -t <session>",
+        Duration::from_secs(10),
+        "awaiting <server> -t <session>",
+    );
     assert_eq!(
-        child_exit(&mut host, Duration::from_secs(10)),
+        child_exit(&mut host, common::CEILING),
         Some(1),
         "the no-target client must refuse several sessions and exit 1. output: {}",
         String::from_utf8_lossy(&got)
@@ -188,7 +192,7 @@ fn render_mode_without_target_creates_the_default_session() {
     );
     // The create lands during the seed, after the mouse-capture byte the
     // expect above waited on: poll rather than assume.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + common::CEILING;
     let sessions = loop {
         let sessions = client.send("list-sessions").expect("list-sessions");
         if sessions.iter().any(|l| l.contains("$0: default")) {
@@ -259,7 +263,7 @@ fn render_mode_tab_click_switches_the_active_window() {
     host.to_child.flush().ok();
 
     // The authority: the daemon's active-window marker moved to @1.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + common::CEILING;
     let mut activated = false;
     while std::time::Instant::now() < deadline {
         let windows = client.send("list-windows -t $0").expect("list-windows");
@@ -342,7 +346,7 @@ fn render_mode_workspace_chord_selects_and_lands() {
     host.to_child.flush().ok();
 
     // The authority: the daemon's active-workspace marker moved to lab.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + common::CEILING;
     let mut selected = false;
     while std::time::Instant::now() < deadline {
         let workspaces = client.send("list-workspaces").expect("list-workspaces");
@@ -363,17 +367,9 @@ fn render_mode_workspace_chord_selects_and_lands() {
 
     // The resync half: the chord-attributable output re-seeds the target
     // pane, whose seeded marker must appear in the reconstructed frame.
-    let end = std::time::Instant::now() + Duration::from_secs(10);
-    let mut all: Vec<u8> = Vec::new();
-    while std::time::Instant::now() < end {
-        match host.output_rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(bytes) => all.extend_from_slice(&bytes),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let (final_grid, _ever) = reconstructed_screen(&all, 24, 80);
-    let shown = final_grid.join("\n");
+    let shown = screen_until(&host, &mut Vec::new(), common::CEILING, |screen| {
+        screen.contains("WS-LAB-MARKER")
+    });
     assert!(
         shown.contains("WS-LAB-MARKER"),
         "the chord must land the view on the new workspace's pane (its \
@@ -464,7 +460,12 @@ fn render_mode_workspace_click_reseeds_with_the_panel() {
 
     host.to_child.write_all(&[0x02, b's']).expect("prefix s");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"sidebar on", Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        b"sidebar on",
+        Duration::from_secs(10),
+        "awaiting sidebar on",
+    );
     assert!(
         plain_text(&got).contains("workspaces"),
         "panel must paint on open. stderr: {}",
@@ -486,7 +487,12 @@ fn render_mode_workspace_click_reseeds_with_the_panel() {
             .write_all(&[0x1b, b'[', b'<', b'0', b';', b'3', b';', b'2', b'M'])
             .expect("panel click");
         host.to_child.flush().ok();
-        let mut got = wait_for_output(&host, b"workspaces", Duration::from_secs(10));
+        let mut got = expect_output(
+            &host,
+            b"workspaces",
+            Duration::from_secs(10),
+            "awaiting workspaces",
+        );
         got.extend(wait_for_output(
             &host,
             b"\x00-never",
@@ -533,7 +539,7 @@ fn render_mode_explicit_target_lands_on_its_sessions_window() {
     // exist, and this test's subject is the landing, not the pick.
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", "$0"]);
     let mut all = Vec::new();
-    let shown = screen_until(&host, &mut all, Duration::from_secs(10), shows_multi);
+    let shown = screen_until(&host, &mut all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&shown) && !shown.contains("OTHER-MARK"),
         "a `-t $0` attach must land on that session's multi-pane \
@@ -557,14 +563,10 @@ fn render_mode_session_landing_moves_the_display_and_the_other_client_follows() 
     // display and B follows through the broadcast.
     let (mut a, a_err) = spawn_attach_render(&fixture, &["-t", "$2"]);
     let mut a_all = Vec::new();
-    let _ = screen_until(&a, &mut a_all, Duration::from_secs(10), |s| {
-        s.contains("SOLO-MARK")
-    });
+    let _ = screen_until(&a, &mut a_all, common::CEILING, |s| s.contains("SOLO-MARK"));
     let (mut b, b_err) = spawn_attach_render(&fixture, &["-t", "$2"]);
     let mut b_all = Vec::new();
-    let shown = screen_until(&b, &mut b_all, Duration::from_secs(10), |s| {
-        s.contains("SOLO-MARK")
-    });
+    let shown = screen_until(&b, &mut b_all, common::CEILING, |s| s.contains("SOLO-MARK"));
     assert!(
         shown.contains("SOLO-MARK"),
         "B seeds on the displayed solo session:\n{shown}"
@@ -577,13 +579,13 @@ fn render_mode_session_landing_moves_the_display_and_the_other_client_follows() 
     // A: prefix ( — the previous session ($2 -> $1).
     a.to_child.write_all(&[0x02, b'(']).expect("prefix (");
     a.to_child.flush().ok();
-    let a_shown = screen_until(&a, &mut a_all, Duration::from_secs(10), shows_multi);
+    let a_shown = screen_until(&a, &mut a_all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&a_shown),
         "A lands on the multi-pane session:\n{a_shown}\nstderr: {}",
         a_err.lock().unwrap()
     );
-    let b_shown = screen_until(&b, &mut b_all, Duration::from_secs(10), shows_multi);
+    let b_shown = screen_until(&b, &mut b_all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&b_shown) && !b_shown.contains("SOLO-MARK"),
         "B must follow A's landing to the multi-pane session. screen:\n{b_shown}\nstderr: {}",
@@ -615,19 +617,17 @@ fn render_mode_landing_survives_a_restart_for_the_next_attach() {
     drop(client);
     let (mut a, a_err) = spawn_attach_render(&fixture, &["-t", "$2"]);
     let mut a_all = Vec::new();
-    let _ = screen_until(&a, &mut a_all, Duration::from_secs(10), |s| {
-        s.contains("SOLO-MARK")
-    });
+    let _ = screen_until(&a, &mut a_all, common::CEILING, |s| s.contains("SOLO-MARK"));
     a.to_child.write_all(&[0x02, b'(']).expect("prefix (");
     a.to_child.flush().ok();
-    let a_shown = screen_until(&a, &mut a_all, Duration::from_secs(10), shows_multi);
+    let a_shown = screen_until(&a, &mut a_all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&a_shown),
         "A lands on the multi-pane session:\n{a_shown}\nstderr: {}",
         a_err.lock().unwrap()
     );
     a.killer.kill().ok();
-    let _ = child_exit(&mut a, Duration::from_secs(5));
+    let _ = child_exit(&mut a, common::CEILING);
 
     common::sigterm_clean(&mut daemon);
     let _restarted = common::spawn_daemon(&fixture);
@@ -635,7 +635,7 @@ fn render_mode_landing_survives_a_restart_for_the_next_attach() {
 
     let (mut c, c_err) = spawn_attach_render(&fixture, &["-t", "$1"]);
     let mut c_all = Vec::new();
-    let shown = screen_until(&c, &mut c_all, Duration::from_secs(10), shows_multi);
+    let shown = screen_until(&c, &mut c_all, common::CEILING, shows_multi);
     assert!(
         shows_multi(&shown) && !shown.contains("SOLO-MARK"),
         "an attach pinned to the persisted landing session shows its \
@@ -658,19 +658,15 @@ fn render_mode_new_window_in_another_client_reaches_this_client() {
     // display moves the follow machinery tests.
     let (mut a, a_err) = spawn_attach_render(&fixture, &["-t", "$2"]);
     let mut a_all = Vec::new();
-    let _ = screen_until(&a, &mut a_all, Duration::from_secs(10), |s| {
-        s.contains("SOLO-MARK")
-    });
+    let _ = screen_until(&a, &mut a_all, common::CEILING, |s| s.contains("SOLO-MARK"));
     let (mut b, b_err) = spawn_attach_render(&fixture, &["-t", "$2"]);
     let mut b_all = Vec::new();
-    let _ = screen_until(&b, &mut b_all, Duration::from_secs(10), |s| {
-        s.contains("SOLO-MARK")
-    });
+    let _ = screen_until(&b, &mut b_all, common::CEILING, |s| s.contains("SOLO-MARK"));
     // A lands on the multi-pane sibling first (prefix `(`), then opens
     // a tab there.
     a.to_child.write_all(&[0x02, b'(']).expect("prefix (");
     a.to_child.flush().ok();
-    let _ = screen_until(&a, &mut a_all, Duration::from_secs(10), shows_multi);
+    let _ = screen_until(&a, &mut a_all, common::CEILING, shows_multi);
     // output settle: collect the trailing redraw burst before draining
     std::thread::sleep(Duration::from_millis(500));
     while b.output_rx.try_recv().is_ok() {}
@@ -681,11 +677,16 @@ fn render_mode_new_window_in_another_client_reaches_this_client() {
     // ` + ` opens (the seed is one past the highest window id — "@1"
     // here, so "2"); committing the seed is what creates the tab B
     // follows.
-    let _ = wait_for_output(&a, b" new tab ", Duration::from_secs(10));
+    let _ = expect_output(
+        &a,
+        b" new tab ",
+        Duration::from_secs(10),
+        "awaiting new tab",
+    );
     a.to_child.write_all(b"\r").expect("enter commits the seed");
     // B's strip names A's session's two tabs (`1` and the seeded `2`)
     // and its screen leaves the multi-pane view for the fresh window.
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::CEILING;
     let mut followed = false;
     while std::time::Instant::now() < end && !followed {
         if let Ok(bytes) = b.output_rx.recv_timeout(Duration::from_millis(100)) {
@@ -742,7 +743,7 @@ fn render_mode_window_add_elsewhere_refreshes_the_tab_strip() {
     client
         .send("new-window -t $0 -n cliwin")
         .expect("new-window elsewhere");
-    let end = std::time::Instant::now() + Duration::from_secs(5);
+    let end = std::time::Instant::now() + common::CEILING;
     let mut all = Vec::new();
     let mut seen = false;
     while std::time::Instant::now() < end && !seen {
@@ -786,10 +787,10 @@ fn render_mode_ctrl_d_in_a_pane_keeps_both_clients_on_the_survivors() {
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &[]);
     let mut a_all = Vec::new();
-    let _ = screen_until(&a, &mut a_all, Duration::from_secs(10), shows_multi);
+    let _ = screen_until(&a, &mut a_all, common::CEILING, shows_multi);
     let (mut b, b_err) = spawn_attach_render(&fixture, &[]);
     let mut b_all = Vec::new();
-    let _ = screen_until(&b, &mut b_all, Duration::from_secs(10), shows_multi);
+    let _ = screen_until(&b, &mut b_all, common::CEILING, shows_multi);
     // output settle: collect the trailing redraw burst before draining
     std::thread::sleep(Duration::from_millis(500));
     while client.notifications().try_recv().is_ok() {}
@@ -799,10 +800,10 @@ fn render_mode_ctrl_d_in_a_pane_keeps_both_clients_on_the_survivors() {
     a.to_child.write_all(&[0x04]).expect("Ctrl+D");
     a.to_child.flush().ok();
     assert!(
-        saw_pane_exited(&client, Duration::from_secs(10)),
+        saw_pane_exited(&client, common::CEILING),
         "the shell's exit must reach observers as %pane-exited"
     );
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + common::CEILING;
     while pane_count(&mut client, &window) != 2 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -839,9 +840,7 @@ fn render_mode_ctrl_d_in_a_pane_keeps_both_clients_on_the_survivors() {
         .expect("a survivor");
     echo_marker(&mut client, &survivor, "AFTER-EXIT");
     for (host, all, name) in [(&a, &mut a_all, "A"), (&b, &mut b_all, "B")] {
-        let shown = screen_until(host, all, Duration::from_secs(10), |s| {
-            s.contains("AFTER-EXIT")
-        });
+        let shown = screen_until(host, all, common::CEILING, |s| s.contains("AFTER-EXIT"));
         assert!(
             shown.contains("AFTER-EXIT"),
             "client {name} must keep rendering the surviving panes:\n{shown}"
@@ -895,10 +894,10 @@ fn render_mode_ctrl_d_on_a_sessions_last_pane_lands_on_the_sibling_session() {
     a.to_child.write_all(&[0x04]).expect("Ctrl+D");
     a.to_child.flush().ok();
     assert!(
-        saw_pane_exited(&client, Duration::from_secs(10)),
+        saw_pane_exited(&client, common::CEILING),
         "the shell's exit must reach observers as %pane-exited"
     );
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + common::CEILING;
     while client
         .send("list-sessions")
         .expect("list-sessions")
@@ -930,7 +929,7 @@ fn render_mode_ctrl_d_on_a_sessions_last_pane_lands_on_the_sibling_session() {
     echo_marker(&mut client, &sibling, "LANDED-SIBLING");
     for (host, name) in [(&a, "A"), (&b, "B")] {
         let mut all = Vec::new();
-        let shown = screen_until(host, &mut all, Duration::from_secs(10), |s| {
+        let shown = screen_until(host, &mut all, common::CEILING, |s| {
             s.contains("LANDED-SIBLING")
         });
         assert!(
@@ -975,19 +974,19 @@ fn render_mode_ctrl_d_on_the_workspaces_last_pane_cascades_and_ends() {
     a.to_child.write_all(&[0x04]).expect("Ctrl+D");
     a.to_child.flush().ok();
     assert!(
-        saw_pane_exited(&client, Duration::from_secs(10)),
+        saw_pane_exited(&client, common::CEILING),
         "the shell's exit must reach observers as %pane-exited"
     );
     // The cascade empties the tree; the daemon exits after its
     // exit-when-empty grace (connected client or not) and the client ends
     // with it.
-    child_exit(&mut a, Duration::from_secs(20)).unwrap_or_else(|| {
+    child_exit(&mut a, common::CEILING).unwrap_or_else(|| {
         panic!(
             "the client ends when the emptied daemon exits. stderr: {}",
             a_err.lock().unwrap()
         )
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + common::CEILING;
     loop {
         if par_mux::mux::MuxClient::connect(fixture.socket()).is_err() {
             break;
@@ -1091,7 +1090,7 @@ fn render_mode_kill_of_the_shown_workspace_lands_on_the_surviving_one() {
     }
     echo_marker(&mut client, &survivor, "LANDED-WORKSPACE");
     let mut all = Vec::new();
-    let shown = screen_until(&a, &mut all, Duration::from_secs(10), |s| {
+    let shown = screen_until(&a, &mut all, common::CEILING, |s| {
         s.contains("LANDED-WORKSPACE")
     });
     assert!(
@@ -1141,7 +1140,7 @@ fn render_mode_kill_workspace_of_the_only_workspace_ends_the_client() {
         .expect("kill-workspace");
     assert!(killed.ok, "kill-workspace succeeds: {:?}", killed.body);
     assert_eq!(
-        child_exit(&mut a, Duration::from_secs(3)),
+        child_exit(&mut a, common::CEILING),
         Some(0),
         "the client must end cleanly when nothing is left to show. stderr: {}",
         a_err.lock().unwrap()
@@ -1205,10 +1204,10 @@ fn render_mode_ctrl_d_closing_a_tab_keeps_both_clients_in_the_session() {
     a.to_child.write_all(&[0x04]).expect("Ctrl+D");
     a.to_child.flush().ok();
     assert!(
-        saw_pane_exited(&client, Duration::from_secs(10)),
+        saw_pane_exited(&client, common::CEILING),
         "the shell's exit must reach observers as %pane-exited"
     );
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + common::CEILING;
     loop {
         let windows = client.send("list-windows -t $0").expect("list-windows");
         if !windows.iter().any(|l| l.starts_with(&doomed_window)) {
@@ -1241,7 +1240,7 @@ fn render_mode_ctrl_d_closing_a_tab_keeps_both_clients_in_the_session() {
     echo_marker(&mut client, &first, "LANDED-TAB");
     for (host, name) in [(&a, "A"), (&b, "B")] {
         let mut all = Vec::new();
-        let shown = screen_until(host, &mut all, Duration::from_secs(10), |s| {
+        let shown = screen_until(host, &mut all, common::CEILING, |s| {
             s.contains("LANDED-TAB")
         });
         assert!(
@@ -1281,7 +1280,12 @@ fn a_live_pane_osc52_write_reaches_the_host_stdout() {
     std::thread::sleep(Duration::from_millis(600));
 
     let (mut host, _stderr) = spawn_attach_render(&fixture, &[]);
-    let got = wait_for_output(&host, b"cGFyLW11eC1wcm9iZQ==", Duration::from_secs(20));
+    let got = expect_output(
+        &host,
+        b"cGFyLW11eC1wcm9iZQ==",
+        Duration::from_secs(20),
+        "awaiting cGFyLW11eC1wcm9iZQ",
+    );
     host.killer.kill().ok();
     assert!(
         got.windows(20).any(|w| w == b"cGFyLW11eC1wcm9iZQ=="),
@@ -1308,7 +1312,7 @@ fn poll_reply(
     query: &str,
     met: impl Fn(&[String]) -> bool,
 ) -> Vec<String> {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + common::CEILING;
     loop {
         let reply = client.send(query).unwrap_or_default();
         if met(&reply) || Instant::now() > end {
@@ -1343,7 +1347,12 @@ fn render_mode_promote_names_the_tab_after_the_pane_or_asks() {
     );
     // The pane's own border label proves the window is seeded; the
     // settle collects the seed's trailing repaint burst.
-    let mut got = wait_for_output(&host, b"build tool", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"build tool",
+        Duration::from_secs(10),
+        "awaiting build tool",
+    );
     screen_stable(
         &host,
         &mut got,
@@ -1412,7 +1421,12 @@ fn render_mode_promote_names_the_tab_after_the_pane_or_asks() {
     let _ = drain_host(&host);
     host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
     host.to_child.flush().ok();
-    wait_for_output(&host, b" promote to tab ", Duration::from_secs(10));
+    expect_output(
+        &host,
+        b" promote to tab ",
+        Duration::from_secs(10),
+        "awaiting promote to tab",
+    );
     let before = common::send(&mut client, "list-windows -t $0")
         .expect("list-windows")
         .join("\n");
@@ -1473,7 +1487,12 @@ fn render_mode_fresh_attach_focuses_the_targeted_pane() {
         Duration::from_secs(10),
         "render client up (mouse reporting enabled)",
     );
-    let mut got = wait_for_output(&host, b"second tool", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"second tool",
+        Duration::from_secs(10),
+        "awaiting second tool",
+    );
     screen_stable(
         &host,
         &mut got,
@@ -1535,7 +1554,7 @@ fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
     );
     // The strip shows both tabs once the seed and its trailing repaint
     // burst have settled.
-    let mut got = wait_for_output(&host, b"main", Duration::from_secs(10));
+    let mut got = expect_output(&host, b"main", Duration::from_secs(10), "awaiting main");
     screen_stable(
         &host,
         &mut got,
@@ -1558,7 +1577,12 @@ fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
     host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
     host.to_child.flush().ok();
     // The prefill is painted after the prompt's title.
-    let shown = wait_for_output(&host, b"> build", Duration::from_secs(10));
+    let shown = expect_output(
+        &host,
+        b"> build",
+        Duration::from_secs(10),
+        "awaiting > build",
+    );
     let (grid, _) = reconstructed_screen(&shown, 24, 80);
     assert!(
         grid.iter().any(|row| row.contains("> build")),
@@ -1581,10 +1605,11 @@ fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
         .write_all(b"\r")
         .expect("Enter on the prefilled name");
     host.to_child.flush().ok();
-    let refused = wait_for_output(
+    let refused = expect_output(
         &host,
         b"tab name already in use: build",
         Duration::from_secs(10),
+        "awaiting tab name already in use: build",
     );
     let (_, ever) = reconstructed_screen(&refused, 24, 80);
     assert!(
@@ -1664,7 +1689,12 @@ fn render_mode_attach_by_window_name_shows_that_tab() {
         Duration::from_secs(10),
         "render client up (mouse reporting enabled)",
     );
-    let mut got = wait_for_output(&host, b"windownamed-solo-READY", Duration::from_secs(10));
+    let mut got = expect_output(
+        &host,
+        b"windownamed-solo-READY",
+        Duration::from_secs(10),
+        "awaiting windownamed-solo-READY",
+    );
     let (grid, _) = reconstructed_screen(&got, 24, 80);
     assert!(
         grid.iter()
@@ -1715,9 +1745,14 @@ fn render_mode_attach_by_a_name_two_tabs_hold_refuses_with_both() {
         "ambiguous window target: twin (matching: {}, {})",
         twins[0], twins[1]
     );
-    let got = wait_for_output(&host, expected.as_bytes(), Duration::from_secs(10));
+    let got = expect_output(
+        &host,
+        expected.as_bytes(),
+        Duration::from_secs(10),
+        "awaiting expected",
+    );
     assert_eq!(
-        child_exit(&mut host, Duration::from_secs(10)),
+        child_exit(&mut host, common::CEILING),
         Some(1),
         "a name two tabs hold refuses the attach; output: {}",
         String::from_utf8_lossy(&got)
