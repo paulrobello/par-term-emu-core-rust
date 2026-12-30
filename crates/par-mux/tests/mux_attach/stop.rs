@@ -1051,16 +1051,19 @@ fn a_render_client_deletes_its_image_after_sigstop_bg_fg() {
     assert!(deleted < left, "{:?}", String::from_utf8_lossy(after));
 }
 
+// A macOS pty master answers 0 to FIONREAD; TIOCOUTQ gives its unread bytes.
+#[cfg(not(target_vendor = "apple"))]
+use libc::FIONREAD as UNREAD_BYTES;
+#[cfg(target_vendor = "apple")]
+use libc::TIOCOUTQ as UNREAD_BYTES;
+
 /// Wait until output nobody reads stops arriving: the client's write blocks.
 fn wait_output_full(host: &AttachHost) {
     let master = host.master.as_raw_fd().expect("master fd");
     let queued = || {
         let mut bytes: libc::c_int = 0;
         // SAFETY: reads a count into the integer passed.
-        assert_eq!(
-            unsafe { libc::ioctl(master, libc::FIONREAD, &mut bytes) },
-            0
-        );
+        assert_eq!(unsafe { libc::ioctl(master, UNREAD_BYTES, &mut bytes) }, 0);
         bytes
     };
     let deadline = Instant::now() + common::CEILING;

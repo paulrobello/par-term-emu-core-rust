@@ -713,9 +713,11 @@ impl Session {
             // still answers, under its new window.
             TmuxNotification::WindowClose { window_id } if *window_id == self.window => {
                 if !self.read_pane_info() {
-                    self.exited = Some(None);
+                    self.exited.get_or_insert(None);
                     self.output_fence = None;
-                    self.end_shown_program();
+                    if !self.dead_reset {
+                        self.end_shown_program();
+                    }
                 }
                 status_dirty.mark();
             }

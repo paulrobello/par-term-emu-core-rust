@@ -914,6 +914,25 @@ fn a_closed_shown_window_shows_the_exit_and_a_window_chord_leaves_it() {
     );
 }
 
+/// A window's only pane exits by itself: the %window-close that follows keeps
+/// the exit code and writes nothing more to the host.
+#[test]
+fn the_window_close_after_an_exit_keeps_its_code() {
+    let (_rx, mut session) = scripted_passthrough("pt-exit3", &[("pane-info -t %0", "!err")]);
+    let exited = TmuxNotification::PaneExited {
+        pane_id: "%0".to_string(),
+        exit_code: Some(3),
+    };
+    assert!(session.handle_event(&exited, &mut StatusDirty(false)));
+    let _ = HOST_BYTES.take();
+    let closed = TmuxNotification::WindowClose {
+        window_id: "@0".to_string(),
+    };
+    assert!(session.handle_event(&closed, &mut StatusDirty(false)));
+    assert_eq!(session.exited, Some(Some(3)), "the exit cue");
+    assert_eq!(HOST_BYTES.take().escape_ascii().to_string(), "");
+}
+
 /// The shown pane of a split is killed and the window survives: the layout
 /// change moves the view to the window's marked pane.
 #[test]
