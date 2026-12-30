@@ -14,7 +14,7 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
-use crate::mux::client::{closing_flags, colors_token};
+use crate::mux::client::{closing_flags, colors_token, hidden_keyboard_token};
 use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream_bounded, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
@@ -88,6 +88,7 @@ pub struct StreamDecoder {
     open: Option<(u32, Vec<String>)>,
     keyboard: Option<(u16, u8)>,
     colors: Option<String>,
+    hidden_keyboard: Option<(Vec<u16>, u16)>,
     /// The export generation of the last replay reply that named one.
     fence: Option<u64>,
     /// What the last later reply's closing line said, if it was a replay.
@@ -103,6 +104,11 @@ pub(crate) struct ReplayFlags {
     pub(crate) keyboard: Option<(u16, u8)>,
     /// Its program colours, see [`StreamDecoder::colors`].
     pub(crate) colors: Option<String>,
+    /// The main screen's keyboard state, see
+    /// [`StreamDecoder::hidden_keyboard`].
+    // Read by the attach popup, which not every build has.
+    #[cfg_attr(not(feature = "attach"), allow(dead_code))]
+    pub(crate) hidden_keyboard: Option<(Vec<u16>, u16)>,
 }
 
 impl StreamReader {
@@ -121,6 +127,11 @@ impl StreamReader {
     /// See [`StreamDecoder::colors`].
     pub fn colors(&self) -> Option<&str> {
         self.decoder.colors()
+    }
+
+    /// See [`StreamDecoder::hidden_keyboard`].
+    pub fn hidden_keyboard(&self) -> Option<(&[u16], u16)> {
+        self.decoder.hidden_keyboard()
     }
 
     /// The next event, or `Ok(None)` at EOF.
@@ -168,6 +179,16 @@ impl StreamDecoder {
         self.colors.as_deref()
     }
 
+    /// The main screen's keyboard flag stack (oldest first) and flags as the
+    /// seed reply's header named them (`kbdmain=`), which the pane holds back
+    /// while its alternate screen is shown. `None` when there is none, before
+    /// the seed, from an older daemon, and for a malformed token.
+    pub fn hidden_keyboard(&self) -> Option<(&[u16], u16)> {
+        self.hidden_keyboard
+            .as_ref()
+            .map(|(stack, flags)| (stack.as_slice(), *flags))
+    }
+
     /// The flags of the [`StreamEvent::Reply`] just returned, `Some` when
     /// that reply is a replay: its body is the screen, where the replies to
     /// size reports and input have none.
@@ -202,6 +223,7 @@ impl StreamDecoder {
                             reflow,
                             keyboard,
                             colors,
+                            hidden_keyboard: hidden_keyboard_token(line.split_whitespace().skip(3)),
                         });
                     }
                     return Some(StreamEvent::Reply { ok, body });
@@ -214,6 +236,9 @@ impl StreamDecoder {
                 self.colors = body
                     .first()
                     .and_then(|header| colors_token(header.split_whitespace()));
+                self.hidden_keyboard = body
+                    .first()
+                    .and_then(|header| hidden_keyboard_token(header.split_whitespace()));
                 return Some(seed_event(&body));
             }
             _ => {}
@@ -1132,7 +1157,8 @@ mod tests {
             Some(ReplayFlags {
                 reflow: true,
                 keyboard: None,
-                colors: None
+                colors: None,
+                hidden_keyboard: None
             })
         );
         assert!(!output(&mut decoder, 7));
@@ -1164,6 +1190,22 @@ mod tests {
         );
         let replay = decoder.replay_flags().expect("a replay");
         assert_eq!(replay.colors.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn the_main_screens_keyboard_state_rides_the_seed_header_and_the_replay_close() {
+        let mut decoder = StreamDecoder::default();
+        let header = "pane %3 80x24 gen=1 kbdmain=0,5 colors= kbd=0 mok=0";
+        feed(&mut decoder, &["%begin 1 1 1", header, "%end 1 1 1"]);
+        assert_eq!(decoder.hidden_keyboard(), Some((&[0][..], 5)));
+        let close = "%end 1 2 1 gen=7 kbdmain=3 colors= kbd=1 mok=0";
+        feed(&mut decoder, &["%begin 1 2 1", "screen", close]);
+        let replay = decoder.replay_flags().expect("a replay");
+        assert_eq!(replay.hidden_keyboard, Some((vec![], 3)));
+        let close = "%end 1 3 1 gen=8 kbdmain=x kbd=1 mok=0";
+        feed(&mut decoder, &["%begin 1 3 1", "screen", close]);
+        let replay = decoder.replay_flags().expect("a replay");
+        assert_eq!(replay.hidden_keyboard, None, "malformed");
     }
 
     #[test]

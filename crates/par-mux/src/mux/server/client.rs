@@ -1446,23 +1446,27 @@ impl Connection {
             // carry it, and an escape there would reach observers' terminals.
             // A finished process asked for nothing.
             let dead = pane.dead();
-            let seed_item =
-                |seed: &str,
-                 cols: usize,
-                 rows: usize,
-                 generation: u64,
-                 (colors, keyboard, modify_other_keys): &(String, u16, u8)| {
-                    let body = format!(
-                        "pane {pane_id} {cols}x{rows}{} gen={generation} colors={colors} \
+            let seed_item = |seed: &str,
+                             cols: usize,
+                             rows: usize,
+                             generation: u64,
+                             (hidden, colors, keyboard, modify_other_keys): &(
+                String,
+                String,
+                u16,
+                u8,
+            )| {
+                let body = format!(
+                    "pane {pane_id} {cols}x{rows}{} gen={generation}{hidden} colors={colors} \
                      kbd={keyboard} mok={modify_other_keys}\n{seed}",
-                        exited.as_deref().unwrap_or_default()
-                    );
-                    format!(
-                        "{}{}",
-                        stream_marker(pane_id),
-                        emit_block(command_number, &body, true)
-                    )
-                };
+                    exited.as_deref().unwrap_or_default()
+                );
+                format!(
+                    "{}{}",
+                    stream_marker(pane_id),
+                    emit_block(command_number, &body, true)
+                )
+            };
             // The seed must reach this client BEFORE any %output the seed
             // does not already reflect, and every %output enqueue needs
             // the clients lock — so the ORDERING needs the lock, not the
@@ -1493,9 +1497,10 @@ impl Connection {
                     broadcast::seed_tail(&term),
                     self.output_epoch.breaks(pane_id),
                     if dead {
-                        (String::new(), 0, 0)
+                        (String::new(), String::new(), 0, 0)
                     } else {
                         (
+                            hidden_keyboard_token(&term),
                             program_colors(&term),
                             term.keyboard_flags(),
                             term.modify_other_keys_mode(),
