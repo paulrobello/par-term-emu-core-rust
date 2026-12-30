@@ -130,6 +130,33 @@ impl Conn {
     }
 }
 
+/// Wait until `pane`'s shell has printed: keys written before a fresh
+/// shell reads can be lost. The reply's own `%` lines are not the screen.
+fn wait_prompt(socket: &std::path::Path, pane: &str) {
+    common::wait_daemon(
+        socket,
+        &format!("capture-pane -t {pane}"),
+        |reply: &str| {
+            reply
+                .lines()
+                .any(|l| !l.starts_with('%') && !l.trim().is_empty())
+        },
+        common::CEILING,
+        "the pane's first prompt",
+    );
+}
+
+/// `wait-output` for `marker`. The daemon gives up before the connection's
+/// read timeout does, so a miss fails with its reason.
+fn wait_output(ctl: &mut Conn, pane: &str, marker: &str) {
+    let budget = (common::CEILING - Duration::from_secs(10)).as_millis();
+    let reply = ctl.command(&format!("wait-output -t {pane} -m {marker} -T {budget}"));
+    assert!(
+        reply.last().is_some_and(|l| l.starts_with("%end")),
+        "never saw {marker} on {pane}: {reply:?}"
+    );
+}
+
 /// A daemon with one session whose window is split: panes A and B.
 fn two_panes(tag: &str) -> (MuxFixture, common::DaemonGuard, Conn, String, String) {
     let fixture = MuxFixture::new(tag);
@@ -209,16 +236,8 @@ fn several_observers_each_get_only_their_panes_output() {
         );
     }
 
-    // Keys written before a fresh pane's shell reads can be lost: type
-    // once each pane has printed its prompt.
     for pane in [&a, &b] {
-        common::wait_daemon(
-            fixture.socket(),
-            &format!("capture-pane -t {pane}"),
-            |screen: &str| !screen.trim().is_empty(),
-            common::CEILING,
-            "the pane's first prompt",
-        );
+        wait_prompt(fixture.socket(), pane);
     }
     ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
     ctl.command(&format!("send-keys -t {b} Enter"));
@@ -256,13 +275,7 @@ fn a_mirrors_replay_request_moves_its_output_to_that_pane() {
     let mut plain = Conn::connect(fixture.socket());
     mirror.command(&format!("pane-info -t {a} -M"));
     for pane in [&a, &b] {
-        common::wait_daemon(
-            fixture.socket(),
-            &format!("capture-pane -t {pane}"),
-            |screen: &str| !screen.trim().is_empty(),
-            common::CEILING,
-            "the pane's first prompt",
-        );
+        wait_prompt(fixture.socket(), pane);
     }
     let mut mirrored = mirror.command(&format!("refresh-client -t {b} -G"));
     plain.command(&format!("refresh-client -t {b} -G"));
@@ -296,13 +309,7 @@ fn a_mirror_gets_only_its_panes_output() {
     let mut mirror = Conn::connect(fixture.socket());
     mirror.command(&format!("pane-info -t {a} -M"));
     for pane in [&a, &b] {
-        common::wait_daemon(
-            fixture.socket(),
-            &format!("capture-pane -t {pane}"),
-            |screen: &str| !screen.trim().is_empty(),
-            common::CEILING,
-            "the pane's first prompt",
-        );
+        wait_prompt(fixture.socket(), pane);
     }
     ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
     ctl.command(&format!("send-keys -t {b} Enter"));
@@ -327,13 +334,7 @@ fn clear_history_is_sent_to_control_and_observe_clients() {
     let (fixture, _daemon, mut ctl, a, _b) = two_panes("obs-clear");
     let mut observer = Conn::connect(fixture.socket());
     observer.command(&format!("observe-pane -t {a}"));
-    common::wait_daemon(
-        fixture.socket(),
-        &format!("capture-pane -t {a}"),
-        |screen: &str| !screen.trim().is_empty(),
-        common::CEILING,
-        "the pane's first prompt",
-    );
+    wait_prompt(fixture.socket(), &a);
 
     let mut other = Conn::connect(fixture.socket());
     let reply = other.command(&format!("clear-history -t {a}"));
@@ -1078,7 +1079,7 @@ fn refresh_client_replay_stays_ordered_under_output() {
 /// code.
 fn terminal_after_a_stream(
     tag: &str,
-    end: impl FnOnce(&mut Conn, &str, u32),
+    end: impl FnOnce(&mut Conn, &std::path::Path, &str, u32),
 ) -> (par_term_emu_core::terminal::Terminal, u32) {
     let (seen, code) = bytes_of_a_stream(tag, end);
     let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
@@ -1087,7 +1088,10 @@ fn terminal_after_a_stream(
 }
 
 /// What the observed terminal received, and `observe`'s exit code.
-fn bytes_of_a_stream(tag: &str, end: impl FnOnce(&mut Conn, &str, u32)) -> (Vec<u8>, u32) {
+fn bytes_of_a_stream(
+    tag: &str,
+    end: impl FnOnce(&mut Conn, &std::path::Path, &str, u32),
+) -> (Vec<u8>, u32) {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::Read;
     let (fixture, _daemon, mut ctl, a, _b) = two_panes(tag);
@@ -1117,6 +1121,7 @@ fn bytes_of_a_stream(tag: &str, end: impl FnOnce(&mut Conn, &str, u32)) -> (Vec<
     });
     // The seed is the stream's first write: once it shows, the stream is on.
     let mut seen = rx.recv_timeout(common::CEILING).expect("the seed");
+    wait_prompt(fixture.socket(), &a);
     ctl.command(&format!(
         "send-keys -t {a} -l \"printf '\\033[>5u\\033[>4;2m\\033[?1000h\\033[?2004h\\033[?25l'; echo MODES''ON\""
     ));
@@ -1128,7 +1133,12 @@ fn bytes_of_a_stream(tag: &str, end: impl FnOnce(&mut Conn, &str, u32)) -> (Vec<
             seen.extend(bytes);
         }
     }
-    end(&mut ctl, &a, child.process_id().expect("observe pid"));
+    end(
+        &mut ctl,
+        fixture.socket(),
+        &a,
+        child.process_id().expect("observe pid"),
+    );
     let deadline = Instant::now() + common::CEILING;
     let code = loop {
         if let Some(status) = child.try_wait().expect("observe status") {
@@ -1166,7 +1176,7 @@ fn assert_left_usable(
 
 #[test]
 fn a_stream_on_a_terminal_resets_it_when_the_pane_closes() {
-    let left = terminal_after_a_stream("ttykill", |ctl, pane, _| {
+    let left = terminal_after_a_stream("ttykill", |ctl, _, pane, _| {
         ctl.command(&format!("kill-pane -t {pane}"));
     });
     assert_left_usable(left, 0);
@@ -1174,7 +1184,7 @@ fn a_stream_on_a_terminal_resets_it_when_the_pane_closes() {
 
 #[test]
 fn a_stream_on_a_terminal_resets_it_when_the_daemon_exits() {
-    let left = terminal_after_a_stream("ttyexit", |ctl, _, _| {
+    let left = terminal_after_a_stream("ttyexit", |ctl, _, _, _| {
         ctl.send("kill-server");
     });
     assert_left_usable(left, 0);
@@ -1182,7 +1192,7 @@ fn a_stream_on_a_terminal_resets_it_when_the_daemon_exits() {
 
 #[test]
 fn a_stream_on_a_terminal_resets_it_on_ctrl_c() {
-    let left = terminal_after_a_stream("ttyint", |_, _, pid| {
+    let left = terminal_after_a_stream("ttyint", |_, _, _, pid| {
         // SAFETY: signals the child this test spawned and has not reaped.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) };
     });
@@ -1196,12 +1206,13 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let (fixture, _daemon, mut ctl, a, _b) = two_panes("piped");
+    wait_prompt(fixture.socket(), &a);
     // A read loop holds the screen still, so both streams seed the same one.
     ctl.command(&format!(
         "send-keys -t {a} -l \"printf '\\033[>5u\\033[?1000h'; echo READY''NOW; while read -r l; do echo got-$l; done\""
     ));
     ctl.command(&format!("send-keys -t {a} Enter"));
-    ctl.command(&format!("wait-output -t {a} -m READYNOW"));
+    wait_output(&mut ctl, &a, "READYNOW");
     let (mut reader, _writer) = open(fixture.socket(), &a, false).expect("stream opens");
     // `open` only sends the request: the seed says the daemon has taken it.
     let mut expected = match reader.next_event().expect("stream reads") {
@@ -1221,7 +1232,7 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
     stdout.read_exact(&mut got).expect("the seed");
     ctl.command(&format!("send-keys -t {a} -l 'LASTLINE'"));
     ctl.command(&format!("send-keys -t {a} Enter"));
-    ctl.command(&format!("wait-output -t {a} -m got-LASTLINE"));
+    wait_output(&mut ctl, &a, "got-LASTLINE");
     ctl.command(&format!("kill-pane -t {a}"));
     loop {
         match reader.next_event().expect("stream reads") {
@@ -1241,7 +1252,7 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
 /// The seed writes no blanks, so a terminal is cleared before it.
 #[test]
 fn a_stream_on_a_terminal_does_not_mix_with_what_was_there() {
-    let (seen, _) = bytes_of_a_stream("ttystale", |ctl, pane, _| {
+    let (seen, _) = bytes_of_a_stream("ttystale", |ctl, _, pane, _| {
         ctl.command(&format!("kill-pane -t {pane}"));
     });
     let seed_end = seen
@@ -1264,16 +1275,17 @@ fn a_stream_on_a_terminal_does_not_mix_with_what_was_there() {
 /// before the new one's output.
 #[test]
 fn a_stream_on_a_terminal_resets_it_at_a_respawn() {
-    let (seen, _) = bytes_of_a_stream("ttyspawn", |ctl, pane, _| {
+    let (seen, _) = bytes_of_a_stream("ttyspawn", |ctl, socket, pane, _| {
         ctl.command(&format!(
             "send-keys -t {pane} -l \"printf '\\033[?1049h\\033[5;10r\\033[3g\\033]11;#400000\\007'; echo ALT''ON\""
         ));
         ctl.command(&format!("send-keys -t {pane} Enter"));
-        ctl.command(&format!("wait-output -t {pane} -m ALTON"));
+        wait_output(ctl, pane, "ALTON");
         ctl.command(&format!("respawn-pane -k -t {pane}"));
+        wait_prompt(socket, pane);
         ctl.command(&format!("send-keys -t {pane} -l \"echo FRE''SH\""));
         ctl.command(&format!("send-keys -t {pane} Enter"));
-        ctl.command(&format!("wait-output -t {pane} -m FRESH"));
+        wait_output(ctl, pane, "FRESH");
         ctl.command(&format!("kill-pane -t {pane}"));
     });
     let fresh = seen
@@ -1296,11 +1308,12 @@ fn a_stream_on_a_terminal_resets_it_at_a_respawn() {
 #[test]
 fn a_pane_stream_seed_names_the_keyboard_state() {
     let (fixture, _daemon, mut ctl, a, _b) = two_panes("kbdseed");
+    wait_prompt(fixture.socket(), &a);
     ctl.command(&format!(
         "send-keys -t {a} -l \"printf '\\033[>5u\\033[>4;2m\\033]11;#102030\\007'; echo KBD''ON; cat\""
     ));
     ctl.command(&format!("send-keys -t {a} Enter"));
-    ctl.command(&format!("wait-output -t {a} -m KBDON"));
+    wait_output(&mut ctl, &a, "KBDON");
     let mut observer = Conn::connect(fixture.socket());
     let reply = observer.command(&format!("observe-pane -t {a}"));
     let header = reply
