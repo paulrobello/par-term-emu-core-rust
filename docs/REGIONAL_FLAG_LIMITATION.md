@@ -241,26 +241,27 @@ if grapheme::is_regional_indicator(c) {
 }
 ```
 
-**Regional Indicator Detection:**
+**Shaped Row Detection:**
 
-The screenshot renderer includes special detection for regional indicators to enable shaped rendering:
+The screenshot renderer shapes a row that has a cell only the shaper draws right:
 
 ```rust
 // From crates/par-term-emu-core/src/screenshot/renderer.rs
-fn row_has_regional_indicators(grid: &Grid, row: usize) -> bool {
-    // scans cells (and their combining chars) directly for U+1F1E6..=U+1F1FF,
+fn row_needs_shaping(grid: &Grid, row: usize) -> bool {
+    // scans the cells (and their combining chars) for a regional indicator,
+    // or an emoji with combining characters (a skin tone or a ZWJ sequence),
     // avoiding a per-row String allocation
 }
 ```
 
-**Shaped Line Rendering:**
+**Shaped Row Rendering:**
 
-Rows containing regional indicators are rendered through the swash text shaper (`crates/par-term-emu-core/src/screenshot/shaper.rs`) instead of cell-by-cell glyph painting, so a flag renders as a single shaped glyph:
+On such a row, each run of adjacent emoji cells is shaped with the emoji font through the swash text shaper (`crates/par-term-emu-core/src/screenshot/shaper.rs`), so a flag, a skin-tone emoji or a ZWJ sequence the font has renders as one picture:
 
-- `Renderer::render_grid` routes a row to `render_shaped_line` when the `TextShaper` is available and `row_has_regional_indicators` is true; all other rows use normal cell rendering
-- `render_shaped_line` takes the row's text (`grid.row_text`), and `TextShaper::shape_line` splits it into same-font runs (regular, emoji, CJK — the "line sharding" step) before shaping each run with swash
-- Shaped glyph clusters are byte offsets, mapped back through a character index to a grid column (via `unicode_width_config::char_width`) so each glyph lands on its cell's x position
-- Backgrounds and text decorations are still drawn from the grid cells; the shaped pass only replaces the glyph painting
+- `Renderer::render_placed` routes the row to `render_flag_row` when the `TextShaper` is available and `row_needs_shaping` is true; all other rows use normal cell rendering
+- `render_flag_row` draws every other cell character by character, and `render_emoji_run` passes a run's text to `TextShaper::shape_line`
+- A sequence the font lacks shows its first character, and a flag it lacks keeps both letters
+- Backgrounds and text decorations are drawn from the grid cells; the shaped pass only replaces the glyph painting
 
 ### Frontend Implementation
 

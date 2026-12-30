@@ -906,7 +906,7 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
    - **Library**: Swash (pure Rust text shaping and font rendering)
    - **Purpose**: Shapes runs of emoji cells, so that multi-codepoint sequences such as flags become one glyph. Other text is rasterized character by character, and ligatures are not drawn
    - **Features**:
-     - Flag emoji from pairs of Regional Indicators (🇺🇸 🇨🇳 🇯🇵)
+     - Flags from pairs of Regional Indicators (🇺🇸 🇨🇳 🇯🇵), skin-tone emoji and ZWJ sequences
      - Shapes with the emoji font only
      - Glyph output with cluster and offset information
      - Pure Rust implementation (no C dependencies, no HarfBuzz)
@@ -915,7 +915,7 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
    - **Purpose**: Converts terminal grid to image pixels
    - **Features**:
      - Hybrid rendering: character-based (fast) + line-based shaping (complex emoji)
-     - Regional Indicator detection for automatic text shaping
+     - Shapes rows with flags, skin-tone or joined emoji (`row_needs_shaping`)
      - Full text attribute support (bold, italic, underline styles, colors)
      - Cursor rendering (block, underline, bar styles)
      - Sixel graphics rendering (pixels and half-block modes)
@@ -1009,7 +1009,7 @@ graph TD
     A["screenshot::render_terminal"]
     B[Create Renderer<br/>FontCache + TextShaper + Config]
     C[For each grid row]
-    D{Contains Regional<br/>Indicators?}
+    D{Flag, skin tone or<br/>joined emoji?}
     E[Swash text shaping<br/>- Extract line text<br/>- Shape with TextShaper<br/>- Render positioned glyphs]
     F[Fast character rendering<br/>For each cell:<br/>- Resolve colors<br/>- Render background<br/>- Render character<br/>- Render decorations]
     G[Render Sixel graphics]
@@ -1048,17 +1048,17 @@ graph TD
     class J active
 ```
 
-### Text Shaping Pipeline (Flag Emoji)
+### Text Shaping Pipeline (Flags, Skin Tones, ZWJ Emoji)
 
 ```mermaid
 graph TD
-    A[Line with Regional<br/>Indicators detected]
+    A[Line with a flag, skin tone<br/>or joined emoji detected]
     B[Take each run of<br/>adjacent emoji cells]
     C[Collect the run's text]
     D[TextShaper::shape_line]
     E[For each run:<br/>- Shape with swash and the emoji font<br/>- Extract glyph IDs + positions]
     F[For each shaped glyph:<br/>- FontCache::get_glyph_by_id<br/>- Apply x_offset, y_offset<br/>- Render with alpha blending]
-    G[Line rendered with<br/>its flags joined]
+    G[Line rendered with<br/>its sequences joined]
 
     A --> B
     B --> C

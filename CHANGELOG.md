@@ -61,6 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saved pane record has `resumed_agent`, `Reply` has `colors` and `PaneInfoRow`
   has `label`. Update struct literals and exhaustive patterns. (`fdb8f524`,
   `890a79a5`, `a21219c9`, `7b8cd27b`)
+- Rust: `ScreenshotConfig::use_bold_color`, `::bold_brightening` and
+  `::faint_text_alpha` are now `Option<bool>`, `Option<bool>` and `Option<f32>`,
+  default `None`, which takes the terminal's setting (a bare grid renders with
+  `false`, `false`, `0.5`). The `with_*` builders set `Some`.
+- Python: `ScreenshotConfig(use_bold_color=, bold_brightening=,
+  faint_text_alpha=)` and the `faint_text_alpha` argument of `screenshot()` and
+  `screenshot_to_file()` default to `None`, the terminal's setting. A call that
+  names none of the three draws as before.
+- Rust: `TerminalSnapshot` has the new public fields `title_stack`,
+  `sixel_display_mode`, `attribute_change_extent` and `drop_target_reporting`
+  (none is serialized), `PaneChrome` has `divider`, and par-mux's
+  `mux::client::Reply` has `hidden_keyboard`. Update struct literals and
+  exhaustive patterns.
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337
@@ -380,7 +393,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web page: it stops reconnecting to a `pane-N` session once the server says
   the pane does not exist. (`b8e829b2`)
 - Streaming: viewers of a par-mux pane also get, at join, the colors a program
-  set before the first viewer connected, the user variables the badge names,
+  set before the first viewer connected, the pane's user variables,
   Sixel display mode, the DECSACE extent, the Kitty keyboard flag stack (up to
   16 entries) and relative Kitty placements with their parent. A respawned
   program's keyboard flags replace the old one's. (`864b05fc`, `a21219c9`,
@@ -427,6 +440,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments survive the logout or reboot race; and a pane that cannot be
   restored keeps one notice. (`b829d73a`, `890a79a5`, `770361f3`, `2481aa28`,
   `5e323d5a`)
+- par-mux attach: with shared dividers (`pane-borders` off, `pane-gaps` 0,
+  `scrollbar-gutter` off) the divider no longer hides the last column of a left
+  pane and the last row of a top pane. The daemon reserves them.
+- par-mux attach: the main screen's Kitty keyboard flags survive an attach or a
+  resize while a full-screen program runs, in render mode, popups and
+  passthrough.
+- par-mux attach: text typed right after a chord reaches the dialog the chord
+  opens. The window, join and workspace pickers open at once and keep what you
+  type while the daemon answers.
+- par-mux attach: leaving the pane colour palette shows a colour changed
+  elsewhere meanwhile, a program with focus reporting is told after a reconnect
+  that it has the focus, a wide character under the edge of a dialog, label or
+  divider no longer covers it, a huge copy-mode count no longer wraps around,
+  and CSI u keypad codes decode as the Kitty protocol defines them. F13 and up
+  and media keys type nothing.
+- par-mux attach, passthrough mode: a client that attaches or switches later
+  shows the colours the program set with OSC 4, 10 and 11, and it no longer
+  stays on a pane or window that another client killed.
+- par-mux attach: a client that reconnects after an eviction and finds its
+  window gone lands on another window, or exits with `[exited]`, instead of
+  reporting a lost daemon. A reconnect closes an open popup.
+- par-mux attach: under a wrapper script the shell's `fg` is no longer lost
+  while the client is still stopping, which left the terminal dead.
+- par-mux: closing a window or session that stands before the selected one no
+  longer moves the selection to the next one.
+- par-mux: `load-layout` ends the running programs before the stored ones run,
+  so a server can take its port back (not on Windows), and fits the windows of
+  attached clients to their sizes.
+- par-mux: `respawn-pane -k` of a pane that is moved to another window meanwhile
+  starts its new program.
+- par-mux: an agent's session identity is saved when it is reported, so a logout
+  or crash no longer loses the conversation. A control character in a blocked
+  message no longer makes the resume fail, and a reported transcript path that
+  is a FIFO no longer stops pane reaping and plugin hook timeouts.
+- par-mux: `machine remove` keeps the comments that a blank line sets apart from
+  the removed profile, the header of config.toml included. A saved `--session`
+  that starts with a dash works with `--machine <label> attach`, and an empty
+  one is refused.
+- par-mux: `plugin install` records a local source as an absolute path, so
+  `plugin update` reads the same plugin from any directory.
+- par-mux: a start reports the daemon running only once it answers a command. A
+  daemon that dies during startup now fails a plain start with exit 1.
+- Streaming: refreshes, full snapshots and lag resyncs are built off the async
+  runtime, at most half the cores at a time, so they no longer stall other
+  viewers. A viewer that sends a large message slowly is no longer closed as
+  silent.
+- Streaming uploads: a slow upload no longer fails while other panes of the
+  daemon print without pause.
+- Streaming: a `workspace-active` viewer follows every change of the active
+  pane, window, session or workspace, and can type in the pane it switches to
+  while the previous pane's program is not reading. Input the streamer had not
+  yet sent to the previous pane is dropped.
+- Streaming: a viewer that joins, refreshes or lags while a full-screen program
+  runs keeps the shell's Kitty keyboard flags when it ends, and also receives
+  Sixel display mode and the DECSACE extent.
+- Streaming: a title saved by a program no longer brings back a cleared
+  `select-pane -T` title, a resize keeps the program's saved titles, colour
+  palettes and named progress bars, and a reset of the mirror sends
+  `zone_closed` for an open zone. A pane switch, respawn or reconnect removes
+  the progress bars.
+- A new host theme no longer replaces a program's OSC 10/11 colour that equals
+  the old theme's.
+- Instant Replay keeps the title stack, Sixel display mode, DECSACE extent and
+  drop-target reporting, and no longer loses a title, link or other string when
+  a snapshot falls inside its terminator.
+- A resize with a zero dimension now changes nothing.
+- Kitty keyboard flag 8 set without flag 1 selects the Kitty key encoding. Plain
+  text keys are still sent as text.
+- `get_paragraph_at` on an empty row, or outside the screen, returns an empty
+  string instead of joining the paragraphs around it.
+- Python: `decode_server_message` keeps `workspace`, `project` and `pane_label`
+  in agent dicts.
+- Trigger action templates copy captured text as it is, so `$n` in terminal
+  output is no longer replaced again, which could turn a short line into
+  hundreds of MB. `$10` is group 10 when there is one.
+- A trigger's `set_variable` action keeps the user variable limits (256
+  variables, 1 MiB), skips an empty name and raises `user_var_changed`.
+- A `fire_once_per_line` trigger no longer fires again when text is added
+  elsewhere on its line.
+- `regex_search` and triggers no longer count a row's unused cells as text, so
+  `$` matches at the end of the printed line.
+- URL and e-mail detection and `get_url_at` leave out surrounding brackets,
+  quotes and trailing punctuation. `detect_file_paths` reports a path only where
+  a word starts and none inside a URL, and `detect_semantic_items` no longer
+  reports pieces of a longer hex value as git hashes.
+- Screenshots: `faint_text_alpha`, `use_bold_color`, `bold_color` and
+  `bold_brightening` take effect, and SVG applies the link and bold colors, bold
+  brightening and the faint alpha.
+- Screenshots: combining marks are kept with custom and fallback fonts,
+  skin-tone and ZWJ emoji are joined, the cursor covers both cells of a wide
+  character, vertical box lines have no gaps, and images shown through Kitty
+  Unicode placeholders are drawn (raster formats).
+- Placing a Kitty image again is no longer slowed by relative placements, and
+  grey PNG and JPEG images decode several times faster.
+- `ED 0`, `ED 1` and `DECSED 0`/`1` remove the Sixel and iTerm2 images whose
+  cells they erase whole.
+- Kitty `i=0` and `P=0` mean no id and no parent, and a gap set on the root
+  frame no longer becomes the gap of frames sent without `z=`.
+- A Sixel colour definition also selects the colour.
+- Web terminal: after a workspace switch the page no longer restores the
+  previous pane's mouse and paste modes, it wraps where the pane does after an
+  erase or tab at the last column, and it gives emoji the width the pane does.
+  A dropped file reports its cell to a program that asked for drop reports, and
+  colours taken back with XTPOPCOLORS or a full reset are restored.
+- Shell integration: bash no longer hangs after `set -k`, a readonly `LC_ALL`
+  causes no errors or lost marks in bash and zsh, a nested shell of one with
+  `set -a` or `all_export` is marked, and fish 3.1 and older mark a command
+  ended by Ctrl-C.
+- Shell integration installer: a commented-out block no longer counts as
+  installed, and `~/.bashrc` is always written (plus an existing login file when
+  `.bashrc` was missing).
+- `examples/shell_integration.py` reports the working directory again, the shell
+  integration README's troubleshooting check works, and it states the licence of
+  the scripts and installer (GPL-2.0-or-later, the project is MIT).
 
 ### Changed
 - The graphics count limit applies to the primary and the alternate screen
@@ -455,6 +582,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `set-environment` and `new-session -e` refuse an assignment over
   131072 bytes, which no program could be started with, and a restore drops
   such a saved value. (`53c471e5`)
+- An encoded JPEG pays the image decode allowance `1 + scans / 32` times its
+  pixels, so a progressive JPEG with many scans costs more of it.
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
@@ -476,7 +605,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Neither has a Python binding. (`5774428a`, `c1c5a382`, `e63ff69b`)
 - C ABI 10, additive: `ptec_terminal_encode_paste` (removes paste end markers),
   `ptec_terminal_mouse_encoding` with `TERM_MOUSE_ENCODING_*`, and
-  `ptec_terminal_focus_tracking`. The shared library SONAME is now `.so.10`.
+  `ptec_terminal_focus_tracking`, and `ptec_terminal_set_pixel_size` and
+  `ptec_terminal_set_default_colors`, with which a host answers `CSI 14 t`,
+  `CSI 16 t`, `OSC 10` and `OSC 11`. The shared library SONAME is now `.so.10`.
   (`b5df4e39`, `8d3fd1d1`)
 - par-mux: `new-window --transient` (feature token `transient`) makes a scratch
   window that is not saved. (`fdb8f524`)
@@ -489,6 +620,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_host_default_colors`, `keyboard_push_sequences` and
   `badge::badge_format_variables`. None has a Python binding. (`355b9a65`,
   `e0992b96`, `5fc823d5`)
+- par-mux wire: `kbdmain=` on a replay's closing line and on the
+  `observe-pane`/`control-pane` header while the alternate screen is shown, and
+  the `refresh-client` size report's `divider=1` (feature token `divider`).
+- Rust: `Terminal::hidden_keyboard_state`, `set_hidden_keyboard_state`,
+  `open_zone` and `saved_state_sequences`, `StreamReader::hidden_keyboard`, and
+  `PaneChrome::interior_beside` and `pty_size_beside`. None has a Python
+  binding.
 
 ## [0.105.0] - 2026-12-27
 
