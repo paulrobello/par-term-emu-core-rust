@@ -31,6 +31,9 @@ impl StreamingServer {
         // restore history, cursor and modes as `initial_screen` does.
         // A reset keeps our terminal's custom tab stops. The prefix goes on
         // after the trim, which needs the restore sequence at the start.
+        // The web page relies on the content starting with OSC 104: it takes
+        // the input modes from such content alone, so the content must set
+        // every one that is on. The page's reset turns the others off.
         let (cols, rows) = terminal.size();
         let tabs = default_tab_stops(cols);
         // The reset keeps the viewer's default colors.

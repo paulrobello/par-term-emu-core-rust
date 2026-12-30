@@ -255,9 +255,10 @@ const DEFAULT_BORDER_THEME: BorderTheme = {
 };
 
 // Modes that change how xterm.js encodes input, by their modeChanged names, as
-// the DECSET that turns each on. A screen refresh resets xterm and carries no
-// modes, so they are re-applied after it. xterm.js does its own mouse and focus
-// reporting from these; the page must not add a second encoder.
+// the DECSET that turns each on. A screen refresh resets xterm, and content from
+// an older server carries no modes, so the page re-applies them after it.
+// xterm.js does its own mouse and focus reporting from these; the page must not
+// add a second encoder.
 const INPUT_MODE_SEQUENCES: Readonly<Record<string, string>> = {
   mouse_x10: '\x1b[?9h',
   mouse_normal: '\x1b[?1000h',
@@ -282,6 +283,9 @@ const MOUSE_TRACKING_MODES: readonly string[] = [
 // Private OSC bracketing a mode restore, so the focus report xterm.js sends on
 // seeing 1004 is not passed on: nothing about this viewer's focus changed.
 const MODE_RESTORE_OSC = 7717;
+// Refresh content that starts with this (OSC 104) restores the input modes
+// itself: build_refresh_replies writes it first.
+const SERVER_RESTORES_MODES = '\x1b]104\x07';
 // xterm.js lists only the active buffer's markers, so a reset of the page's own
 // leaves the alternate screen first: that clears its markers.
 const SCREEN_RESET = '\x1b[?47l\x1bc';
@@ -1539,12 +1543,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // follows the refresh with the border snapshot, which must apply
           // once xterm laid the screen out.
           // The content may restore modes itself, so it sits inside the same
-          // bracket as this page's own list (which older servers rely on).
+          // bracket as this page's own list, which only older servers need.
           // The reset is part of the stream, so it lands after the output
           // already queued; CAN ends a sequence that output cut off.
           queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}${SCREEN_RESET}` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
+            // The page's list can be another pane's: the reply shows the pane
+            // of a switch whose reset its cut dropped.
+            if (content.startsWith(SERVER_RESTORES_MODES)) inputModesRef.current.clear();
             queueWrite({ kind: 'write', restore: true, data: content });
           }
           reappliedModesRef.current = new Set(inputModesRef.current);
