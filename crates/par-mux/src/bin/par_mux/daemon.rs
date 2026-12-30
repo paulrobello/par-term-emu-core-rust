@@ -3170,6 +3170,7 @@ mod stop_daemon_tests {
         // test instead of hanging it.
         let (answer, answered) = std::sync::mpsc::channel();
         let probe = path.clone();
+        let started = Instant::now();
         std::thread::spawn(move || {
             let wait = Duration::from_millis(500);
             let stop = stop_daemon_within(&probe, wait, wait, &|| None)
@@ -3186,6 +3187,12 @@ mod stop_daemon_tests {
         let (stop, lost) = answered
             .recv_timeout(std::time::Duration::from_secs(90))
             .expect("the stop ignored its deadline");
+        // timing: under the 10 s reply timeout a lost budget falls back to.
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "the stop outlived its own budget: {:?}",
+            started.elapsed()
+        );
         let (kind, message) = stop.expect_err("a busy daemon is not \"not running\"");
         assert_eq!(kind, std::io::ErrorKind::TimedOut);
         assert!(message.contains("did not exit within"), "{message}");
