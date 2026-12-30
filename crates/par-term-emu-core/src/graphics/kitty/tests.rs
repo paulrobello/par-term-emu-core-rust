@@ -3539,3 +3539,41 @@ fn a_root_gap_set_first_is_not_the_default_gap() {
         assert_eq!(animation.default_delay_ms, 40, "{root_first}");
     }
 }
+
+/// The stored cells of the virtual placement that `keys` makes of a 25x45
+/// image on 10x20 cells, through `a=p` and through `a=T`.
+fn virtual_cells(keys: &str) -> [(usize, usize); 2] {
+    ["a=p", "a=T"].map(|action| {
+        let mut term = crate::terminal::Terminal::new(20, 8);
+        term.set_cell_dimensions(10, 20);
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let data = STANDARD.encode(vec![255u8; 25 * 45 * 4]);
+        let size = "f=32,s=25,v=45,i=1";
+        if action == "a=p" {
+            term.process(format!("\x1b_Ga=t,{size},q=2;{data}\x1b\\").as_bytes());
+            term.process(format!("\x1b_Ga=p,i=1,U=1,q=2{keys}\x1b\\").as_bytes());
+        } else {
+            term.process(format!("\x1b_Ga=T,{size},U=1,q=2{keys};{data}\x1b\\").as_bytes());
+        }
+        let all = term.graphics_store().all_virtual_placements();
+        assert_eq!(all.len(), 1, "{action} {keys}");
+        let placement = all.values().next().unwrap();
+        (placement.width, placement.height)
+    })
+}
+
+#[test]
+fn a_virtual_placement_takes_missing_cells_from_the_image() {
+    for (keys, cols, rows) in [("", 3, 3), (",c=0,r=0", 3, 3), (",r=2", 3, 2), (",c=7,r=1", 7, 1)] {
+        assert_eq!(virtual_cells(keys), [(cols, rows); 2], "{keys:?}");
+    }
+}
+
+#[test]
+fn a_virtual_placement_is_held_to_the_largest_image() {
+    let max = crate::graphics::MAX_IMAGE_DIMENSION;
+    assert_eq!(
+        virtual_cells(",c=4294967295,r=4294967295"),
+        [(max, max); 2]
+    );
+}
