@@ -3425,7 +3425,7 @@ fn wait_output_does_not_block_other_clients() {
     let waiter = std::thread::spawn(move || {
         cmd(
             &socket_path,
-            &format!("wait-output -t {wait_pane} -m 'PARKED-DONE$' -T {DRIVEN_MS}"),
+            &format!("wait-output -t {wait_pane} -r 'PARKED-DONE$' -T {DRIVEN_MS}"),
         )
     });
     std::thread::sleep(Duration::from_millis(500));

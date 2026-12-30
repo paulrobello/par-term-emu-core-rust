@@ -1051,6 +1051,7 @@ mod tests {
             let _conn = listener.accept().unwrap();
             let _ = released.recv_timeout(crate::mux::test_wait::CEILING);
         });
+        let started = std::time::Instant::now();
         let code = run(
             &path,
             "%0",
@@ -1062,6 +1063,12 @@ mod tests {
             },
         );
         assert_eq!(code, 2);
+        // timing: under the 10 s reply timeout a lost budget falls back to.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "the call outlived its own budget: {:?}",
+            started.elapsed()
+        );
         // The peer still holds: the call ended on its own deadline.
         assert!(
             !held.is_finished(),

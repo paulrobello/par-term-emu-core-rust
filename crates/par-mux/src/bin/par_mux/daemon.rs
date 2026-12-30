@@ -3130,6 +3130,7 @@ mod stop_daemon_tests {
             let _conn = listener.accept().unwrap();
             let _ = released.recv_timeout(std::time::Duration::from_secs(90));
         });
+        let started = std::time::Instant::now();
         let err = stop_daemon_within(
             &path,
             std::time::Duration::from_millis(700),
@@ -3139,6 +3140,12 @@ mod stop_daemon_tests {
         .expect_err("a wedged daemon must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not exit within"));
+        // timing: under the 10 s reply timeout a lost budget falls back to.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "the call outlived its own budget: {:?}",
+            started.elapsed()
+        );
         // The peer still holds: the call ended on its own deadline.
         assert!(
             !held.is_finished(),

@@ -203,8 +203,13 @@ fn turn_modes_on(
     // The prompt after the marker too: pane output still on its way reaches
     // the host after a later stop.
     read_until(host, seen, "the pane's modes and prompt", |bytes| {
-        host_terminal(bytes)
-            .content()
+        // Without the status row, whose session name has a `$` of its own.
+        let screen = host_terminal(bytes).content();
+        screen
+            .lines()
+            .take(23)
+            .collect::<Vec<_>>()
+            .join("\n")
             .rsplit_once("MODESON")
             .is_some_and(|(_, after)| after.contains('$'))
     });

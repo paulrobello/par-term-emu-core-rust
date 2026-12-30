@@ -1072,15 +1072,17 @@ mod run_command_tests {
             std::thread::sleep(Duration::from_secs(30));
             drop(stream);
         });
+        // Long enough that one budget per section (20 s) cannot pass for one.
+        let budget = std::time::Duration::from_secs(4);
         let started = std::time::Instant::now();
 
-        let code = run_status_budgeted(&daemon.path, TEST_BUDGET);
+        let code = run_status_budgeted(&daemon.path, budget);
 
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(
-            // timing: under one 10 s reply bound; per-section waits took 51 s.
-            started.elapsed() < std::time::Duration::from_secs(8),
-            "status waited {:?} for a {TEST_BUDGET:?} budget",
+            // timing: one budget with room; per-section waits take five.
+            started.elapsed() < budget * 3,
+            "status waited {:?} for a {budget:?} budget",
             started.elapsed()
         );
     }
