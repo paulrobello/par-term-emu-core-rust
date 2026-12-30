@@ -371,3 +371,16 @@ def test_shell_integration_file_names_its_licence(name: str) -> None:
     assert "GPL-2.0-or-later" in text, name
     if name.endswith(".bash"):
         assert "Permission is hereby granted" in text, name
+
+
+# r5-embed-01: fish takes a status subcommand without dashes only from 2.5 on,
+# and the script promises 2.3.
+def test_fish_status_subcommands_have_dashes() -> None:
+    bare = re.compile(r"\bstatus\s+(is-|current-|filename|function|line-number)")
+    found = [
+        line.strip()
+        for line in SCRIPTS["fish"].read_text().splitlines()
+        if not line.lstrip().startswith("#") and bare.search(line)
+    ]
+
+    assert not found, found

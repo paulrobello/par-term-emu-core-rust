@@ -238,7 +238,8 @@ if begin; status --is-interactive; and \
           # fish 3.1 and older run no fish_postexec after a Ctrl-C that ends the
           # job: a prompt that fish draws ends the command then. To the
           # terminal, not into the prompt text, which fish can draw again.
-          if set -q __par_term_emu_ran; and status is-command-substitution
+          # (fish before 2.5 needs the dashes)
+          if set -q __par_term_emu_ran; and status --is-command-substitution
             set -e __par_term_emu_ran
             set -e __par_term_emu_mode_marked
             par_term_emu_status $code >/dev/tty
