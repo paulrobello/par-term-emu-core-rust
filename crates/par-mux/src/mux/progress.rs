@@ -161,9 +161,10 @@ pub(crate) fn print_mode_argv(agent: &str, argv: &[String]) -> bool {
             .any(|arg| arg == "-p" || arg == "--print" || arg.starts_with("--print="))
 }
 
-/// A transcript file's current stamp, or `None` when it cannot be stat'ed.
+/// A transcript file's current stamp, or `None` when it cannot be stat'ed
+/// or is not a regular file.
 fn transcript_stamp(path: &Path) -> Option<TranscriptStamp> {
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     // A modification time before the epoch reads as "unchanged forever"
     // rather than wrapping.
     let modified_ms = metadata
@@ -182,6 +183,19 @@ fn transcript_stamp(path: &Path) -> Option<TranscriptStamp> {
 /// generously-line-wrapped one.
 const IN_FLIGHT_TAIL_BYTES: u64 = 64 * 1024;
 
+/// Open a reported transcript path for reading, a regular file only. The
+/// path is the agent's word, and a blocking open of a FIFO never returns:
+/// this runs on the cadence worker, which also reaps.
+fn open_transcript(path: &Path) -> Option<(std::fs::File, u64)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok().filter(|m| m.is_file())?;
+    Some((file, metadata.len()))
+}
+
 /// Whether the transcript's last request-or-reply entry is an open
 /// request — the agent waiting on its model. Claude Code writes an
 /// `api-request` entry when a turn's request starts and `assistant`
@@ -193,10 +207,9 @@ const IN_FLIGHT_TAIL_BYTES: u64 = 64 * 1024;
 /// flight, and an unknown entry type is never evidence of anything.
 fn transcript_request_in_flight(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Some((mut file, len)) = open_transcript(path) else {
         return false;
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     if len == 0
         || file
             .seek(SeekFrom::Start(len.saturating_sub(IN_FLIGHT_TAIL_BYTES)))
@@ -205,7 +218,12 @@ fn transcript_request_in_flight(path: &Path) -> bool {
         return false;
     }
     let mut buf = Vec::new();
-    if file.read_to_end(&mut buf).is_err() {
+    // Bounded: the file can grow while it is read.
+    if file
+        .take(IN_FLIGHT_TAIL_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return false;
     }
     // None = no marker seen yet; Some(false) = open request;
@@ -595,6 +613,27 @@ mod tests {
 
     /// The transcript stamp carries the modification time and the length,
     /// and an unreadable path is no stamp at all.
+    /// r5-daemon-01: nothing ever writes to this FIFO, so a blocking open
+    /// of it never returns.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_transcript_neither_blocks_nor_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = (transcript_request_in_flight(&path), transcript_stamp(&path));
+            let _ = tx.send((read.0, read.1.is_some()));
+        });
+        let read = rx
+            .recv_timeout(crate::mux::test_wait::CEILING)
+            .expect("the FIFO was opened without blocking");
+        assert_eq!(read, (false, false));
+    }
+
     #[test]
     fn the_transcript_stamp_reads_mtime_and_length() {
         let dir = tempfile::tempdir().expect("tempdir");
