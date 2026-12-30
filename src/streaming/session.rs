@@ -658,13 +658,20 @@ fn newest_keyboard_entries(stack: &[u16]) -> &[u16] {
 }
 
 /// The protocol state a screen restore leaves to its caller: the keyboard flag
-/// stack, so the viewer follows a program's pop, and the current flags. The web
-/// page relies on `CSI > 4 ;` being in every refresh, so it is written even
-/// when it is 0.
+/// stack, so the viewer follows a program's pop, the current flags, and the
+/// modes that change what later output does. The web page relies on
+/// `CSI > 4 ;` being in every refresh, so it is written even when it is 0.
 pub(crate) fn keyboard_state_sequences(terminal: &Terminal) -> String {
     let newest = newest_keyboard_entries(terminal.keyboard_stack());
     let mut out = keyboard_push_sequences(newest, terminal.keyboard_flags());
     out.push_str(&format!("\x1b[>4;{}m", terminal.modify_other_keys_mode()));
+    // Only when on: every frame that carries this follows a reset.
+    if terminal.sixel_display_mode() {
+        out.push_str("\x1b[?80h");
+    }
+    if terminal.attribute_change_extent_is_stream() {
+        out.push_str("\x1b[1*x");
+    }
     out
 }
 
@@ -3341,6 +3348,44 @@ mod tests {
             viewer.process(b"\x1b[<u");
             assert_eq!(viewer.keyboard_flags(), 3, "{name}");
         }
+    }
+
+    /// Sixel display mode and the DECSACE extent change what later output
+    /// does, so a late viewer has to hold them.
+    #[test]
+    fn late_viewers_get_the_sixel_display_mode_and_the_decsace_extent() {
+        let (session, terminal) = producing_session();
+        let mut text = "\x1b[H".to_string() + &"x".repeat(160);
+        text.push_str("\x1b[?80h\x1b[1*x\x1b[5;1H");
+        terminal.write().process(text.as_bytes());
+        let after: &[u8] = b"\x1b[1;5;2;10;7$r\x1bPq#0;2;100;0;0#0!40~-!40~-!40~-\x1b\\AFTER";
+        let seen = |term: &Terminal| {
+            let reversed = (0..2)
+                .flat_map(|row| (0..80).map(move |col| (col, row)))
+                .filter(|&(col, row)| {
+                    let cell = term.active_grid().get(col, row);
+                    cell.is_some_and(|cell| cell.flags().reverse())
+                })
+                .count();
+            (reversed, term.cursor().row)
+        };
+        let viewers = late_viewers(&session, &terminal);
+        terminal.write().process(after);
+        let want = seen(&terminal.read());
+        for (name, mut viewer) in viewers {
+            viewer.process(after);
+            assert_eq!(seen(&viewer), want, "{name}");
+        }
+    }
+
+    /// With both modes off nothing is added.
+    #[test]
+    fn modes_that_are_off_add_nothing_to_the_replayed_state() {
+        let terminal = Terminal::new(80, 24);
+        assert_eq!(
+            keyboard_state_sequences(&terminal),
+            keyboard_push_sequences(&[], 0) + "\x1b[>4;0m"
+        );
     }
 
     /// A viewer gets the whole keyboard stack, so it follows a nested
