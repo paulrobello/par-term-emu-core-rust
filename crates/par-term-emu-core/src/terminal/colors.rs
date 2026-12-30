@@ -63,6 +63,7 @@ impl Terminal {
         self.change_defaults(|term| {
             term.theme.default_fg = color;
             term.theme.configured_fg = Some(color);
+            term.theme.program_dynamic[0] = false;
         });
     }
 
@@ -76,6 +77,7 @@ impl Terminal {
         self.change_defaults(|term| {
             term.theme.default_bg = color;
             term.theme.configured_bg = Some(color);
+            term.theme.program_dynamic[1] = false;
         });
     }
 
@@ -85,21 +87,13 @@ impl Terminal {
         self.change_defaults(|term| {
             let theme = &mut term.theme;
             if let Some(color) = fg {
-                if theme.default_fg
-                    == theme
-                        .configured_fg
-                        .unwrap_or(Color::Named(NamedColor::White))
-                {
+                if !theme.program_dynamic[0] {
                     theme.default_fg = color;
                 }
                 theme.configured_fg = Some(color);
             }
             if let Some(color) = bg {
-                if theme.default_bg
-                    == theme
-                        .configured_bg
-                        .unwrap_or(Color::Named(NamedColor::Black))
-                {
+                if !theme.program_dynamic[1] {
                     theme.default_bg = color;
                 }
                 theme.configured_bg = Some(color);
@@ -129,37 +123,16 @@ impl Terminal {
     }
 
     /// The OSC 4, 10, 11 and 12 sequences for the colours a program set:
-    /// what a screen restore leaves out. OSC 4 covers every entry a program
-    /// set, also one that equals the host's colour; OSC 10 to 12 cover a
-    /// colour that differs from the host's. Empty when there are none, so a
-    /// host theme is never sent as a program's colour.
+    /// what a screen restore leaves out. A colour a program set is included
+    /// also when it equals the host's. Empty when there are none, so a host
+    /// theme is never sent as a program's colour.
     pub fn program_color_sequences(&self) -> String {
         let theme = &self.theme;
-        let host = crate::terminal::ColorThemeState::default();
-        let mut out = String::new();
-        for (index, (r, g, b)) in &theme.program_palette {
-            out += &format!("\x1b]4;{index};#{r:02x}{g:02x}{b:02x}\x07");
-        }
-        let mut set = |code: &str, color: Color, base: Color| {
-            if color != base {
-                let (r, g, b) = color.to_rgb();
-                out += &format!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x07");
-            }
-        };
-        let configured = [
-            ("10", theme.default_fg, theme.configured_fg, host.default_fg),
-            ("11", theme.default_bg, theme.configured_bg, host.default_bg),
-            (
-                "12",
-                theme.cursor_color,
-                theme.configured_cursor,
-                host.cursor_color,
-            ),
-        ];
-        for (code, color, configured, built_in) in configured {
-            set(code, color, configured.unwrap_or(built_in));
-        }
-        out
+        color_sequences(
+            &theme.program_palette,
+            [theme.default_fg, theme.default_bg, theme.cursor_color],
+            theme.program_dynamic,
+        )
     }
 
     /// The palette entries a program set with OSC 4, by index.
@@ -176,6 +149,7 @@ impl Terminal {
     pub fn set_cursor_color(&mut self, color: Color) {
         self.theme.cursor_color = color;
         self.theme.configured_cursor = Some(color);
+        self.theme.program_dynamic[2] = false;
     }
 
     /// Get link/hyperlink color
@@ -555,6 +529,26 @@ impl Terminal {
             mode,
         }
     }
+}
+
+/// OSC 4 for every entry of `palette`, then OSC 10, 11 and 12 for each of the
+/// `dynamic` colours a program set.
+fn color_sequences(
+    palette: &std::collections::BTreeMap<u8, (u8, u8, u8)>,
+    dynamic: [Color; 3],
+    program_set: [bool; 3],
+) -> String {
+    let mut out = String::new();
+    for (index, (r, g, b)) in palette {
+        out += &format!("\x1b]4;{index};#{r:02x}{g:02x}{b:02x}\x07");
+    }
+    for ((code, color), set) in (10..).zip(dynamic).zip(program_set) {
+        if set {
+            let (r, g, b) = color.to_rgb();
+            out += &format!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x07");
+        }
+    }
+    out
 }
 
 #[cfg(test)]

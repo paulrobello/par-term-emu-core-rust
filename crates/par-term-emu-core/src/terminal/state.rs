@@ -844,6 +844,8 @@ pub(crate) struct ColorPaletteSnapshot {
     pub(crate) default_bg: Color,
     /// Cursor color (OSC 12 target)
     pub(crate) cursor_color: Color,
+    /// Which of the three a program had set (OSC 10, 11, 12)
+    pub(crate) program_dynamic: [bool; 3],
     /// ANSI palette entries 0-15 (OSC 4 target)
     pub(crate) ansi_palette: [Color; 16],
     /// The palette entries a program had set (OSC 4)
@@ -865,6 +867,10 @@ pub(crate) struct ColorThemeState {
     pub(crate) configured_fg: Option<Color>,
     pub(crate) configured_bg: Option<Color>,
     pub(crate) configured_cursor: Option<Color>,
+    /// Whether a program set the foreground, background and cursor color
+    /// (OSC 10, 11, 12). Kept apart from the colors, because a value may
+    /// equal the host's.
+    pub(crate) program_dynamic: [bool; 3],
     /// ANSI color palette (0-15) - modified by OSC 4/104
     pub(crate) ansi_palette: [Color; 16],
     /// Embedder-configured palette (written by `set_ansi_palette_color`).
@@ -953,6 +959,7 @@ impl Default for ColorThemeState {
             configured_fg: None,
             configured_bg: None,
             configured_cursor: None,
+            program_dynamic: [false; 3],
             ansi_palette: Terminal::default_ansi_palette(),
             configured_palette: Terminal::default_ansi_palette(),
             program_palette: BTreeMap::new(),
