@@ -623,7 +623,11 @@ impl TriggerEngine {
                 TriggerAction::SetVariable { name, value } => {
                     let name = substitute_captures(name, &trigger_match.captures);
                     let value = substitute_captures(value, &trigger_match.captures);
-                    ctx.badge.session_variables.custom.insert(name, value);
+                    // As `OSC 1337 SetUserVar` does: the value comes from
+                    // terminal output, so it obeys the same limits.
+                    if !name.is_empty() {
+                        ctx.badge.set_user_var(name, value, ctx.events);
+                    }
                 }
                 TriggerAction::RunCommand { command, args } => {
                     let command = substitute_captures(command, &trigger_match.captures);

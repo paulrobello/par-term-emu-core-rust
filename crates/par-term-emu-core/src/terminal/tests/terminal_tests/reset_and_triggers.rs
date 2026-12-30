@@ -427,3 +427,67 @@ fn styled_export_omits_default_colors() {
         "explicit fg colors must still be emitted: {restore:?}"
     );
 }
+
+// --- A set_variable action keeps the limits of OSC 1337 SetUserVar ---
+
+fn set_variable_terminal(pattern: &str, name: &str, value: &str) -> Terminal {
+    use crate::terminal::trigger::TriggerAction;
+    let mut term = Terminal::new(80, 5);
+    crate::terminal::TriggerEngine::add_trigger(
+        &mut term,
+        "var".into(),
+        pattern.into(),
+        vec![TriggerAction::SetVariable {
+            name: name.into(),
+            value: value.into(),
+        }],
+    )
+    .unwrap();
+    term
+}
+
+/// Print `line` and scan it; return the names of the `UserVarChanged` events.
+fn changed_vars(term: &mut Terminal, line: &str) -> Vec<String> {
+    term.process(format!("{line}\r\n").as_bytes());
+    crate::terminal::TriggerEngine::process_trigger_scans(term);
+    term.poll_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            TerminalEvent::UserVarChanged { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn set_variable_action_keeps_the_user_var_count_limit() {
+    let mut term = set_variable_terminal(r"^(\w+)=(\w+)", "$1", "$2");
+    for i in 0..256 {
+        assert_eq!(
+            changed_vars(&mut term, &format!("k{i}=a")),
+            [format!("k{i}")]
+        );
+    }
+    assert!(changed_vars(&mut term, "more=a").is_empty());
+    assert_eq!(term.get_user_vars().len(), 256);
+    // A variable that exists stays changeable in a full table.
+    assert_eq!(changed_vars(&mut term, "k7=b"), ["k7"]);
+    assert_eq!(term.get_user_var("k7"), Some("b"));
+    assert!(changed_vars(&mut term, "k7=b").is_empty(), "same value");
+}
+
+#[test]
+fn set_variable_action_keeps_the_user_var_byte_limit() {
+    let value = "v".repeat(600 * 1024);
+    let mut term = set_variable_terminal(r"^(\w+)", "$1", &value);
+    assert_eq!(changed_vars(&mut term, "first"), ["first"]);
+    assert!(changed_vars(&mut term, "second").is_empty());
+    assert_eq!(term.get_user_vars().len(), 1);
+}
+
+#[test]
+fn set_variable_action_skips_an_empty_name() {
+    let mut term = set_variable_terminal(r"^=(\w*)", "$1", "x");
+    assert!(changed_vars(&mut term, "=").is_empty());
+    assert!(term.get_user_vars().is_empty());
+}
