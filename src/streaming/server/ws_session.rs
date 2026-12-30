@@ -442,6 +442,10 @@ impl StreamingServer {
                             // transition.
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
+                            // Read before the snapshot: output ahead of a
+                            // shutdown recorded by now is in the screen, and a
+                            // later one is still to arrive on `output_rx`.
+                            let ended = session.sent_shutdown();
                             let (frames, cut) = session.lag_resync(&output_rx);
                             output_cut = cut;
                             for frame in frames {
@@ -460,7 +464,7 @@ impl StreamingServer {
                             }
                             // The dropped messages may include the session's
                             // last one, which nothing repeats.
-                            if let Some(shutdown) = session.sent_shutdown() {
+                            if let Some(shutdown) = ended {
                                 let _ = client.send(shutdown).await;
                                 break;
                             }
@@ -1045,6 +1049,100 @@ mod tests {
     #[tokio::test]
     async fn a_viewer_that_lags_past_the_shutdown_is_told() {
         joining_viewer_is_told(200).await;
+    }
+
+    /// The next decoded message, or `None` once the server closes.
+    async fn next_message(
+        phone: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    ) -> Option<ServerMessage> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        match tokio::time::timeout(std::time::Duration::from_secs(90), phone.next())
+            .await
+            .expect("a frame")
+        {
+            Some(Ok(Message::Binary(bytes))) => {
+                Some(crate::streaming::proto::decode_server_message(&bytes).expect("decodes"))
+            }
+            Some(Ok(Message::Close(_))) | None => None,
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    /// Output broadcast while a lagged viewer is still being resynced reaches
+    /// it ahead of the `Shutdown` of a session that closes meanwhile.
+    #[tokio::test]
+    async fn output_during_a_lag_resync_goes_ahead_of_the_shutdown() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::clone(&terminal),
+            "127.0.0.1:0".to_string(),
+            crate::streaming::StreamingConfig {
+                keepalive_interval: 0,
+                ..Default::default()
+            },
+        ));
+        let session = server.sessions.get("default").expect("default session");
+
+        // Every frame is larger than the pipe, so the server is held in the
+        // send of whichever frame the phone has not read.
+        let (phone_io, connection_io) = tokio::io::duplex(16);
+        let mut phone =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let task = tokio::spawn(async move {
+            serving
+                .handle_test_ws(connection, &params)
+                .await
+                .expect("websocket session serves");
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            while session.broadcast_tx.receiver_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("viewer subscribes");
+        for _ in 0..200 {
+            session.broadcast(ServerMessage::bell());
+        }
+
+        // Nothing sends output before the lag, so the first is the resync's
+        // screen. The viewer presence follows it.
+        while !matches!(
+            next_message(&mut phone).await.expect("open"),
+            ServerMessage::Output { .. }
+        ) {}
+        // No await up to the close: the server is still inside the resync.
+        terminal.write().process(b"MARKER");
+        session.broadcast(ServerMessage::output("MARKER".to_string()));
+        assert!(server.close_session("default", "mux pane closed".to_string()));
+
+        let mut seen = Vec::new();
+        while let Some(msg) = next_message(&mut phone).await {
+            match msg {
+                // Its own frame, or part of a second resync's screen if the
+                // two broadcasts lag the viewer again.
+                ServerMessage::Output { data, .. } if data.contains("MARKER") => {
+                    seen.push("MARKER".to_string());
+                }
+                ServerMessage::Shutdown { reason } => seen.push(reason),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["MARKER", "mux pane closed"]);
+        drop(phone);
+        tokio::time::timeout(std::time::Duration::from_secs(90), task)
+            .await
+            .expect("the connection ends")
+            .expect("serving task");
     }
 
     /// `later == 0`: the session closes between the viewer's admission and
