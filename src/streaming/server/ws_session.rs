@@ -292,6 +292,9 @@ impl StreamingServer {
 
         // Setup keepalive timer
         let mut keepalive = Keepalive::new(self.config.keepalive_interval);
+        // Bytes read by the last keepalive tick: a frame still arriving
+        // shows only here, and no pong may go inside it.
+        let mut received = client.received();
         // IMP-001: a read-only connection that sends a write-class frame is
         // told so once per connection, instead of every frame vanishing
         // silently. Input the queue refuses is reported the same way.
@@ -566,7 +569,8 @@ impl StreamingServer {
                     if let Some(payload) = client.take_pong() {
                         keepalive.pong(&payload);
                     }
-                    if client.take_heard() {
+                    let read = std::mem::replace(&mut received, client.received());
+                    if client.take_heard() || read != received {
                         keepalive.heard();
                     }
                     // IMP-003: keepalive doubles as a liveness probe — a

@@ -27,19 +27,25 @@ const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 /// so one large frame would show no progress until the peer had drained it.
 const MAX_SOCKET_WRITE: usize = 64 * 1024;
 
-/// Bytes a connection's socket has accepted so far, and whether it refused
-/// the last write.
+/// Bytes a connection's socket has accepted so far, whether it refused the
+/// last write, and the bytes read from it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Progress(
     Arc<AtomicU64>,
     Arc<AtomicBool>,
     Arc<AtomicBool>,
     Arc<OnceLock<RawHandle>>,
+    Arc<AtomicU64>,
 );
 
 impl Progress {
     pub(super) fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
+    }
+
+    /// The bytes read from the peer so far.
+    pub(super) fn received(&self) -> u64 {
+        self.4.load(Ordering::Relaxed)
     }
 
     /// The bytes the peer has acknowledged: those the socket accepted, less
@@ -164,7 +170,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for ProgressIo<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.inner).poll_read(cx, buf);
+        let added = (buf.filled().len() - before) as u64;
+        self.progress.4.fetch_add(added, Ordering::Relaxed);
+        read
     }
 }
 
@@ -385,6 +395,11 @@ impl<T: WsTransport> Bounded<T> {
     /// The bytes the socket has accepted so far.
     pub(super) fn accepted(&self) -> u64 {
         self.progress.get()
+    }
+
+    /// The bytes read from the peer so far.
+    pub(super) fn received(&self) -> u64 {
+        self.progress.received()
     }
 
     /// The linger for this connection, or none after a stall, whose socket is

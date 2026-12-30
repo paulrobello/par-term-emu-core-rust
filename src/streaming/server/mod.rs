@@ -1136,6 +1136,8 @@ mod pass2_tests;
 pub(crate) mod refresh_tests;
 
 #[cfg(test)]
+mod keepalive_tests;
+#[cfg(test)]
 mod offload_tests;
 #[cfg(test)]
 mod teardown_tests;
