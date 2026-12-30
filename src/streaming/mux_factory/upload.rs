@@ -3,6 +3,7 @@
 
 use super::control::{command, MuxLines};
 use super::mirror::MirrorLink;
+use crate::mux::client::COMMAND_ONLY_PRELUDE;
 use crate::mux::ipc::connect_local_stream_bounded;
 use crate::mux::LocalStream;
 use crate::streaming::server::UploadForwarder;
@@ -89,13 +90,21 @@ struct UploadWorker {
 }
 
 impl UploadWorker {
-    fn connect(&mut self) -> io::Result<PipeConn> {
-        let deadline = Instant::now() + self.reply_timeout;
+    /// A connection that declines pane output: nothing reads it between
+    /// verbs, and the daemon evicts a connection that falls behind.
+    fn connect(&mut self, deadline: Instant) -> io::Result<PipeConn> {
         let stream = connect_local_stream_bounded(&self.socket, deadline).inspect_err(|_| {
             crate::streaming::metrics::Metrics::global().mux_socket_error("upload-connect");
         })?;
-        let writer = stream.try_clone()?;
+        let mut writer = stream.try_clone()?;
         let reader = MuxLines::spawn(stream)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match command(&mut writer, &reader, COMMAND_ONLY_PRELUDE, remaining) {
+            Ok(_) => {}
+            // An older daemon's %error: it pushes output all the same.
+            Err(err) if err.kind() == io::ErrorKind::Other => {}
+            Err(err) => return Err(err),
+        }
         Ok(PipeConn { writer, reader })
     }
 
@@ -152,7 +161,10 @@ impl UploadWorker {
             ));
         }
         let line = format!("upload-begin {} {total_bytes}", quote_upload_word(filename));
-        let (upload_id, fresh) = begin_on(self.connect()?, line, self.reply_timeout)?;
+        let deadline = Instant::now() + self.reply_timeout;
+        let conn = self.connect(deadline)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (upload_id, fresh) = begin_on(conn, line, remaining)?;
         *self.upload_id.lock() = Some(upload_id);
         self.conn = Some(fresh);
         Ok(upload_id)
@@ -437,7 +449,7 @@ mod tests {
                             let _ = aborting.send(());
                             std::thread::sleep(SLOW);
                         }
-                    } else {
+                    } else if !line.starts_with(crate::mux::client::COMMAND_ONLY_PRELUDE) {
                         break;
                     }
                     let reply = format!("%begin 0 1 1\n{begins}\n%end 0 1 1\n");
@@ -486,6 +498,12 @@ mod tests {
         let link = super::super::stream::tests::buffering_link();
         let pipe = MuxUploadPipe::new(link, socket, DEADLINE);
         assert_eq!(pipe.begin("a", 1).expect("begin"), 7);
+        // The connection declines pane output before anything else, or the
+        // daemon evicts it for the output nobody reads between verbs.
+        assert_eq!(
+            seen.recv_timeout(DEADLINE).expect("first line"),
+            crate::mux::client::COMMAND_ONLY_PRELUDE
+        );
         assert!(seen
             .recv_timeout(DEADLINE)
             .expect("begin")
@@ -495,6 +513,37 @@ mod tests {
             seen.recv_timeout(DEADLINE).expect("abort"),
             "upload-abort 7"
         );
+    }
+
+    /// A daemon too old for the prelude refuses it, and uploads still work.
+    #[test]
+    fn a_daemon_that_refuses_the_prelude_still_takes_an_upload() {
+        const DEADLINE: Duration = Duration::from_secs(60);
+        let dir = tempfile::Builder::new()
+            .prefix("par-up-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(1..)) {
+                    let reply: &[u8] = if line.starts_with("upload-") {
+                        b"%begin 0 1 1\n7\n%end 0 1 1\n"
+                    } else {
+                        b"%begin 0 1 1\nunknown flag\n%error 0 1 1\n"
+                    };
+                    let _ = reader.get_mut().write_all(reply);
+                    line.clear();
+                }
+            }
+        });
+        let link = super::super::stream::tests::buffering_link();
+        let pipe = MuxUploadPipe::new(link, socket, DEADLINE);
+        assert_eq!(pipe.begin("a", 1).expect("begin"), 7);
+        pipe.abort().expect("abort");
     }
 
     /// A begin the daemon answers after the caller gave up is aborted on the
