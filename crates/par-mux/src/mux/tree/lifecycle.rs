@@ -596,7 +596,8 @@ impl MuxTree {
     /// Phase 1 of `respawn-pane`: resolve the pane, refuse a live one
     /// without `kill`, and snapshot everything the restart needs. The
     /// caller DROPS the tree lock, spawns through the factory, and
-    /// re-locks for [`Self::complete_respawn`].
+    /// re-locks for [`Self::complete_respawn`]. `cwd` is the directory to
+    /// start in, chosen by the caller off the lock.
     pub fn begin_respawn(
         &mut self,
         pane: PaneId,
@@ -618,7 +619,6 @@ impl MuxTree {
             cols,
             rows,
             stored_command,
-            stored_cwd,
             user_title,
             border_color,
             restore_start_command,
@@ -633,7 +633,6 @@ impl MuxTree {
                 cols as u16,
                 rows as u16,
                 pane.spawn_command().map(str::to_string),
-                pane.respawn_cwd(),
                 pane.user_title().map(str::to_string),
                 pane.border_color().map(str::to_string),
                 pane.restore_start_command(),
@@ -654,7 +653,7 @@ impl MuxTree {
             command: command.or(stored_command),
             // `None` lets the factory's cwd apply, then the spawn's `$HOME`
             // fallback — where a fresh pane lands (SEC-128).
-            cwd: cwd.map(Path::to_owned).or(stored_cwd),
+            cwd: cwd.map(Path::to_owned),
             user_title,
             border_color,
             restore_start_command,

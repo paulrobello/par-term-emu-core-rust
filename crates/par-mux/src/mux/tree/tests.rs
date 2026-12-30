@@ -1450,7 +1450,7 @@ fn respawn_restarts_a_dead_pane_in_place() {
 }
 
 /// A live `sleep 60` pane, fed `OSC 7 file://{host}{dir}`, and the
-/// cwd `begin_respawn(-k)` plans for it (SEC-128).
+/// cwd `respawn-pane -k` picks for it (SEC-128).
 #[cfg(unix)]
 fn respawn_cwd_after_osc7(host: &str, dir: &std::path::Path) -> Option<PathBuf> {
     let mut tree = tree();
@@ -1479,11 +1479,16 @@ fn respawn_cwd_after_osc7(host: &str, dir: &std::path::Path) -> Option<PathBuf> 
         Some(dir.to_str().unwrap()),
         "the OSC 7 report was recorded"
     );
-    let plan = tree.begin_respawn(pane, true, None, None).unwrap();
+    let cwd = picked_respawn_cwd(&tree, pane);
     for id in [first, pane] {
         let _ = tree.pane_mut(id).unwrap().kill();
     }
-    plan.cwd
+    cwd
+}
+
+#[cfg(unix)]
+fn picked_respawn_cwd(tree: &MuxTree, pane: PaneId) -> Option<PathBuf> {
+    crate::mux::dir_check::first_usable_dir(tree.pane(pane).unwrap().cwd_candidates())
 }
 
 /// SEC-128: an OSC 7 cwd naming another host is program output about a
@@ -1534,9 +1539,9 @@ fn respawn_of_a_dead_pane_without_osc7_defers_the_cwd() {
         assert!(std::time::Instant::now() < deadline, "never reaped");
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let plan = tree.begin_respawn(pane, false, None, None).unwrap();
+    let cwd = picked_respawn_cwd(&tree, pane);
     let _ = tree.pane_mut(first).unwrap().kill();
-    assert_eq!(plan.cwd, None);
+    assert_eq!(cwd, None);
 }
 
 /// SEC-128: a local OSC 7 path that no longer exists is not used.

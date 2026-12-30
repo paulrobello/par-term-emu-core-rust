@@ -41,7 +41,11 @@ pub(crate) fn check_dirs(paths: impl IntoIterator<Item = PathBuf>) -> HashMap<Pa
             });
         waiting += usize::from(spawned.is_ok());
     }
-    let deadline = Instant::now() + LIMIT;
+    #[cfg(not(test))]
+    let limit = LIMIT;
+    #[cfg(test)]
+    let limit = blocking::limit_for(found.keys()).unwrap_or(LIMIT);
+    let deadline = Instant::now() + limit;
     while waiting > 0 {
         let left = deadline.saturating_duration_since(Instant::now());
         let Ok((path, state)) = receive.recv_timeout(left) else {
@@ -74,7 +78,7 @@ fn look(path: &Path) -> DirState {
 }
 
 #[cfg(test)]
-pub(crate) use blocking::block_checks_of;
+pub(crate) use blocking::{block_checks_of, hold_checks_of};
 
 /// Lets a test stand in for a mount that does not answer.
 #[cfg(test)]
@@ -82,33 +86,77 @@ mod blocking {
     use parking_lot::{Condvar, Mutex};
     use std::path::{Path, PathBuf};
 
-    static BLOCKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    static RELEASED: Condvar = Condvar::new();
+    struct Blocked {
+        dir: PathBuf,
+        held: bool,
+        waiting: usize,
+    }
+
+    static BLOCKED: Mutex<Vec<Blocked>> = Mutex::new(Vec::new());
+    static CHANGED: Condvar = Condvar::new();
 
     /// Checks of this directory and everything under it block until the
-    /// returned guard drops. Block a directory of your own (a tempdir): the
-    /// list is shared by every test in the binary.
+    /// returned guard drops, so their callers give up after the limit. Block a
+    /// directory of your own (a tempdir): the list is shared by every test in
+    /// the binary.
     pub(crate) fn block_checks_of(dir: &Path) -> Block {
-        BLOCKED.lock().push(dir.to_path_buf());
+        block(dir, false)
+    }
+
+    /// [`block_checks_of`], but the callers also keep waiting: for asserting
+    /// what else runs while a check is in progress.
+    pub(crate) fn hold_checks_of(dir: &Path) -> Block {
+        block(dir, true)
+    }
+
+    fn block(dir: &Path, held: bool) -> Block {
+        BLOCKED.lock().push(Blocked {
+            dir: dir.to_path_buf(),
+            held,
+            waiting: 0,
+        });
         Block(dir.to_path_buf())
     }
 
     pub(crate) struct Block(PathBuf);
 
+    impl Block {
+        /// Return once a check is blocked on this directory.
+        pub(crate) fn wait_for_a_check(&self) {
+            let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
+            let mut blocked = BLOCKED.lock();
+            while !blocked.iter().any(|b| b.dir == self.0 && b.waiting > 0) {
+                assert!(
+                    !CHANGED.wait_until(&mut blocked, deadline).timed_out(),
+                    "no check of {} began",
+                    self.0.display()
+                );
+            }
+        }
+    }
+
     impl Drop for Block {
         fn drop(&mut self) {
-            let mut blocked = BLOCKED.lock();
-            if let Some(at) = blocked.iter().position(|dir| *dir == self.0) {
-                blocked.remove(at);
-            }
-            RELEASED.notify_all();
+            BLOCKED.lock().retain(|b| b.dir != self.0);
+            CHANGED.notify_all();
         }
+    }
+
+    pub(super) fn limit_for<'a>(
+        mut paths: impl Iterator<Item = &'a PathBuf>,
+    ) -> Option<std::time::Duration> {
+        let blocked = BLOCKED.lock();
+        paths
+            .any(|path| blocked.iter().any(|b| b.held && path.starts_with(&b.dir)))
+            .then_some(crate::mux::test_wait::CEILING * 2)
     }
 
     pub(super) fn wait_while_blocked(path: &Path) {
         let mut blocked = BLOCKED.lock();
-        while blocked.iter().any(|dir| path.starts_with(dir)) {
-            RELEASED.wait(&mut blocked);
+        while let Some(found) = blocked.iter_mut().find(|b| path.starts_with(&b.dir)) {
+            found.waiting += 1;
+            CHANGED.notify_all();
+            CHANGED.wait(&mut blocked);
         }
     }
 }

@@ -386,30 +386,41 @@ pub(super) fn cmd_split_window(
     // Two-phase spawn (ARC-022): resolve + reserve under the lock, fork/exec
     // off it, re-lock to insert, wire, and shape the layout. A target killed
     // while the pane spawned fails the insert (the pane is killed tree-side).
-    let (plan, factory) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+    // The start directory is picked between two locks: a mount that does not
+    // answer must hold up this command only.
+    let (pane, candidates) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         // %N splits that pane, @N its window's active pane, $N the
         // session's active window's active pane, a name the pane-title match.
-        let pane = match guard.resolve_split_target(target) {
-            Ok(id) => id,
-            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
-        };
+        let pane = guard
+            .resolve_split_target(target)
+            .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
         // No `-c`: the daemon's split-start-dir setting picks the start
         // directory (an explicit `-c` always wins; `home-dir` and an
-        // unknown spelling keep the factory default). A setting source
-        // that is gone (a stale pane cwd, a workspace without a launch
-        // folder) keeps the factory default too.
-        let cwd = cwd.or_else(|| {
-            match mode.as_str() {
-                "previous-pane-dir" => guard.pane(pane).and_then(|p| p.persistence_cwd()),
-                "workspace-dir" => guard
-                    .workspace_of_pane(pane)
-                    .and_then(|ws| guard.workspace(ws))
-                    .and_then(|ws| ws.worktree.as_ref())
-                    .map(|link| link.checkout.clone()),
-                _ => None,
-            }
-            .filter(|dir| dir.is_dir())
-        });
+        // unknown spelling keep the factory default).
+        let candidates: Vec<PathBuf> = match mode.as_str() {
+            _ if cwd.is_some() => Vec::new(),
+            "previous-pane-dir" => guard
+                .pane(pane)
+                .map(|p| p.cwd_candidates())
+                .unwrap_or_default(),
+            "workspace-dir" => guard
+                .workspace_of_pane(pane)
+                .and_then(|ws| guard.workspace(ws))
+                .and_then(|ws| ws.worktree.as_ref())
+                .map(|link| link.checkout.clone())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        Ok((pane, candidates))
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
+    };
+    // A setting source that is gone (a stale pane cwd, a workspace without a
+    // launch folder) keeps the factory default.
+    let cwd = cwd.or_else(|| crate::mux::dir_check::first_usable_dir(candidates));
+    let (plan, factory) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         match guard.begin_split(
             pane,
             direction,
@@ -898,13 +909,26 @@ pub(super) fn cmd_respawn_pane(
     command: Option<String>,
 ) -> Outcome {
     let (cwd, note) = resolve_start_dir(start_dir);
-    // Phase 1: resolve, refuse a live pane, snapshot the restart plan.
+    // Pick the directory first, off the tree lock and before the old process
+    // is touched: a mount that does not answer must hold up this command only.
+    let (pane, candidates) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+        let pane = guard
+            .resolve_pane_target(pane)
+            .map_err(|err| Outcome::err(ctx, &err.to_string()))?;
+        let candidates = guard
+            .pane(pane)
+            .filter(|_| cwd.is_none())
+            .map(|p| p.cwd_candidates())
+            .unwrap_or_default();
+        Ok((pane, candidates))
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
+    };
+    let cwd = cwd.or_else(|| crate::mux::dir_check::first_usable_dir(candidates));
+    // Phase 1: refuse a live pane, snapshot the restart plan.
     let (plan, factory, mut old, stand_in, kills) =
         match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
-            let pane = match guard.resolve_pane_target(pane) {
-                Ok(id) => id,
-                Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
-            };
             let plan = guard
                 .begin_respawn(pane, kill, command, cwd.as_deref())
                 .map_err(|err| Outcome::err(ctx, &err.to_string()))?;

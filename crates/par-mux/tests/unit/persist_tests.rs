@@ -2155,8 +2155,11 @@ fn a_dead_panes_cwd_survives_restore_for_respawn() {
         Some(Path::new("/tmp")),
         "re-saving a restored dead pane keeps its cwd"
     );
-    let plan = restored.begin_respawn(pane_id, false, None, None).unwrap();
-    assert_eq!(plan.cwd.as_deref(), Some(Path::new("/tmp")));
+    let candidates = restored.pane(pane_id).unwrap().cwd_candidates();
+    assert_eq!(
+        crate::mux::dir_check::first_usable_dir(candidates).as_deref(),
+        Some(Path::new("/tmp"))
+    );
 }
 
 #[test]
