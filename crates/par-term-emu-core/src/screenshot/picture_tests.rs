@@ -1301,6 +1301,11 @@ fn a_cell_offset_adds_cells_to_an_unsized_image_but_not_to_half_blocks() {
     // An offset is held inside its cell.
     graphic.placement.y_offset = u32::MAX;
     assert_eq!(graphic.cell_span(size.0, size.1), (2, 2));
+    // An import may state any size for an image without pixels.
+    let mut huge = graphic.clone();
+    (huge.width, huge.height) = (u32::MAX as usize, u32::MAX as usize);
+    let max = crate::graphics::MAX_IMAGE_DIMENSION;
+    assert_eq!(huge.cell_span(size.0, size.1), (max, max));
     graphic.placement.y_offset = 10;
     graphic.scroll_offset_rows = 1;
     assert_eq!(graphic.visible_rgba(size).unwrap().1, 10);
