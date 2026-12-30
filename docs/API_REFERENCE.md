@@ -2655,7 +2655,7 @@ print(f"Snapshot at {info['timestamp']}, size: {info['estimated_size_bytes']} by
 
 The library provides a C-compatible FFI layer for embedding the terminal emulator in C/C++ applications. All types use `#[repr(C)]` for ABI stability, pinned by `_Static_assert`s against the Rust side. The authoritative reference is the cbindgen-generated header `include/terminal_core.h` (regenerate with `make ffi-header`; the `TERM_*` constants and layout asserts live in the hand-written `terminal_core_layout.h`) — see the [FFI Guide](FFI_GUIDE.md) for the full surface (lifecycle, the damage-driven render loop, key encoding, snapshots, observers, and the `make xcframework` iOS build).
 
-The C surface is at ABI v4: every function carries the `ptec_` prefix. The FFI Guide's "ABI Version" section has the version table and v3 migration notes.
+Every function of the C surface carries the `ptec_` prefix. The [FFI Guide's "ABI Version" section](FFI_GUIDE.md#abi-version) has the version table and v3 migration notes.
 
 ### SharedCell
 
@@ -2667,7 +2667,7 @@ A frozen cell value with text, colors, and attributes.
 | `text_len` | `u8` | Number of valid bytes in `text` |
 | `fg_r`, `fg_g`, `fg_b` | `u8` | Foreground display color: live palette, OSC 10 default, bold brightening |
 | `bg_r`, `bg_g`, `bg_b` | `u8` | Background display color: live palette, OSC 11 default |
-| `attrs` | `u16` | `TERM_CELL_*` attributes (bits 0-11) plus `TERM_ATTR_DEFAULT_FG`, `TERM_ATTR_DEFAULT_BG`, `TERM_ATTR_HAS_COMBINING` (bits 12-14) |
+| `attrs` | `u16` | `TERM_CELL_*` attributes (bits 0-11) plus `TERM_ATTR_DEFAULT_FG`, `TERM_ATTR_DEFAULT_BG`, `TERM_ATTR_HAS_COMBINING`, `TERM_ATTR_HAS_BORDERS` (bits 12-15) |
 | `width` | `u8` | Display width of the character (typically 1 or 2) |
 
 The colors come from the Rust resolvers the Python readbacks share:
