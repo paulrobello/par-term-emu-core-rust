@@ -1440,3 +1440,41 @@ fn a_session_report_is_saved_without_a_later_command() {
         },
     );
 }
+
+/// The daemon a restart leaves serving, after that restart asked the old one
+/// for its state directory, stops like any other: its panes are killed and
+/// its socket is removed.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_daemon_left_by_a_restart_that_asked_it_stops_cleanly() {
+    let fixture = MuxFixture::new("asked");
+    let _first = started(&fixture, &[]);
+    let _stop = StopOnDrop(&fixture);
+    ok(&mut connect(&fixture), "new-session -s work");
+    let out = output(at_home(&fixture, "home").args(["--restart", "--no-attach", "--keep-alive"]));
+    assert!(out.status.success(), "{out:?}");
+    wait_until_true("the successor serves", || has_session(&fixture, "work"));
+    // A pane slow to kill: the stop has to wait for it.
+    let pid_file = fixture.dir().join("pid");
+    let tmp = fixture.dir().join("pid.tmp");
+    let trap = format!(
+        "trap \"\" HUP; echo $$ > {} && mv {} {}",
+        tmp.display(),
+        tmp.display(),
+        pid_file.display()
+    );
+    type_line(&mut connect(&fixture), "%0", &trap);
+    wait_until_true("the pane ignores SIGHUP", || pid_file.exists());
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let out = output(at_home(&fixture, "home").arg("--stop"));
+    assert!(out.status.success(), "{out:?}\n{}", printed(&fixture));
+    wait_until_true("the socket is removed", || !fixture.socket().exists());
+    // SAFETY: signal 0 only asks whether the process is there.
+    wait_until_true("the pane's process is gone", || unsafe {
+        libc::kill(pid, 0) != 0
+    });
+}

@@ -347,15 +347,38 @@ fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf>
     })
 }
 
+/// Run a conversation with the daemon on its own thread and join it. macOS
+/// parks a thread on a libdispatch semaphore that a forked child cannot use,
+/// and a `MuxClient` reply wait parks, so a main thread that may still fork
+/// must not hold one itself. `join` does not park; `thread::scope` does.
+fn off_main_thread<T: Send + 'static>(
+    conversation: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    std::thread::Builder::new()
+        .name("mux-ask".to_string())
+        .spawn(conversation)?
+        .join()
+        .unwrap_or_else(|_| Err(std::io::Error::other("asking the daemon panicked")))
+}
+
+/// [`super::runners::daemon_state_dir`] for a process that may still fork.
+fn ask_state_dir(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    let path = path.to_path_buf();
+    off_main_thread(move || super::runners::daemon_state_dir(&path))
+}
+
 /// One command to the daemon on `path`, leaving this process single-threaded
 /// for the fork that follows.
 #[cfg(unix)]
-fn ask(path: &std::path::Path, command: &str) -> std::io::Result<par_mux::mux::Reply> {
-    let deadline = std::time::Instant::now() + par_mux::mux::client::REPLY_TIMEOUT;
-    let mut client = par_mux::mux::MuxClient::connect_bounded(path, deadline)?;
-    let reply = client.send_checked(command);
-    client.close_and_join();
-    reply
+fn ask(path: &std::path::Path, command: &'static str) -> std::io::Result<par_mux::mux::Reply> {
+    let path = path.to_path_buf();
+    off_main_thread(move || {
+        let deadline = std::time::Instant::now() + par_mux::mux::client::REPLY_TIMEOUT;
+        let mut client = par_mux::mux::MuxClient::connect_bounded(&path, deadline)?;
+        let reply = client.send_checked(command);
+        client.close_and_join();
+        reply
+    })
 }
 
 /// The environment of the daemon on `path`. A restart run in a pane would
@@ -1105,7 +1128,7 @@ impl DaemonLaunch {
         let deadline = std::time::Instant::now() + STOP_DEADLINE;
         let mut marked = false;
         let ask = || {
-            let answer = super::runners::daemon_state_dir(&self.path)?;
+            let answer = ask_state_dir(&self.path)?;
             Ok(answer.or_else(|| {
                 let dir = marked_restart(&self.path);
                 marked = dir.is_some();
@@ -1609,7 +1632,7 @@ impl DaemonLaunch {
         let flagged = self.cli.state_dir.is_some() && self.state_dir_pinned;
         let flag_state = flagged.then_some(self.state_path.as_path());
         let running_state = flagged
-            .then(|| super::runners::daemon_state_dir(&self.path).ok().flatten())
+            .then(|| ask_state_dir(&self.path).ok().flatten())
             .flatten()
             .map(|dir| match dir.as_str() {
                 "" => par_mux::mux::persist::state_file_path(&self.path),
@@ -2021,7 +2044,8 @@ enum Handover {
 /// Fork the process that finishes an in-pane restart into its own session,
 /// logging to `log`. The caller stays until the stop is over: as a pane's own
 /// command, leaving earlier would close the pane before the final save.
-/// Must run while the process is single-threaded, as [`fork_daemon`] must.
+/// Must run while the process is single-threaded, and its main thread must
+/// never have parked, as [`fork_daemon`] must: see there.
 #[cfg(unix)]
 fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
     use nix::unistd::{fork, setsid, ForkResult};
@@ -2150,6 +2174,10 @@ enum ForkOutcome {
 /// Must run while the process is still single-threaded (fork discipline);
 /// everything before serve mode — argument parsing, the `--stop` half of
 /// `--restart` — qualifies.
+///
+/// The main thread must also never have parked: on macOS the child inherits
+/// its parker's semaphore, whose kernel port it cannot use, and dies at its
+/// first park. Ask the daemon through [`off_main_thread`].
 ///
 /// stderr goes to `stderr_log` (the daemon log beside the state file)
 /// rather than `/dev/null`: after the fork nothing else carries the fresh
