@@ -614,11 +614,13 @@ impl OutputDecoder {
     }
 
     /// Whether no character is held.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
 
     /// The character held at the end of the output, as replacement text.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub(crate) fn take_tail(&mut self) -> String {
         String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
     }
