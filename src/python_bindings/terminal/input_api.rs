@@ -55,16 +55,35 @@ impl PyTerminal {
         left_option: u8,
         right_option: u8,
     ) -> Vec<u8> {
-        let ev = crate::keyboard::TermKeyEvent {
+        encode_key_for(
+            &self.inner,
             key,
             modifiers,
-            _pad: 0,
             codepoint,
-        };
-        let opts = crate::keyboard::KeyEncodeOptions {
             left_option,
             right_option,
-        };
-        crate::keyboard::encode_key_with(&ev, &self.inner, &opts)
+        )
     }
+}
+
+/// The body of `Terminal.encode_key` and `pty_encode_key`.
+pub(crate) fn encode_key_for(
+    terminal: &crate::terminal::Terminal,
+    key: u16,
+    modifiers: u8,
+    codepoint: u32,
+    left_option: u8,
+    right_option: u8,
+) -> Vec<u8> {
+    let ev = crate::keyboard::TermKeyEvent {
+        key,
+        modifiers,
+        _pad: 0,
+        codepoint,
+    };
+    let opts = crate::keyboard::KeyEncodeOptions {
+        left_option,
+        right_option,
+    };
+    crate::keyboard::encode_key_with(&ev, terminal, &opts)
 }

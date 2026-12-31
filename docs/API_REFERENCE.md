@@ -265,6 +265,15 @@ term.encode_key(1, 2, ord("f"), left_option=0)  # b'f' (normal passthrough)
 
 **Note:** Byte-identical to the C FFI's `ptec_terminal_encode_key_ex` and par-term's encoder (ENH-028), so a Python frontend sends the same bytes as the desktop app.
 
+A `PtyTerminal` has neither `encode_key` nor `mouse_encoding` as a method. Two module functions read its terminal and give the same results; neither writes to the PTY:
+
+- `pty_encode_key(terminal: PtyTerminal, key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: `encode_key` under the modes the child program has set. Send the result with `terminal.write()`
+- `pty_mouse_encoding(terminal: PtyTerminal) -> MouseEncoding`: the mouse report encoding the child program selected
+
+```python
+pty.write(pty_encode_key(pty, 57430, 0))  # Up: ESC[A, or ESC O A after CSI ? 1 h
+```
+
 #### Clipboard Operations (OSC 52)
 - `clipboard() -> str | None`: Get clipboard content
 - `set_clipboard(content: str | None)`: Set clipboard content programmatically
@@ -1278,6 +1287,8 @@ The Kitty file-media gate is available on both classes: `set_allow_file_media`/`
 
 <details>
 <summary>Full list of the 223 Terminal-only methods</summary>
+
+For `encode_key` and `mouse_encoding` a `PtyTerminal` host uses the module functions `pty_encode_key` and `pty_mouse_encoding` ([Key Encoding](#key-encoding)).
 
 `add_async_observer`, `add_bookmark`, `add_damage_region`, `add_inline_image`, `add_observer`, `add_rendering_hint`, `add_to_clipboard_history`, `add_trigger`, `application_cursor`, `application_keypad`, `auto_wrap_mode`,
 `badge_color`, `benchmark_grid_ops`, `benchmark_parsing`, `benchmark_rendering`, `bold_brightening`, `bold_color`,

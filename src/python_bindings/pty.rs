@@ -2046,6 +2046,53 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Encode a key event for the program a `PtyTerminal` runs: the bytes of
+/// `Terminal.encode_key` under this terminal's negotiated input modes.
+///
+/// Nothing is written to the PTY; pass the result to `write()`.
+///
+/// Args:
+///     terminal: The terminal whose modes apply.
+///     key: TERM_KEY_* value, as for `Terminal.encode_key`.
+///     modifiers: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64.
+///     codepoint: The typed or base character for character keys.
+///     left_option: 0 normal, 1 meta, 2 esc.
+///     right_option: 0 normal, 1 meta, 2 esc.
+///
+/// Returns:
+///     bytes: Empty when the key has no encoding.
+#[pyfunction]
+#[pyo3(signature = (terminal, key, modifiers, codepoint = 0, left_option = 2, right_option = 2))]
+pub fn pty_encode_key(
+    terminal: &PyPtyTerminal,
+    key: u16,
+    modifiers: u8,
+    codepoint: u32,
+    left_option: u8,
+    right_option: u8,
+) -> Vec<u8> {
+    crate::python_bindings::terminal::input_api::encode_key_for(
+        &terminal.terminal.read(),
+        key,
+        modifiers,
+        codepoint,
+        left_option,
+        right_option,
+    )
+}
+
+/// The mouse report encoding the program of a `PtyTerminal` selected.
+///
+/// Args:
+///     terminal: The terminal to read.
+///
+/// Returns:
+///     MouseEncoding: Default, Utf8, Sgr or Urxvt.
+#[pyfunction]
+pub fn pty_mouse_encoding(terminal: &PyPtyTerminal) -> super::enums::PyMouseEncoding {
+    terminal.terminal.read().mouse_encoding().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

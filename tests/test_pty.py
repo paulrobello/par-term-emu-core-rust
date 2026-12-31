@@ -13,7 +13,14 @@ import time
 
 import pytest
 from conftest import WAIT, wait_for
-from par_term_emu_core_rust import CursorStyle, PtyTerminal
+from par_term_emu_core_rust import (
+    CursorStyle,
+    MouseEncoding,
+    PtyTerminal,
+    Terminal,
+    pty_encode_key,
+    pty_mouse_encoding,
+)
 
 
 def test_import_pty_terminal():
@@ -1423,5 +1430,31 @@ def test_host_content_changes_advance_the_update_generation(change):
         change(term)
         assert term.has_updates_since(before)
         assert term.wait_for_update(before, timeout=WAIT) is not None
+    finally:
+        term.kill()
+
+
+def test_pty_encode_key_follows_the_childs_modes():
+    term = PtyTerminal(80, 24)
+    assert pty_encode_key(term, 57430, 0) == b"\x1b[A"
+    assert pty_encode_key(term, 1, 4, ord("c")) == b"\x03"
+    assert pty_encode_key(term, 1, 2, ord("f")) == b"\x1bf"
+    assert pty_encode_key(term, 1, 2, ord("f"), left_option=0) == b"f"
+    assert pty_mouse_encoding(term) == MouseEncoding.Default
+    with pytest.raises(TypeError):
+        pty_encode_key(Terminal(80, 24), 57430, 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_pty_key_and_mouse_encoding_read_the_childs_terminal():
+    term = PtyTerminal(80, 24)
+    term.spawn(
+        "/bin/sh", args=["-c", "printf '\\033[?1h\\033[?1006hREADY'; exec sleep 30"]
+    )
+    try:
+        assert term.wait_for_text("READY", timeout=WAIT)
+        assert pty_encode_key(term, 57430, 0) == b"\x1bOA"
+        assert pty_mouse_encoding(term) == MouseEncoding.Sgr
+        assert not term.has_pending_responses()
     finally:
         term.kill()

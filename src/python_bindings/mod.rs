@@ -34,7 +34,7 @@ pub use enums::{
     PyAmbiguousWidth, PyCursorStyle, PyMouseEncoding, PyNormalizationForm, PyProgressState,
     PyUnderlineStyle, PyUnicodeVersion, PyWidthConfig,
 };
-pub use pty::PyPtyTerminal;
+pub use pty::{pty_encode_key, pty_mouse_encoding, PyPtyTerminal};
 pub use screenshot_config::PyScreenshotConfig;
 pub use streaming::{
     decode_client_message, decode_server_message, encode_client_message, encode_server_message,
