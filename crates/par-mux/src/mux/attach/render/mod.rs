@@ -1350,7 +1350,6 @@ impl WindowSession {
             // The `%layout-change` was consumed in stream order, so there
             // is no race list: the panes new to the renderer replay, and
             // the resized ones.
-            self.daemon_layout = layout.clone();
             // If the layout lagged a reseed, its target focus is parked
             // here. The layout install alone falls back to the first pane.
             focus_after = self.pending.layout_focus.take();
@@ -1626,6 +1625,9 @@ impl WindowSession {
             self.zoomed = zoomed;
             self.status_inflight.dirty = true;
         }
+        // Ahead of the geometry guard: a change under a zoom leaves the
+        // visible layout alone.
+        self.record_tree(layout);
         match layout::parse_layout_triple(layout, visible, flags) {
             Ok(next) => {
                 let skipped = self.pending.layout.take();

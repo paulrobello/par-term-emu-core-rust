@@ -680,7 +680,6 @@ impl WindowSession {
         // The daemon unzooms on the select of a different pane; the
         // broadcast re-seeds the view.
         self.leave_copy_mode_for(Some(next));
-        self.renderer.focus(next);
-        let _ = conn.send_forget(&format!("select-pane -t %{next}"));
+        self.select_neighbor(conn, next);
     }
 }

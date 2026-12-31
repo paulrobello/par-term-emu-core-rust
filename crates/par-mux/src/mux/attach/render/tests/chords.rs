@@ -2356,21 +2356,102 @@ fn prefix_arrows_navigate_swap_and_aim_through_a_zoom() {
     assert_eq!(drained(&rx), vec!["swap-pane -s %2 -t %1".to_string()]);
     assert_eq!(session.chrome.flash_text(), Some("swapped %2 with %1"));
 
-    // Zoomed onto pane 1: the renderer holds only the zoomed rect,
-    // the cached tree still knows pane 2 to the right.
-    session.daemon_layout = session.renderer.layout().to_vec();
-    session
-        .renderer
-        .apply_layout(parse_layout("0000,80x23,0,0,1").expect("parses"));
-    session.renderer.focus(1);
-    session.zoomed = true;
-    session.prefix_pane_arrow(&mut conn, &right);
-    settle(&mut session, &mut conn);
-    assert_eq!(
-        drained(&rx),
-        vec!["select-pane -t %2".to_string()],
-        "the arrow leaves the zoom toward the cached neighbor"
+}
+
+/// The `%layout-change` of the two-pane window with `pane` zoomed.
+fn zoomed_on(pane: u32) -> String {
+    format!("%layout-change @0 {TWO_PANE_LAYOUT} 0000,80x24,0,0,{pane} *Z")
+}
+
+fn apply_zoom(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    pane: u32,
+) {
+    session.on_layout_change(
+        TWO_PANE_LAYOUT,
+        &format!("0000,80x24,0,0,{pane}"),
+        "*Z",
     );
+    pump_until_quiet(session, conn);
+    session.renderer.focus(pane);
+    assert!(session.zoomed);
+    assert_eq!(session.renderer.layout().len(), 1);
+}
+
+/// r7-attach-01: the arrows and `o` leave a zoom entered through the
+/// daemon's `%layout-change`, and the text behind them goes where they
+/// landed.
+#[test]
+fn a_chord_leaves_a_zoom_for_the_neighbor() {
+    let cases: [(&str, &str, u32, u32); 3] = [
+        ("z-left", "\x02\x1b[Dls", 2, 1),
+        ("z-right", "\x02\x1b[Cls", 1, 2),
+        ("z-cycle", "\x02ols", 1, 2),
+    ];
+    for (tag, run, from, to) in cases {
+        let unzoomed = format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *");
+        let mut notify = std::collections::HashMap::new();
+        notify.insert(format!("select-pane -t %{to}"), unzoomed);
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                notify,
+                ..FakeScript::default()
+            },
+        );
+        apply_zoom(&mut session, &mut conn, from);
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, run.as_bytes());
+        pump_until_quiet(&mut session, &mut conn);
+        let sent: Vec<String> = drained(&rx)
+            .into_iter()
+            .filter(|l| l != "list-sessions")
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                format!("select-pane -t %{to}"),
+                "switch-client".to_string(),
+                format!("send-keys -t %{to} -H 6c 73"),
+            ],
+            "{tag}"
+        );
+        assert_eq!(session.renderer.focused(), Some(to), "{tag}");
+    }
+}
+
+/// r7-attach-01: a shifted arrow aims through the zoom, and a refused
+/// select keeps the view and releases the input.
+#[test]
+fn a_zoomed_swap_and_a_refused_select() {
+    let mut notify = std::collections::HashMap::new();
+    notify.insert("swap-pane -s %2 -t %1".to_string(), zoomed_on(2));
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("select-pane -t %1".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "z-swap",
+        FakeScript {
+            notify,
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    apply_zoom(&mut session, &mut conn, 2);
+    drained(&rx);
+    session.route_stdin_bytes(&mut conn, b"\x02\x1b[1;2D");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(
+        sent.contains(&"swap-pane -s %2 -t %1".to_string()),
+        "{sent:?}"
+    );
+
+    session.route_stdin_bytes(&mut conn, b"\x02\x1b[Dls");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent), ["send-keys -t %2 -H 6c 73"], "{sent:?}");
+    assert_eq!(session.pending.layout_focus, None);
 }
 
 /// Copy mode's functional keys: Up/PgUp roam back, Down/PgDn forward,

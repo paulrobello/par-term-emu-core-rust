@@ -848,6 +848,7 @@ impl WindowSession {
         let layout = layout::parse_layout_triple(&layout_event.0, &layout_event.1, &layout_event.2)
             .map_err(|err| err.to_string())?;
         self.zoomed = layout_event.2.contains('Z');
+        self.record_tree(&layout_event.0);
         self.renderer.apply_layout(layout);
         // `pane` is the resolver's choice: the targeted pane, or the
         // daemon's `*`-marked one for a window or session target. Without
@@ -1313,6 +1314,14 @@ impl WindowSession {
         all_ok
     }
 
+    /// Remember the window's tree geometry from a `%layout-change`: its
+    /// layout string, which a zoom leaves whole, not the visible one.
+    pub(super) fn record_tree(&mut self, layout: &str) {
+        if let Ok(tree) = layout::parse_layout_triple(layout, "", "") {
+            self.daemon_layout = tree;
+        }
+    }
+
     /// The zoom state's effective layout — the daemon's zoom re-lays the
     /// window itself, so the client applies what the broadcast carries;
     /// the cache of the unzoomed tree geometry exists only so the
@@ -1508,8 +1517,8 @@ impl WindowSession {
         let mut installed = None;
         if let Some((l, v, f)) = layout_event {
             self.zoomed = f.contains('Z');
+            self.record_tree(&l);
             if let Ok(layout) = layout::parse_layout_triple(&l, &v, &f) {
-                self.daemon_layout = layout.clone();
                 installed = Some(self.install_layout(layout, &race));
             }
         }
