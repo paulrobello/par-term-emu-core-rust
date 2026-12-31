@@ -1104,7 +1104,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `lru`, `memchr`, `percent-encoding`, `smallvec`, `unicode-normalization`, `url` - General-purpose helpers: LRU caches, fast substring search, URL parsing and percent-encoding, small-vector spill, and the Unicode normalization behind the normalization config module
 
 **Screenshot/rendering support:**
-- `image` - Image encoding/decoding (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TGA, TIFF, WebP)
+- `image` - Image encoding/decoding (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TGA with the version 2.0 footer, TIFF, WebP)
 - `swash` - Pure Rust font rendering and text shaping with color emoji support
 
 **Streaming server dependencies (optional, feature-gated):**

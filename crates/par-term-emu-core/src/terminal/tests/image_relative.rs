@@ -361,3 +361,94 @@ fn placing_again_beside_a_chain_settles_at_most_once() {
     let expected: Vec<_> = (1..=9).map(|p| (p, 38 - p as usize, 11)).collect();
     assert_eq!(cols, expected);
 }
+
+/// At the placement limit every new image evicts one. Only an eviction that
+/// takes a parent, or a retransmission of one, has children to look for.
+#[test]
+fn evicting_a_childless_placement_settles_nothing() {
+    let mut term = with_parent();
+    term.graphics_store_mut().set_max_graphics(20);
+    command(&mut term, "a=p,i=1,p=2,q=2,C=1");
+    for p in 3..=20 {
+        command(&mut term, &format!("a=p,i=1,p={p},q=2,C=1"));
+    }
+    // p=20 hangs from p=19: neither is the next to leave.
+    command(&mut term, "a=p,i=1,p=20,P=1,Q=19,H=1,q=2");
+    let settled = term.graphics_store().relative_passes();
+    term.process(&b"\x1b[H\x1bPq#0;2;100;0;0#0~\x1b\\".repeat(10));
+    for _ in 0..10 {
+        command(&mut term, "a=t,f=32,s=1,v=1,i=2,q=2;/wAA/w==");
+    }
+    assert_eq!(term.graphics_count(), 20);
+    assert_eq!(term.graphics_store().relative_passes(), settled);
+}
+
+#[test]
+fn evicting_a_parent_as_the_oldest_left_takes_its_children() {
+    let mut term = with_parent();
+    term.graphics_store_mut().set_max_graphics(2);
+    command(&mut term, "a=p,i=2,p=1,P=1,Q=1,H=1,q=2");
+    command(&mut term, "a=p,i=2,p=2,P=2,Q=1,H=1,q=2");
+    // Both are named, one by the incoming child, so the oldest left with its
+    // whole family, the incoming one included.
+    assert_eq!(placed(&term), []);
+}
+
+/// A relative parent above the first row has no saved line while the history
+/// is shorter than the rows above it. It still holds its child.
+#[test]
+fn a_relative_parent_above_the_history_keeps_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
+        term.process(
+            format!(
+                "\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\"
+            )
+            .as_bytes(),
+        );
+    }
+    term.process(b"\x1b[8;1H");
+    for row in [2, 1, 0] {
+        term.process(b"\n");
+        assert_eq!(placed(&term), [(3, 1, 4, row)]);
+    }
+    term.process(b"\x1b[3J");
+    assert_eq!(placed(&term), []);
+}
+
+/// A resize finds the same: a relative parent above a short history stays
+/// for its child.
+#[test]
+fn a_resize_keeps_a_relative_parent_above_the_history_for_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 50);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
+        term.process(
+            format!(
+                "\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\"
+            )
+            .as_bytes(),
+        );
+    }
+    term.resize(10, 8);
+    assert_eq!(term.grid().scrollback_len(), 0);
+    assert_eq!(placed(&term), [(1, 1, 0, 0), (3, 1, 4, 3)]);
+    assert_eq!(term.scrollback_graphics_count(), 1);
+    term.process(b"\x1b[3J");
+    assert_eq!(placed(&term), [(1, 1, 0, 0)]);
+}
+
+/// A parent that is not relative and whose line the resize trimmed off the
+/// history takes its child along.
+#[test]
+fn a_resize_that_trims_a_parents_line_takes_its_child() {
+    let mut term = Terminal::with_scrollback(12, 8, 1);
+    term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=T,i=2,p=1,f=32,s=1,v=1,P=1,Q=1,V=7,q=2;/wAA/w==\x1b\\");
+    term.process(format!("\x1b[2;1H{}", "abcdefghijkl".repeat(6)).as_bytes());
+    assert_eq!(term.graphics_count(), 2);
+    term.resize(6, 8);
+    assert_eq!(placed(&term), []);
+    assert_eq!(term.scrollback_graphics_count(), 0);
+}

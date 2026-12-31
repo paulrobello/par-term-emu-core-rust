@@ -231,14 +231,16 @@ impl Terminal {
         //    taken when the graphic entered the store; 0 means unknown
         //    (graphic predates the recording or was restored from JSON) and
         //    maps to time 0.
-        let mut graphics: Vec<&TerminalGraphic> = self
-            .graphics
-            .graphics_store
-            .placements_of_both_screens()
-            .iter()
-            .chain(self.graphics.graphics_store.scrollback_entries().iter())
+        // Each with whether it is history, which its row does not tell: one
+        // kept above the first saved line has none.
+        let store = &self.graphics.graphics_store;
+        let live = store.placements_of_both_screens().iter();
+        let history = store.scrollback_entries().iter();
+        let mut graphics: Vec<(&TerminalGraphic, bool)> = live
+            .map(|g| (g, false))
+            .chain(history.map(|g| (g, true)))
             .collect();
-        graphics.sort_by_key(|g| g.id);
+        graphics.sort_by_key(|(g, _)| g.id);
 
         // A running session has no end yet. `created_at` is wall clock and
         // `duration` comes from an `Instant`, hence the tolerance.
@@ -252,10 +254,10 @@ impl Terminal {
                 .created_at
                 .saturating_add(session.duration)
                 .saturating_add(2);
-            graphics.retain(|g| g.added_at <= end);
+            graphics.retain(|(g, _)| g.added_at <= end);
         }
 
-        for g in graphics {
+        for (g, scrollback) in graphics {
             let rel_ms = g.added_at.saturating_sub(session.created_at);
             let payload = serde_json::json!({
                 "protocol": g.protocol.as_str(),
@@ -265,7 +267,7 @@ impl Terminal {
                 "width": g.width,
                 "height": g.height,
                 "cell_dimensions": g.cell_dimensions,
-                "scrollback": g.scrollback_row.is_some(),
+                "scrollback": scrollback,
                 "data": base64::engine::general_purpose::STANDARD
                     .encode(g.pixels.as_ref()),
             });
@@ -489,6 +491,35 @@ mod tests {
         assert_eq!(exported_images(&term, &session), 1);
         session.duration -= 60_000;
         assert_eq!(exported_images(&term, &session), 0);
+    }
+
+    /// A relative parent kept above the first saved line has no scrollback
+    /// row, but it is history all the same.
+    #[test]
+    fn asciicast_v3_marks_every_scrollback_entry() {
+        let mut term = Terminal::with_scrollback(12, 8, 50);
+        term.start_recording(None);
+        term.process(b"\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\");
+        for (image, parent, v) in [(2, 1, -1), (3, 2, 4)] {
+            term.process(
+                format!("\x1b_Ga=T,i={image},p=1,f=32,s=1,v=1,P={parent},Q=1,H=2,V={v},q=2;/wAA/w==\x1b\\")
+                    .as_bytes(),
+            );
+        }
+        term.process(b"\x1b[8;1H\n");
+        let session = term.stop_recording().unwrap();
+        let cast = term.export_asciicast_v3(&session);
+        let in_scrollback = |image: u64| {
+            cast.lines()
+                .skip(1)
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|event| event[1] == "g" && event[2]["image_id"] == image)
+                .map(|event| event[2]["scrollback"] == true)
+        };
+        assert_eq!(
+            (in_scrollback(2), in_scrollback(3)),
+            (Some(true), Some(false))
+        );
     }
 
     #[test]

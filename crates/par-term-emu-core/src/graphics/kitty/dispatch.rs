@@ -254,13 +254,12 @@ impl KittyParser {
 
         // If U=1, create a virtual placement
         if self.is_virtual {
-            let cols = self.columns.unwrap_or(1) as usize;
-            let rows = self.rows.unwrap_or(1) as usize;
             let placement_id = self.placement_id.unwrap_or(0);
             self.reject_relative_virtual()?;
-            if store.get_kitty_image(image_id).is_none() {
+            let Some((width, height, _)) = store.get_kitty_image(image_id) else {
                 return Err(GraphicsError::KittyNotFound("Image not found".to_string()));
-            }
+            };
+            let (cols, rows) = self.virtual_size(width, height);
 
             // Create virtual placement without image data
             let mut graphic = TerminalGraphic::new(
@@ -316,6 +315,22 @@ impl KittyParser {
         Err(GraphicsError::KittyNotFound("Image not found".to_string()))
     }
 
+    /// The cells of a virtual placement: `c=` and `r=`, each taken from the
+    /// image's size when it is missing or 0.
+    fn virtual_size(&self, width: usize, height: usize) -> (usize, usize) {
+        let (cell_w, cell_h) = self.cell_dimensions;
+        let cells = |asked: Option<u32>, pixels: usize, cell: u32| {
+            asked
+                .filter(|&n| n > 0)
+                .map_or(pixels.div_ceil(cell.max(1) as usize), |n| n as usize)
+                .clamp(1, crate::graphics::MAX_IMAGE_DIMENSION)
+        };
+        (
+            cells(self.columns, width, cell_w),
+            cells(self.rows, height, cell_h),
+        )
+    }
+
     /// The protocol refuses a virtual placement that is also relative.
     fn reject_relative_virtual(&self) -> Result<(), GraphicsError> {
         match self.parent_image_id {
@@ -357,8 +372,7 @@ impl KittyParser {
         // Create graphic if TransmitDisplay, or virtual placement if U=1
         if self.action == KittyAction::TransmitDisplay {
             if self.is_virtual {
-                let cols = self.columns.unwrap_or(1) as usize;
-                let rows = self.rows.unwrap_or(1) as usize;
+                let (cols, rows) = self.virtual_size(width, height);
                 let image_id = self.image_id.unwrap_or(0);
                 let placement_id = self.placement_id.unwrap_or(0);
                 self.reject_relative_virtual()?;

@@ -70,11 +70,10 @@ impl GraphicsStore {
         // (kitty replies EINVAL — its ENOENTs are reserved for missing
         // image ids and a=c compose frames); without c= a new frame
         // starts from the background-color canvas.
-        let base = edit.base.filter(|base| *base >= 1 && *base <= count);
-        if appends && !replaces_frame && base.is_none() && edit.base.is_some() {
+        let base = edit.base.filter(|base| *base > 0);
+        if let Some(missing) = base.filter(|base| appends && !replaces_frame && *base > count) {
             return Err(GraphicsError::KittyError(format!(
-                "Base frame {:?} does not exist",
-                edit.base
+                "Base frame {missing} does not exist"
             )));
         }
         // A new frame the store would refuse is refused before it is built.

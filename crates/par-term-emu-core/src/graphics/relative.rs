@@ -101,6 +101,15 @@ impl GraphicsStore {
         Ok(())
     }
 
+    /// Whether a placement of either screen names `parent`.
+    pub(super) fn has_child(&self, parent: &TerminalGraphic) -> bool {
+        self.placements.iter().any(|child| {
+            child
+                .parent_image_id
+                .is_some_and(|image| named(parent, image, child.parent_placement_id))
+        })
+    }
+
     /// Levels of children on screen that a placement put under these ids
     /// would have, counted up to one past the limit.
     fn family_height(&self, image: u32, placement: u32) -> usize {
@@ -401,7 +410,7 @@ fn index<'a>(
 }
 
 /// The `(image, placement)` a child names, 0 for any placement.
-fn parent_key(child: &TerminalGraphic) -> Option<(u32, u32)> {
+pub(super) fn parent_key(child: &TerminalGraphic) -> Option<(u32, u32)> {
     Some((
         child.parent_image_id?,
         child.parent_placement_id.unwrap_or(0),

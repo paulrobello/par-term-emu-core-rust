@@ -390,6 +390,13 @@ impl Terminal {
             .unwrap_or_default()
     }
 
+    fn report_graphics_disabled(&mut self) {
+        self.events
+            .push(crate::terminal::TerminalEvent::InlineImageDropped {
+                reason: "inline graphics are disabled".to_string(),
+            });
+    }
+
     /// Handle MultipartFile command (start of chunked transfer)
     fn handle_multipart_file_start(&mut self, params_str: &str) {
         use std::collections::HashMap;
@@ -406,6 +413,12 @@ impl Terminal {
         let total_size = params.get("size").and_then(|s| s.parse::<usize>().ok());
 
         if is_inline {
+            if !self.security_state.graphics_enabled {
+                // Its parts must not reach a download that was open.
+                self.fail_multipart_transfer("superseded by MultipartFile restart".to_string());
+                self.report_graphics_disabled();
+                return;
+            }
             // Inline image path: check graphics limits
             if let Some(size) = total_size {
                 let limits = self.graphics.graphics_store.limits();
@@ -533,6 +546,8 @@ impl Terminal {
         // Check if we have an active multipart transfer
         let state = match self.graphics.iterm_multipart_buffer.as_mut() {
             Some(s) => s,
+            // The parts of an inline image already reported as dropped.
+            None if !self.security_state.graphics_enabled => return,
             None => {
                 debug::log(
                     debug::DebugLevel::Debug,
@@ -847,7 +862,9 @@ impl Terminal {
             return;
         }
 
-        if parser.is_inline() {
+        if parser.is_inline() && !self.security_state.graphics_enabled {
+            self.report_graphics_disabled();
+        } else if parser.is_inline() {
             // ===== Inline image path (UNCHANGED from original) =====
             // Set the base64 image data
             parser.set_data(image_data.as_bytes());
@@ -1325,19 +1342,17 @@ mod tests {
         );
 
         // After clamping to position 0, graphic still has height 225 rows
-        // So it spans rows 0-224, meaning ALL visible terminal rows (0-39) show the graphic
+        // 186 of those rows are cut off the top, so it shows on rows 0-38
         assert!(
             !term.graphics_at_row(0).is_empty(),
             "Graphic should be visible at row 0"
         );
         assert!(
-            !term.graphics_at_row(39).is_empty(),
-            "Graphic should be visible at row 39"
+            !term.graphics_at_row(38).is_empty() && term.graphics_at_row(39).is_empty(),
+            "Graphic should end at row 38"
         );
 
-        // The graphic spans to row 224, so any row >= 225 would not show it
-        // But our terminal only has 40 rows, so we can't test row 225
-        // Instead verify the graphic height is still 225 rows
+        // The cut leaves the image itself whole
         assert_eq!(
             term.graphics.graphics_store.all_graphics()[0].height,
             450,
@@ -2125,5 +2140,67 @@ mod tests {
         term.process(format!("\x1b]1337;FilePart={chunk}\x07").as_bytes());
         assert_eq!(budget.multipart_bytes(), 0);
         assert!(term.graphics.iterm_multipart_buffer.is_none());
+    }
+
+    #[test]
+    fn disabled_graphics_drop_inline_images_and_keep_downloads() {
+        let mut term = Terminal::new(20, 8);
+        term.set_graphics_enabled(false);
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpRsQAAAABJRU5ErkJggg==";
+        let dropped = |term: &mut Terminal| {
+            term.poll_events()
+                .iter()
+                .filter(|e| matches!(e, TerminalEvent::InlineImageDropped { .. }))
+                .count()
+        };
+
+        term.handle_iterm_image(&format!("File=inline=1:{png}"));
+        assert_eq!((term.graphics_count(), dropped(&mut term)), (0, 1));
+
+        term.handle_iterm_image("MultipartFile=inline=1");
+        term.handle_iterm_image(&format!("FilePart={png}"));
+        term.handle_iterm_image("FileEnd");
+        assert_eq!((term.graphics_count(), dropped(&mut term)), (0, 1));
+
+        term.handle_iterm_image("MultipartFile=size=4;name=aGV5LnR4dA==");
+        term.handle_iterm_image("FilePart=aGV5IQ==");
+        assert!(term
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
+        term.handle_iterm_image("File=name=aGV5LnR4dA==;size=4:aGV5IQ==");
+        assert!(term
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::FileTransferCompleted { .. })));
+    }
+
+    #[test]
+    fn a_tga_with_its_footer_is_shown() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let tga = |width: u16, height: u16, footer: bool| {
+            let mut data = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            data.extend(width.to_le_bytes());
+            data.extend(height.to_le_bytes());
+            data.extend([24, 0, 0, 0, 255]);
+            if footer {
+                data.extend([0; 8]);
+                data.extend_from_slice(b"TRUEVISION-XFILE.\0");
+            }
+            format!("File=inline=1:{}", STANDARD.encode(data))
+        };
+        for (command, shown) in [
+            (tga(1, 1, true), 1),
+            (tga(1, 1, false), 0),
+            (tga(u16::MAX, u16::MAX, true), 0),
+        ] {
+            let mut term = Terminal::new(20, 8);
+            term.handle_iterm_image(&command);
+            let dropped = term
+                .poll_events()
+                .iter()
+                .any(|e| matches!(e, TerminalEvent::InlineImageDropped { .. }));
+            assert_eq!((term.graphics_count(), dropped), (shown, shown == 0));
+        }
     }
 }

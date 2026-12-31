@@ -1280,3 +1280,35 @@ fn a_couple_of_two_glyphs_keeps_both_halves() {
     let couple = "\u{1F469}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F468}";
     assert_ne!(emoji_cells(couple)[1], emoji_cells("")[1]);
 }
+
+#[test]
+fn a_cell_offset_adds_cells_to_an_unsized_image_but_not_to_half_blocks() {
+    let (cw, ch) = cell();
+    let offset = |y: u32| {
+        let mut term = Terminal::new(COLS, ROWS);
+        add_pixels(&mut term, (cw, ch), [255, 0, 0, 255], (None, None));
+        let mut graphic = term.graphics_store().all_graphics()[0].clone();
+        (graphic.placement.x_offset, graphic.placement.y_offset) = (y, y);
+        term.graphics_store_mut().clear();
+        term.graphics_store_mut().add_graphic(graphic.clone());
+        (term, graphic)
+    };
+    let (plain, unmoved) = offset(0);
+    let (moved, mut graphic) = offset(10);
+    let size = (cw as u32, ch as u32);
+    assert_eq!(unmoved.cell_span(size.0, size.1), (1, 1));
+    assert_eq!(graphic.cell_span(size.0, size.1), (2, 2));
+    // An offset is held inside its cell.
+    graphic.placement.y_offset = u32::MAX;
+    assert_eq!(graphic.cell_span(size.0, size.1), (2, 2));
+    // An import may state any size for an image without pixels.
+    let mut huge = graphic.clone();
+    (huge.width, huge.height) = (u32::MAX as usize, u32::MAX as usize);
+    let max = crate::graphics::MAX_IMAGE_DIMENSION;
+    assert_eq!(huge.cell_span(size.0, size.1), (max, max));
+    graphic.placement.y_offset = 10;
+    graphic.scroll_offset_rows = 1;
+    assert_eq!(graphic.visible_rgba(size).unwrap().1, 10);
+    let halves = |term: &Terminal| Shot::take(term, mode_config(SixelRenderMode::HalfBlocks)).image;
+    assert!(halves(&plain) == halves(&moved));
+}

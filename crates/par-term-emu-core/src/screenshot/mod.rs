@@ -281,12 +281,6 @@ fn render_view(
     // off the screen starts in the history rows instead. One cut at a margin
     // does not: those rows never reached the history.
     let mut placed: Vec<PlacedGraphic> = Vec::new();
-    if above > 0 {
-        placed.extend(history.graphics.iter().filter_map(|graphic| {
-            let row = graphic.scrollback_row? as i64 - history.first_line as i64;
-            Some((row, graphic, 0))
-        }));
-    }
     placed.extend(images.placed.iter().map(|graphic| {
         let row = (above as i64).saturating_add(graphic.position.1 as i64);
         let hidden = graphic.scroll_offset_rows;
@@ -296,6 +290,21 @@ fn render_view(
         };
         (row.saturating_sub(hidden as i64), graphic, skip)
     }));
+    if above > 0 {
+        let mut old: Vec<PlacedGraphic> = history
+            .graphics
+            .iter()
+            .filter_map(|graphic| {
+                let row = graphic.scrollback_row? as i64 - history.first_line as i64;
+                Some((row, graphic, 0))
+            })
+            .collect();
+        old.sort_by_key(|(_, graphic, _)| graphic.id);
+        for entry in old {
+            let at = placed.iter().position(|p| p.1.id > entry.1.id);
+            placed.insert(at.unwrap_or(placed.len()), entry);
+        }
+    }
     let cursor = cursor.map(|c| Cursor {
         row: c.row.saturating_add(above),
         ..*c
