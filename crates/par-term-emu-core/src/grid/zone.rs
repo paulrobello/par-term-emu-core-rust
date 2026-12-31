@@ -94,13 +94,17 @@ impl RowShift {
         (new_start <= new_end).then_some((new_start, new_end))
     }
 
-    /// Where a range that must be kept starts: in the region if it did.
+    /// Where a range that must be kept starts: in the region if it did. With
+    /// every line of the region gone, that is its top, where a program that
+    /// cleared it draws again.
     pub(crate) fn clamped_start(&self, row: usize) -> usize {
         let new = self.start(row);
-        if self.saved == 0 && self.contains(row) {
-            new.min(self.bottom)
-        } else {
+        if self.saved > 0 || !self.contains(row) {
             new
+        } else if self.n > self.bottom - self.top {
+            self.top
+        } else {
+            new.min(self.bottom)
         }
     }
 }

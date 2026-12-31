@@ -709,3 +709,27 @@ fn margin_columns_and_the_alternate_screen_move_no_zone() {
         assert_eq!(rows(&t), before, "{}", seq.escape_debug());
     }
 }
+
+/// A program may clear by deleting every line of the region and draw again from
+/// its top: the open zone and the running command start there.
+#[test]
+fn the_open_zone_and_running_command_restart_at_the_top_of_a_cleared_region() {
+    for (region, clear, top) in [
+        ("", "\x1b[H\x1b[24M", 0),
+        ("", "\x1b[H\x1b[24L", 0),
+        ("\x1b[3;10r", "\x1b[8S", 2),
+        ("\x1b[3;10r", "\x1b[8T", 2),
+    ] {
+        let mut t = Terminal::with_scrollback(20, 24, 100);
+        t.process(format!("{region}\x1b[4;1H").as_bytes());
+        t.start_command_execution("run".to_string());
+        t.process(b"\x1b]133;C;run\x07old\r\nolder");
+        t.process(clear.as_bytes());
+        t.process(format!("\x1b[{};1Hn1\r\nn2\r\nn3\r\nn4\r\nn5\r\n", top + 1).as_bytes());
+        t.process(b"\x1b]133;D;0\x07");
+        t.end_command_execution(Some(0));
+        let want = Some("n1\nn2\nn3\nn4\nn5".to_string());
+        let what = format!("{region:?} {clear:?}");
+        assert_eq!(zone_and_output(&t), (want.clone(), want), "{what}");
+    }
+}
