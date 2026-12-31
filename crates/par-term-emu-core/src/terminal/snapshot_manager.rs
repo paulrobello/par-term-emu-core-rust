@@ -654,6 +654,8 @@ pub(crate) mod tests {
         assert_eq!(frame.progress_value(), 40);
         assert_eq!(frame.named_progress_bars(), live.named_progress_bars());
         assert!(!frame.named_progress_bars().is_empty());
+        assert_ne!(frame.bell_count(), 0);
+        assert_eq!(frame.bell_count(), live.bell_count());
     }
 
     #[test]
