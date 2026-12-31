@@ -124,7 +124,7 @@ fn block_selection_covers_and_paints() {
     session.route_plain(b"g", &mut conn);
     session.route_plain(b"5", &mut conn);
     session.route_plain(b"l", &mut conn);
-    session.copy_mode_input(
+    session.route_key(
         &mut conn,
         &TermKeyEvent::char_('v', par_term_emu_core::keyboard::modifiers::CTRL),
     );
@@ -1033,7 +1033,7 @@ fn a_command_that_takes_no_count_ends_it() {
     for key in keys {
         // Escape ends a visual mode and stays in copy mode.
         session.route_plain(b"v3", &mut conn);
-        session.copy_mode_input(&mut conn, &key);
+        session.route_key(&mut conn, &key);
         if session.copy_state().count.is_some() {
             kept.push(format!("key {:?} {}", key.key(), key.modifiers));
         }

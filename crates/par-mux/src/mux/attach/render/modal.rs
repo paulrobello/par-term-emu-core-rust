@@ -322,15 +322,13 @@ impl WindowSession {
         self.draw_status_row();
     }
 
-    /// One key while copy mode is up, from either input path (a Key
-    /// token or a plain byte): the functional keys land here, the
-    /// character keys in [`Self::copy_mode_char`].
+    /// A key while copy mode is up that has no plain spelling, and Escape:
+    /// the router sends every other key to [`Self::copy_mode_byte`].
     pub(super) fn copy_mode_input(
         &mut self,
         _conn: &mut crate::mux::attach::conn::AttachConn,
         ev: &TermKeyEvent,
     ) {
-        use par_term_emu_core::keyboard::modifiers::CTRL;
         if self.copy_search_key(ev) {
             return;
         }
@@ -344,14 +342,7 @@ impl WindowSession {
             (TermKey::Home, 0) => self.copy_motion(CopyModeState::move_to_line_start),
             (TermKey::End, 0) => self.copy_motion(CopyModeState::move_to_line_end),
             (TermKey::Escape, _) => self.copy_escape(),
-            (TermKey::Char, m) if m & CTRL != 0 => match ev.codepoint {
-                c if c == u32::from(b'd') => self.copy_motion(CopyModeState::half_page_down),
-                c if c == u32::from(b'u') => self.copy_motion(CopyModeState::half_page_up),
-                c if c == u32::from(b'f') => self.copy_motion(CopyModeState::page_down),
-                c if c == u32::from(b'b') => self.copy_motion(CopyModeState::page_up),
-                c if c == u32::from(b'v') => self.copy_visual(VisualMode::Block),
-                _ => {}
-            },
+            // The router sends characters as bytes; one test calls this arm.
             (TermKey::Char, 0) => {
                 if let Some(ch) = char::from_u32(ev.codepoint) {
                     self.copy_mode_char(ch);
@@ -369,9 +360,8 @@ impl WindowSession {
         self.modals.with_copy_state(|s| s.count = None);
     }
 
-    /// The search line's Key-token path: Enter commits, Escape cancels,
-    /// Backspace deletes, printable chars append. Returns whether the
-    /// search line consumed the key.
+    /// The search line's keys: Escape cancels, and every other key that
+    /// comes this way is consumed. Returns whether the search line is up.
     fn copy_search_key(&mut self, ev: &TermKeyEvent) -> bool {
         if !self
             .modals
@@ -380,31 +370,10 @@ impl WindowSession {
         {
             return false;
         }
-        match ev.key() {
-            TermKey::Escape => {
-                self.modals.with_copy_state(|s| s.cancel_search());
-                self.chrome.flash("search cancelled".to_string());
-                self.draw_status_row();
-            }
-            TermKey::Enter => self.commit_copy_search(),
-            TermKey::Backspace => {
-                self.modals.with_copy_state(|s| {
-                    s.search_query.pop();
-                });
-                self.flash_search_line("");
-            }
-            TermKey::Char if ev.modifiers == 0 => {
-                if let Some(ch) = char::from_u32(ev.codepoint) {
-                    self.modals.with_copy_state(|s| s.search_query.push(ch));
-                    let query = self
-                        .modals
-                        .with_copy_state(|s| s.search_query.clone())
-                        .unwrap_or_default();
-                    self.flash_search_line(&query);
-                    self.draw_status_row();
-                }
-            }
-            _ => {}
+        if ev.key() == TermKey::Escape {
+            self.modals.with_copy_state(|s| s.cancel_search());
+            self.chrome.flash("search cancelled".to_string());
+            self.draw_status_row();
         }
         true
     }

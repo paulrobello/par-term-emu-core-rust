@@ -1529,7 +1529,6 @@ impl WindowSession {
         use par_term_emu_core::keyboard::TermKey;
         if self.theme_editor_up() {
             match ev.key() {
-                TermKey::Escape => self.theme_editor_byte(conn, 0x1b),
                 TermKey::Up => self.settings_move_selection(-1),
                 TermKey::Down => self.settings_move_selection(1),
                 _ => {}
@@ -1537,7 +1536,6 @@ impl WindowSession {
             return;
         }
         match ev.key() {
-            TermKey::Escape => self.leave_settings(),
             TermKey::Up => self.settings_move_selection(-1),
             TermKey::Down => self.settings_move_selection(1),
             TermKey::Left | TermKey::Right => {
