@@ -473,6 +473,7 @@ impl Terminal {
                 badge_format: None,
                 announced: None,
                 changed: false,
+                host_edited: false,
                 session_variables: crate::badge::SessionVariables::with_dimensions(
                     cols as u16,
                     rows as u16,
@@ -603,6 +604,8 @@ impl Terminal {
 
     fn resize_internal(&mut self, cols: usize, rows: usize, viewport_top: Option<usize>) -> usize {
         crate::debug_log!("TERMINAL_RESIZE", "Requested resize to {}x{}", cols, rows);
+
+        self.badge_state.absorb_host_edits();
 
         // The screens refuse a zero size, so nothing else may take it.
         if cols == 0 || rows == 0 {
@@ -1700,6 +1703,7 @@ impl Terminal {
     /// original early return when data is being buffered for synchronized-
     /// update coalescing rather than parsed immediately.
     fn process_internal(&mut self, data: &[u8]) -> bool {
+        self.badge_state.absorb_host_edits();
         self.charset_state.rep_cells = 0;
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());

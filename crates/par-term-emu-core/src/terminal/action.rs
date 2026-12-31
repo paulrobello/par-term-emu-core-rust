@@ -194,6 +194,7 @@ impl Terminal {
     pub fn apply_action(&mut self, action: TerminalAction) {
         let bytes = action.to_bytes();
         if !bytes.is_empty() {
+            self.badge_state.absorb_host_edits();
             self.charset_state.rep_cells = 0;
             self.earn_decode_allowance(bytes.len());
             let responses_before = self.response_buffer.len();
@@ -217,6 +218,7 @@ impl Terminal {
     {
         let bytes: Vec<u8> = actions.into_iter().flat_map(|a| a.to_bytes()).collect();
         if !bytes.is_empty() {
+            self.badge_state.absorb_host_edits();
             self.charset_state.rep_cells = 0;
             self.earn_decode_allowance(bytes.len());
             let responses_before = self.response_buffer.len();

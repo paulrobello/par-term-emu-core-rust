@@ -147,6 +147,10 @@ fn what_the_host_sets_does_not_announce_the_badge() {
     term.process(b"x\x07");
     assert!(badge_events(&mut term).is_empty());
 
+    term.session_variables_mut().set_custom("v", "direct");
+    term.process(b"\x07");
+    assert!(badge_events(&mut term).is_empty());
+
     let snapshot = term.capture_snapshot();
     term.restore_from_snapshot(snapshot);
     term.process(b"\x07");

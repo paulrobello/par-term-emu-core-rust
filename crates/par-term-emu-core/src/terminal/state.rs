@@ -1660,6 +1660,9 @@ pub(crate) struct BadgeState {
     pub(crate) announced: Option<String>,
     /// Something `evaluate` reads changed since `announced` was compared.
     pub(crate) changed: bool,
+    /// The host took the variables mutably: record its text before the next
+    /// comparison.
+    pub(crate) host_edited: bool,
 }
 
 /// cap: Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept.
@@ -1681,6 +1684,13 @@ impl BadgeState {
     pub(crate) fn record_announced(&mut self) {
         self.announced = self.evaluate();
         self.changed = false;
+    }
+
+    /// Record, without announcing, what the host wrote into the variables.
+    pub(crate) fn absorb_host_edits(&mut self) {
+        if std::mem::take(&mut self.host_edited) {
+            self.announced = self.evaluate();
+        }
     }
 
     /// Publish `BadgeChanged` if a change since the last comparison altered
