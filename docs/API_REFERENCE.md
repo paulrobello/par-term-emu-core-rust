@@ -236,7 +236,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 - `set_keyboard_flags(flags: int, mode: int = 1)`: Set flags (mode: 1=replace, 2=add to the current flags, 3=report without changing; any other value replaces). Pass `flags=0` to disable
 - `query_keyboard_flags()`: Query keyboard flags (response in drain_responses())
 - `push_keyboard_flags(flags: int)`: Push flags to stack and set new flags
-- `pop_keyboard_flags(count: int = 1)`: Pop flags from stack
+- `pop_keyboard_flags(count: int = 1)`: Pop flags from stack; a pop that finds the stack empty resets the flags to 0
 
 Each screen has its own keyboard flags and a stack of 4096 entries (a further push drops the oldest). Leaving the alternate screen drops its flags and brings back the main screen's.
 
@@ -554,7 +554,7 @@ Register regex patterns to automatically match terminal output and execute actio
 
 #### Trigger Highlights
 
-- `get_trigger_highlights() -> list[tuple]`: Get active highlight overlays as `(row, col_start, col_end, fg, bg)` tuples. Expired highlights are filtered. `row` is a screen row that moves with its line; the highlight is dropped when the line leaves the screen.
+- `get_trigger_highlights() -> list[tuple]`: Get active highlight overlays as `(row, col_start, col_end, fg, bg)` tuples. Expired highlights are filtered. `row` is a screen row that moves with its line; the highlight is dropped when the line leaves the screen. Only the highlights of the screen shown are returned; blanking the alternate screen (1047, 1049) drops its highlights, mode 47 keeps them. A highlight ends when its text is erased or replaced.
 - `clear_trigger_highlights()`: Remove all trigger highlight overlays.
 
 #### Action Types
@@ -674,7 +674,7 @@ Returns a structured snapshot as a Python dict.
 - `alt_screen_active` (`bool`): Whether alternate screen buffer is active
 - `visible_text` (`str`): Plain text of visible screen
 - `scrollback_text` (`str | None`): Scrollback text, oldest line first, with wrapped lines joined (`"full"` scope only)
-- `zones` (`list[dict]`): Semantic zones with `id`, `zone_type`, `abs_row_start`, `abs_row_end`, `text`, `command`, `exit_code`, `timestamp`
+- `zones` (`list[dict]`): Semantic zones with `id`, `zone_type`, `abs_row_start`, `abs_row_end`, `text`, `command`, `exit_code`, `timestamp`. When overlapping zones cover more than four times the buffer (scrollback plus screen rows), the oldest have an empty `text`
 - `commands` (`list[dict]`): Command history with `command`, `cwd`, `start_time`, `end_time`, `exit_code`, `duration_ms`, `success`, `output`
 - `cwd`, `hostname`, `username` (`str | None`): Current environment context
 - `cwd_history` (`list[dict]`): CWD change records
@@ -1006,7 +1006,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 
 The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one line. `row` and `col` are where an item starts, and `text` can be longer than the rest of that row, so `col + len(text)` is not a column on it. An item that starts in the scrollback and reaches the screen has its whole text at row 0, column 0. A line is followed at most 256 rows back into the scrollback. A line that a program breaks itself (tmux, editors) is not soft-wrapped and stays split.
 
-A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind or a bracket it did not open, and trailing `. , ; : ! ? '` are left out. An e-mail address loses its surrounding brackets, quotes and punctuation. A file path starts with `/`, `./` or `../` at the start of a word, outside any URL (a bare `src/main.rs` is not detected). A git hash is exactly 40 hex digits. <!-- doc-path: example -->
+A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind or a bracket it did not open, and trailing `. , ; : ! ? '` are left out. An e-mail address loses its surrounding brackets, quotes and punctuation. A file path starts with `/`, `./` or `../` at the start of a word, outside any URL (a bare `src/main.rs` is not detected). It ends at white space, ``: , ; " ' ` < >`` or a closing `)`, `]` or `}` it did not open, and trailing `. ! ?` are left out unless they name a directory (`../..`). A URL inside a URL is part of it, and `ftp://` or `ftps://` directly behind an ASCII letter or digit is no URL. A git hash is exactly 40 hex digits. <!-- doc-path: example -->
 
 - `get_all_hyperlinks() -> list[str]`: Get all OSC 8 hyperlinks in terminal
 - `generate_color_palette(r: int, g: int, b: int, mode: str) -> ColorPalette`: Generate a color palette from a base color (e.g. `generate_color_palette(255, 0, 0, "complementary")`)
@@ -1063,7 +1063,7 @@ A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind
 
 Call these on the class itself (e.g., `Terminal.strip_ansi(text)`):
 
-- `Terminal.strip_ansi(text: str) -> str`: Remove all ANSI escape sequences from text
+- `Terminal.strip_ansi(text: str) -> str`: Remove all ANSI escape sequences from text, DCS, SOS, PM and APC strings included. Control characters such as newlines and tabs are kept, and a sequence left unfinished at the end is dropped
 - `Terminal.measure_text_width(text: str) -> int`: Measure display width accounting for wide characters and ANSI codes
 - `Terminal.parse_color(color_string: str) -> tuple[int, int, int] | None`: Parse color from hex (#RRGGBB), rgb(r,g,b), or name
 
@@ -2216,7 +2216,7 @@ Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches t
 
 ### PTY Input
 
-- `send_input(data: bytes)`: Queue raw bytes for the default session's PTY on the same serialized path client input takes, so they reach the PTY in order with client keystrokes and under the same queue bound (`MAX_QUEUED_INPUT_BYTES` in total, with 64 bytes charged per queued chunk; input past it is dropped and counted). Bytes that reach the front of the queue while the session has no PTY writer attached are dropped and counted too. Never blocks on the PTY. `PtyTerminal.write()` bypasses this queue and has no ordering relative to client input. Raises `RuntimeError` if the server has been stopped or has no default session.
+- `send_input(data: bytes)`: Queue raw bytes for the default session's PTY on the same serialized path client input takes, so they reach the PTY in order with client keystrokes and under the same queue bound (`MAX_QUEUED_INPUT_BYTES` in total, with 64 bytes charged per queued chunk; input past it is dropped and counted). Bytes accepted while the session has no PTY writer are written only if one is attached by the time they reach the front of the queue, and are otherwise dropped and counted. Bytes accepted with a writer are still written after the session is closed; on a mux-backed session, what is still unwritten 2 s after teardown is dropped. Never blocks on the PTY. `PtyTerminal.write()` bypasses this queue and has no ordering relative to client input. Raises `RuntimeError` if the server has been stopped or has no default session.
 
 ### Broadcasting Methods
 
@@ -2241,7 +2241,7 @@ Methods for sending events to all connected clients:
 
 ### Theme
 
-- `create_theme_info(name: str, background: tuple, foreground: tuple, normal: list[tuple], bright: list[tuple]) -> dict`: Create a theme info dictionary for the protocol (static method)
+- `create_theme_info(name: str, background: tuple, foreground: tuple, normal: list[tuple], bright: list[tuple]) -> dict`: Create a theme info dictionary for `encode_server_message("connected", theme=...)` (static method). It sets nothing on the server: viewers get the default colours and palette set on the terminal
 
 ### Example
 

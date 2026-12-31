@@ -440,7 +440,7 @@ See also: [ESC Sequences](#esc-sequences) for ESC V/W details
 
 **Feature Codes:**
 - `1` - 132 columns
-- `4` - Sixel graphics
+- `4` - Sixel graphics (omitted while the host has graphics disabled: `set_graphics_enabled(false)`, C `ptec_terminal_set_graphics_enabled`)
 - `6` - Selective erase
 - `9` - National replacement character sets
 - `15` - Technical character set

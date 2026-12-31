@@ -373,7 +373,7 @@ Two modes a host needs for input are not in `TermModeState` and have their own c
 - `ptec_terminal_mouse_encoding(term)` returns how mouse reports must be written: `TERM_MOUSE_ENCODING_DEFAULT` (0), `_UTF8` (1, `CSI ? 1005`), `_SGR` (2, `1006`) or `_URXVT` (3, `1015`). Read it with `modes.mouse_mode`, which says whether to report at all.
 - `ptec_terminal_focus_tracking(term)` is true while the application wants `ESC [ I` on focus gain and `ESC [ O` on focus loss (`CSI ? 1004`).
 
-A NULL `term` gives 0 and false. A reset (`ESC c`) clears both and raises only `TERM_EVENT_SCREEN_CLEARED`, so read them rather than tracking mode events.
+A NULL `term` gives 0 and false. A reset (`ESC c`) clears both and raises no mode event (only `TERM_EVENT_SCREEN_CLEARED` and events for the title, pointer shape, progress bars and zone it takes away), so read them rather than tracking mode events.
 
 ## Paste
 
