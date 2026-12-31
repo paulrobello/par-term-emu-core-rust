@@ -478,7 +478,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 #### Screenshots
 - `screenshot(format="png", font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=None, minimum_contrast=0.5) -> bytes`: Take screenshot and return image bytes
   - `use_bold_color`, `bold_brightening` and `faint_text_alpha` left as `None` take the terminal's setting.
-  - Limits (otherwise `ValueError`): font size 1-512, line and column spacing multipliers 0.1-10, padding up to 4096, and 100 million pixels for raster formats.
+  - Limits (otherwise `ValueError`): font size 1-512, padding up to 4096, and 100 million pixels for raster formats.
 - `screenshot_to_file(path, format=None, font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=None, minimum_contrast=0.5)`: Take screenshot and save to file
 - `screenshot_config(config: ScreenshotConfig, scrollback_offset: int = 0) -> bytes`: Take a screenshot using a reusable `ScreenshotConfig` instead of repeating 16+ keyword args on every call (QA-005). Available on both `Terminal` and `PtyTerminal`.
 - `screenshot_to_file_config(path: str, config: ScreenshotConfig, scrollback_offset: int = 0)`: Take a screenshot to a file using a reusable `ScreenshotConfig`. Available on both `Terminal` and `PtyTerminal`.

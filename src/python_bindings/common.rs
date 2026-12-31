@@ -2764,8 +2764,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     System emoji/CJK fonts are automatically used as fallback when available.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -2911,8 +2911,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     System emoji/CJK fonts are automatically used as fallback when available.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -3010,8 +3010,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     scrollback_offset: Lines to scroll back from current position.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -3034,8 +3034,8 @@ macro_rules! impl_terminal_screenshot_methods {
             /// Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
