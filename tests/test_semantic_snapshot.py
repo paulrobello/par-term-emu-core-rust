@@ -210,3 +210,21 @@ def test_diff_snapshots_missing_visible_text():
     term = Terminal(80, 24)
     with pytest.raises(ValueError, match="visible_text"):
         term.diff_snapshots({}, {})
+
+
+def test_process_is_not_refused_while_a_snapshot_is_parsed(monkeypatch):
+    """json.loads can switch threads; the terminal must not be borrowed then."""
+    term = Terminal(80, 24)
+    term.process(b"before")
+    real_loads = json.loads
+
+    def loads(text):
+        term.process(b" during")
+        return real_loads(text)
+
+    monkeypatch.setattr(json, "loads", loads)
+    snap = term.get_semantic_snapshot()
+
+    assert "before" in snap["visible_text"]
+    assert "during" not in snap["visible_text"]
+    assert "before during" in term.content()

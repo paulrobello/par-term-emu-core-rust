@@ -1295,12 +1295,14 @@ impl PyTerminal {
     ///     >>> event = queue.get_nowait()
     #[pyo3(signature = (kinds=None))]
     fn add_async_observer(
-        &mut self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         kinds: Option<Vec<String>>,
     ) -> PyResult<(u64, Py<pyo3::types::PyAny>)> {
         use crate::python_bindings::observer::PyQueueObserver;
         let subs = Self::parse_event_kinds(kinds)?;
+        // Python code can switch threads, so none runs under the borrow:
+        // `process()` in another thread would be refused.
+        let py = slf.py();
         let asyncio = py.import("asyncio")?;
         let queue = asyncio.call_method0("Queue")?;
         let queue_obj: Py<pyo3::types::PyAny> = queue.unbind();
@@ -1311,7 +1313,7 @@ impl PyTerminal {
             .map(Bound::unbind);
         let queue_clone = queue_obj.clone_ref(py);
         let observer = std::sync::Arc::new(PyQueueObserver::new(queue_clone, event_loop, subs));
-        let id = self.inner.add_observer(observer);
+        let id = slf.try_borrow_mut()?.inner.add_observer(observer);
         Ok((id, queue_obj))
     }
 
