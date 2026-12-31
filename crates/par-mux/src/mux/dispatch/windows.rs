@@ -1,6 +1,7 @@
 //! Window command handlers: new, select, kill, rename, list, move, swap.
 
 use super::*;
+use crate::mux::pane::MuxError;
 
 /// The window group's router; `route_command` sends only this group's
 /// variants here.
@@ -225,10 +226,15 @@ pub(super) fn cmd_rename_window(ctx: &Ctx<'_>, window: Target<WindowId>, name: S
             Err(err) => return Outcome::err(ctx, &err.to_string()),
         }
     };
-    match ctx.tree.lock().rename_window(window, &name) {
-        Ok(()) => Outcome::ok(ctx, "").notifying(TmuxNotification::WindowRenamed {
+    // What the tree stored, which is what every later listing shows.
+    let stored = crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+        tree.rename_window(window, &name)?;
+        Ok::<_, MuxError>(tree.window(window).map(|w| w.name.clone()))
+    });
+    match stored {
+        Ok(stored) => Outcome::ok(ctx, "").notifying(TmuxNotification::WindowRenamed {
             window_id: window.to_string(),
-            name,
+            name: stored.unwrap_or_default(),
         }),
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }

@@ -5446,3 +5446,141 @@ fn a_pane_moved_during_respawn_k_gets_its_new_program() {
         let _ = pane.kill();
     }
 }
+
+/// A harness over a cwd-recording factory, its one pane reporting `dir` over
+/// OSC 7, with the recorded spawn directories.
+#[cfg(unix)]
+#[allow(clippy::type_complexity)]
+fn pane_reporting(
+    dir: &std::path::Path,
+) -> (Harness, PaneId, Arc<Mutex<Vec<Option<std::path::PathBuf>>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let h = Harness::with_factory(Box::new(CwdRecordingFactory {
+        cwds: recorded.clone(),
+    }));
+    assert_ok(&h.run("new-session -s main"));
+    let window = h.windows_of(h.session_named("main"))[0];
+    let pane = h.panes_of(window)[0];
+    plant_osc7(&h, pane, dir);
+    (h, pane, recorded)
+}
+
+#[cfg(unix)]
+fn run_previous_pane_dir(h: &Harness, line: &str) -> String {
+    let config = Mutex::new(crate::mux::config::EffectiveConfig {
+        split_start_dir: "previous-pane-dir".to_string(),
+        ..crate::mux::config::EffectiveConfig::default()
+    });
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &h.tree,
+        clients: &h.clients,
+        command_number: 7,
+        shutdown: None,
+        config: Some(&config),
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
+}
+
+/// r6-daemon-02: while a directory of a pane is being checked, the tree is
+/// free for every other client.
+#[cfg(unix)]
+#[test]
+fn a_directory_check_in_progress_does_not_hold_the_tree() {
+    for command in ["respawn-pane -k -t", "split-window -t"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, pane, _) = pane_reporting(dir.path());
+        let block = crate::mux::dir_check::hold_checks_of(dir.path());
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| run_previous_pane_dir(&h, &format!("{command} {pane}")));
+            block.wait_for_a_check();
+            let free = h
+                .tree
+                .try_lock_for(crate::mux::test_wait::CEILING)
+                .is_some();
+            let reply = free.then(|| h.run("list-windows -a"));
+            drop(block);
+            assert!(free, "{command} holds the tree while it checks");
+            assert_ok(&reply.unwrap());
+            assert_ok(&running.join().unwrap());
+        });
+    }
+}
+
+/// r6-daemon-02: a directory that does not answer is unusable, so the pane
+/// starts in the default directory.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_does_not_answer_is_not_used() {
+    for command in ["respawn-pane -k -t", "split-window -t"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, pane, recorded) = pane_reporting(dir.path());
+        let _block = crate::mux::dir_check::block_checks_of(dir.path());
+        assert_ok(&run_previous_pane_dir(&h, &format!("{command} {pane}")));
+        assert_eq!(recorded.lock().last().cloned().flatten(), None, "{command}");
+    }
+}
+
+/// r6-mirror-05: the notifications of a title or a name carry what the tree
+/// stored. A rename refuses control characters, so it gets a bidi override.
+#[test]
+fn title_and_name_notifications_carry_the_stored_text() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s main"));
+    let window = h.windows_of(h.session_named("main"))[0];
+    let pane = h.panes_of(window)[0];
+    let session = h.session_named("main");
+    for (line, expected) in [
+        (
+            format!("select-pane -t {pane} -T 'a\tb\x1b\x7fc'"),
+            format!("%pane-title-changed {pane} abc"),
+        ),
+        (
+            format!("rename-window -t {window} 'w\u{202e}x'"),
+            format!("%window-renamed {window} wx"),
+        ),
+        (
+            format!("rename-session -t {session} 's\u{202e}t'"),
+            format!("%session-renamed {session} st"),
+        ),
+    ] {
+        h.drain();
+        assert_ok(&h.run(&line));
+        let sent = h.drain().join("");
+        assert!(
+            sent.lines().any(|l| l == expected),
+            "{expected:?}: {sent:?}"
+        );
+    }
+
+    // `%session-changed` goes to the issuer alone.
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &h.tree,
+        clients: &h.clients,
+        command_number: 7,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let (tx, rx) = crate::mux::server::client_channel();
+    let issue = |line| tx.send(line).is_ok();
+    let line = "new-session -s 'n\u{202e}s'";
+    let command = parse_command(line).unwrap();
+    assert_ok(&dispatch_command(command, &ctx, None, Some(&issue)));
+    let expected = format!("%session-changed {} ns", h.session_named("ns"));
+    let told: String = rx.try_iter().collect();
+    assert!(
+        told.lines().any(|l| l == expected),
+        "{expected:?}: {told:?}"
+    );
+}

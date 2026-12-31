@@ -129,7 +129,7 @@ fn resolve_agent_env(
     // back to the pane cwd.
     agent.agent_cwd = agent_pid
         .and_then(|pid| u32::try_from(pid).ok())
-        .and_then(crate::mux::pane::process_cwd)
+        .and_then(crate::mux::dir_check::live_cwd)
         .map(|dir| dir.to_string_lossy().into_owned());
     let fresh = agent_pid
         .and_then(crate::mux::foreground::read_env)
@@ -409,11 +409,8 @@ impl PersistCapture {
                                         // read (before the handle moves) so a pane
                                         // that moves between capture and write
                                         // keeps the cwd it was captured with.
-                                        let cwd = pane
-                                            .parts
-                                            .cwd()
-                                            .map(|dir| dir.to_string_lossy().into_owned());
-                                        let cwd_host = pane.parts.cwd_host();
+                                        let (cwd, cwd_host) = pane.parts.saved_cwd(pane.dead);
+                                        let cwd = cwd.map(|dir| dir.to_string_lossy().into_owned());
                                         let resumed_agent =
                                             pane.resumed_agent && pane.agent_session.is_none();
                                         let mut saved = PersistPane {

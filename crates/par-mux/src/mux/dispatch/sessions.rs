@@ -2,6 +2,7 @@
 //! roster fingerprint the server's change detection reads.
 
 use super::*;
+use crate::mux::pane::MuxError;
 
 /// The session/workspace/server group's router; `route_command` sends only
 /// this group's variants here.
@@ -89,7 +90,7 @@ pub(super) fn cmd_new_session(
     // until the insert lands. The workspace target resolves here (under
     // the lock, against the tree): an unknown one fails the command before
     // anything spawns.
-    let (name, plan, factory, lazy_workspace) = {
+    let (plan, factory, lazy_workspace) = {
         let mut guard = ctx.tree.lock();
         // A nameless new-session takes the lowest unused numeric name
         // (tmux's default), so repeated nameless creates keep working
@@ -112,7 +113,7 @@ pub(super) fn cmd_new_session(
             plan = plan.with_window_name(window_name);
         }
         let plan = plan.with_cwd(cwd).with_detached(detached);
-        (name, plan, guard.factory(), lazy.then_some(workspace_id))
+        (plan, guard.factory(), lazy.then_some(workspace_id))
     };
     let window_id = plan.window_id;
     let first_pane_id = plan.pane_id;
@@ -141,9 +142,13 @@ pub(super) fn cmd_new_session(
             if detached && displayed != Some(session_id) {
                 return result;
             }
+            // What the tree stored, which is what every later listing shows.
+            let stored = crate::mux::tree::with_tree(ctx.tree, |tree| {
+                tree.session(session_id).map(|session| session.name.clone())
+            });
             result.telling_issuer(TmuxNotification::SessionChanged {
                 session_id: session_id.to_string(),
-                name,
+                name: stored.unwrap_or_default(),
             })
         }
         Err(err) => {
@@ -288,10 +293,15 @@ pub(super) fn cmd_rename_session(
             Err(err) => return Outcome::err(ctx, &err.to_string()),
         }
     };
-    match ctx.tree.lock().rename_session(session, &name) {
-        Ok(()) => Outcome::ok(ctx, "").notifying(TmuxNotification::SessionRenamed {
+    // What the tree stored, which is what every later listing shows.
+    let stored = crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+        tree.rename_session(session, &name)?;
+        Ok::<_, MuxError>(tree.session(session).map(|s| s.name.clone()))
+    });
+    match stored {
+        Ok(stored) => Outcome::ok(ctx, "").notifying(TmuxNotification::SessionRenamed {
             session_id: session.to_string(),
-            name,
+            name: stored.unwrap_or_default(),
         }),
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }

@@ -63,7 +63,7 @@ impl PaneSnapshotParts {
         if let Some(reported) = self.terminal.read().current_directory() {
             return Some(std::path::PathBuf::from(reported));
         }
-        if let Some(live) = self.child_pid.and_then(process_cwd) {
+        if let Some(live) = self.child_pid.and_then(crate::mux::dir_check::live_cwd) {
             return Some(live);
         }
         // The floor: neither the shell's OSC 7 nor the child's live cwd
@@ -83,15 +83,26 @@ impl PaneSnapshotParts {
         term.shell_integration().hostname().map(str::to_string)
     }
 
+    /// The directory and OSC 7 host a save records. A live pane restarts a
+    /// local process, so a path another host reported is not its directory
+    /// (SEC-128): the child's own is saved, with no host. A dead pane keeps
+    /// the report as it is.
+    pub(crate) fn saved_cwd(&self, dead: bool) -> (Option<std::path::PathBuf>, Option<String>) {
+        let host = self.cwd_host();
+        if dead || par_term_emu_core::shell_integration::osc7_host_is_local(host.as_deref()) {
+            return (self.cwd(), host);
+        }
+        let live = self.child_pid.and_then(crate::mux::dir_check::live_cwd);
+        (live.or_else(|| self.spawn_cwd.clone()), None)
+    }
+
     /// The host-probe target (SEC-115): only the child's kernel-reported
     /// cwd — pane output must never choose the directory the daemon runs
     /// git in, and OSC 7 is program output. `None` (no child, reaped pid,
     /// platform without a pid→cwd path) skips the pane entirely: absent
-    /// telemetry beats probing a directory output picked. Contrast
-    /// [`Self::cwd`], which keeps the OSC 7 preference where trust is not
-    /// load-bearing (persistence and session restore).
+    /// telemetry beats probing a directory output picked.
     pub(crate) fn probe_cwd(&self) -> Option<std::path::PathBuf> {
-        self.child_pid.and_then(process_cwd)
+        self.child_pid.and_then(crate::mux::dir_check::live_cwd)
     }
 
     /// The number of the pane these parts came from.
@@ -173,7 +184,8 @@ fn reserve_overflow_error() -> std::collections::TryReserveError {
 }
 
 impl MuxPane {
-    /// The cwd persistence should capture for this pane: the shell's OSC 7
+    /// The pane's logical cwd, whatever host reported it (a save uses
+    /// `PaneSnapshotParts::saved_cwd`): the shell's OSC 7
     /// report first (the pane's logical cwd, kept current by every
     /// prompt), the child process's live cwd second (a shell without
     /// integration hooks). `None` when neither source yields a path.
@@ -188,9 +200,17 @@ impl MuxPane {
     /// OSC 7 is program output, including a remote host's over SSH, so it
     /// is used only when it names this machine and the directory exists
     /// here. Otherwise the live child's kernel-reported cwd (the `-k` case),
-    /// which is `None` once the child is reaped (SEC-125). Unlike
-    /// [`Self::persistence_cwd`], which keeps OSC 7 first for restore.
+    /// which is `None` once the child is reaped (SEC-125). This stats the
+    /// directories, so do not call it with the tree lock held.
     pub fn respawn_cwd(&self) -> Option<std::path::PathBuf> {
+        self.cwd_candidates().into_iter().find(|dir| dir.is_dir())
+    }
+
+    /// The directories [`Self::respawn_cwd`] chooses from, best first: the
+    /// local OSC 7 report, then the child's kernel cwd. Nothing here asks
+    /// the file system about a directory, so it is safe under the tree lock;
+    /// check them off it with [`crate::mux::dir_check`].
+    pub(crate) fn cwd_candidates(&self) -> Vec<std::path::PathBuf> {
         let reported = {
             let term = self.terminal();
             let term = term.read();
@@ -202,13 +222,10 @@ impl MuxPane {
                 })
                 .map(std::path::PathBuf::from)
         };
-        if let Some(dir) = reported.filter(|dir| dir.is_dir()) {
-            return Some(dir);
-        }
-        self.session
-            .child_pid()
-            .and_then(process_cwd)
-            .filter(|dir| dir.is_dir())
+        reported
+            .into_iter()
+            .chain(self.session.child_pid().and_then(process_cwd))
+            .collect()
     }
 
     /// The pane's persistence snapshot, reusing the cached capture while the

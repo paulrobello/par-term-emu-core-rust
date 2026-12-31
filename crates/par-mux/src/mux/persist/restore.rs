@@ -10,6 +10,7 @@ use super::format::{
 use super::read::{parse_state_json, read_state_bytes};
 use super::save::{kept_snapshots, lastgood_path, state_has_panes};
 use crate::mux::agent_resume::resume_invocation;
+use crate::mux::dir_check::DirState;
 use crate::mux::ids::{IdAllocator, PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::pane::{PaneFactory, SpawnContext, TerminalSeed};
 use crate::mux::tree::{MuxSession, MuxTree, MuxWindow, MuxWorkspace};
@@ -114,6 +115,20 @@ impl MuxTree {
             .map(|(session_id, _)| *session_id)
             .collect();
 
+        // Every saved directory is checked before any pane spawns, all at
+        // once: a mount that does not answer must not keep the daemon from
+        // starting, and checks in sequence would outlast the wait for it.
+        let dirs = crate::mux::dir_check::check_dirs(
+            state
+                .sessions
+                .iter()
+                .filter(|session| !no_restore.contains(&session.id))
+                .flat_map(|session| &session.windows)
+                .flat_map(|window| &window.panes)
+                .flat_map(saved_dirs)
+                .map(Path::to_path_buf),
+        );
+
         for session in &state.sessions {
             if no_restore.contains(&session.id) {
                 continue;
@@ -194,6 +209,7 @@ impl MuxTree {
                         policy_of_session.get(&session.id).copied(),
                         agent_append,
                         agent_resume_prompt,
+                        &dirs,
                         &mut cwd_fallbacks,
                         &late_note,
                     );
@@ -651,6 +667,7 @@ fn spawn_restored_pane(
     restore_policy: Option<crate::mux::config::RestorePolicy>,
     agent_append: &crate::mux::config::AgentAppend,
     agent_resume_prompt: &str,
+    dirs: &HashMap<PathBuf, DirState>,
     cwd_fallbacks: &mut HashMap<u32, String>,
     late_note: &str,
 ) -> Result<Restored, PersistError> {
@@ -778,7 +795,14 @@ fn spawn_restored_pane(
     } else {
         None
     };
-    let cwd = restored_spawn_cwd(pane, cwd_fallbacks);
+    // Starting such a pane elsewhere would lose its place at the next save,
+    // so it is held instead, like any pane that cannot be spawned.
+    let unanswered =
+        saved_dirs(pane).find(|dir| matches!(dirs.get(*dir), Some(DirState::NoAnswer)));
+    let cwd = match unanswered {
+        Some(_) => None,
+        None => restored_spawn_cwd(pane, dirs, cwd_fallbacks),
+    };
     let note = cwd_fallbacks.get(&pane.id).cloned().unwrap_or_default() + late_note;
     let seeded = RefCell::new(None);
     let seed = |terminal: &mut Terminal, granted: Option<usize>| {
@@ -803,6 +827,14 @@ fn spawn_restored_pane(
     let mut restore_error = None;
     let mut created = if pane.dead {
         factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, pane.exit_code)?
+    } else if let Some(dir) = unanswered {
+        restore_error = Some(crate::mux::pane::MuxError::Pty(
+            par_term_emu_core::pty_error::PtyError::ProcessSpawnError(format!(
+                "the directory {} does not answer",
+                dir.display()
+            )),
+        ));
+        factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, None)?
     } else {
         let resumed = resume_argv.map(|argv| {
             factory
@@ -917,8 +949,9 @@ fn spawn_restored_pane(
     // none and the factory default answered).
     created.set_spawn_cwd(cwd.as_deref());
     if held {
-        // `begin_respawn` reads the pane's cwd from the terminal's OSC 7
-        // state (the dead pane has no child to ask), and the next save
+        // `respawn-pane` picks the directory from `MuxPane::cwd_candidates`,
+        // which reads the terminal's OSC 7 state (the dead pane has no child
+        // to ask), and the next save
         // captures it from the same place — so the persisted cwd is
         // seeded there rather than lost with the process.
         if let Some(dir) = &pane.cwd {
@@ -956,6 +989,36 @@ pub(super) fn agent_of_invocation(
     engine.set_for(program).map(|_| program.to_string())
 }
 
+/// The directory the resume re-enters: the AGENT's own, when the save
+/// captured one (card 01a1fb05c3): the pane's cwd tracks the shell, and a
+/// worktree session resumed from the shell's directory lands fenced out of
+/// its worktree. Live panes only — a dead pane has no process to resume, and
+/// its cwd seeds the OSC 7 state from the pane's own.
+fn saved_agent_dir(pane: &PersistPane) -> Option<&Path> {
+    pane.agent_session
+        .as_ref()
+        .filter(|_| !pane.dead)
+        .filter(|session| !session.superseded)
+        .and_then(|session| session.agent_cwd.as_deref())
+        .map(Path::new)
+}
+
+/// The pane's own saved directory, for a live pane. A path another host
+/// reported names nothing here (SEC-128).
+fn saved_pane_dir(pane: &PersistPane) -> Option<&Path> {
+    pane.cwd.as_deref().map(Path::new).filter(|_| {
+        !pane.dead
+            && par_term_emu_core::shell_integration::osc7_host_is_local(pane.cwd_host.as_deref())
+    })
+}
+
+/// Every directory restoring this pane may start a process in.
+fn saved_dirs(pane: &PersistPane) -> impl Iterator<Item = &Path> {
+    saved_agent_dir(pane)
+        .into_iter()
+        .chain(saved_pane_dir(pane))
+}
+
 /// The persisted cwd re-lands the pane where it left off. A directory
 /// that vanished between save and restore would fail the spawn, so it
 /// degrades to home — the spawn's success may not depend on a directory
@@ -964,28 +1027,17 @@ pub(super) fn agent_of_invocation(
 /// nothing, so it gets no cwd.
 fn restored_spawn_cwd(
     pane: &PersistPane,
+    dirs: &HashMap<PathBuf, DirState>,
     cwd_fallbacks: &mut HashMap<u32, String>,
 ) -> Option<PathBuf> {
-    // The resume re-enters the AGENT's own directory when the save captured
-    // one (card 01a1fb05c3): the pane's cwd tracks the shell, and a
-    // worktree session resumed from the shell's directory lands fenced out
-    // of its worktree. Live panes only — a dead pane has no process to
-    // resume, and its cwd seeds the OSC 7 state from the pane's own. A
-    // vanished agent cwd (worktree removed before the restart) falls
+    let usable = |dir: &Path| matches!(dirs.get(dir), Some(DirState::Usable { .. }));
+    // A vanished agent cwd (worktree removed before the restart) falls
     // through to the pane cwd below, not to $HOME.
-    if let Some(dir) = pane
-        .agent_session
-        .as_ref()
-        .filter(|_| !pane.dead)
-        .filter(|session| !session.superseded)
-        .and_then(|session| session.agent_cwd.as_deref())
-        .map(Path::new)
-        .filter(|dir| dir.is_dir())
-    {
+    if let Some(dir) = saved_agent_dir(pane).filter(|dir| usable(dir)) {
         return Some(dir.to_path_buf());
     }
-    match pane.cwd.as_deref().map(Path::new).filter(|_| !pane.dead) {
-        Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
+    match saved_pane_dir(pane) {
+        Some(dir) if usable(dir) => Some(dir.to_path_buf()),
         Some(dir) => {
             let home = dirs::home_dir().unwrap_or_default();
             log::warn!(

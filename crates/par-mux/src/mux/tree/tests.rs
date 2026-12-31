@@ -1450,7 +1450,7 @@ fn respawn_restarts_a_dead_pane_in_place() {
 }
 
 /// A live `sleep 60` pane, fed `OSC 7 file://{host}{dir}`, and the
-/// cwd `begin_respawn(-k)` plans for it (SEC-128).
+/// cwd `respawn-pane -k` picks for it (SEC-128).
 #[cfg(unix)]
 fn respawn_cwd_after_osc7(host: &str, dir: &std::path::Path) -> Option<PathBuf> {
     let mut tree = tree();
@@ -1479,11 +1479,16 @@ fn respawn_cwd_after_osc7(host: &str, dir: &std::path::Path) -> Option<PathBuf> 
         Some(dir.to_str().unwrap()),
         "the OSC 7 report was recorded"
     );
-    let plan = tree.begin_respawn(pane, true, None, None).unwrap();
+    let cwd = picked_respawn_cwd(&tree, pane);
     for id in [first, pane] {
         let _ = tree.pane_mut(id).unwrap().kill();
     }
-    plan.cwd
+    cwd
+}
+
+#[cfg(unix)]
+fn picked_respawn_cwd(tree: &MuxTree, pane: PaneId) -> Option<PathBuf> {
+    crate::mux::dir_check::first_usable_dir(tree.pane(pane).unwrap().cwd_candidates())
 }
 
 /// SEC-128: an OSC 7 cwd naming another host is program output about a
@@ -1534,9 +1539,9 @@ fn respawn_of_a_dead_pane_without_osc7_defers_the_cwd() {
         assert!(std::time::Instant::now() < deadline, "never reaped");
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let plan = tree.begin_respawn(pane, false, None, None).unwrap();
+    let cwd = picked_respawn_cwd(&tree, pane);
     let _ = tree.pane_mut(first).unwrap().kill();
-    assert_eq!(plan.cwd, None);
+    assert_eq!(cwd, None);
 }
 
 /// SEC-128: a local OSC 7 path that no longer exists is not used.
@@ -3696,7 +3701,15 @@ fn inherited_views_refit_their_windows() {
     let session = loaded.new_session("main", 160, 50).unwrap();
     let stored = loaded.session(session).unwrap().windows[0];
     assert_eq!(stored, window, "both trees number their first window alike");
+    old.set_buffer("default", "copied after the save".to_string());
+    loaded.set_buffer("default", "as saved".to_string());
+    loaded.set_buffer("saved-only", "as saved".to_string());
     loaded.inherit_daemon_state(&mut old);
+    assert_eq!(
+        loaded.buffers,
+        HashMap::from([("default".to_string(), "copied after the save".to_string())]),
+        "a load leaves the paste buffers alone"
+    );
     let extent = |tree: &MuxTree| {
         let win = tree.window(window).unwrap();
         let pane = win.panes()[0];
@@ -3740,4 +3753,59 @@ fn declared_dividers_take_the_painted_line_from_the_left_and_top_pane() {
         tree.set_client_view(2, window, 80, 24, ring());
         assert_eq!(size(&tree, first), ringed);
     }
+}
+
+/// r6-daemon-01: a session name is taken from the moment a create plans it,
+/// and free again once that plan is gone.
+#[test]
+fn a_planned_session_reserves_its_name_until_the_plan_drops() {
+    let mut tree = tree();
+    let other = tree.new_session("other", 80, 24).unwrap();
+    let workspace = tree.active_workspace().unwrap();
+    let begin = |tree: &mut MuxTree, name: &str| {
+        tree.begin_session_at(workspace, name, 80, 24, &BTreeMap::new())
+    };
+    let plan = begin(&mut tree, "dup").unwrap();
+    assert!(matches!(
+        begin(&mut tree, "dup"),
+        Err(MuxError::DuplicateSessionName(_))
+    ));
+    assert!(matches!(
+        tree.rename_session(other, "dup"),
+        Err(MuxError::DuplicateSessionName(_))
+    ));
+    let first = tree.next_session_name();
+    let _nameless = begin(&mut tree, &first).unwrap();
+    assert_ne!(tree.next_session_name(), first);
+    drop(plan);
+    assert!(!tree.session_name_taken("dup"));
+    begin(&mut tree, "dup").unwrap();
+    tree.rename_session(other, "other").unwrap();
+}
+
+/// r6-daemon-01: a layout loaded while a session's pane spawns may bring the
+/// planned name; the create is then refused.
+#[test]
+fn a_create_is_refused_when_a_loaded_layout_took_its_name() {
+    let mut old = tree();
+    old.new_session("other", 80, 24).unwrap();
+    let workspace = old.active_workspace().unwrap();
+    let plan = old
+        .begin_session_at(workspace, "dup", 80, 24, &BTreeMap::new())
+        .unwrap();
+    let mut loaded = tree();
+    loaded.new_session("dup", 80, 24).unwrap();
+    loaded.inherit_daemon_state(&mut old);
+
+    let pane_id = plan.pane_id;
+    let pane = loaded
+        .spawn_from(&pane_id, plan.cols, plan.rows, None, &plan.context())
+        .unwrap();
+    assert!(matches!(
+        loaded.complete_session(plan, pane),
+        Err(MuxError::DuplicateSessionName(name)) if name == "dup"
+    ));
+    let named = loaded.sessions.values().filter(|s| s.name == "dup");
+    assert_eq!(named.count(), 1);
+    assert!(loaded.pane(pane_id).is_none());
 }

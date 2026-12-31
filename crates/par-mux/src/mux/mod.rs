@@ -22,6 +22,7 @@ pub(crate) mod background;
 pub mod client;
 pub mod command;
 pub mod config;
+pub(crate) mod dir_check;
 #[path = "agent/discovery.rs"]
 pub mod discovery;
 #[path = "agent/doctor.rs"]
