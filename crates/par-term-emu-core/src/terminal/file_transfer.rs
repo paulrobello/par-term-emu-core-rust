@@ -130,6 +130,16 @@ impl From<&FileTransfer> for FileTransferSummary {
     }
 }
 
+/// Byte that tells the program an upload was refused (Ctrl-C).
+pub const UPLOAD_CANCEL: u8 = 0x03;
+
+/// The iTerm2 answer to an upload request: `ok\n`, base64(`data`), `\n\n`.
+pub fn upload_response(data: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    format!("ok\n{encoded}\n\n").into_bytes()
+}
+
 /// Manages active and completed file transfers
 ///
 /// Active transfers are tracked by ID in a `HashMap`. Completed transfers
@@ -545,17 +555,15 @@ impl Terminal {
     /// Writes the iTerm2-compatible upload response to the response buffer:
     /// `ok\n` + base64(data) + `\n\n`
     pub fn send_upload_data(&mut self, data: &[u8]) {
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        let response = format!("ok\n{}\n\n", encoded);
-        self.response_buffer.extend_from_slice(response.as_bytes());
+        self.response_buffer
+            .extend_from_slice(&upload_response(data));
     }
 
     /// Cancel the current upload
     ///
     /// Writes Ctrl-C (0x03) to the response buffer to signal upload cancellation
     pub fn cancel_upload(&mut self) {
-        self.response_buffer.push(0x03);
+        self.response_buffer.push(UPLOAD_CANCEL);
     }
 
     /// Set the maximum allowed transfer size in bytes
