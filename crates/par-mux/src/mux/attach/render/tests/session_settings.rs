@@ -841,3 +841,49 @@ fn settings_git_poll_row_refuses_values_the_loader_would_change() {
         }
     }
 }
+
+/// r6-attach-10: a toggle on the states tab changes its one entry in the
+/// list the file holds at that moment, not in the list the client read.
+#[test]
+fn settings_state_toggle_keeps_what_another_writer_did() {
+    // (the file between the open and the toggle, the row toggled, the list)
+    let cases: [(&str, usize, &[&str]); 4] = [
+        // Added elsewhere: `idle` stays while `working` goes on.
+        (
+            "[client]\nnotify-states = [\"blocked\", \"done\", \"idle\"]\n",
+            0,
+            &["working", "blocked", "done", "idle"],
+        ),
+        // Removed elsewhere: `done` stays out while `blocked` goes off.
+        ("[client]\nnotify-states = [\"blocked\"]\n", 1, &[]),
+        // Already what the toggle asks for.
+        (
+            "[client]\nnotify-states = [\"working\", \"blocked\"]\n",
+            0,
+            &["working", "blocked"],
+        ),
+        // No key: the list in force is the one toggled.
+        ("[client]\n", 0, &["working", "blocked", "done"]),
+    ];
+    for (file, row, want) in cases {
+        let (_rx, mut conn, mut session) = command_menu_session("cmdmenu-states");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[client]\n").unwrap();
+        session.settings_path = Some(path.clone());
+        session.notify.states = vec!["blocked".to_string(), "done".to_string()];
+        session.enter_settings();
+        session.route_stdin_bytes(&mut conn, b"\t\t\t\t");
+        session.route_stdin_bytes(&mut conn, "j".repeat(row).as_bytes());
+        std::fs::write(&path, file).unwrap();
+        session.route_stdin_bytes(&mut conn, b"\r");
+        settle(&mut session, &mut conn);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let read: crate::mux::config::ConfigFile = toml::from_str(&written).expect("parses");
+        assert_eq!(
+            read.client.notify_states.unwrap_or_default(),
+            want,
+            "{file:?} row {row}: {written}"
+        );
+    }
+}

@@ -225,18 +225,15 @@ impl WindowSession {
             .iter()
             .find(|(id, _)| *id == ws)
             .map(|(_, name)| name.clone());
-        let body = match workspace {
-            Some(name) => format!("{name} \u{b7} {agent}: {state}"),
-            None => format!("{agent} (%{pane}): {state}"),
+        let who = match workspace {
+            Some(name) => format!("{name} \u{b7} {agent}"),
+            None => format!("{agent} (%{pane})"),
         };
+        let body = format!("{who}: {state}");
         match self.notify.delivery {
             NotifyDelivery::Off => {}
             NotifyDelivery::Inside => {
                 let status = crate::mux::attach::panels::AgentStatus::from_state(state);
-                let (title, detail) = match body.split_once(": ") {
-                    Some((who, what)) => (format!("{agent} {what}"), who.to_string()),
-                    None => (body.clone(), String::new()),
-                };
                 self.notify.toast_until =
                     Some(std::time::Instant::now() + super::toast::toast_lifetime(status));
                 // The reason rides its own line: the why is the point of a
@@ -244,8 +241,8 @@ impl WindowSession {
                 // wired end to end and rendered nowhere).
                 let message = sanitize(msg);
                 self.renderer.set_toast(Some(super::toast::Toast {
-                    title: sanitize(&title),
-                    body: sanitize(&detail),
+                    title: sanitize(&format!("{agent} {state}")),
+                    body: sanitize(&who),
                     message: (!message.is_empty()).then_some(message),
                     status,
                     pane: Some(pane),

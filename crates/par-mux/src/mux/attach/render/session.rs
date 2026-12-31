@@ -1266,6 +1266,9 @@ impl WindowSession {
                         self.renderer.set_pane_replay_colors(id, reply.colors);
                         let bytes = reply.body.join("\n").into_bytes();
                         self.renderer.feed_replay(id, &bytes);
+                        if let Some(reflow) = self.renderer.take_reflow(id) {
+                            self.remap_copy_state(id, &reflow);
+                        }
                         // The reply's export-time generation fences this
                         // pane's feed (card 01a205ba); a reply without one
                         // (a pre-fence daemon) proves no coverage, so the

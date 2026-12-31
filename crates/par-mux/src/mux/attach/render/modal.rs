@@ -2,6 +2,7 @@
 //! mode and copy mode's keys. Help, the pickers, the prompt, the context
 //! menus, and the settings/layouts dialogs live in their modal_* siblings.
 
+use super::emulator::Reflow;
 use super::renderer::{cols_overlap, rows_overlap};
 use super::row_text::RowText;
 use super::selection::shift_line;
@@ -163,6 +164,8 @@ impl WindowSession {
         }
         if self.modals.copy_pane() == Some(pane) {
             self.modals.with_copy_state(|s| s.shift(evicted));
+            // A match on an evicted line is gone with it.
+            self.drop_copy_matches_before(evicted.min(base));
             for (line, _) in &mut self.modals.scroll_matches {
                 *line = shift_line(*line, base, evicted);
             }
@@ -177,14 +180,55 @@ impl WindowSession {
             self.text_drag = None;
         }
         if self.modals.copy_pane() == Some(pane) {
-            self.modals.with_copy_state(|s| s.drop_history());
-            self.modals.scroll_matches.clear();
-            self.modals.scroll_match_ix = 0;
+            let dropped = self.modals.with_copy_state(|s| {
+                let dropped = s.scrollback_len;
+                s.drop_history();
+                dropped
+            });
+            let dropped = dropped.unwrap_or(0);
+            self.drop_copy_matches_before(dropped);
+            for (line, _) in &mut self.modals.scroll_matches {
+                *line -= dropped;
+            }
             self.renderer.drop_frozen_history(pane);
         } else {
             // A wheel-scrolled view has nothing left to hold.
             self.renderer.exit_scroll_mode(pane);
         }
+    }
+
+    /// A replay rewrapped the pane's history: copy mode's positions follow
+    /// their text. The selection, marks and matches are dropped when the
+    /// replayed history is another one.
+    pub(super) fn remap_copy_state(&mut self, pane: u32, reflow: &Reflow) {
+        if self.modals.copy_pane() != Some(pane) {
+            return;
+        }
+        let kept = self.modals.with_copy_state(|s| s.remap(reflow)) == Some(true);
+        let current = self.modals.scroll_match_ix;
+        let (mut ix, mut gone) = (0, 0);
+        self.modals.scroll_matches.retain_mut(|at| {
+            let new = reflow.position(at.0, at.1).filter(|_| kept);
+            match new {
+                Some(new) => *at = new,
+                None if ix < current => gone += 1,
+                None => {}
+            }
+            ix += 1;
+            new.is_some()
+        });
+        let last = self.modals.scroll_matches.len().saturating_sub(1);
+        self.modals.scroll_match_ix = (current - gone).min(last);
+    }
+
+    /// Remove the search matches above line `first`; the current match's
+    /// index follows the list.
+    fn drop_copy_matches_before(&mut self, first: usize) {
+        let matches = &mut self.modals.scroll_matches;
+        let gone = matches.partition_point(|&(line, _)| line < first);
+        matches.drain(..gone);
+        let last = matches.len().saturating_sub(1);
+        self.modals.scroll_match_ix = self.modals.scroll_match_ix.saturating_sub(gone).min(last);
     }
 
     /// Repaint copy mode's cursor and selection after its lines moved. The
@@ -278,15 +322,13 @@ impl WindowSession {
         self.draw_status_row();
     }
 
-    /// One key while copy mode is up, from either input path (a Key
-    /// token or a plain byte): the functional keys land here, the
-    /// character keys in [`Self::copy_mode_char`].
+    /// A key while copy mode is up that has no plain spelling, and Escape:
+    /// the router sends every other key to [`Self::copy_mode_byte`].
     pub(super) fn copy_mode_input(
         &mut self,
         _conn: &mut crate::mux::attach::conn::AttachConn,
         ev: &TermKeyEvent,
     ) {
-        use par_term_emu_core::keyboard::modifiers::CTRL;
         if self.copy_search_key(ev) {
             return;
         }
@@ -300,26 +342,26 @@ impl WindowSession {
             (TermKey::Home, 0) => self.copy_motion(CopyModeState::move_to_line_start),
             (TermKey::End, 0) => self.copy_motion(CopyModeState::move_to_line_end),
             (TermKey::Escape, _) => self.copy_escape(),
-            (TermKey::Char, m) if m & CTRL != 0 => match ev.codepoint {
-                c if c == u32::from(b'd') => self.copy_motion(CopyModeState::half_page_down),
-                c if c == u32::from(b'u') => self.copy_motion(CopyModeState::half_page_up),
-                c if c == u32::from(b'f') => self.copy_motion(CopyModeState::page_down),
-                c if c == u32::from(b'b') => self.copy_motion(CopyModeState::page_up),
-                c if c == u32::from(b'v') => self.copy_visual(VisualMode::Block),
-                _ => {}
-            },
+            // The router sends characters as bytes; one test calls this arm.
             (TermKey::Char, 0) => {
                 if let Some(ch) = char::from_u32(ev.codepoint) {
                     self.copy_mode_char(ch);
                 }
+                return;
             }
             _ => {}
         }
+        self.end_copy_count();
     }
 
-    /// The search line's Key-token path: Enter commits, Escape cancels,
-    /// Backspace deletes, printable chars append. Returns whether the
-    /// search line consumed the key.
+    /// A count belongs to the command typed after it: once that command has
+    /// run, whether or not it takes one, the count is gone.
+    fn end_copy_count(&mut self) {
+        self.modals.with_copy_state(|s| s.count = None);
+    }
+
+    /// The search line's keys: Escape cancels, and every other key that
+    /// comes this way is consumed. Returns whether the search line is up.
     fn copy_search_key(&mut self, ev: &TermKeyEvent) -> bool {
         if !self
             .modals
@@ -328,31 +370,10 @@ impl WindowSession {
         {
             return false;
         }
-        match ev.key() {
-            TermKey::Escape => {
-                self.modals.with_copy_state(|s| s.cancel_search());
-                self.chrome.flash("search cancelled".to_string());
-                self.draw_status_row();
-            }
-            TermKey::Enter => self.commit_copy_search(),
-            TermKey::Backspace => {
-                self.modals.with_copy_state(|s| {
-                    s.search_query.pop();
-                });
-                self.flash_search_line("");
-            }
-            TermKey::Char if ev.modifiers == 0 => {
-                if let Some(ch) = char::from_u32(ev.codepoint) {
-                    self.modals.with_copy_state(|s| s.search_query.push(ch));
-                    let query = self
-                        .modals
-                        .with_copy_state(|s| s.search_query.clone())
-                        .unwrap_or_default();
-                    self.flash_search_line(&query);
-                    self.draw_status_row();
-                }
-            }
-            _ => {}
+        if ev.key() == TermKey::Escape {
+            self.modals.with_copy_state(|s| s.cancel_search());
+            self.chrome.flash("search cancelled".to_string());
+            self.draw_status_row();
         }
         true
     }
@@ -373,9 +394,10 @@ impl WindowSession {
                 0x06 => self.copy_motion(CopyModeState::page_down),
                 0x15 => self.copy_motion(CopyModeState::half_page_up),
                 0x16 => self.copy_visual(VisualMode::Block),
-                b if b.is_ascii_graphic() => self.copy_mode_char(b as char),
+                b if b.is_ascii_graphic() => return self.copy_mode_char(b as char),
                 _ => {}
             }
+            self.end_copy_count();
         }
     }
 
@@ -436,21 +458,32 @@ impl WindowSession {
     /// then the motion tables, the count prefix, and the remaining
     /// commands. Mirrors par-term's handler.
     fn copy_mode_char(&mut self, ch: char) {
+        if !self.copy_mode_run(ch) {
+            self.end_copy_count();
+        }
+    }
+
+    /// Run `ch`; true while the count still waits for its command: after a
+    /// digit, and after `g`, `m` or `'` until their second key.
+    fn copy_mode_run(&mut self, ch: char) -> bool {
         if self.copy_mode_pending(ch) {
-            return;
+            return false;
         }
         if let Some(motion) = lookup(COPY_MOTIONS, ch) {
             self.copy_motion(motion);
-            return;
+            return false;
         }
         if let Some(motion) = lookup(COPY_LINE_MOTIONS, ch) {
             self.copy_line_motion(motion);
-            return;
+            return false;
         }
         if self.copy_mode_count(ch) {
-            return;
+            return ch.is_ascii_digit();
         }
         self.copy_mode_command(ch);
+        self.modals
+            .with_copy_state(|s| s.pending_g || s.pending_mark_set || s.pending_mark_goto)
+            .unwrap_or(false)
     }
 
     /// The pending two-key sequences (`gg`, `m{a-z}`, `'{a-z}`): true

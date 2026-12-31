@@ -4,6 +4,7 @@
 use super::row_text::RowText;
 use super::selection::shift_line;
 use par_term_emu_core::cell::Cell;
+use par_term_emu_core::grid::Grid;
 use par_term_emu_core::mouse::MouseMode;
 use par_term_emu_core::terminal::{Terminal, TerminalEvent};
 
@@ -19,6 +20,138 @@ struct Frozen {
     /// Taken on the alternate screen, which has no history.
     alt: bool,
     rows: Vec<(Vec<Cell>, RowText)>,
+}
+
+/// The non-blank characters of a grid's rows, each with its row and column.
+/// A rewrap, soft or hard, moves them and changes none.
+#[derive(Default)]
+struct Text {
+    chars: Vec<char>,
+    at: Vec<(usize, usize)>,
+}
+
+/// The text of the first `upto` absolute lines of `grid`.
+fn text_of(grid: &Grid, upto: usize) -> Text {
+    let history = grid.scrollback_len();
+    let mut text = Text::default();
+    for line in 0..upto.min(history + grid.rows()) {
+        let cells = if line < history {
+            grid.scrollback_line(line)
+        } else {
+            grid.row(line - history)
+        };
+        for (col, cell) in cells.unwrap_or_default().iter().enumerate() {
+            if !cell.flags().wide_char_spacer() && !matches!(cell.c(), ' ' | '\0') {
+                text.chars.push(cell.c());
+                text.at.push((line, col));
+            }
+        }
+    }
+    text
+}
+
+/// How many characters at the end of `old` start `new` (Knuth-Morris-Pratt):
+/// all of them unless the history dropped its front.
+fn overlap(old: &[char], new: &[char]) -> usize {
+    if new.starts_with(old) {
+        return old.len();
+    }
+    let mut fail = vec![0; new.len()];
+    let mut k = 0;
+    for i in 1..new.len() {
+        while k > 0 && new[i] != new[k] {
+            k = fail[k - 1];
+        }
+        k += usize::from(new[i] == new[k]);
+        fail[i] = k;
+    }
+    let mut k = 0;
+    for &c in old {
+        while k > 0 && (k == new.len() || new[k] != c) {
+            k = fail[k - 1];
+        }
+        k += usize::from(new.get(k) == Some(&c));
+    }
+    k
+}
+
+/// The history as it was before a width change, kept for the next replay
+/// to find its lines again.
+struct Rewrap {
+    /// The first frozen line, or the history's length without a frozen screen.
+    boundary: usize,
+    /// The view's top line.
+    top: usize,
+    text: Text,
+    /// Lines the history evicted since.
+    evicted: usize,
+}
+
+/// Fewer matching characters than this is chance, not the same history.
+const MATCH_CHARS: usize = 16;
+
+/// Where the lines from before a width change are in the replayed history.
+pub(crate) struct Reflow {
+    old: Rewrap,
+    new: Text,
+    /// Characters of `old` that are gone from the front of `new`.
+    dropped: usize,
+    /// The first frozen line's new number.
+    pub(crate) boundary: usize,
+    cols: usize,
+}
+
+impl Reflow {
+    fn new(old: Rewrap, grid: &Grid) -> Self {
+        let new = text_of(grid, usize::MAX);
+        let kept = overlap(&old.text.chars, &new.chars);
+        let boundary = match (old.text.at.last(), kept.checked_sub(1)) {
+            // As many lines below the last character as before.
+            (Some(&(row, _)), Some(last)) => new.at[last].0 + old.boundary.saturating_sub(row),
+            _ => grid.scrollback_len().min(old.boundary),
+        };
+        Self {
+            dropped: old.text.chars.len() - kept,
+            old,
+            new,
+            boundary,
+            cols: grid.cols(),
+        }
+    }
+
+    /// Where `(line, col)` is now; `None` when its line is gone. `line` is
+    /// numbered as before the width change, less what was evicted since.
+    pub(crate) fn position(&self, line: usize, col: usize) -> Option<(usize, usize)> {
+        let base = self.old.boundary.saturating_sub(self.old.evicted);
+        if line >= base {
+            return Some((self.boundary + (line - base), col));
+        }
+        let line = line + self.old.evicted;
+        let at = &self.old.text.at;
+        let new = |i: usize| self.new.at.get(i.checked_sub(self.dropped)?).copied();
+        let clamp = |col: usize| col.min(self.cols.saturating_sub(1));
+        let after = at.partition_point(|&place| place <= (line, col));
+        // By the character at or before it on its row, else by the first
+        // one after it there, else by the rows since the last one.
+        match (after.checked_sub(1).map(|i| (i, at[i])), at.get(after)) {
+            (Some((i, (row, was))), _) if row == line => {
+                let (now, moved) = new(i)?;
+                Some((now, clamp(moved + (col - was))))
+            }
+            (_, Some(&(row, was))) if row == line => {
+                let (now, moved) = new(after)?;
+                Some((now, clamp(moved.saturating_sub(was - col))))
+            }
+            (Some((i, (row, _))), _) => Some((new(i)?.0 + (line - row), clamp(col))),
+            (None, _) => (self.dropped == 0).then_some((line, clamp(col))),
+        }
+    }
+
+    /// Whether the two histories are the same one.
+    pub(crate) fn same_history(&self) -> bool {
+        let len = self.old.text.chars.len();
+        len - self.dropped >= len.min(MATCH_CHARS)
+    }
 }
 
 /// One pane's local emulator: the core [`Terminal`] fed the pane's wire
@@ -42,6 +175,10 @@ pub struct PaneEmulator {
     resized: bool,
     /// Set while copy mode is open on this pane.
     frozen: Option<Frozen>,
+    /// Set by a width change under a held view or a frozen screen.
+    rewrap: Option<Rewrap>,
+    /// What the last replay made of `rewrap`, for copy mode's positions.
+    reflow: Option<Reflow>,
     /// A feed cleared the history, for copy mode and the selection.
     history_dropped: bool,
     /// The keyboard state the next replay's reply names, over the one this
@@ -70,6 +207,8 @@ impl PaneEmulator {
             hold_scroll: false,
             resized: false,
             frozen: None,
+            rewrap: None,
+            reflow: None,
             history_dropped: false,
             replay_keyboard: None,
             replay_colors: None,
@@ -164,11 +303,14 @@ impl PaneEmulator {
                 .collect(),
         });
         self.hold_scroll = true;
+        self.rewrap = None;
     }
 
     /// Show the live screen again.
     pub(super) fn thaw(&mut self) {
         self.frozen = None;
+        self.rewrap = None;
+        self.reflow = None;
     }
 
     /// The first frozen line, while a screen is frozen.
@@ -293,6 +435,7 @@ impl PaneEmulator {
         if cleared {
             (len_before, total_before) = (0, 0);
             self.history_dropped = true;
+            self.rewrap = None;
         }
         let len = self.term.grid().scrollback_len();
         // The length stops growing once the history is full; the scroll
@@ -307,6 +450,9 @@ impl PaneEmulator {
             self.scroll = (self.scroll + pushed).min(len);
         } else {
             self.scroll = 0;
+        }
+        if let Some(rewrap) = &mut self.rewrap {
+            rewrap.evicted += evicted;
         }
         match &mut self.frozen {
             Some(frozen) if frozen.alt => 0,
@@ -361,6 +507,7 @@ impl PaneEmulator {
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         let frozen = self.frozen.take();
+        let rewrap = self.rewrap.take();
         self.feed(bytes);
         // After the screen: cells with the default colour must keep
         // following it.
@@ -391,13 +538,59 @@ impl PaneEmulator {
         if std::mem::take(&mut self.resized) {
             std::mem::swap(old.graphics_store_mut(), self.term.graphics_store_mut());
         }
+        let reflow = rewrap.map(|old| Reflow::new(old, self.term.grid()));
         if !hold {
             return 0;
         }
         let now = self.term.grid().scrollback_len();
         let (grew, shrank) = (now.saturating_sub(history), history.saturating_sub(now));
         self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
+        if let Some(reflow) = reflow {
+            // A frozen view may have moved since the resize; its line is
+            // still numbered as before.
+            let top = match &self.frozen {
+                Some(frozen) => frozen.top,
+                None => reflow.old.top.saturating_sub(reflow.old.evicted),
+            };
+            let top = reflow.position(top, 0).map_or(0, |(line, _)| line);
+            self.scroll = now.saturating_sub(top);
+            // How far below the first frozen line the view can go.
+            let rows = self.term.size().1;
+            if let Some(frozen) = &mut self.frozen {
+                frozen.base = reflow.boundary;
+                frozen.top = top.min(frozen.base + frozen.rows.len().saturating_sub(rows));
+                self.reflow = Some(reflow);
+            }
+        }
         grew
+    }
+
+    /// What the last replay did to the line numbers, for copy mode.
+    pub(crate) fn take_reflow(&mut self) -> Option<Reflow> {
+        self.reflow.take()
+    }
+
+    /// Before a resize to `cols`: keep what finds the held lines again.
+    fn note_rewrap(&mut self, cols: usize) {
+        let held = match &self.frozen {
+            Some(frozen) => !frozen.alt,
+            None => self.hold_scroll && self.scroll > 0,
+        };
+        if !held || self.rewrap.is_some() || self.term.size().0 == cols {
+            return;
+        }
+        let grid = self.term.grid();
+        let history = grid.scrollback_len();
+        let (boundary, top) = match &self.frozen {
+            Some(frozen) => (frozen.base, frozen.top),
+            None => (history, history.saturating_sub(self.scroll)),
+        };
+        self.rewrap = Some(Rewrap {
+            boundary,
+            top,
+            text: text_of(grid, boundary),
+            evicted: 0,
+        });
     }
 
     /// The keyboard state the replay about to be fed came with.
@@ -423,6 +616,10 @@ impl PaneEmulator {
         if self.frozen.is_none() && self.term.is_alt_screen_active() {
             return 0;
         }
+        // A view moved by hand has another top line to keep.
+        if self.frozen.is_none() {
+            self.rewrap = None;
+        }
         let max = self.history_len();
         let current = self.scroll_offset() as isize;
         let offset = (current + delta).clamp(0, max as isize) as usize;
@@ -443,10 +640,14 @@ impl PaneEmulator {
     /// Snap the client view back to the live bottom.
     pub fn scroll_to_live(&mut self) {
         self.scroll = 0;
+        if self.frozen.is_none() {
+            self.rewrap = None;
+        }
     }
 
     /// Re-fit to a new geometry (`refresh-client -C` re-division).
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.note_rewrap(usize::from(cols));
         let history = self.term.grid().scrollback_len();
         self.term.resize(cols as usize, rows as usize);
         if self.hold_scroll {
@@ -527,5 +728,35 @@ mod tests {
         for absent in [None, named("kbdmain=x")] {
             assert_eq!(flags_after_leaving(&mut replayed(absent)), 0);
         }
+    }
+
+    /// r6-attach-09: a full history drops its oldest lines when it rewraps,
+    /// so lines are found back from the frozen screen.
+    #[test]
+    fn a_full_history_rewrapped_keeps_its_lines_by_their_text() {
+        let lines: Vec<String> = (0..11_000)
+            .map(|i| format!("L{i:05} {}", "x".repeat(30)))
+            .collect();
+        let seed = lines.join("\r\n");
+        let mut daemon = par_term_emu_core::terminal::Terminal::new(40, 4);
+        daemon.process(seed.as_bytes());
+        let mut emulator = PaneEmulator::new(40, 4);
+        emulator.feed(seed.as_bytes());
+        emulator.freeze();
+        let line = emulator.history_len() - 100;
+        let (text, len) = (emulator.line_text(line).text(), emulator.history_len());
+        let gone = emulator.line_text(0).text();
+
+        daemon.resize(20, 4);
+        emulator.resize(20, 4);
+        emulator.replay(daemon.export_screen_restore_sequence().as_bytes());
+        let reflow = emulator.take_reflow().expect("a width change");
+
+        assert!(reflow.same_history());
+        let (now, col) = reflow.position(line, 0).expect("kept");
+        assert_eq!(col, 0);
+        assert!(text.starts_with(&emulator.line_text(now).text()), "{text}");
+        assert!(reflow.boundary <= len, "lines were dropped: {gone}");
+        assert_eq!(reflow.position(0, 0), None, "{gone} is gone");
     }
 }

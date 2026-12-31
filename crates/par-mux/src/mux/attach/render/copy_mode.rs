@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use super::emulator::Reflow;
 use super::row_text::RowText;
 use super::selection::shift_line;
 use super::Selection;
@@ -199,6 +200,29 @@ impl CopyModeState {
         }
         self.end = moved(self.end);
         self.scrollback_len = base.saturating_sub(evicted);
+    }
+
+    /// A width change rewrapped the history: every position follows its
+    /// text, and one whose line is gone lands on line 0. False when the
+    /// replayed history is another one: the selection and the marks are
+    /// dropped then.
+    pub(crate) fn remap(&mut self, reflow: &Reflow) -> bool {
+        let kept = reflow.same_history();
+        let moved = |line, col| reflow.position(line, col).unwrap_or((0, col));
+        self.end = reflow.boundary + self.end.saturating_sub(self.scrollback_len);
+        (self.cursor_absolute_line, self.cursor_col) =
+            moved(self.cursor_absolute_line, self.cursor_col);
+        if kept {
+            self.selection_anchor = self.selection_anchor.map(|(line, col)| moved(line, col));
+            for mark in self.marks.values_mut() {
+                (mark.absolute_line, mark.col) = moved(mark.absolute_line, mark.col);
+            }
+        } else {
+            self.clear_visual();
+            self.marks.clear();
+        }
+        self.scrollback_len = reflow.boundary;
+        kept
     }
 
     /// Forget the scrollback. A position in it lands on the first screen
