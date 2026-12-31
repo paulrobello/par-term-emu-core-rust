@@ -150,8 +150,9 @@ if [[ -o interactive ]]; then
     #      * PS1 gets our escape sequences added to it
     #    * zsh displays your prompt
     #
-    # 2) You press ^C while entering a command:
-    #    * (par_term_emu_preexec is NOT invoked)
+    # 2) You press ^C while entering a command, or enter an empty line:
+    #    * (preexec hooks are NOT invoked)
+    #    * par_term_emu_restore_ps1 is invoked, ahead of other precmd hooks
     #    * par_term_emu_precmd is invoked
     #      * par_term_emu_before_cmd_executes is called
     #      * PS1 already has escape sequences
@@ -232,12 +233,14 @@ if [[ -o interactive ]]; then
 
     # Restore PS1 to its raw value before command execution. One that a widget
     # or a zle -F handler set during editing is the user's: keep it. Runs ahead
-    # of the other preexec hooks: a script that wraps PS1 too (WezTerm's,
-    # iTerm2's) then finds its own text, not ours around it.
+    # of the other preexec and precmd hooks: a script that wraps PS1 too
+    # (WezTerm's, iTerm2's) then finds its own text, not ours around it. An empty
+    # line or ^C runs no preexec, and precmd also runs before the first prompt.
     par_term_emu_restore_ps1() {
       setopt localoptions localtraps
       trap - DEBUG
-      if [[ "$PS1" == "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
+      if [[ -n "${PAR_TERM_EMU_PRECMD_PS1+set}" &&
+            "$PS1" == "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
         typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
       fi
     }
@@ -263,7 +266,8 @@ if [[ -o interactive ]]; then
 
     # Register our functions with zsh's hook arrays
     # += keeps every hook under ksharrays, where $array is its first element
-    precmd_functions+=(par_term_emu_precmd)
+    precmd_functions=(par_term_emu_restore_ps1
+      ${precmd_functions+"${precmd_functions[@]}"} par_term_emu_precmd)
     preexec_functions=(par_term_emu_restore_ps1
       ${preexec_functions+"${preexec_functions[@]}"} par_term_emu_preexec)
 

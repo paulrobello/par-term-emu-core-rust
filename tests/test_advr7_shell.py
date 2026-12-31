@@ -112,3 +112,31 @@ def test_bash_generate_ps1_does_not_add_an_err_trap_run(
     _, (failed, _) = _run(bash, tmp_path, _bash_rc(before), ["false"])
 
     assert failed.count(b"ERR\r\n") == 1 and b"[1] $ " in failed, failed
+
+
+# r7-embed-07
+@pytest.mark.skipif(ZSH is None, reason="needs zsh")
+def test_zsh_precmd_hooks_never_see_the_marks(tmp_path: Path) -> None:
+    assert ZSH is not None
+    hook = (
+        "pfx() {\n"
+        "  [[ $PS1 == *133\\;* ]] && print -r -- SE''EN\n"
+        '  [[ $PS1 == "(env) "* ]] || PS1="(env) $PS1"\n'
+        "}\n"
+        "precmd_functions+=(pfx)"
+    )
+    sh = Shell(ZSH, tmp_path, _zsh_rc(hook))
+    try:
+        outs = [sh.read_until(PROMPT_END)]
+        outs += [sh.run(line) for line in ["true", "", ""]]
+        for _ in range(2):
+            os.write(sh.fd, b"abc")
+            sh.read_until(b"abc")
+            os.write(sh.fd, b"\x03")
+            outs.append(sh.read_until(PROMPT_END))
+        outs.append(sh.run("true"))
+    finally:
+        sh.close()
+
+    for out in outs:
+        assert b"SEEN" not in out and out.count(b"(env) ") == 1, outs
