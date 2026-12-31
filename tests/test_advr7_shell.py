@@ -69,3 +69,46 @@ def test_bash_readonly_ps0_still_marks_each_command(
     assert ran.index(mark) < ran.index(b"OUT-2\r\n"), ran
     assert _marks(ran, b"D") == [b"0"] and _marks(failed, b"D") == [b"7"]
     assert PROMPT_START in ran and len(_marks(ran, b"C")) == 1, ran
+
+
+# r7-embed-10
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize(
+    "opts",
+    [
+        "",
+        "set -eu",
+        "set -E\ntrap 'echo E''RR' ERR",
+        "set -T\ntrap 'kept=1' RETURN",
+    ],
+    ids=["plain", "errexit", "err-trap", "return-trap"],
+)
+def test_bash_generate_ps1_sees_the_status(
+    bash: str, opts: str, tmp_path: Path
+) -> None:
+    before = f'{opts}\npar_term_emu_generate_ps1() {{ PS1="[$?] $ "; }}'
+    _, (failed, ok, trap, _) = _run(
+        bash,
+        tmp_path,
+        _bash_rc(before),
+        ["(exit 7) && :", "true", "trap -p RETURN"],
+    )
+
+    assert b"[7] $ " in failed and b"[0] $ " in ok, failed + ok
+    assert _marks(failed, b"D") == [b"7"], failed
+    assert b"ERR\r\n" not in failed + ok, failed + ok
+    if "RETURN" in opts:
+        assert b"kept=1" in trap, trap
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_generate_ps1_does_not_add_an_err_trap_run(
+    bash: str, tmp_path: Path
+) -> None:
+    before = (
+        "set -E\ntrap 'echo E''RR' ERR\n"
+        'par_term_emu_generate_ps1() { PS1="[$?] $ "; }'
+    )
+    _, (failed, _) = _run(bash, tmp_path, _bash_rc(before), ["false"])
+
+    assert failed.count(b"ERR\r\n") == 1 and b"[1] $ " in failed, failed

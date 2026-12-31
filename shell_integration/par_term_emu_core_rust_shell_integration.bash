@@ -700,6 +700,11 @@ __par_term_emu_restore_ps1() {
     fi
 }
 
+# Returns $1: run directly before a hook of the user's, which then reads it as $?
+__par_term_emu_status_of() {
+    return "$1"
+}
+
 # Runs before prompt display
 function __par_term_emu_prompt_command () {
     # A "local" line ahead of this would replace $? and PIPESTATUS
@@ -762,6 +767,8 @@ function __par_term_emu_prompt_command () {
 
     # Allow dynamic PS1 generation
     if declare -F par_term_emu_generate_ps1 > /dev/null; then
+      # `&& :` keeps a failed status from firing the ERR trap or errexit
+      __par_term_emu_status_of "$code" && :
       par_term_emu_generate_ps1
     fi
 

@@ -153,7 +153,8 @@ end
 
 ### Dynamic PS1 Generation (Bash)
 
-For complex prompts that need to be generated dynamically:
+For complex prompts that need to be generated dynamically. `$?` holds the status
+of the last command:
 
 ```bash
 par_term_emu_generate_ps1() {
