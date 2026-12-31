@@ -114,8 +114,9 @@ impl Unfinished {
             (Osc, 0x07) | (DcsPassthrough, 0x9c) => Ground,
             (Osc | DcsPassthrough | DcsIgnore | SosPmApc, _) => self.state,
             // Controls inside ESC and CSI run at once, so the screen already
-            // shows them; DCS headers ignore them. Neither is replayed.
-            (_, 0x00..=0x1f) => return,
+            // shows them; DCS headers ignore them. DEL and high bytes are
+            // ignored in all of these. None is replayed.
+            (_, 0x00..=0x1f | 0x7f..=0xff) => return,
             (Escape | EscapeIntermediate, 0x20..=0x2f) => EscapeIntermediate,
             (Escape, b'P') => DcsEntry,
             (Escape, b'[') => Csi,
@@ -329,6 +330,19 @@ mod tests {
         "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07X",
     ];
 
+    /// DEL and high bytes behind ESC, CSI and DCS openers.
+    const BYTE_SEQUENCES: &[&[u8]] = &[
+        b"\x1b\xc3\xa9Xhidden\x1b\\X",
+        b"\x1b\xe9^hidden\x1b\\X",
+        b"\x1b\x7f_hidden\x1b\\X",
+        b"\x1b[\xc3\xa931mX",
+        b"\x1b[\xe931mX",
+        b"\x1b[\x7f31mX",
+        b"\x1bP\xc3\xa9$qm\x1b\\X",
+        b"\x1bP\xe9$qm\x1b\\X",
+        b"\x1bP\x7f$qm\x1b\\X",
+    ];
+
     fn replayed(source: &Terminal) -> Terminal {
         let (cols, rows) = source.size();
         let mut replica = Terminal::new(cols, rows);
@@ -347,8 +361,9 @@ mod tests {
 
     #[test]
     fn a_replay_completes_a_sequence_split_anywhere() {
-        for sequence in SEQUENCES {
-            let bytes = sequence.as_bytes();
+        let text = SEQUENCES.iter().map(|sequence| sequence.as_bytes());
+        for bytes in text.chain(BYTE_SEQUENCES.iter().copied()) {
+            let sequence = String::from_utf8_lossy(bytes);
             for at in 0..=bytes.len() {
                 let mut source = Terminal::new(20, 5);
                 source.process(b"a");
@@ -369,7 +384,8 @@ mod tests {
     /// An `é` prints only with the parser in its ground state.
     #[test]
     fn the_sequence_is_empty_exactly_in_the_ground_state() {
-        const BYTES: &[u8] = b"\x1b\x1b\x1b\x1b[]PX^_Gc\\;:?013mhlq $!<=a\x07\x18\x1a\n\x7f";
+        const BYTES: &[u8] =
+            b"\x1b\x1b\x1b\x1b[]PX^_Gc\\;:?013mhlq $!<=a\x07\x18\x1a\n\x7f\x80\xa9\xc3\xe9";
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = |n: usize| {
             seed ^= seed << 13;
@@ -467,8 +483,12 @@ mod tests {
             "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07text",
             "\x1b[3\x1b_Ga=q,i=1;AAAA\x1b\\1mred",
         ];
-        for sequence in SEQUENCES.iter().chain(MORE) {
-            let bytes = sequence.as_bytes();
+        let text = SEQUENCES
+            .iter()
+            .chain(MORE)
+            .map(|sequence| sequence.as_bytes());
+        for bytes in text.chain(BYTE_SEQUENCES.iter().copied()) {
+            let sequence = String::from_utf8_lossy(bytes);
             for at in 0..=bytes.len() {
                 let mut source = Terminal::new(20, 5);
                 source.process(b"a");
