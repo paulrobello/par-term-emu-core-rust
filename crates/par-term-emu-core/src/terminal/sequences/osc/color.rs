@@ -20,25 +20,63 @@ impl Terminal {
                 return None;
             }
 
-            // Parse hex components (1-4 hex digits each, we use first 2)
-            let r = u8::from_str_radix(&format!("{:0<2}", &parts[0][..parts[0].len().min(2)]), 16)
-                .ok()?;
-            let g = u8::from_str_radix(&format!("{:0<2}", &parts[1][..parts[1].len().min(2)]), 16)
-                .ok()?;
-            let b = u8::from_str_radix(&format!("{:0<2}", &parts[2][..parts[2].len().min(2)]), 16)
-                .ok()?;
+            let r = parse_color_part(parts[0])?;
+            let g = parse_color_part(parts[1])?;
+            let b = parse_color_part(parts[2])?;
             return Some((r, g, b));
         }
 
         // Format: #RRGGBB (case-insensitive)
         if spec.starts_with('#') && spec.len() == 7 {
-            let r = u8::from_str_radix(&spec[1..3], 16).ok()?;
-            let g = u8::from_str_radix(&spec[3..5], 16).ok()?;
-            let b = u8::from_str_radix(&spec[5..7], 16).ok()?;
+            let r = parse_color_part(&spec[1..3])?;
+            let g = parse_color_part(&spec[3..5])?;
+            let b = parse_color_part(&spec[5..7])?;
             return Some((r, g, b));
         }
 
         None
+    }
+}
+
+/// One colour component of 1 to 4 hex digits as 8 bits. A single digit is
+/// scaled (`f` is full intensity), longer ones give their first two.
+fn parse_color_part(part: &str) -> Option<u8> {
+    // `from_str_radix` alone would accept a sign.
+    if !(1..=4).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u8::from_str_radix(&part[..part.len().min(2)], 16).ok()?;
+    Some(if part.len() == 1 { value * 17 } else { value })
+}
+
+/// The answer to an OSC 10/11/12 query, `None` for any other command.
+fn color_query_reply(theme: &ColorThemeState, command: &str) -> Option<String> {
+    let color = match command {
+        "10" => theme.default_fg,
+        "11" => theme.default_bg,
+        "12" => theme.cursor_color,
+        _ => return None,
+    };
+    // A named colour means the palette entry it is painted with.
+    let (r, g, b) = match color {
+        Color::Named(named) => theme.ansi_palette[named as usize].to_rgb(),
+        color => color.to_rgb(),
+    };
+    Some(format!(
+        "\x1b]{};rgb:{:04x}/{:04x}/{:04x}\x1b\\",
+        command,
+        u16::from(r) * 257,
+        u16::from(g) * 257,
+        u16::from(b) * 257
+    ))
+}
+
+impl Terminal {
+    /// What the program is answered when it queries a dynamic colour with
+    /// OSC `command` ("10" foreground, "11" background, "12" cursor), for a
+    /// host that asks without feeding the parser. `None` for other commands.
+    pub fn dynamic_color_reply(&self, command: &str) -> Option<String> {
+        color_query_reply(&self.theme, command)
     }
 }
 
