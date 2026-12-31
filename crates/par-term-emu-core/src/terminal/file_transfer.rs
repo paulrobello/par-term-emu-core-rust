@@ -179,8 +179,8 @@ pub(crate) const DEFAULT_MAX_TRANSFER_SIZE: usize = 50 * 1024 * 1024;
 /// cap: Newest completed transfers kept whatever their size.
 const DEFAULT_MIN_COMPLETED: usize = 32;
 
-/// Most completed transfers retained. One 64 KiB PTY read cannot complete
-/// this many, so a host that takes them after each feed loses none.
+/// Most completed transfers retained. A 64 KiB PTY read completes more only
+/// when its downloads average under 32 bytes of output each.
 /// cap: Completed transfers retained from client file-transfer requests.
 const MAX_COMPLETED: usize = 2048;
 

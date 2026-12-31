@@ -564,7 +564,7 @@ A `file_transfer_completed` event names an `id`. `ptec_terminal_take_transfer(te
 
 Call it after `ptec_terminal_feed` returns, not inside the callback, which must not re-enter the terminal. Note the `id` in the callback and take it afterwards. The file name in the event and the bytes come from the program: do not use the name as a path as it stands, and apply your own policy before saving or opening the file.
 
-Take each file after the feed that completed it. The terminal always keeps the newest 32 finished transfers, whatever their size. It keeps older ones too while there are at most 2048 in all and their data, file names and parameters total at most 16 MiB. Past that it discards the oldest without an event, and their ids give 0. A feed of 64 KiB or less cannot complete 2048 downloads.
+Take each file after the feed that completed it. The terminal always keeps the newest 32 finished transfers, whatever their size. It keeps older ones too while there are at most 2048 in all and their data, file names and parameters total at most 16 MiB. Past that it discards the oldest without an event, and their ids give 0. A feed of 64 KiB can complete more than 2048 downloads only when they average under 32 bytes of output each.
 
 ### Structured events: `on_event_v2`
 
