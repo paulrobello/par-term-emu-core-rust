@@ -3,6 +3,7 @@
 //! Both share the `q` final byte with Sixel and are routed here by
 //! `dcs_hook`/`dcs_unhook` in `mod.rs` based on their intermediate bytes.
 
+use crate::cell::UnderlineStyle;
 use crate::color::{Color, NamedColor};
 use crate::cursor::CursorStyle;
 use crate::terminal::{MarginState, TextAttributes};
@@ -83,9 +84,15 @@ fn decrqss_sgr_body(attrs: &TextAttributes) -> String {
     if attrs.flags.italic() {
         codes.push("3".to_string());
     }
-    if attrs.flags.underline() {
-        codes.push("4".to_string());
-    }
+    // Styles other than straight take the colon form of SGR 4.
+    let underline = match attrs.flags.underline_style {
+        UnderlineStyle::Double => Some("4:2"),
+        UnderlineStyle::Curly => Some("4:3"),
+        UnderlineStyle::Dotted => Some("4:4"),
+        UnderlineStyle::Dashed => Some("4:5"),
+        _ => attrs.flags.underline().then_some("4"),
+    };
+    codes.extend(underline.map(str::to_string));
     if attrs.flags.blink() {
         codes.push("5".to_string());
     }
@@ -98,6 +105,9 @@ fn decrqss_sgr_body(attrs: &TextAttributes) -> String {
     if attrs.flags.strikethrough() {
         codes.push("9".to_string());
     }
+    if attrs.flags.overline() {
+        codes.push("53".to_string());
+    }
 
     // Only emit fg/bg codes when they differ from the terminal's
     // built-in defaults (Named White / Named Black) - matches how
@@ -107,6 +117,14 @@ fn decrqss_sgr_body(attrs: &TextAttributes) -> String {
     }
     if attrs.bg != Color::Named(NamedColor::Black) {
         codes.push(sgr_color_code(attrs.bg, false));
+    }
+    // Colons, so that a parser without SGR 58 skips the whole parameter.
+    if let Some(color) = attrs.underline_color {
+        codes.push(match color {
+            Color::Named(named) => format!("58:5:{}", named as u8),
+            Color::Indexed(index) => format!("58:5:{index}"),
+            Color::Rgb(r, g, b) => format!("58:2::{r}:{g}:{b}"),
+        });
     }
 
     if codes.is_empty() {
