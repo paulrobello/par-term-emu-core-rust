@@ -1070,11 +1070,13 @@ impl Drain {
         // One query at a time: a burst of layouts would leave one each. The
         // reply to the one out asks for the last layout.
         if !self.link.cwd_polls.lock().is_answered(self.link.pane()) {
+            // The poll stays due: a reply that never counts does not stop it.
             self.query_due = true;
-        } else if query_viewer_status(&self.link).is_err() {
+        } else if query_viewer_status(&self.link).is_ok() {
+            self.next_status = Instant::now() + Duration::from_secs(1);
+        } else {
             return;
         }
-        self.next_status = Instant::now() + Duration::from_secs(1);
         self.hold.until = Some(Instant::now() + RESIZE_HOLD);
     }
 
