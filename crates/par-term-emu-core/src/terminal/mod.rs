@@ -471,6 +471,9 @@ impl Terminal {
             unicode_state: UnicodeConfigState::default(),
             badge_state: BadgeState {
                 badge_format: None,
+                announced: None,
+                changed: false,
+                host_edited: false,
                 session_variables: crate::badge::SessionVariables::with_dimensions(
                     cols as u16,
                     rows as u16,
@@ -601,6 +604,8 @@ impl Terminal {
 
     fn resize_internal(&mut self, cols: usize, rows: usize, viewport_top: Option<usize>) -> usize {
         crate::debug_log!("TERMINAL_RESIZE", "Requested resize to {}x{}", cols, rows);
+
+        self.badge_state.absorb_host_edits();
 
         // The screens refuse a zero size, so nothing else may take it.
         if cols == 0 || rows == 0 {
@@ -811,10 +816,9 @@ impl Terminal {
         self.alt_cursor.col = self.alt_cursor.col.min(active_cols.saturating_sub(1));
         self.alt_cursor.row = self.alt_cursor.row.min(active_rows.saturating_sub(1));
 
-        // Update session variables for badge evaluation
-        self.badge_state
-            .session_variables
-            .set_dimensions(cols as u16, rows as u16);
+        self.charset_state.printed_in_last_column = false;
+        self.badge_state.changed |= (cols, rows) != (old_cols, old_rows);
+        self.badge_state.announce_change(&mut self.events);
 
         self.record_resize(cols, rows);
         viewport_top
@@ -1623,6 +1627,8 @@ impl Terminal {
     /// zones as `ZoneScrolledOut`, deliver pending events to observers
     /// inline, then cap the event queue.
     pub(crate) fn finish_applied_actions(&mut self) {
+        self.sync_title_variable();
+        self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         self.dispatch_events();
         self.cap_terminal_events();
@@ -1667,6 +1673,8 @@ impl Terminal {
     /// [`Terminal::finish_applied_actions`], handing the observer delivery to
     /// the caller.
     fn finish_applied_actions_deferred(&mut self) -> ObserverDispatchBatch {
+        self.sync_title_variable();
+        self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         let batch = self.take_observer_dispatch_batch();
         self.cap_terminal_events();
@@ -1695,6 +1703,7 @@ impl Terminal {
     /// original early return when data is being buffered for synchronized-
     /// update coalescing rather than parsed immediately.
     fn process_internal(&mut self, data: &[u8]) -> bool {
+        self.badge_state.absorb_host_edits();
         self.charset_state.rep_cells = 0;
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());
@@ -1942,6 +1951,8 @@ impl Terminal {
             &mut fresh.badge_state.badge_format,
             &mut self.badge_state.badge_format,
         );
+        // The host called `reset`: it is not told what it did.
+        fresh.badge_state.record_announced();
 
         // An in-flight recording keeps recording. The whole-struct swap
         // carries the shared `is_recording` flag Arc through the `*self =

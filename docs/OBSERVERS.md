@@ -78,10 +78,12 @@ Screen content and metadata changes:
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
 | `UserVarChanged` | User variable set or changed, by `OSC 1337 SetUserVar` or a trigger's `set_variable` action |
 | `ProgressBarChanged` | Progress bar updated via OSC 934 |
-| `BadgeChanged` | Badge text changed via OSC 1337 |
+| `BadgeChanged` | Evaluated badge text changed: `SetBadgeFormat`, or output or a resize that changes a variable the badge shows |
 | `TriggerMatched` | Output pattern matched (from `Trigger`) |
 
-A full reset from the program (`ESC c`) raises, before `ScreenCleared`, one event for each thing it takes away: `ZoneClosed` (no exit code) for an open zone, `TitleChanged("")`, `PointerShapeChanged(None)`, `ProgressBarChanged` with `RemoveAll` for named progress bars, and `BadgeChanged` when a badge change was still unpolled. It raises no `ModeChanged`. A reset the host performs raises nothing.
+A full reset from the program (`ESC c`) raises, before `ScreenCleared`, one event for each thing it takes away: `ZoneClosed` (no exit code) for an open zone, `TitleChanged("")`, `PointerShapeChanged(None)`, `ProgressBarChanged` with `RemoveAll` for named progress bars, and `BadgeChanged` when a badge change was still unpolled or dropping the variables changes the badge text. It raises no `ModeChanged`. A reset the host performs raises nothing.
+
+`BadgeChanged` is raised at once for `SetBadgeFormat`. Otherwise it is raised at most once per processed chunk or resize, and only when the evaluated text differs from the last one. It covers user variables, host, user, path, bell count, size and title. What the host sets through a badge setter raises nothing.
 
 ### File Transfer Events
 

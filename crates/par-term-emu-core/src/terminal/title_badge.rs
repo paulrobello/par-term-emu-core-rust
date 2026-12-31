@@ -19,9 +19,18 @@ impl Terminal {
 
     /// Set the title
     pub fn set_title(&mut self, title: String) {
-        // Also update session variables for badge evaluation
-        self.badge_state.session_variables.title = Some(title.clone());
         self.title_state.title = title;
+        self.sync_title_variable();
+    }
+
+    /// Copy the title into the `title` session variable, which badges read.
+    /// OSC 0/2, the title pops and a restore write the title only.
+    pub(crate) fn sync_title_variable(&mut self) {
+        let title = Some(self.title_state.title.as_str()).filter(|title| !title.is_empty());
+        if self.badge_state.session_variables.title.as_deref() != title {
+            self.badge_state.session_variables.title = title.map(str::to_owned);
+            self.badge_state.changed = true;
+        }
     }
 
     // === Badge Format Support ===
@@ -40,11 +49,13 @@ impl Terminal {
     /// The format string should contain `\(variable)` placeholders.
     pub fn set_badge_format(&mut self, format: Option<String>) {
         self.badge_state.badge_format = format;
+        self.badge_state.record_announced();
     }
 
     /// Clear the badge format
     pub fn clear_badge_format(&mut self) {
         self.badge_state.badge_format = None;
+        self.badge_state.record_announced();
     }
 
     /// Get a reference to the session variables
@@ -58,6 +69,7 @@ impl Terminal {
     ///
     /// Use this to update session variables that will be used in badge evaluation.
     pub fn session_variables_mut(&mut self) -> &mut crate::badge::SessionVariables {
+        self.badge_state.host_edited = true;
         &mut self.badge_state.session_variables
     }
 
@@ -97,5 +109,6 @@ impl Terminal {
     /// Set a user variable, emitting a UserVarChanged event if the value changed
     pub fn set_user_var(&mut self, name: String, value: String) {
         self.badge_state.set_user_var(name, value, &mut self.events);
+        self.badge_state.record_announced();
     }
 }

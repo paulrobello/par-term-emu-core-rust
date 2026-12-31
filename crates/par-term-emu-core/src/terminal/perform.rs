@@ -58,6 +58,7 @@ impl Perform for Terminal {
     fn execute(&mut self, byte: u8) {
         self.charset_state.rep_char = None;
         self.flush_print_run();
+        self.charset_state.printed_in_last_column = false;
         debug::log_execute(byte);
         match byte {
             b'\n' | b'\x0b' | b'\x0c' => self.write_char('\n'),
@@ -76,6 +77,7 @@ impl Perform for Terminal {
                 self.progress_state.bell_count = self.progress_state.bell_count.wrapping_add(1);
                 // Also increment in session variables for badge evaluation
                 self.badge_state.session_variables.increment_bell_count();
+                self.badge_state.changed = true;
                 // Add bell event based on volume settings
                 let event = if self.bell_volumes.warning > 0 {
                     BellEvent::WarningBell(self.bell_volumes.warning)
@@ -129,6 +131,10 @@ impl Perform for Terminal {
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         self.flush_print_run();
+        // SGR moves nothing, so a mark still joins the character before it.
+        if action != 'm' || !intermediates.is_empty() {
+            self.charset_state.printed_in_last_column = false;
+        }
         self.csi_dispatch_impl(params, intermediates, ignore, action);
         // REP (just dispatched) read it; nothing after a sequence repeats.
         self.charset_state.rep_char = None;
@@ -137,6 +143,7 @@ impl Perform for Terminal {
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         self.charset_state.rep_char = None;
         self.flush_print_run();
+        self.charset_state.printed_in_last_column = false;
         self.esc_dispatch_impl(intermediates, ignore, byte);
     }
 }

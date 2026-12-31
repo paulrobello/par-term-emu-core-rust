@@ -110,6 +110,7 @@ impl HostSettings {
             + custom
             + bars
             + len(&self.badge.badge_format)
+            + len(&self.badge.announced)
             + len(&self.pointer.shape)
     }
 
