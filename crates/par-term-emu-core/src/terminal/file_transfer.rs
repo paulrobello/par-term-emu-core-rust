@@ -130,19 +130,34 @@ impl From<&FileTransfer> for FileTransferSummary {
     }
 }
 
+/// Byte that tells the program an upload was refused (Ctrl-C).
+pub const UPLOAD_CANCEL: u8 = 0x03;
+
+/// The iTerm2 answer to an upload request: `ok\n`, base64(`data`), `\n\n`.
+pub fn upload_response(data: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+    format!("ok\n{encoded}\n\n").into_bytes()
+}
+
 /// Manages active and completed file transfers
 ///
 /// Active transfers are tracked by ID in a `HashMap`. Completed transfers
-/// are stored in a bounded ring buffer (oldest evicted when full) so that
-/// frontends can poll for finished results without unbounded memory growth.
+/// are stored in a bounded ring buffer so that frontends can poll for finished
+/// results without unbounded memory growth. The newest 32 are always kept.
+/// Older ones stay too while the ring holds at most 2048 entries and at most
+/// 16 MiB of data, filenames and params; past that the oldest are evicted,
+/// without an event.
 #[derive(Debug)]
 pub struct FileTransferManager {
     /// Currently in-progress transfers
     active_transfers: HashMap<TransferId, FileTransfer>,
     /// Ring buffer of completed/failed/cancelled transfers
     completed_transfers: Vec<FileTransfer>,
-    /// Maximum number of completed transfers to retain
-    max_completed: usize,
+    /// Running [`ring_cost`] sum of the completed ring
+    completed_cost: usize,
+    /// Running `data` length sum of the completed ring
+    completed_data_bytes: usize,
     /// Next transfer ID to assign
     next_id: TransferId,
     /// Maximum allowed transfer size in bytes (default 50 MB)
@@ -160,9 +175,24 @@ pub struct FileTransferManager {
 /// cap: Bytes accepted for one file-transfer payload.
 pub(crate) const DEFAULT_MAX_TRANSFER_SIZE: usize = 50 * 1024 * 1024;
 
-/// Default maximum number of completed transfers to retain
+/// Newest completed transfers that are kept whatever their size
+/// cap: Newest completed transfers kept whatever their size.
+const DEFAULT_MIN_COMPLETED: usize = 32;
+
+/// Most completed transfers retained. A 64 KiB PTY read completes more only
+/// when its downloads average under 32 bytes of output each.
 /// cap: Completed transfers retained from client file-transfer requests.
-const DEFAULT_MAX_COMPLETED: usize = 32;
+const MAX_COMPLETED: usize = 2048;
+
+/// Size past which only the newest [`DEFAULT_MIN_COMPLETED`] are retained
+/// cap: Bytes of completed transfers retained beyond the newest 32.
+const MAX_COMPLETED_BYTES: usize = 16 * 1024 * 1024;
+
+/// What one completed entry counts toward [`MAX_COMPLETED_BYTES`].
+fn ring_cost(transfer: &FileTransfer) -> usize {
+    let params: usize = transfer.params.iter().map(|(k, v)| k.len() + v.len()).sum();
+    transfer.data.len() + transfer.filename.len() + params
+}
 
 /// Default maximum number of concurrently active transfers
 /// cap: Concurrent in-progress downloads from client file-transfer requests.
@@ -173,7 +203,8 @@ impl Default for FileTransferManager {
         Self {
             active_transfers: HashMap::new(),
             completed_transfers: Vec::new(),
-            max_completed: DEFAULT_MAX_COMPLETED,
+            completed_cost: 0,
+            completed_data_bytes: 0,
             next_id: 1,
             max_transfer_size: DEFAULT_MAX_TRANSFER_SIZE,
             max_active: DEFAULT_MAX_ACTIVE_TRANSFERS,
@@ -205,12 +236,7 @@ impl FileTransferManager {
             .values()
             .map(|t| t.data.len())
             .sum::<usize>()
-            .saturating_add(
-                self.completed_transfers
-                    .iter()
-                    .map(|t| t.data.len())
-                    .sum::<usize>(),
-            )
+            .saturating_add(self.completed_data_bytes)
     }
 
     /// Reconcile the shared budget's transfer slice after a mutation.
@@ -439,7 +465,9 @@ impl FileTransferManager {
         } else {
             None
         };
-        if taken.is_some() {
+        if let Some(transfer) = &taken {
+            self.completed_cost -= ring_cost(transfer);
+            self.completed_data_bytes -= transfer.data.len();
             self.sync_budget();
         }
         taken
@@ -455,12 +483,25 @@ impl FileTransferManager {
         self.max_transfer_size = size;
     }
 
-    /// Push a transfer onto the completed ring buffer, evicting the oldest if full
+    /// Push a transfer onto the completed ring buffer, evicting the oldest
+    /// ones that no longer fit.
     fn push_completed(&mut self, transfer: FileTransfer) {
-        if self.completed_transfers.len() >= self.max_completed {
-            self.completed_transfers.remove(0);
-        }
+        self.completed_cost += ring_cost(&transfer);
+        self.completed_data_bytes += transfer.data.len();
         self.completed_transfers.push(transfer);
+
+        let mut evict = 0;
+        let mut len = self.completed_transfers.len();
+        while len > DEFAULT_MIN_COMPLETED
+            && (len > MAX_COMPLETED || self.completed_cost > MAX_COMPLETED_BYTES)
+        {
+            let oldest = &self.completed_transfers[evict];
+            self.completed_cost -= ring_cost(oldest);
+            self.completed_data_bytes -= oldest.data.len();
+            evict += 1;
+            len -= 1;
+        }
+        self.completed_transfers.drain(..evict);
         self.sync_budget();
     }
 }
@@ -545,17 +586,15 @@ impl Terminal {
     /// Writes the iTerm2-compatible upload response to the response buffer:
     /// `ok\n` + base64(data) + `\n\n`
     pub fn send_upload_data(&mut self, data: &[u8]) {
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        let response = format!("ok\n{}\n\n", encoded);
-        self.response_buffer.extend_from_slice(response.as_bytes());
+        self.response_buffer
+            .extend_from_slice(&upload_response(data));
     }
 
     /// Cancel the current upload
     ///
     /// Writes Ctrl-C (0x03) to the response buffer to signal upload cancellation
     pub fn cancel_upload(&mut self) {
-        self.response_buffer.push(0x03);
+        self.response_buffer.push(UPLOAD_CANCEL);
     }
 
     /// Set the maximum allowed transfer size in bytes
@@ -594,7 +633,7 @@ impl Terminal {
         (
             self.graphics.file_transfer_manager.max_transfer_size,
             self.graphics.file_transfer_manager.max_active,
-            self.graphics.file_transfer_manager.max_completed,
+            MAX_COMPLETED,
             buffer_bytes,
         )
     }
@@ -814,30 +853,78 @@ mod tests {
         assert!(mgr.take_completed_transfer(id).is_none());
     }
 
+    /// Completes one download of `len` bytes and returns its id.
+    fn finish(mgr: &mut FileTransferManager, name: &str, len: usize) -> TransferId {
+        let id = mgr.start_download(name.into(), None, HashMap::new());
+        mgr.append_data(id, &vec![b'x'; len]).unwrap();
+        mgr.complete_transfer(id).unwrap();
+        id
+    }
+
+    fn ring_ids(mgr: &FileTransferManager) -> Vec<TransferId> {
+        mgr.completed_transfers().iter().map(|t| t.id).collect()
+    }
+
     #[test]
     fn test_ring_buffer_eviction() {
         let mut mgr = FileTransferManager::new();
-        // Set small max_completed to test eviction
-        mgr.max_completed = 3;
+        // One feed can complete many small files before the host can take any.
+        let ids: Vec<_> = (0..200).map(|_| finish(&mut mgr, "f", 10)).collect();
+        assert_eq!(ring_ids(&mgr), ids);
+    }
 
-        // Create and complete 5 transfers
-        let mut ids = Vec::new();
-        for i in 0..5 {
-            let id = mgr.start_download(format!("file_{i}.txt"), None, HashMap::new());
+    #[test]
+    fn completed_ring_keeps_the_newest_32_whatever_their_size() {
+        let mut mgr = FileTransferManager::new();
+        let ids: Vec<_> = (0..40)
+            .map(|_| finish(&mut mgr, "big", 1024 * 1024))
+            .collect();
+        assert_eq!(ring_ids(&mgr), ids[8..]);
+    }
+
+    #[test]
+    fn completed_ring_holds_at_most_2048_entries() {
+        let mut mgr = FileTransferManager::new();
+        let ids: Vec<_> = (0..2100).map(|_| finish(&mut mgr, "f", 1)).collect();
+        assert_eq!(ring_ids(&mgr), ids[52..]);
+    }
+
+    #[test]
+    fn completed_ring_older_entries_fit_in_16_mib_with_names_and_params() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let each = 256 * 1024;
+        let mut mgr = FileTransferManager::new();
+        let ids: Vec<_> = (0..100).map(|_| finish(&mut mgr, "", each)).collect();
+        assert_eq!(ring_ids(&mgr), ids[100 - LIMIT / each..]);
+
+        // The name and the params count too.
+        let mut mgr = FileTransferManager::new();
+        for _ in 0..100 {
+            let params = HashMap::from([("k".to_string(), "v".repeat(each / 2))]);
+            let id = mgr.start_download("n".repeat(each / 2), None, params);
             mgr.complete_transfer(id).unwrap();
-            ids.push(id);
         }
+        assert_eq!(ring_ids(&mgr).len(), LIMIT / (each + 1));
+    }
 
-        // Only the last 3 should remain
-        let completed = mgr.completed_transfers();
-        assert_eq!(completed.len(), 3);
-        assert_eq!(completed[0].id, ids[2]); // file_2.txt
-        assert_eq!(completed[1].id, ids[3]); // file_3.txt
-        assert_eq!(completed[2].id, ids[4]); // file_4.txt
-
-        // First two should be evicted
-        assert!(mgr.take_completed_transfer(ids[0]).is_none());
-        assert!(mgr.take_completed_transfer(ids[1]).is_none());
+    #[test]
+    fn completed_ring_gives_the_shared_budget_back_on_evict_and_take() {
+        let budget = Arc::new(OutputMemoryBudget::new(320 * 1024 * 1024));
+        let mut mgr = FileTransferManager::new();
+        mgr.set_shared_budget(budget.clone());
+        let ids: Vec<_> = (0..100)
+            .map(|_| finish(&mut mgr, "f", 256 * 1024))
+            .collect();
+        for &id in &ids {
+            mgr.take_completed_transfer(id);
+            let held: usize = mgr.completed_transfers().iter().map(|t| t.data.len()).sum();
+            assert_eq!(budget.transfer_bytes(), held);
+            assert_eq!(mgr.retained_bytes(), held);
+        }
+        assert_eq!(budget.transfer_bytes(), 0);
+        // The ring is empty again, so the running total must be too.
+        let ids: Vec<_> = (0..63).map(|_| finish(&mut mgr, "", 256 * 1024)).collect();
+        assert_eq!(ring_ids(&mgr), ids);
     }
 
     #[test]

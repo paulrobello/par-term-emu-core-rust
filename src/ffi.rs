@@ -1004,6 +1004,101 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
     });
 }
 
+/// Whether screen row `row` continues on the next one: `true` for a soft wrap,
+/// `false` for a row that ended with a newline or was never full. `false` for a
+/// row outside the screen and for NULL `term`.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_row_wrapped(term: *const Terminal, row: u32) -> bool {
+    if term.is_null() {
+        return false;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        term_ref.active_grid().is_line_wrapped(row as usize)
+    })
+}
+
+/// Whether history line `line` continues on the next one, 0 the oldest as in
+/// `ptec_terminal_read_scrollback_row`. The newest history line continues on
+/// screen row 0. `false` for a line outside the history and for NULL `term`.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_scrollback_row_wrapped(
+    term: *const Terminal,
+    line: u32,
+) -> bool {
+    if term.is_null() {
+        return false;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        term_ref.active_grid().is_scrollback_wrapped(line as usize)
+    })
+}
+
+/// Answer an upload request (`TERM_EVENT_UPLOAD_REQUESTED`) with the file the
+/// user agreed to send: queues `ok\n`, the base64 of `len` bytes of `data` and
+/// a blank line for `ptec_terminal_drain_responses`. `len` 0 sends an empty
+/// file. Returns `false` and queues nothing for a NULL `term`, or a NULL
+/// `data` with `len` above 0. Call it after `ptec_terminal_feed` returns, not
+/// inside the callback.
+///
+/// # Safety
+/// `data` must be valid for reads of `len` bytes, or NULL with `len` 0.
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_send_upload(
+    term: *mut Terminal,
+    data: *const u8,
+    len: u32,
+) -> bool {
+    if term.is_null() || (data.is_null() && len > 0) {
+        return false;
+    }
+    ffi_guard(|| {
+        let bytes = if len == 0 {
+            &[][..]
+        } else {
+            // SAFETY: `data` is non-null (checked above) and the caller
+            // guarantees it is valid for `len` byte reads.
+            unsafe { std::slice::from_raw_parts(data, len as usize) }
+        };
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.send_upload_data(bytes);
+        true
+    })
+}
+
+/// Refuse an upload request: queues Ctrl-C (0x03) for
+/// `ptec_terminal_drain_responses`. NULL `term` is a no-op. Call it after
+/// `ptec_terminal_feed` returns, not inside the callback.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_cancel_upload(term: *mut Terminal) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.cancel_upload();
+    });
+}
+
 /// Take the replies the terminal owes the program (device attributes, cursor
 /// position, colour queries, …). A host writes them to the PTY after each
 /// `ptec_terminal_feed` or `ptec_terminal_resize`.
@@ -1012,7 +1107,8 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
 /// removed only when all of them fit in `cap`; otherwise nothing is written
 /// or lost, so call again with a buffer of the returned size. `out` may be
 /// NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
-/// 65536 bytes of replies are retained between drains.
+/// 65536 bytes of replies to program output are retained between drains; an
+/// upload the host queued with `ptec_terminal_send_upload` stays whole.
 ///
 /// # Safety
 /// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
@@ -1252,6 +1348,46 @@ pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, f
     });
 }
 
+/// The cursor colour as `0xRRGGBB`: the one a program set with `OSC 12`, else
+/// the host's. 0 for NULL `term`. A change raises no event and marks no row
+/// dirty, so read it with the cursor for each frame.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_cursor_color(term: *const Terminal) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let (r, g, b) = term_ref.resolve_color(&term_ref.cursor_color());
+        u32::from_be_bytes([0, r, g, b])
+    })
+}
+
+/// Set the host's cursor colour as `0xRRGGBB`, which answers `OSC 12` queries.
+/// A colour a program set with `OSC 12` stays in force, also across `ESC c`,
+/// until `OSC 112` returns to the host's. NULL `term` is a no-op.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_cursor_color(term: *mut Terminal, rgb: u32) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        term_ref.set_host_cursor_color(Color::Rgb(r, g, b));
+    });
+}
+
 /// Take the bytes of a completed file transfer, `id` as in the
 /// `file_transfer_completed` event, and return their count. When `out` is not
 /// NULL and `cap` holds them all, they are copied and the transfer is
@@ -1259,6 +1395,11 @@ pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, f
 /// call loses no data. Returns 0 for an unknown, unfinished, failed or
 /// cancelled id. The bytes come from the program. Call it after
 /// `ptec_terminal_feed` returns, not inside the callback.
+///
+/// The newest 32 finished transfers are always kept. Older ones are kept
+/// while there are at most 2048 and their data, names and parameters total at
+/// most 16 MiB; past that the oldest are discarded without an event, and
+/// their ids give 0. Take each file after the feed that completed it.
 ///
 /// # Safety
 /// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
@@ -4399,6 +4540,135 @@ mod host_control_tests {
                 ptec_terminal_read_scrollback_cell_underline(term, 99, 2, std::ptr::null_mut()),
                 0
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod host_state_tests {
+    use super::*;
+
+    fn feed(term: *mut Terminal, bytes: &[u8]) {
+        // SAFETY: `term` is live; `bytes` is valid for its length.
+        unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+    }
+
+    fn drain(term: *mut Terminal) -> Vec<u8> {
+        // SAFETY: `term` is live; NULL with cap 0 is the sizing call, and
+        // `out` holds the size it returned.
+        unsafe {
+            let len = ptec_terminal_drain_responses(term, std::ptr::null_mut(), 0);
+            let mut out = vec![0u8; len as usize];
+            assert_eq!(
+                ptec_terminal_drain_responses(term, out.as_mut_ptr(), len),
+                len
+            );
+            out
+        }
+    }
+
+    #[test]
+    fn a_wrapped_row_differs_from_one_ended_by_a_newline() {
+        let mut term = Terminal::new(10, 4);
+        let term: *mut Terminal = &mut term;
+        let screen = |row| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_row_wrapped(term, row) }
+        };
+        let history = |line| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_scrollback_row_wrapped(term, line) }
+        };
+        feed(term, b"0123456789\r\nabc\r\n0123456789abc");
+        assert_eq!([0, 1, 2, 3].map(screen), [false, false, true, false]);
+        assert!(!screen(4) && !screen(u32::MAX));
+        assert!(!history(0));
+
+        feed(term, b"\r\n\n\n\n\n");
+        assert_eq!([0, 1, 2, 3].map(history), [false, false, true, false]);
+        assert!(!history(1000) && !history(u32::MAX));
+        // SAFETY: NULL is a documented false.
+        unsafe {
+            assert!(!ptec_terminal_row_wrapped(std::ptr::null(), 2));
+            assert!(!ptec_terminal_scrollback_row_wrapped(std::ptr::null(), 2));
+        }
+    }
+
+    #[test]
+    fn an_upload_request_is_answered_or_cancelled() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        feed(term, b"\x1b]1337;RequestUpload=format=tgz\x07");
+        assert!(drain(term).is_empty());
+        let send = |data: *const u8, len| {
+            // SAFETY: `term` is live; `data` is NULL or valid for `len` bytes.
+            unsafe { ptec_terminal_send_upload(term, data, len) }
+        };
+
+        assert!(send(b"abc".as_ptr(), 3));
+        assert_eq!(drain(term), b"ok\nYWJj\n\n");
+        assert!(send(std::ptr::null(), 0), "an empty file");
+        assert_eq!(drain(term), b"ok\n\n\n");
+
+        // Longer than the 65536 byte limit for replies, with output after it,
+        // which must not shorten the answer.
+        let file = vec![0u8; 90_000];
+        assert!(send(file.as_ptr(), file.len() as u32));
+        feed(term, b"\x1b[c");
+        let answer = drain(term);
+        assert!(answer.starts_with(b"ok\nAAAA"));
+        assert_eq!(answer.len(), 3 + 120_000 + 2, "the whole answer is kept");
+        assert!(answer.ends_with(b"\n\n"));
+
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_cancel_upload(term) };
+        assert_eq!(drain(term), b"\x03");
+
+        assert!(!send(std::ptr::null(), 3));
+        assert!(drain(term).is_empty());
+        // SAFETY: NULL `term` is refused or ignored.
+        unsafe {
+            assert!(!ptec_terminal_send_upload(
+                std::ptr::null_mut(),
+                b"a".as_ptr(),
+                1
+            ));
+            ptec_terminal_cancel_upload(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn a_programs_cursor_colour_holds_against_the_hosts() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        let colour = || {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_cursor_color(term) }
+        };
+        let host = |rgb| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_set_cursor_color(term, rgb) }
+        };
+        host(0x010203);
+        assert_eq!(colour(), 0x010203);
+        feed(term, b"\x1b]12;?\x07");
+        assert_eq!(drain(term), b"\x1b]12;rgb:0101/0202/0303\x1b\\");
+
+        feed(term, b"\x1b]12;#ff0000\x07");
+        assert_eq!(colour(), 0xff0000);
+        host(0x040506);
+        assert_eq!(colour(), 0xff0000, "the program's colour stays");
+        feed(term, b"\x1b]112\x07");
+        assert_eq!(colour(), 0x040506);
+        // RIS keeps a program's colour as the program's, as for OSC 10 and 11.
+        feed(term, b"\x1b]12;#ff0000\x07\x1bc");
+        assert_eq!(colour(), 0xff0000);
+        feed(term, b"\x1b]112\x07");
+        assert_eq!(colour(), 0x040506);
+        // SAFETY: NULL is a documented 0 or no-op.
+        unsafe {
+            assert_eq!(ptec_terminal_cursor_color(std::ptr::null()), 0);
+            ptec_terminal_set_cursor_color(std::ptr::null_mut(), 0);
         }
     }
 }

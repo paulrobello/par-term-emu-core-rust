@@ -47,7 +47,10 @@
  * ptec_terminal_set_allow_file_media, ptec_terminal_set_palette_color,
  * ptec_terminal_read_cell_hyperlink, ptec_terminal_read_cell_underline,
  * their scrollback counterparts, the TERM_UNDERLINE_* constants,
- * ptec_terminal_take_transfer and ptec_terminal_set_graphics_enabled. */
+ * ptec_terminal_take_transfer, ptec_terminal_set_graphics_enabled,
+ * ptec_terminal_row_wrapped, ptec_terminal_scrollback_row_wrapped,
+ * ptec_terminal_send_upload, ptec_terminal_cancel_upload,
+ * ptec_terminal_cursor_color and ptec_terminal_set_cursor_color. */
 #define TERM_CORE_ABI_VERSION 10
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */

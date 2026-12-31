@@ -179,6 +179,16 @@ impl Terminal {
         self.theme.program_dynamic[2] = false;
     }
 
+    /// Take the host's cursor colour, leaving a colour the program set
+    /// (OSC 12) in force; OSC 112 then restores this one.
+    pub fn set_host_cursor_color(&mut self, color: Color) {
+        let theme = &mut self.theme;
+        if !theme.program_dynamic[2] {
+            theme.cursor_color = color;
+        }
+        theme.configured_cursor = Some(color);
+    }
+
     /// Get link/hyperlink color
     pub fn link_color(&self) -> Color {
         self.theme.link_color

@@ -522,6 +522,50 @@ void ptec_terminal_free(Terminal *term);
 void ptec_terminal_feed(Terminal *term, const uint8_t *bytes, uint32_t len);
 
 /**
+ * Whether screen row `row` continues on the next one: `true` for a soft wrap,
+ * `false` for a row that ended with a newline or was never full. `false` for a
+ * row outside the screen and for NULL `term`.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_row_wrapped(const Terminal *term, uint32_t row);
+
+/**
+ * Whether history line `line` continues on the next one, 0 the oldest as in
+ * `ptec_terminal_read_scrollback_row`. The newest history line continues on
+ * screen row 0. `false` for a line outside the history and for NULL `term`.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_scrollback_row_wrapped(const Terminal *term, uint32_t line);
+
+/**
+ * Answer an upload request (`TERM_EVENT_UPLOAD_REQUESTED`) with the file the
+ * user agreed to send: queues `ok\n`, the base64 of `len` bytes of `data` and
+ * a blank line for `ptec_terminal_drain_responses`. `len` 0 sends an empty
+ * file. Returns `false` and queues nothing for a NULL `term`, or a NULL
+ * `data` with `len` above 0. Call it after `ptec_terminal_feed` returns, not
+ * inside the callback.
+ *
+ * # Safety
+ * `data` must be valid for reads of `len` bytes, or NULL with `len` 0.
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_send_upload(Terminal *term, const uint8_t *data, uint32_t len);
+
+/**
+ * Refuse an upload request: queues Ctrl-C (0x03) for
+ * `ptec_terminal_drain_responses`. NULL `term` is a no-op. Call it after
+ * `ptec_terminal_feed` returns, not inside the callback.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+void ptec_terminal_cancel_upload(Terminal *term);
+
+/**
  * Take the replies the terminal owes the program (device attributes, cursor
  * position, colour queries, …). A host writes them to the PTY after each
  * `ptec_terminal_feed` or `ptec_terminal_resize`.
@@ -530,7 +574,8 @@ void ptec_terminal_feed(Terminal *term, const uint8_t *bytes, uint32_t len);
  * removed only when all of them fit in `cap`; otherwise nothing is written
  * or lost, so call again with a buffer of the returned size. `out` may be
  * NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
- * 65536 bytes of replies are retained between drains.
+ * 65536 bytes of replies to program output are retained between drains; an
+ * upload the host queued with `ptec_terminal_send_upload` stays whole.
  *
  * # Safety
  * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
@@ -650,6 +695,26 @@ void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t he
 void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 
 /**
+ * The cursor colour as `0xRRGGBB`: the one a program set with `OSC 12`, else
+ * the host's. 0 for NULL `term`. A change raises no event and marks no row
+ * dirty, so read it with the cursor for each frame.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+uint32_t ptec_terminal_cursor_color(const Terminal *term);
+
+/**
+ * Set the host's cursor colour as `0xRRGGBB`, which answers `OSC 12` queries.
+ * A colour a program set with `OSC 12` stays in force, also across `ESC c`,
+ * until `OSC 112` returns to the host's. NULL `term` is a no-op.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+void ptec_terminal_set_cursor_color(Terminal *term, uint32_t rgb);
+
+/**
  * Take the bytes of a completed file transfer, `id` as in the
  * `file_transfer_completed` event, and return their count. When `out` is not
  * NULL and `cap` holds them all, they are copied and the transfer is
@@ -657,6 +722,11 @@ void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
  * call loses no data. Returns 0 for an unknown, unfinished, failed or
  * cancelled id. The bytes come from the program. Call it after
  * `ptec_terminal_feed` returns, not inside the callback.
+ *
+ * The newest 32 finished transfers are always kept. Older ones are kept
+ * while there are at most 2048 and their data, names and parameters total at
+ * most 16 MiB; past that the oldest are discarded without an event, and
+ * their ids give 0. Take each file after the feed that completed it.
  *
  * # Safety
  * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
