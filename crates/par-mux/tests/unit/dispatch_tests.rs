@@ -4271,6 +4271,49 @@ fn pane_info_advertises_the_xterm_resize_reflow_mode() {
     );
 }
 
+/// A mirror asks `pane-info -M` once a second for as long as it is open,
+/// so that form reads no process table: it has neither `cmd=` nor
+/// `cpu_ms=`. Every other token stays, and the plain form keeps both.
+#[test]
+fn pane_info_m_reads_no_process_table() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        ShellPaneFactory::default(),
+    ))));
+    let clients = Arc::new(Mutex::new(Vec::new()));
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &__output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: Some(7),
+        in_flight: None,
+        client_fd: None,
+    };
+    let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+    run("new-session -s main");
+    let pane = {
+        let guard = tree.lock();
+        let session = guard.sessions()[0];
+        let window = guard.session(session).unwrap().windows[0];
+        guard.window(window).unwrap().panes()[0]
+    };
+    let plain = run(&format!("pane-info -t {pane}"));
+    for token in [" cmd=", " cpu_ms=", " cwd=", " viewer_count=", " cell="] {
+        assert!(plain.contains(token), "plain form has {token}: {plain}");
+    }
+    let mirror = run(&format!("pane-info -t {pane} -M"));
+    for token in [" cmd=", " cpu_ms="] {
+        assert!(!mirror.contains(token), "-M has no {token}: {mirror}");
+    }
+    for token in [" 80x24", " cwd=", " viewer_count=", " cell="] {
+        assert!(mirror.contains(token), "-M keeps {token}: {mirror}");
+    }
+}
+
 /// one viewer and a fresh stamp once a client's view/focus lands on the
 /// pane's window — the seen rule's zoomed-or-active slot (D35). A live
 /// pane also reports its process group's cumulative CPU.

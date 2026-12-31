@@ -551,6 +551,8 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     // own reflow mode on.
     // `cell=WxH` is the pane terminal's cell pixel size, which decides how
     // many rows an image takes there.
+    // A `-M` reply has no `cmd=` and no `cpu_ms=`: a mirror asks once a
+    // second, reads neither, and both cost a read of the OS process list.
     let mut resized = Vec::new();
     let (
         pane,
@@ -622,10 +624,11 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     };
     // The process table snapshots read the whole OS process list; taking
     // them outside the tree lock keeps a slow read from stalling clients.
-    let cmd = child_pid
+    let probed = child_pid.filter(|_| !mirror);
+    let cmd = probed
         .and_then(|pid| ProcessTable::snapshot().and_then(|table| table.foreground_command(pid)))
         .map(|name| base64::engine::general_purpose::STANDARD.encode(name));
-    let cpu_ms = child_pid.and_then(crate::mux::process_cpu::group_cpu_ms);
+    let cpu_ms = probed.and_then(crate::mux::process_cpu::group_cpu_ms);
     // The pane's logical cwd and its OSC 7 host (OSC 7 first, child kernel
     // cwd, spawn floor). A remote report keeps its path and host here, which
     // a save of a live pane does not. Both are carried as tail tokens so a streaming mirror can name
