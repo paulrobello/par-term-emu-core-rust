@@ -658,6 +658,11 @@ void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
  * cancelled id. The bytes come from the program. Call it after
  * `ptec_terminal_feed` returns, not inside the callback.
  *
+ * The newest 32 finished transfers are always kept. Older ones are kept
+ * while there are at most 2048 and their data, names and parameters total at
+ * most 16 MiB; past that the oldest are discarded without an event, and
+ * their ids give 0. Take each file after the feed that completed it.
+ *
  * # Safety
  * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
  * `term` must be a valid pointer to a `Terminal`.

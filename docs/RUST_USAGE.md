@@ -684,7 +684,7 @@ The server side (`MuxServer`), the full command table, hook-report JSON contract
 
 The `Terminal` tracks host-to-terminal file downloads and upload requests initiated by OSC 1337 sequences: `File=`/`MultipartFile=`/`FilePart=` with `inline=0` start downloads, and `RequestUpload` raises an `upload_requested` event the host answers through the response buffer. Every transfer is visible to the embedder through a small set of `Terminal` methods; the types live in `terminal::file_transfer`.
 
-A `FileTransferManager` holds in-progress transfers in a map and finished ones in a bounded ring (32 entries by default), so finished results survive several polls but never grow unbounded. Transfers exceeding the 50 MB default size cap fail, and no more than 8 transfers run at once.
+A `FileTransferManager` holds in-progress transfers in a map and finished ones in a bounded ring, so finished results survive several polls but never grow unbounded. The ring always keeps the newest 32 entries. It keeps older ones too while it holds at most 2048 entries and at most 16 MiB of data, filenames and params, and past that evicts the oldest without an event. Transfers exceeding the 50 MB default size cap fail, and no more than 8 transfers run at once.
 
 ```rust
 use par_term_emu_core_rust::terminal::file_transfer::TransferStatus;

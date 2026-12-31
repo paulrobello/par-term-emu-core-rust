@@ -1176,7 +1176,9 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 - Terminal-size updates are validated server-side.
 - File transfers are capped in memory (`DEFAULT_MAX_TRANSFER_SIZE`), and the
   library writes no files. A transfer's `filename` is chosen by program
-  output, so a host must not use it as a path.
+  output, so a host must not use it as a path. Finished transfers the host has
+  not taken are bounded too: the newest 32 are kept, and older ones only while
+  there are at most 2048 and they total at most 16 MiB.
 - On the WebSocket-only listeners (without `enable_http`), half-open
   connections cannot lock out viewers: at most `max_clients` handshakes may
   be pending, and the oldest is dropped. The `enable_http` server does not
