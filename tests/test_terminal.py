@@ -3,6 +3,7 @@
 Tests for par_term_emu
 """
 
+import base64
 import threading
 
 import pytest
@@ -2779,3 +2780,17 @@ def test_fill_and_erase_rectangle_match_the_sequences():
     for ch in ("日", "\x1b"):
         term.fill_rectangle(0, 0, 0, 5, ch)
     assert term.content().strip() == ""
+
+
+def test_sample_half_block_skips_the_rows_scrolled_off():
+    colors = [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255)]
+    pixels = b"".join(bytes(color) * 2 for color in colors)
+    term = Terminal(10, 6, scrollback=100)
+    payload = base64.b64encode(pixels).decode()
+    term.process_str(f"\x1b_Ga=T,i=1,f=32,s=1,v=8,q=2;{payload}\x1b\\")
+    term.process_str("\x1b[6;1H\n\n")
+    graphic = term.graphics_at_row(0)[0]
+    assert graphic.scroll_offset_rows == 2
+    assert graphic.sample_half_block(0, 0, 1, 2) == (colors[2], colors[2])
+    assert graphic.sample_half_block(0, 1, 1, 2) == (colors[3], colors[3])
+    assert graphic.sample_half_block(0, 2, 1, 2) is None

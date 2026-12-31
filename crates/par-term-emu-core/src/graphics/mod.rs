@@ -536,18 +536,28 @@ pub struct PlacedPixels<'a> {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) position: (usize, usize),
+    /// Rows of the image cut off above `position`.
+    pub(crate) cut_rows: usize,
 }
 
 impl<'a> PlacedPixels<'a> {
     /// Wrap an RGBA buffer of `width`x`height` pixels whose top-left corner
-    /// sits in terminal cell `position` (col, row). The type is
+    /// sits in terminal cell `position` (col, row), after `cut_rows` rows of
+    /// it have left the screen above. The type is
     /// `#[doc(hidden)]`, so this constructor is hidden with it.
-    pub fn new(pixels: &'a [u8], width: usize, height: usize, position: (usize, usize)) -> Self {
+    pub fn new(
+        pixels: &'a [u8],
+        width: usize,
+        height: usize,
+        position: (usize, usize),
+        cut_rows: usize,
+    ) -> Self {
         Self {
             pixels,
             width,
             height,
             position,
+            cut_rows,
         }
     }
 }
@@ -567,17 +577,18 @@ pub fn sample_half_block_in(
         width,
         height,
         position,
+        cut_rows,
     } = graphic;
     let rel_col = cell_col.checked_sub(position.0)?;
-    let rel_row = cell_row.checked_sub(position.1)?;
+    let rel_row = cell_row.checked_sub(position.1)?.saturating_add(cut_rows);
 
-    let px_x = rel_col * cell_width as usize;
-    let px_y = rel_row * cell_height as usize;
+    let px_x = rel_col.saturating_mul(cell_width as usize);
+    let px_y = rel_row.saturating_mul(cell_height as usize);
 
     // Sample center of top and bottom halves
-    let top_y = px_y + cell_height as usize / 4;
-    let bottom_y = px_y + (cell_height as usize * 3) / 4;
-    let center_x = px_x + cell_width as usize / 2;
+    let top_y = px_y.saturating_add(cell_height as usize / 4);
+    let bottom_y = px_y.saturating_add((cell_height as usize * 3) / 4);
+    let center_x = px_x.saturating_add(cell_width as usize / 2);
 
     let top = pixel_at_in(pixels, width, height, center_x, top_y)?;
     let bottom = pixel_at_in(pixels, width, height, center_x, bottom_y)?;
@@ -839,6 +850,10 @@ impl TerminalGraphic {
 
     /// Sample color for half-block cell rendering
     /// Returns (top_half_rgba, bottom_half_rgba) for the cell at (col, row)
+    ///
+    /// Rows scrolled off above the screen (`scroll_offset_rows`) are skipped.
+    /// The image's own pixels are sampled at the cell size passed, without
+    /// the `c=`/`r=` scaling or the source crop of its placement.
     pub fn sample_half_block(
         &self,
         cell_col: usize,
@@ -847,12 +862,13 @@ impl TerminalGraphic {
         cell_height: u32,
     ) -> Option<HalfBlockColors> {
         sample_half_block_in(
-            PlacedPixels {
-                pixels: &self.pixels,
-                width: self.width,
-                height: self.height,
-                position: self.position,
-            },
+            PlacedPixels::new(
+                &self.pixels,
+                self.width,
+                self.height,
+                self.position,
+                self.scroll_offset_rows,
+            ),
             cell_col,
             cell_row,
             cell_width,
@@ -3406,5 +3422,28 @@ mod ledger_tests {
         store.clear();
         store.clear_scrollback_graphics();
         assert_eq!(budget.graphics_bytes(), store.retained_bytes());
+    }
+
+    /// r7-graphics-02: the rows cut off above the screen are not sampled.
+    #[test]
+    fn half_block_sampling_skips_the_rows_scrolled_off() {
+        let colors = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [9, 9, 9, 255],
+        ];
+        let pixels: Vec<u8> = colors.iter().flat_map(|c| c.repeat(2)).collect();
+        let mut graphic = TerminalGraphic::new(1, GraphicProtocol::Sixel, (0, 0), 1, 8, pixels);
+        let pair = |i: usize| {
+            let [r, g, b, a] = colors[i];
+            Some(((r, g, b, a), (r, g, b, a)))
+        };
+        graphic.scroll_offset_rows = 2;
+        assert_eq!(graphic.sample_half_block(0, 0, 1, 2), pair(2));
+        assert_eq!(graphic.sample_half_block(0, 1, 1, 2), pair(3));
+        assert_eq!(graphic.sample_half_block(0, 2, 1, 2), None);
+        graphic.scroll_offset_rows = usize::MAX;
+        assert_eq!(graphic.sample_half_block(0, 0, 1, 2), None);
     }
 }
