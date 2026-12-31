@@ -25,7 +25,7 @@ interface Core {
       getBlankLine(eraseAttr: unknown): unknown;
     };
   };
-  coreService?: { decPrivateModes: { origin: boolean } };
+  coreService?: { decPrivateModes: { origin: boolean; reverseWraparound: boolean } };
   _inputHandler?: {
     tab(): boolean;
     deleteChars(params: unknown): boolean;
@@ -46,6 +46,7 @@ interface Core {
     charPosAbsolute(params: unknown): boolean;
     _eraseAttrData(): unknown;
     scrollDown(params: unknown): boolean;
+    backspace(): boolean;
     _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
@@ -81,6 +82,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       input.charPosAbsolute,
       input._eraseAttrData,
       input.scrollDown,
+      input.backspace,
     ].some((method) => typeof method !== 'function')
   ) {
     return;
@@ -150,6 +152,11 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   parser.setExecuteHandler('\t', () => {
     end();
     return input.tab();
+  });
+  // The server has no reverse wraparound (DECSET 45). Only backspace reads it.
+  parser.setExecuteHandler('\b', () => {
+    if (modes) modes.decPrivateModes.reverseWraparound = false;
+    return input.backspace();
   });
 
   // Kept by the server, ended by xterm.js: run its handler, then wait again.

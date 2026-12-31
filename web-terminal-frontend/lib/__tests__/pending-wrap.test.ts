@@ -365,3 +365,17 @@ describe('CSI T fills the new lines with the background of the pen', () => {
   });
 });
 
+
+describe('reverse wraparound is ignored', () => {
+  it('a backspace does not go to the row above', async () => {
+    expect(cursor(await sized('\x1b[?45h0123456789a\b\b\b'))).toEqual([1, 0]);
+  });
+
+  it('a backspace after a full line is as before', async () => {
+    expect(cursor(await sized('\x1b[?45h0123456789\b'))).toEqual([0, 8]);
+  });
+
+  it('a list that holds it still turns autowrap off', async () => {
+    expect((await sized('\x1b[?45;7l')).modes.wraparoundMode).toBe(false);
+  });
+});
