@@ -6,8 +6,8 @@
 //! first reply was awaited. What this buys is on the client: the pump keeps
 //! reading stdin and painting while replies are owed.
 //!
-//! Input typed behind a keyboard navigation (a chord, a picker or prompt
-//! commit) belongs to where that navigation lands, so it waits here until
+//! Input typed behind a navigation (a chord, a picker, prompt or menu
+//! commit, a layout load, a click outside the panes) belongs to where that navigation lands, so it waits here until
 //! the last reply of the navigation has run. A reply is *owed* when its
 //! command was written from such a navigation or from the continuation of
 //! an owed reply. Nothing else holds input.
@@ -156,7 +156,7 @@ impl WindowSession {
         self.pending_cmds.owing = before;
     }
 
-    /// Run a keyboard navigation: input behind it waits for its replies.
+    /// Run a navigation: input behind it waits for its replies.
     pub(super) fn navigation(&mut self, run: impl FnOnce(&mut Self)) {
         self.with_owing(true, run);
     }

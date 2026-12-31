@@ -2355,7 +2355,6 @@ fn prefix_arrows_navigate_swap_and_aim_through_a_zoom() {
     settle(&mut session, &mut conn);
     assert_eq!(drained(&rx), vec!["swap-pane -s %2 -t %1".to_string()]);
     assert_eq!(session.chrome.flash_text(), Some("swapped %2 with %1"));
-
 }
 
 /// The `%layout-change` of the two-pane window with `pane` zoomed.
@@ -2368,11 +2367,7 @@ fn apply_zoom(
     conn: &mut crate::mux::attach::conn::AttachConn,
     pane: u32,
 ) {
-    session.on_layout_change(
-        TWO_PANE_LAYOUT,
-        &format!("0000,80x24,0,0,{pane}"),
-        "*Z",
-    );
+    session.on_layout_change(TWO_PANE_LAYOUT, &format!("0000,80x24,0,0,{pane}"), "*Z");
     pump_until_quiet(session, conn);
     session.renderer.focus(pane);
     assert!(session.zoomed);
@@ -2392,7 +2387,8 @@ fn a_chord_leaves_a_zoom_for_the_neighbor() {
     for (tag, run, from, to) in cases {
         let unzoomed = format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *");
         let mut notify = std::collections::HashMap::new();
-        notify.insert(format!("select-pane -t %{to}"), unzoomed);
+        // The daemon writes the select's reply ahead of the unzoom's push.
+        notify.insert("switch-client".to_string(), unzoomed);
         let (rx, mut conn, mut session) = two_pane_session(
             tag,
             FakeScript {
@@ -5310,4 +5306,71 @@ fn a_pane_swap_pressed_twice_moves_the_pane_twice() {
             "{tag}"
         );
     }
+}
+
+/// r7-attach-06: text in the same run as a click on a tab, a workspace row or
+/// an agent row goes to the pane the click lands on. A wheel holds nothing.
+#[test]
+fn text_behind_a_click_goes_to_the_clicked_pane() {
+    for (tag, hit) in [
+        ("c-tab", Hit::TabPress(0)),
+        (
+            "c-ws",
+            Hit::SidebarWorkspace {
+                id: "+1".to_string(),
+                menu: false,
+            },
+        ),
+        ("c-agent", Hit::SidebarPane { pane: 5 }),
+    ] {
+        let mut script = next_window_script();
+        script
+            .replies
+            .insert("list-sessions".to_string(), "$0: work".to_string());
+        script.replies.insert(
+            "list-windows -t $0".to_string(),
+            "@0 * a\n@1 - b".to_string(),
+        );
+        script.replies.insert(
+            "list-sessions -t +1".to_string(),
+            "+1: beta: $0: work".to_string(),
+        );
+        script
+            .replies
+            .insert("switch-client".to_string(), "$0".to_string());
+        script
+            .replies
+            .insert("switch-client -t %5".to_string(), "@1".to_string());
+        if tag == "c-ws" {
+            script.replies.insert(
+                "list-windows -t $0".to_string(),
+                "@0 - a\n@1 * b".to_string(),
+            );
+        }
+        let (rx, mut conn, mut session) = two_pane_session(tag, script);
+        session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+        session.draw_tab_strip();
+        drained(&rx);
+        let hit = match hit {
+            Hit::TabPress(_) => Hit::TabPress(
+                (0..80)
+                    .find(|&x| session.chrome.tab_strip.hit_test(x) == Some(1))
+                    .expect("a second tab"),
+            ),
+            other => other,
+        };
+        session.apply_hit(&mut conn, &sgr(0, 13, 1, false), hit);
+        session.route_stdin_bytes(&mut conn, b"ls");
+        settle(&mut session, &mut conn);
+        let sent = drained(&rx);
+        assert_eq!(
+            typed_lines(&sent),
+            ["send-keys -t %5 -H 6c 73"],
+            "{tag}: {sent:?}"
+        );
+    }
+
+    let (_rx, mut conn, mut session) = two_pane_session("c-wheel", FakeScript::default());
+    session.route_mouse(&mut conn, sgr(64, 10, 6, false));
+    assert!(!session.input_held(), "a wheel holds nothing");
 }
