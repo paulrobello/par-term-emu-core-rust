@@ -138,9 +138,9 @@ def test_zsh_precmd_hooks_never_see_the_marks(tmp_path: Path) -> None:
         outs = [sh.read_until(PROMPT_END)]
         outs += [sh.run(line) for line in ["true", "", ""]]
         for _ in range(2):
-            os.write(sh.fd, b"abc")
-            sh.read_until(b"abc")
-            os.write(sh.fd, b"\x03")
+            # ^G (send-break) drops the line as ^C does, and runs no preexec
+            # either. zsh under load can lose a ^C, with or without the script.
+            os.write(sh.fd, b"abc\x07")
             outs.append(sh.read_until(PROMPT_END))
         outs.append(sh.run("true"))
     finally:
@@ -207,7 +207,7 @@ def test_readme_user_vars_example(shell: str, tmp_path: Path) -> None:
         )
         name = "__par_term_emu" if shell == "bash" else "par_term_emu"
         out_var = "__par_term_emu_clean" if shell == "bash" else "REPLY"
-        strip = f'{name}_strip_controls() {{ {out_var}=$1; }}'
+        strip = f"{name}_strip_controls() {{ {out_var}=$1; }}"
     assert setter, source
     script.write_text("\n".join([strip, setter.group(0), block, *calls]) + "\n")
     flags = {"bash": ["--norc"], "zsh": ["-f"], "fish": ["--no-config"]}[shell]
