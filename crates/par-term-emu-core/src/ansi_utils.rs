@@ -90,7 +90,9 @@ pub fn generate_sgr(
     if let Some(color) = fg {
         match color {
             Color::Named(c) => {
-                codes.push(format!("{}", 30 + c as u8));
+                let n = c as u8;
+                let code = if n < 8 { 30 + n } else { 90 + (n - 8) };
+                codes.push(code.to_string());
             }
             Color::Indexed(idx) => {
                 codes.push(format!("38;5;{}", idx));
@@ -104,7 +106,9 @@ pub fn generate_sgr(
     if let Some(color) = bg {
         match color {
             Color::Named(c) => {
-                codes.push(format!("{}", 40 + c as u8));
+                let n = c as u8;
+                let code = if n < 8 { 40 + n } else { 100 + (n - 8) };
+                codes.push(code.to_string());
             }
             Color::Indexed(idx) => {
                 codes.push(format!("48;5;{}", idx));
@@ -433,5 +437,25 @@ mod tests {
     fn test_generate_cursor_move_large_values() {
         assert_eq!(generate_cursor_move(99, 199), "\x1b[100;200H");
         assert_eq!(generate_cursor_move(0, 0), "\x1b[1;1H");
+    }
+
+    #[test]
+    fn test_generate_sgr_named_colors_in_both_positions() {
+        use crate::color::NamedColor;
+        for n in 0..16u8 {
+            let color = Some(Color::Named(NamedColor::from_u8(n)));
+            let (fg, bg) = if n < 8 {
+                (30 + n, 40 + n)
+            } else {
+                (90 + n - 8, 100 + n - 8)
+            };
+            let sgr = |fg, bg| {
+                generate_sgr(
+                    false, false, false, false, false, false, false, false, false, fg, bg,
+                )
+            };
+            assert_eq!(sgr(color, None), format!("\x1b[{fg}m"));
+            assert_eq!(sgr(None, color), format!("\x1b[{bg}m"));
+        }
     }
 }
