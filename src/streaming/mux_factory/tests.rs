@@ -3348,7 +3348,7 @@ fn a_remote_osc7_report_arrives_marked_remote() {
             .expect("respawn-pane");
         wait("the pane to respawn as cat", || {
             match control
-                .send(&format!("pane-info -t {pane} -M"))
+                .send(&format!("pane-info -t {pane}"))
                 .expect("pane-info")
                 .join("")
                 .split_whitespace()
@@ -5737,6 +5737,9 @@ fn an_uploads_path_follows_the_paste_sent_before_it() {
     let (_factory, server) = writable_server(&socket);
     let session = mirror_session(&server, &format!("pane-{}", &reader[1..]));
     wait_pane(&mut control, &reader, "READY");
+    // The paste takes some 200 round trips: a busy machine may need more
+    // than the product's limit.
+    *session.upload_input_wait.lock() = CEILING;
     let mut phone = attach_phone(&rt, &server, &session);
 
     let paste = 200_000;

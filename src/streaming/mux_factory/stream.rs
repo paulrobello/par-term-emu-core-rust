@@ -907,8 +907,6 @@ impl Drain {
                 );
                 self.replaced();
             }
-            // Braces: the daemon lane gives this variant fields.
-            #[allow(clippy::unneeded_struct_pattern)]
             TmuxNotification::Exit { .. } => self.end(),
             _ => {}
         }

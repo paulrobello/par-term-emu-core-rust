@@ -132,9 +132,6 @@ pub(super) fn encode_frames(messages: impl IntoIterator<Item = ServerMessage>) -
         .collect()
 }
 
-/// How long `upload_commit` waits for the input sent before it to be written.
-const UPLOAD_INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Why a commit that waited that long aborted its upload.
 const UPLOAD_INPUT_NOT_READ: &str =
     "upload failed: the program has not read the input sent before \
@@ -830,7 +827,7 @@ impl StreamingServer {
         Self::upload_op_off_runtime(move || {
             // The path goes behind the input accepted so far, and ahead of
             // any accepted while it is written.
-            let result = match session_for_op.hold_input(UPLOAD_INPUT_WAIT) {
+            let result = match session_for_op.hold_input(session_for_op.upload_input_wait()) {
                 Some(_hold) => pipe.commit(drop_cell),
                 None => {
                     let _ = pipe.abort();

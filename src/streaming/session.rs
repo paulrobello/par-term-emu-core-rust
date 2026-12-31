@@ -651,8 +651,8 @@ pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
 /// Decode terminal bytes as the parser reads them, which is not lossy UTF-8
 /// decoding: a stray byte in 0x80-0x9F is a C1 control it ignores, and every
 /// other invalid sequence is one U+FFFD. The exception, 0x9C ending a string,
-/// is rewritten before the bytes get here ([`OutputDecoder`]). A viewer fed anything else puts the
-/// rest of the line in other columns.
+/// is rewritten before the bytes get here ([`OutputDecoder`]). A viewer fed
+/// anything else puts the rest of the line in other columns.
 pub(crate) fn decode_as_parsed(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
@@ -714,6 +714,9 @@ struct QueuedHold {
 /// been written, and what comes later waits until this is dropped or the
 /// shown pane changes.
 pub(crate) struct InputHold(#[allow(dead_code)] Option<std::sync::mpsc::Sender<()>>);
+
+/// How long `upload_commit` waits for the input sent before it to be written.
+pub(crate) const UPLOAD_INPUT_WAIT: Duration = Duration::from_secs(10);
 
 /// How often a held input queue looks whether the shown pane changed.
 const HOLD_PANE_CHECK: Duration = Duration::from_millis(100);
@@ -882,6 +885,9 @@ pub struct StreamSessionState {
     /// of the queued chunks, so a client feeding a child that never reads
     /// stdin drops input instead of growing session memory without limit.
     pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<QueuedInput>>>,
+    /// How long `upload_commit` waits for its turn in the input queue.
+    #[cfg(test)]
+    pub(crate) upload_input_wait: parking_lot::Mutex<Duration>,
     /// Holds queued so far, for a test to wait on.
     #[cfg(test)]
     pub(crate) queued_input_holds: std::sync::atomic::AtomicUsize,
@@ -1069,6 +1075,8 @@ impl StreamSessionState {
             pty_input_tx: RwLock::new(None),
             #[cfg(test)]
             queued_input_holds: Default::default(),
+            #[cfg(test)]
+            upload_input_wait: parking_lot::Mutex::new(UPLOAD_INPUT_WAIT),
             queued_input_bytes: AtomicUsize::new(0),
             last_input_drop_log_ms: AtomicU64::new(0),
             shut_down: AtomicBool::new(false),
@@ -2047,6 +2055,14 @@ impl StreamSessionState {
             }
         }
         guard.clone()
+    }
+
+    /// [`UPLOAD_INPUT_WAIT`], which a test can change.
+    pub(crate) fn upload_input_wait(&self) -> Duration {
+        #[cfg(test)]
+        return *self.upload_input_wait.lock();
+        #[cfg(not(test))]
+        UPLOAD_INPUT_WAIT
     }
 
     /// Wait up to `limit` for a turn in the input queue, behind all input
@@ -3531,8 +3547,6 @@ mod tests {
         )));
     }
 
-    /// A lag resync replaces the viewer's progress bars with the ones held,
-    /// so a removal among the lost frames is made good.
     /// r7-new-code-11: a joining viewer is sent the bars held, and only by a
     /// session that would announce their removal.
     #[test]
@@ -3592,6 +3606,8 @@ mod tests {
         assert_eq!(decoder.decode(plain.as_bytes()), plain);
     }
 
+    /// A lag resync replaces the viewer's progress bars with the ones held,
+    /// so a removal among the lost frames is made good.
     #[test]
     fn a_lag_resync_replaces_the_progress_bars() {
         let (session, terminal) = producing_session();
