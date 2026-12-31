@@ -143,8 +143,9 @@ impl ProcessTable {
     /// The first label in `labels` (table order) whose agent runs in
     /// `root`'s descendant tree, probing every label in ONE walk: the
     /// child map is built once and each descendant's argv read once,
-    /// instead of once per label. Same verdict as calling
-    /// [`Self::agent_alive`] per label and taking the first `Matches`.
+    /// instead of once per label. It creates a label, so it takes the
+    /// strict [`runs_agent`], not the claim-keeping match of
+    /// [`Self::agent_alive`].
     pub(crate) fn first_agent_kind<'a>(&self, root: u32, labels: &[&'a str]) -> Option<&'a str> {
         let root = root as i32;
         if labels.is_empty() || !self.metas.iter().any(|meta| meta.pid == root) {
@@ -166,7 +167,7 @@ impl ProcessTable {
                 let limit = best.unwrap_or(labels.len());
                 if let Some(index) = labels[..limit]
                     .iter()
-                    .position(|label| argv_matches_excluding_shell_payloads(&argv, label))
+                    .position(|label| runs_agent(&argv, label, self.leads_with_exec_path()))
                 {
                     best = Some(index);
                     if index == 0 {
@@ -179,6 +180,23 @@ impl ProcessTable {
             }
         }
         best.map(|index| labels[index])
+    }
+
+    /// Whether a process in `root`'s descendant tree (root included) runs
+    /// the agent `label`, by the strict [`runs_agent`]: the question for
+    /// whoever would CREATE a claim or a state from the answer.
+    pub(crate) fn agent_runs(&self, root: u32, label: &str) -> bool {
+        self.descendants(root)
+            .into_iter()
+            .flatten()
+            .filter_map(|pid| self.argv_of(pid))
+            .any(|argv| runs_agent(&argv, label, self.leads_with_exec_path()))
+    }
+
+    /// Whether an argv from this table starts with the executable path
+    /// ahead of `argv[0]`, as [`read_argv`] serves it on macOS.
+    fn leads_with_exec_path(&self) -> bool {
+        cfg!(target_os = "macos") && self.fixed_argv.is_none()
     }
 
     /// Whether `pid` sits in `root`'s descendant tree (root included):
@@ -392,6 +410,90 @@ impl ProcessTable {
     }
 }
 
+/// Whether `name` is the label, or the label followed by `-`, `_` or `.`.
+fn name_matches(name: &str, label: &str) -> bool {
+    !label.is_empty()
+        && name
+            .strip_prefix(label)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_', '.']))
+}
+
+/// The last path component of a program word, without a login shell's `-`.
+fn base_name(word: &str) -> &str {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    name.trim_start_matches('-')
+}
+
+const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "nu",
+];
+
+/// What an argv runs: the word naming the program or the script, the words
+/// after it, and whether that script's whole path may name the agent (a
+/// package directory), not just its base name.
+struct Invocation<'a> {
+    /// The words that may name the program itself.
+    programs: &'a [String],
+    script: Option<(&'a str, bool)>,
+    rest: &'a [String],
+}
+
+fn invocation(argv: &[String], exec_path: bool) -> Invocation<'_> {
+    // Behind the executable path, either word may name the program.
+    let lead = (1 + usize::from(exec_path)).min(argv.len());
+    let (programs, args) = argv.split_at(lead);
+    let name = programs.last().map_or("", |word| base_name(word));
+    let lower = name.to_ascii_lowercase();
+    let python = lower
+        .strip_prefix("python")
+        .is_some_and(|version| version.chars().all(|ch| ch.is_ascii_digit() || ch == '.'));
+    let shell = SHELLS.contains(&name);
+    let script_runtime = matches!(name, "node" | "nodejs" | "bun" | "deno");
+    let mut invocation = Invocation {
+        programs,
+        script: None,
+        rest: args,
+    };
+    if !(python || shell || script_runtime) {
+        return invocation;
+    }
+    for (index, arg) in args.iter().enumerate() {
+        // Code on the command line: there is no script to name.
+        let inline = (shell && is_shell_c_flag(arg))
+            || (python && arg == "-c")
+            || (script_runtime && matches!(arg.as_str(), "-e" | "-p" | "--eval" | "--print"));
+        if inline {
+            break;
+        }
+        if arg.starts_with('-') || (matches!(name, "bun" | "deno") && arg == "run") {
+            continue;
+        }
+        invocation.script = Some((arg, !shell));
+        invocation.rest = &args[index + 1..];
+        break;
+    }
+    invocation
+}
+
+/// Whether a process with this argv IS the agent `label`: its program is
+/// named after it, or it is an interpreter whose script is. Later arguments
+/// never count, so `vim cursor.rs` runs no cursor. Stricter than
+/// [`arg_matches`], which only keeps a claim that something else made.
+pub(crate) fn runs_agent(argv: &[String], label: &str, exec_path: bool) -> bool {
+    let invocation = invocation(argv, exec_path);
+    invocation
+        .programs
+        .iter()
+        .any(|word| name_matches(base_name(word), label))
+        || invocation.script.is_some_and(|(script, whole_path)| {
+            if whole_path {
+                script.split('/').any(|part| name_matches(part, label))
+            } else {
+                name_matches(base_name(script), label)
+            }
+        })
+}
+
 /// Whether an argv element plausibly belongs to the claimed agent's CLI.
 ///
 /// Agents are npm/bun-installed, so the label may appear as the direct
@@ -493,11 +595,7 @@ fn reads_commands(argv: &[String]) -> bool {
     let name = program.rsplit('/').next().unwrap_or(program);
     // A login shell is spelled `-bash`.
     let name = name.trim_start_matches('-');
-    if ![
-        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "nu",
-    ]
-    .contains(&name)
-    {
+    if !SHELLS.contains(&name) {
         return false;
     }
     let mut args = args.iter();
@@ -1261,6 +1359,57 @@ mod tests {
         assert_eq!(table.first_agent_kind(100, &["claude", "grok"]), None);
         assert_eq!(table.first_agent_kind(999, &labels), None, "absent root");
         assert_eq!(table.first_agent_kind(100, &[]), None);
+    }
+
+    /// A file named after an agent, given to another program, is no agent.
+    #[test]
+    fn a_file_argument_named_after_an_agent_is_not_the_agent() {
+        let labels = ["claude", "cursor", "droid"];
+        for command in [
+            &["vim", "cursor.rs"][..],
+            &["tail", "-f", "droid.txt"],
+            &["cat", "src/cursor/mod.rs"],
+            &["bash", "-c", "cursor"],
+            &["python3", "-c", "cursor"],
+            &["node", "/x/app.js", "cursor"],
+            &["bash", "/x/cursor/build.sh"],
+        ] {
+            let table = ProcessTable::with_fixed_argv(&[(100, 1, argv(command))]);
+            assert_eq!(table.first_agent_kind(100, &labels), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn the_program_or_the_interpreted_script_names_the_agent() {
+        for (command, label) in [
+            (&["cursor-agent"][..], "cursor"),
+            (&["/usr/bin/droid", "--x"], "droid"),
+            (&["node", "/x/cursor-agent/index.js"], "cursor"),
+            (&["node", "--no-warnings", "/x/claude-cli/cli.js"], "claude"),
+            (&["bun", "run", "/x/pi/cli.ts"], "pi"),
+            (&["python3.12", "-m", "aider"], "aider"),
+            (&["bash", "/x/bin/agy"], "agy"),
+            (&["/bin/sh", "-e", "/x/bin/agy", "-p"], "agy"),
+        ] {
+            let table = ProcessTable::with_fixed_argv(&[(100, 1, argv(command))]);
+            assert_eq!(
+                table.first_agent_kind(100, &[label]),
+                Some(label),
+                "{command:?}"
+            );
+        }
+    }
+
+    /// macOS serves the executable path ahead of `argv[0]`.
+    #[test]
+    fn either_word_behind_the_executable_path_names_the_program() {
+        let words = |parts: &[&str]| argv(parts).expect("argv");
+        let native = words(&["/x/claude/versions/2.1.0", "claude"]);
+        assert!(super::runs_agent(&native, "claude", true));
+        let script = words(&["/bin/bash", "/bin/bash", "/x/bin/agy"]);
+        assert!(super::runs_agent(&script, "agy", true));
+        let editor = words(&["/usr/bin/vim", "vim", "cursor.rs"]);
+        assert!(!super::runs_agent(&editor, "cursor", true));
     }
 
     /// `parse_env_pairs` skips what it cannot name or decode: an entry

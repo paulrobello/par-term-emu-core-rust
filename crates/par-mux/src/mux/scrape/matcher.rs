@@ -1,6 +1,6 @@
 //! Pattern grammar, validation, and rule matching against a pane snapshot.
 
-use crate::mux::foreground::{Liveness, ProcessTable};
+use crate::mux::foreground::ProcessTable;
 use regex::Regex;
 use serde::Deserialize;
 
@@ -364,7 +364,7 @@ impl CompiledSet {
         let (table, pid) = (table?, child_pid?);
         [label, self.id.as_str()]
             .iter()
-            .any(|name| table.agent_alive(pid, name) == Liveness::Matches)
+            .any(|name| table.agent_runs(pid, name))
             .then_some(("idle", IDLE_FALLBACK_RULE))
     }
 
