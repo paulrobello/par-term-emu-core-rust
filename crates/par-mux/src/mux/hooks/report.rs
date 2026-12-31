@@ -610,7 +610,7 @@ fn from_a_nested_agent(
             &claim.agent,
             claim.agent_pid.or(pane.claimed_process),
         )
-        .is_some_and(|parent| table.runs_nested(parent, agent))
+        .is_some_and(|parent| table.runs_nested(parent, agent, claim.agent == agent))
 }
 
 /// What of a claim decides what a restart resumes.

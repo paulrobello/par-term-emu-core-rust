@@ -181,8 +181,10 @@ fn session_report_records_identity_without_a_broadcast() {
 
 /// A nested agent's fresh-start session report (the `claude -p` a sub-agent
 /// shells out to fires SessionStart with the CHILD's session id under the
-/// PARENT pane's env) must not re-key the pane's claim: the guard drops it
-/// as a silent ok no-op — no identity change, no seq stamp, no broadcast.
+/// PARENT pane's env) must not re-key the pane's claim. Such a fresh start
+/// is dropped when a nested agent process is found, or, as here (the pane
+/// runs only a shell), when no process table can tell: a silent ok no-op —
+/// no identity change, no seq stamp, no broadcast.
 #[test]
 fn a_fresh_session_report_that_would_replace_a_live_identity_is_dropped() {
     let (tree, pane_id) = tree_with_pane();
@@ -249,12 +251,12 @@ fn a_resume_session_report_may_replace_a_live_identity() {
     );
 }
 
-/// An identity report that carries no start source is no fresh start, so
-/// the nested-agent guard lets it re-key a live claim — the shape the agy
-/// hook sends ahead of its working and idle states. agy starts another
-/// conversation inside one process, and the SessionStart it fires for that
-/// reads as a nested fresh start, so the refresh is what stores the new
-/// conversation's own argv. A state report alone re-keys the id and drops
+/// An identity report that carries no start source is no fresh start, so it
+/// re-keys a live claim — the shape the agy hook sends ahead of its working
+/// and idle states. agy starts another conversation inside one process, and
+/// where the daemon finds no agy process to tell that from a nested agent
+/// (this fixture's pane runs only a shell) the SessionStart it fires is
+/// dropped, so the refresh is what stores the new conversation's own argv. A state report alone re-keys the id and drops
 /// the argv that named the first conversation, which the resume path would
 /// otherwise run (Paul, 2026-12-08: agy came back on its first conversation
 /// after every daemon restart).
@@ -309,8 +311,8 @@ fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
     );
 
     // The SessionStart agy fires for its next conversation arrives first,
-    // while the pane still holds the first one: a fresh start that would
-    // replace a live identity, so the daemon drops it as a nested agent's.
+    // while the pane still holds the first one: a fresh start under a live
+    // identity, dropped because no process can show whose it is.
     let (reply, _) = handle_report(&session_report(2_000, "c-2", Some("startup")), &tree);
     assert!(reply.contains(r#""result":"ok""#), "silent no-op: {reply}");
     assert_eq!(
@@ -3243,4 +3245,31 @@ fn a_cwd_keyed_report_takes_a_running_pane_that_is_only_labelled() {
         meta(&tree, second, "agent_session_id").as_deref(),
         Some("m-2")
     );
+}
+
+/// Codex runs its code mode host, a helper named after it, as its child.
+#[test]
+fn an_agents_own_helper_is_not_a_nested_agent() {
+    for (method, start) in [
+        ("pane.report_agent_session", "new"),
+        ("pane.report_agent", ""),
+    ] {
+        let (tree, pane_id, child) = agent_claimed_pane("codex");
+        handle_report_with(
+            &agent_report(pane_id, method, "codex", "BBBB", start, 2),
+            &tree,
+            &table_below(
+                child,
+                &[
+                    (10, 0, "codex"),
+                    (11, 10, "codex-code-mode-host --listen x"),
+                ],
+            ),
+        );
+        assert_eq!(
+            meta(&tree, pane_id, "agent_session_id").as_deref(),
+            Some("BBBB"),
+            "{method}"
+        );
+    }
 }

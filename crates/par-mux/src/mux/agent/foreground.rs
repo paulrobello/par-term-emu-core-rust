@@ -307,18 +307,35 @@ impl ProcessTable {
     /// Whether another run of the agent `label` sits below `parent`. A
     /// launcher's binary and a shell's forked copy of itself repeat their
     /// parent's arguments, and are the same run.
-    pub(crate) fn runs_nested(&self, parent: i32, label: &str) -> bool {
+    ///
+    /// With `same_kind` (`parent` runs `label` itself) the run must also be
+    /// named exactly `label`, or as `parent` is: an agent's own helper
+    /// (`codex-code-mode-host`, a server under `claude-mem/`) is no second
+    /// agent, and counting it would drop every later conversation change.
+    pub(crate) fn runs_nested(&self, parent: i32, label: &str, same_kind: bool) -> bool {
         let exec_path = self.leads_with_exec_path();
         let run_args = |pid: i32| {
             let argv = self.argv_of(pid)?;
             runs_agent(&argv, label, exec_path).then(|| invocation(&argv, exec_path).rest.to_vec())
         };
+        let names = |pid: i32| {
+            self.argv_of(pid)
+                .map(|argv| own_names(&argv, exec_path))
+                .unwrap_or_default()
+        };
+        let parent_names = if same_kind { names(parent) } else { Vec::new() };
         let parents: std::collections::HashMap<i32, i32> =
             self.metas.iter().map(|m| (m.pid, m.ppid)).collect();
         self.descendants(parent as u32)
             .into_iter()
             .flatten()
             .filter(|pid| *pid != parent)
+            .filter(|pid| {
+                !same_kind
+                    || names(*pid)
+                        .iter()
+                        .any(|name| name == label || parent_names.contains(name))
+            })
             .any(|pid| {
                 run_args(pid).is_some_and(|args| {
                     parents.get(&pid).and_then(|above| run_args(*above)) != Some(args)
@@ -489,6 +506,23 @@ fn invocation(argv: &[String], exec_path: bool) -> Invocation<'_> {
         break;
     }
     invocation
+}
+
+/// What a process calls itself, extensions off: the script its interpreter
+/// runs, else the words naming the program.
+fn own_names(argv: &[String], exec_path: bool) -> Vec<String> {
+    let invocation = invocation(argv, exec_path);
+    let words: Vec<&str> = match invocation.script {
+        Some((script, _)) => vec![script],
+        None => invocation.programs.iter().map(String::as_str).collect(),
+    };
+    words
+        .into_iter()
+        .map(|word| {
+            let name = base_name(word);
+            name.rsplit_once('.').map_or(name, |(stem, _)| stem).into()
+        })
+        .collect()
 }
 
 /// Whether a process with this argv IS the agent `label`: its program is
