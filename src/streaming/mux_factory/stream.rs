@@ -2,7 +2,7 @@
 //! applies `%output` and layout changes to the mirror and forwards them,
 //! and the `send-keys -H` input path back to the pane.
 
-use super::control::{block_number, closing_flag, InputConn, MuxLines};
+use super::control::{block_number, closing_flag, InputConn, MuxLines, INPUT_SEND_TIMEOUT};
 use super::mirror::{
     adopt_redialed, apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
     follow_active_workspace, publish_process_state, query_viewer_status, record_cwd, redial,
@@ -19,7 +19,7 @@ use crate::streaming::session::RESIZE_UNIT;
 use crate::streaming::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
-use std::collections::hash_map::Entry;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -91,11 +91,39 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
     line
 }
 
-/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on
-/// its own daemon connections, one for each pane, opened by the first input.
-/// Hex bypasses the command grammar's quoting entirely. The pane is read at
-/// write time so a `workspace-active` mirror's input follows its retarget; one
-/// write() call stays on one pane even across a mid-paste switch.
+/// One pane's input connection, opened by the first input. Its lock is held
+/// for a whole write or flush, so that no other writer's input gets into it.
+pub(super) type InputEntry = Arc<Mutex<Option<InputConn>>>;
+
+/// The input connections of a factory, one for each pane, shared by its
+/// sessions: the daemon reads two connections to one pane side by side.
+pub(super) type InputConns = Arc<Mutex<HashMap<u32, InputEntry>>>;
+
+/// Drop the connections no writer holds and nothing waits for. One with an
+/// unanswered line stays, so that later input goes behind it.
+pub(super) fn drop_idle_inputs(conns: &InputConns) {
+    let mut unused = Vec::new();
+    conns.lock().retain(|_, entry| {
+        // Only a clone made under the map lock can raise the count.
+        let spent = Arc::strong_count(entry) == 1
+            && entry.try_lock().is_some_and(|slot| {
+                slot.as_ref()
+                    .is_none_or(|conn| conn.is_broken() || conn.is_idle())
+            });
+        if spent {
+            unused.push(Arc::clone(entry));
+        }
+        !spent
+    });
+    // Closing writes to the daemon: not under the map lock.
+    drop(unused);
+}
+
+/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on the
+/// pane's input connection. Hex bypasses the command grammar's quoting
+/// entirely. The pane is read at write time so a `workspace-active` mirror's
+/// input follows its retarget; one write() call stays on one pane even across
+/// a mid-paste switch.
 ///
 /// A send to a program that does not read blocks the daemon's side of its
 /// connection, which must not delay another pane: a send still waiting at the
@@ -104,7 +132,31 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
     pub(super) socket: PathBuf,
-    pub(super) conns: HashMap<u32, InputConn>,
+    pub(super) conns: InputConns,
+    /// The entry written last, which `flush` waits on.
+    pub(super) held: Option<(u32, InputEntry)>,
+}
+
+impl Drop for SendKeysWriter {
+    fn drop(&mut self) {
+        self.held = None;
+        drop_idle_inputs(&self.conns);
+    }
+}
+
+/// Wait for `entry` as long as `abandoned` says no.
+fn lock_input<'a>(
+    entry: &'a InputEntry,
+    abandoned: &impl Fn() -> bool,
+) -> Option<MutexGuard<'a, Option<InputConn>>> {
+    loop {
+        if let Some(slot) = entry.try_lock_for(INPUT_SEND_TIMEOUT) {
+            return Some(slot);
+        }
+        if abandoned() {
+            return None;
+        }
+    }
 }
 
 /// Whether `sent` ends inside a bracketed paste.
@@ -123,16 +175,27 @@ impl Write for SendKeysWriter {
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        self.conns
-            .retain(|&to, conn| !conn.is_broken() && (to == pane || !conn.is_idle()));
-        let conn = match self.conns.entry(pane) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
+        let entry = Arc::clone(self.conns.lock().entry(pane).or_default());
+        self.held = Some((pane, Arc::clone(&entry)));
+        drop_idle_inputs(&self.conns);
+        let mut slot = lock_input(&entry, &gone).ok_or(io::ErrorKind::BrokenPipe)?;
+        if gone() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if slot
+            .as_ref()
+            .is_some_and(|conn| conn.is_broken() || conn.daemon != link.daemon)
+        {
+            *slot = None;
+        }
+        let conn = match &mut *slot {
+            Some(conn) => conn,
+            empty => {
                 let conn = InputConn::open(&self.socket)?;
                 if conn.daemon != link.daemon {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                entry.insert(conn)
+                empty.insert(conn)
             }
         };
         let line_for = |bytes: &[u8]| {
@@ -148,7 +211,7 @@ impl Write for SendKeysWriter {
                     let _ = conn.queue(line_for(PASTE_END).as_bytes(), || true);
                 }
                 if conn.is_broken() {
-                    self.conns.remove(&pane);
+                    *slot = None;
                 }
                 return Err(err);
             }

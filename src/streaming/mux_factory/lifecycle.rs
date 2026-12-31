@@ -10,7 +10,7 @@ use super::mirror::{
     history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
     MirrorLink, MirrorTarget, Seed, Sink, UserTitle, RESOLVE_PAUSE, RESOLVE_WINDOW,
 };
-use super::stream::{spawn_drain, SendKeysWriter};
+use super::stream::{drop_idle_inputs, spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
 use super::{
     MuxPaneSelector, MuxSessionFactory, ACTIVE_WORKSPACE_SESSION_ID, MUX_CONNECT_DEADLINE,
@@ -50,6 +50,7 @@ impl MuxSessionFactory {
             sessions: RwLock::new(HashMap::new()),
             handshakes: Mutex::default(),
             pipes: RwLock::new(HashMap::new()),
+            inputs: Default::default(),
             streaming_server: RwLock::new(None),
         }
     }
@@ -540,8 +541,10 @@ impl SessionFactory for MuxSessionFactory {
         let input: Box<dyn Write + Send> = Box::new(SendKeysWriter {
             link: Arc::clone(&link),
             socket: self.socket.clone(),
-            conns: HashMap::new(),
+            conns: Arc::clone(&self.inputs),
+            held: None,
         });
+        drop_idle_inputs(&self.inputs);
         Ok(SessionFactoryResult {
             terminal,
             pty_writer: Some(Arc::new(Mutex::new(input))),
@@ -653,6 +656,7 @@ impl SessionFactory for MuxSessionFactory {
             // so the wake never blocks.
             link.wake_drain();
         }
+        drop_idle_inputs(&self.inputs);
     }
 
     fn close_on_last_disconnect(&self) -> bool {

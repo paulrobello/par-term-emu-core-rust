@@ -95,6 +95,8 @@ pub struct MuxSessionFactory {
     /// One client-upload pipe per session (the upload verbs' own daemon
     /// connection); registered at session creation, removed at teardown.
     pipes: RwLock<HashMap<String, Arc<MuxUploadPipe>>>,
+    /// The sessions' input connections ([`stream::InputConns`]).
+    inputs: stream::InputConns,
     // Weak on purpose: the server holds this factory strongly
     // (`with_factory`), so a strong back-reference is a reference cycle
     // that keeps every session — and each session's daemon-connection

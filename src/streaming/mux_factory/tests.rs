@@ -5917,6 +5917,56 @@ fn a_paste_cut_by_a_switch_is_closed_ahead_of_later_input() {
     assert_eq!(connections.len(), 1, "one connection for one pane");
 }
 
+/// r7-mirror-01: two sessions on one pane send on one connection, so what the
+/// second types stays behind the whole of the first one's paste.
+#[test]
+fn a_second_sessions_input_stays_behind_the_first_ones_paste() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            let first = seen.lock().is_empty();
+            seen.lock()
+                .push((std::thread::current().id(), line.to_string()));
+            // The program does not read yet.
+            let deadline = Instant::now() + CEILING;
+            while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        answer_for(line)
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let pasting = mirror_session(&server, "pane-1");
+    let typing = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let first = pasting.pty_writer.read().clone().expect("a writer");
+    let second = typing.pty_writer.read().clone().expect("a writer");
+    let paste = [&b"\x1b[200~"[..], &[b'a'; 4096], b"\x1b[201~"].concat();
+    std::thread::scope(|scope| {
+        let pasted = scope.spawn(|| first.lock().write_all(&paste));
+        wait("the first line of the paste", || {
+            log.lock().is_empty().then(String::new)
+        });
+        let typed = scope.spawn(|| second.lock().write_all(b"c"));
+        // A writer on its own connection gets its line out at once.
+        std::thread::sleep(Duration::from_millis(300));
+        read.store(true, Ordering::SeqCst);
+        pasted.join().expect("paste").expect("paste written");
+        typed.join().expect("typing").expect("typing written");
+    });
+    wait("every line", || {
+        let lines = log.lock().len();
+        (lines < 6).then(|| format!("{lines} lines"))
+    });
+    let log = log.lock();
+    assert_eq!(log[5].1, "send-keys -t %1 -H 63", "{log:?}");
+    let connections: HashSet<_> = log.iter().map(|(id, _)| *id).collect();
+    assert_eq!(connections.len(), 1, "one connection for one pane");
+}
+
 /// r6-streamer-04: input queued before the last viewer left is still written
 /// after the teardown, for a bounded time.
 #[test]
