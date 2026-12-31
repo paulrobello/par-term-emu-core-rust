@@ -146,21 +146,23 @@ fn is_shell_name(name: &str) -> bool {
     )
 }
 
-/// One word quoted for the pane's shell. POSIX single quotes on Unix; on
+/// One word quoted for the pane's shell. On Unix [`quote_for_shell`]; on
 /// Windows (cmd/PowerShell) double quotes — `cmd_agent_start` refuses a
 /// word carrying `"` there, since no escape is portable across both.
+///
+/// [`quote_for_shell`]: crate::mux::foreground::quote_for_shell
 fn shell_word(word: &str) -> String {
+    if !cfg!(windows) {
+        return crate::mux::foreground::quote_for_shell(word);
+    }
     let plain = !word.is_empty()
         && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
     if plain {
-        return word.to_string();
-    }
-    if cfg!(windows) {
-        format!("\"{word}\"")
+        word.to_string()
     } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+        format!("\"{word}\"")
     }
 }
 

@@ -1,11 +1,14 @@
-//! Liveness probing for hook-authoritative agent claims.
+//! Liveness probing for agent claims.
 //!
 //! `pane.release_agent` clears a claim only when the agent's hook SENDS it,
 //! so an agent that crashes or is killed would keep its roster entry and
-//! resume identity until a relabel or pane death. The scrape tick closes
-//! that gap (card 01a0da3afac47d12afeb521f6878c0ae): a hook claim is stale
-//! when no process descending from the pane's child matches the claimed
-//! agent's CLI.
+//! resume identity until a relabel or pane death, and an agent without hooks
+//! sends none. The scrape tick closes that gap (card
+//! 01a0da3afac47d12afeb521f6878c0ae): a claim is stale when no process
+//! descending from the pane's child matches the claimed agent's CLI. It
+//! sweeps hook- and self-authoritative claims, and every other label whose
+//! agent the process table has matched in that pane before. A label it never
+//! matched is left alone.
 //!
 //! Descendant scan rather than herdr's foreground-process check, because
 //! the foreground answer is wrong in both directions for our question: an
@@ -25,6 +28,33 @@
 //! Windows has no portable process-tree/argv access in this crate's deps,
 //! so [`ProcessTable::snapshot`] is `None` there and hook release stays the
 //! only claim-clearing path.
+
+/// Quote one word for a shell that is not ours to pick: the remote login
+/// shell openssh runs a relayed command through, or the shell of a pane.
+/// Covers sh, bash, zsh, dash and fish. fish reads `\\` and `\'` as escapes
+/// inside single quotes, so backslashes and apostrophes are written outside
+/// them. A leading `=` (zsh) or `%` (fish) expands, so such a word is quoted.
+pub(crate) fn quote_for_shell(word: &str) -> String {
+    if !word.is_empty()
+        && !word.starts_with(['=', '%'])
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=,%@+^".contains(ch))
+    {
+        return word.to_string();
+    }
+    let mut quoted = String::with_capacity(word.len() + 2);
+    quoted.push('\'');
+    for ch in word.chars() {
+        match ch {
+            '\'' => quoted.push_str("'\\''"),
+            '\\' => quoted.push_str(r"'\\'"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
 
 /// What a liveness probe proved about a pane's claimed agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,6 +266,30 @@ impl ProcessTable {
     /// from the agent's own.
     pub(crate) fn agent_pid(&self, root: u32, label: &str) -> Option<i32> {
         self.find_agent(root, label).0
+    }
+
+    /// Whether a process matching `label` runs below the process of the
+    /// agent `claimed` in `root`'s tree: `claimed_pid` while it is still in
+    /// the tree, else the first process matching `claimed`. That process
+    /// itself does not count.
+    pub(crate) fn runs_below_agent(
+        &self,
+        root: u32,
+        claimed: &str,
+        claimed_pid: Option<i32>,
+        label: &str,
+    ) -> bool {
+        let parent = claimed_pid
+            .filter(|pid| self.pid_in_tree(root, *pid) == Some(true))
+            .or_else(|| self.agent_pid(root, claimed));
+        parent.is_some_and(|parent| {
+            self.descendants(parent as u32)
+                .into_iter()
+                .flatten()
+                .filter(|pid| *pid != parent)
+                .filter_map(|pid| self.argv_of(pid))
+                .any(|argv| argv_matches_excluding_shell_payloads(&argv, label))
+        })
     }
 
     /// The [`Self::agent_alive`] walk, returning the first matching pid

@@ -112,6 +112,11 @@ pub struct MuxPane {
     /// the keep-one-tab respawn's crash-loop guard reads its age.
     spawned_at: std::time::Instant,
     metadata: HashMap<String, String>,
+    /// The agent label the process table has matched in this pane. Only such
+    /// a label is swept from a pane without hook authority: an agent behind
+    /// ssh or a wrapper, or one not started yet, never matches. Ephemeral,
+    /// cleared with the claim.
+    pub(crate) matched_agent: Option<String>,
     /// The hook-reported telemetry, parsed and encoded once on write so the
     /// roster reads it without re-parsing JSON under the tree lock
     /// (ARC-113). Ephemeral like the rest of the claim: never persisted,

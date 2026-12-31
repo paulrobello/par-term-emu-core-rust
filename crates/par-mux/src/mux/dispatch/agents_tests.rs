@@ -339,6 +339,22 @@ fn agent_start_shell_quotes_the_configured_words() {
     });
 }
 
+/// The pane's shell may be fish or zsh: a backslash stays out of the quotes,
+/// and a leading `=` or `%` is quoted.
+#[cfg(unix)]
+#[test]
+fn the_typed_agent_line_quotes_for_fish_and_zsh_too() {
+    let line = super::compose_launch_line(
+        None,
+        "claude",
+        &[r"a\'b".to_string(), "=ls".to_string()],
+        &["%self".to_string()],
+        None,
+        PaneId(0),
+    );
+    assert_eq!(line, concat!(r"claude 'a'\\''\''b' '=ls' '%self'", "\r"));
+}
+
 /// A `working` startup (a spinner) is not readiness, as in herdr: the start
 /// keeps waiting until the agent settles to idle, and a deadline hit while
 /// still working says so.

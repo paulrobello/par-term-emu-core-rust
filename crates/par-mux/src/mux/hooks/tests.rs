@@ -1,5 +1,6 @@
 use super::telemetry::parse_telemetry_object;
 use super::*;
+use crate::mux::foreground::ProcessTable;
 use crate::mux::pane::ShellPaneFactory;
 use base64::Engine as _;
 
@@ -252,11 +253,11 @@ fn a_resume_session_report_may_replace_a_live_identity() {
 /// the nested-agent guard lets it re-key a live claim — the shape the agy
 /// hook sends ahead of its working and idle states. agy starts another
 /// conversation inside one process, and the SessionStart it fires for that
-/// reads as a nested fresh start, so the refresh is what keeps the pane's
-/// resume on the conversation it is actually on: a state report alone
-/// re-keys the id but leaves the stored argv naming the first conversation,
-/// and the stored argv is what the resume path runs (Paul, 2026-12-08:
-/// agy came back on its first conversation after every daemon restart).
+/// reads as a nested fresh start, so the refresh is what stores the new
+/// conversation's own argv. A state report alone re-keys the id and drops
+/// the argv that named the first conversation, which the resume path would
+/// otherwise run (Paul, 2026-12-08: agy came back on its first conversation
+/// after every daemon restart).
 #[test]
 fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
     use crate::mux::agent_resume::resume_invocation;
@@ -338,9 +339,14 @@ fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
         );
     }
     assert_eq!(
-        resume_of(&tree),
-        argv(&["agy", "--conversation", "c-1"]),
-        "but not the stored argv: the resume still names the first conversation"
+        tree.lock()
+            .pane(pane_id)
+            .expect("pane exists")
+            .agent_claim()
+            .expect("claimed")
+            .resume_argv,
+        None,
+        "and drops the argv that named the first conversation"
     );
 
     // The refresh the hook now sends ahead of the state.
@@ -2606,4 +2612,223 @@ fn a_control_character_never_reaches_the_stored_message() {
     );
     let claim = tree.lock().pane(pane_id).unwrap().agent_claim().unwrap();
     assert_eq!(claim.message, None);
+}
+
+/// A claude session report as the shipped hook sends it.
+fn claude_session(pane: PaneId, id: &str, start: &str, pid: Option<i32>, seq: u64) -> String {
+    let pid = pid.map_or(String::new(), |pid| format!(r#","agent_pid":{pid}"#));
+    format!(
+        r#"{{"id":"t-{seq}","method":"pane.report_agent_session","params":{{"pane_id":"{pane}","agent":"claude","seq":{seq},"source":"par-mux:claude","agent_session_id":"{id}","session_start_source":"{start}"{pid}}}}}"#
+    )
+}
+
+fn child_of(tree: &Arc<Mutex<MuxTree>>, pane_id: PaneId) -> i32 {
+    let guard = tree.lock();
+    let child = guard.pane(pane_id).expect("pane exists").child_pid();
+    child.expect("the pane has a child") as i32
+}
+
+/// The pane's shell running `below` as `(pid offset, parent offset, argv0)`;
+/// offset 0 is the shell.
+fn table_below(child: i32, below: &[(i32, i32, &str)]) -> impl Fn() -> Option<ProcessTable> {
+    let mut entries = vec![(child, 1, Some(vec!["-bash".to_string()]))];
+    entries.extend(
+        below.iter().map(|(pid, parent, argv0)| {
+            (child + pid, child + parent, Some(vec![argv0.to_string()]))
+        }),
+    );
+    move || Some(ProcessTable::with_fixed_argv(&entries))
+}
+
+fn meta(tree: &Arc<Mutex<MuxTree>>, pane_id: PaneId, key: &str) -> Option<String> {
+    let guard = tree.lock();
+    let pane = guard.pane(pane_id).expect("pane exists");
+    pane.metadata().get(key).cloned()
+}
+
+#[test]
+fn a_state_report_that_rekeys_the_session_drops_the_old_resume_argv() {
+    let (tree, pane_id) = tree_with_pane();
+    let argv = r#"["claude","--resume","AAAA"]"#;
+    handle_report(
+        &format!(
+            r#"{{"id":1,"method":"pane.report_agent_session","params":{{"pane_id":"{pane_id}","agent":"claude","seq":1,"agent_session_id":"AAAA","session_resume_argv":{argv}}}}}"#
+        ),
+        &tree,
+    );
+    let state = |extra: &str, seq: u64| {
+        format!(
+            r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{pane_id}","agent":"claude","state":"working","seq":{seq}{extra}}}}}"#
+        )
+    };
+    handle_report(
+        &state(
+            r#","agent_session_id":"AAAA","agent_session_path":"/t/a""#,
+            2,
+        ),
+        &tree,
+    );
+    assert!(
+        meta(&tree, pane_id, "agent_resume_argv").is_some(),
+        "a path added to the same id keeps the argv"
+    );
+    handle_report(&state(r#","agent_session_id":"BBBB""#, 3), &tree);
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("BBBB")
+    );
+    assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
+}
+
+#[test]
+fn a_state_report_that_moves_a_path_only_session_drops_the_old_resume_argv() {
+    let (tree, pane_id) = tree_with_pane();
+    handle_report(
+        &session_report(
+            pane_id,
+            "pi",
+            "/t/a",
+            Some(r#"["pi","--session","/t/a"]"#),
+            1,
+        ),
+        &tree,
+    );
+    handle_report(
+        &format!(
+            r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{pane_id}","agent":"pi","state":"idle","seq":2,"source":"par-mux:test","agent_session_path":"/t/b"}}}}"#
+        ),
+        &tree,
+    );
+    assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
+}
+
+/// The pid stamp tells a killed agent's claim from a running one's.
+#[test]
+fn a_fresh_start_replaces_a_claim_only_when_its_stamped_process_is_gone() {
+    let (tree, pane_id) = tree_with_pane();
+    let child = child_of(&tree, pane_id);
+    let first = table_below(child, &[(10, 0, "claude")]);
+    handle_report_with(
+        &claude_session(pane_id, "AAAA", "startup", Some(child + 10), 1),
+        &tree,
+        &first,
+    );
+    tree.lock()
+        .pane_mut(pane_id)
+        .expect("pane exists")
+        .set_metadata("agent_launch_argv", r#"["claude","--old-flag"]"#);
+
+    // A nested `claude -p` while the claimed process lives.
+    let nested = table_below(child, &[(10, 0, "claude"), (11, 10, "claude")]);
+    handle_report_with(
+        &claude_session(pane_id, "CHILD", "startup", Some(child + 11), 2),
+        &tree,
+        &nested,
+    );
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("AAAA")
+    );
+
+    let second = table_below(child, &[(20, 0, "claude")]);
+    handle_report_with(
+        &claude_session(pane_id, "BBBB", "startup", Some(child + 20), 3),
+        &tree,
+        &second,
+    );
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("BBBB")
+    );
+    assert_eq!(meta(&tree, pane_id, "agent_launch_argv"), None);
+    assert_eq!(
+        meta(&tree, pane_id, "agent_pid"),
+        Some((child + 20).to_string())
+    );
+}
+
+fn codex_report(pane: PaneId, method: &str, seq: u64) -> String {
+    format!(
+        r#"{{"id":"c-{seq}","method":"{method}","params":{{"pane_id":"{pane}","agent":"codex","seq":{seq},"source":"par-mux:codex","state":"working","agent_session_id":"CCCC","session_start_source":"startup"}}}}"#
+    )
+}
+
+/// A pane claude claims, with the launch flags a restart replays.
+fn claude_claimed_pane() -> (Arc<Mutex<MuxTree>>, PaneId, i32) {
+    let (tree, pane_id) = tree_with_pane();
+    let child = child_of(&tree, pane_id);
+    handle_report_with(
+        &claude_session(pane_id, "AAAA", "startup", Some(child + 10), 1),
+        &tree,
+        &table_below(child, &[(10, 0, "claude")]),
+    );
+    tree.lock()
+        .pane_mut(pane_id)
+        .expect("pane exists")
+        .set_metadata("agent_launch_argv", r#"["claude","--flag"]"#);
+    (tree, pane_id, child)
+}
+
+/// The codex that claude runs from a tool inherits the pane id.
+#[test]
+fn an_agent_run_by_the_claimed_agent_does_not_take_the_claim() {
+    let (tree, pane_id, child) = claude_claimed_pane();
+    let nested = table_below(child, &[(10, 0, "claude"), (11, 10, "codex")]);
+    let before = tree
+        .lock()
+        .pane(pane_id)
+        .expect("pane exists")
+        .metadata()
+        .clone();
+    for (method, seq) in [
+        ("pane.report_agent_session", 5),
+        ("pane.report_agent", 6),
+        ("pane.release_agent", 7),
+    ] {
+        let (reply, notification) =
+            handle_report_with(&codex_report(pane_id, method, seq), &tree, &nested);
+        assert!(reply.contains(r#""result":"ok""#), "{method}: {reply}");
+        assert!(notification.is_none(), "{method}");
+    }
+    let guard = tree.lock();
+    let pane = guard.pane(pane_id).expect("pane exists");
+    assert_eq!(pane.metadata(), &before);
+    assert!(!pane.seq_by_source.contains_key("par-mux:codex"));
+}
+
+/// Not nested: the claimed agent is suspended beside it, or has ended.
+#[test]
+fn an_agent_beside_or_after_the_claimed_one_takes_the_claim() {
+    for below in [
+        &[(10, 0, "claude"), (11, 0, "codex")][..],
+        &[(11, 0, "codex")][..],
+    ] {
+        for method in ["pane.report_agent_session", "pane.report_agent"] {
+            let (tree, pane_id, child) = claude_claimed_pane();
+            handle_report_with(
+                &codex_report(pane_id, method, 5),
+                &tree,
+                &table_below(child, below),
+            );
+            assert_eq!(meta(&tree, pane_id, "agent").as_deref(), Some("codex"));
+        }
+    }
+}
+
+/// `report-state` is an explicit override.
+#[test]
+fn a_self_report_from_a_nested_agent_still_takes_the_claim() {
+    let (tree, pane_id, child) = claude_claimed_pane();
+    let params = serde_json::json!({
+        "pane_id": pane_id.to_string(), "agent": "codex", "state": "working",
+        "seq": 5, "source": "self",
+    });
+    report::handle_state_report(
+        None,
+        &params,
+        "self",
+        &tree,
+        &table_below(child, &[(10, 0, "claude"), (11, 10, "codex")]),
+    );
+    assert_eq!(meta(&tree, pane_id, "agent").as_deref(), Some("codex"));
 }

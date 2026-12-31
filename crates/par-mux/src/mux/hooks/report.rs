@@ -4,11 +4,16 @@
 
 use super::{
     check_identity_value, check_source_room, check_value_len, error_reply, is_stale, ok_reply,
-    parse_header, record_seq, stale_reply, AgentClaim, ReplyId,
+    parse_header, record_seq, stale_reply, AgentClaim, ReplyId, Snapshot,
 };
+use crate::mux::dir_check::{check_dirs, DirState};
+use crate::mux::foreground::ProcessTable;
+use crate::mux::pane::MuxPane;
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// `pane.report_agent`: state (working/blocked/done/idle), plus whatever session
@@ -21,6 +26,7 @@ pub(super) fn handle_state_report(
     params: &serde_json::Value,
     state_source: &str,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let header = match parse_header(params) {
         Ok(header) => header,
@@ -83,6 +89,13 @@ pub(super) fn handle_state_report(
         }
     }
 
+    // `report-state` is the user's override; only a hook can be a nested
+    // agent's.
+    let hook = state_source == "hook";
+    let table = table_for(tree, header.pane_id, snapshot, |claim| {
+        hook && claim.agent != header.agent
+    });
+
     let notification = {
         let mut guard = tree.lock();
         // The owning workspace for the push, read before the pane_mut
@@ -116,6 +129,9 @@ pub(super) fn handle_state_report(
         }
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
+        }
+        if hook && from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+            return (ok_reply(id), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c): the
@@ -161,6 +177,15 @@ pub(super) fn handle_state_report(
         // follows on the session-report path.
         if claim.session_id != prior_session_id || claim.session_path != prior_session_path {
             claim.agent_pid = None;
+        }
+        // The argv names the session it was reported with. A path added to
+        // the same id is no change of session.
+        let rekeyed = match &prior_session_id {
+            Some(_) => claim.session_id != prior_session_id,
+            None => prior_session_path.is_some() && claim.session_path != prior_session_path,
+        };
+        if rekeyed {
+            claim.resume_argv = None;
         }
         // A report that TOOK an identity the pane did not hold before is a
         // taking: the pane is the fresh owner, so its duplicate marker (if
@@ -222,6 +247,7 @@ pub(super) fn handle_session_report(
     id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let header = match parse_header(params) {
         Ok(header) => header,
@@ -281,6 +307,13 @@ pub(super) fn handle_session_report(
     // no state, and the roster lists only panes WITH state — so without a
     // classification here, a resumed agent stays invisible until its first
     // state event, which a quiet session may not fire for hours.
+    let fresh_start = matches!(start_source, Some("startup") | Some("new"));
+    let table = match reported_pid {
+        Some(_) => snapshot(),
+        None => table_for(tree, header.pane_id, snapshot, |claim| {
+            claim.agent != header.agent || (fresh_start && claim.agent_pid.is_some())
+        }),
+    };
     let needs_classify;
     let notification = {
         let mut guard = tree.lock();
@@ -303,13 +336,16 @@ pub(super) fn handle_session_report(
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
         }
+        if from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+            return (ok_reply(id), None);
+        }
 
         // The whole claim renders through the typed claim (ARC-113c), read
         // first so the writes below can compare against the prior identity.
         let mut claim = pane.agent_claim().unwrap_or_default();
-        let prior_resume = resume_key(&claim);
-        let prior_session_id = claim.session_id.clone();
-        let prior_session_path = claim.session_path.clone();
+        let mut prior_resume = resume_key(&claim);
+        let mut prior_session_id = claim.session_id.clone();
+        let mut prior_session_path = claim.session_path.clone();
 
         // A FRESH session report that would REPLACE a live identity under
         // the same agent label is a nested agent's report: a pane runs one
@@ -321,7 +357,6 @@ pub(super) fn handle_session_report(
         // passes: a claim-less pane, a same-id re-report, and the
         // resume/fork/compact/clear start sources, which legitimately
         // re-key identity (`claude --resume <id>` after a hard kill).
-        let fresh_start = matches!(start_source, Some("startup") | Some("new"));
         let identity_change = match (session_id, session_path) {
             (Some(id), _) => prior_session_id.as_deref() != Some(id),
             (None, Some(path)) => prior_session_path.as_deref() != Some(path),
@@ -332,7 +367,22 @@ pub(super) fn handle_session_report(
             && prior_session_id.is_some()
             && identity_change
         {
-            return (ok_reply(id), None);
+            // Unless the claimed process is provably gone: then this is the
+            // next agent in the pane, and nothing of the dead claim is its.
+            let gone = match (claim.agent_pid, pane.child_pid(), &table) {
+                (Some(pid), Some(child), Some(table)) => {
+                    table.pid_in_tree(child, pid) == Some(false)
+                }
+                _ => false,
+            };
+            if !gone {
+                return (ok_reply(id), None);
+            }
+            super::clear_agent_claim(pane);
+            claim = AgentClaim::default();
+            prior_resume = resume_key(&claim);
+            prior_session_id = None;
+            prior_session_path = None;
         }
 
         // A report that moves the pane to a DIFFERENT agent ends the
@@ -394,7 +444,8 @@ pub(super) fn handle_session_report(
         // tree (Windows) the stamp clears, and the save gate falls back to
         // label liveness exactly as before v5.
         claim.agent_pid = match (reported_pid, pane.child_pid()) {
-            (Some(pid), Some(child)) => crate::mux::foreground::ProcessTable::snapshot()
+            (Some(pid), Some(child)) => table
+                .as_ref()
                 .and_then(|table| table.pid_in_tree(child, pid))
                 .and_then(|in_tree| in_tree.then_some(pid)),
             _ => None,
@@ -451,6 +502,33 @@ pub(super) fn handle_session_report(
         }
     });
     (ok_reply(id), notification)
+}
+
+/// The process table for judging a report, read off the tree lock and only
+/// when the pane's current claim calls for it.
+fn table_for(
+    tree: &Arc<Mutex<MuxTree>>,
+    pane_id: crate::mux::ids::PaneId,
+    snapshot: &Snapshot,
+    needed: impl Fn(&AgentClaim) -> bool,
+) -> Option<ProcessTable> {
+    let wanted = crate::mux::tree::with_tree(tree, |t| {
+        t.pane(pane_id)
+            .and_then(MuxPane::agent_claim)
+            .is_some_and(|claim| needed(&claim))
+    });
+    wanted.then(snapshot).flatten()
+}
+
+/// Whether a hook report naming `agent` comes from an agent that the pane's
+/// claimed agent runs: such a child inherits the pane id and must not take
+/// its parent's claim.
+fn from_a_nested_agent(pane: &MuxPane, agent: &str, table: Option<&ProcessTable>) -> bool {
+    let (Some(claim), Some(table), Some(child)) = (pane.agent_claim(), table, pane.child_pid())
+    else {
+        return false;
+    };
+    claim.agent != agent && table.runs_below_agent(child, &claim.agent, claim.agent_pid, agent)
 }
 
 /// What of a claim decides what a restart resumes.
@@ -582,6 +660,7 @@ pub(super) fn handle_session_report_cwd(
     id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
+    snapshot: &Snapshot,
 ) -> (String, Option<TmuxNotification>) {
     let Some(cwd) = params
         .get("cwd")
@@ -618,11 +697,7 @@ pub(super) fn handle_session_report_cwd(
         );
     }
 
-    let resolved = {
-        let guard = tree.lock();
-        resolve_pane_for_cwd(&guard, agent, cwd)
-    };
-    let Some(pane_id) = resolved else {
+    let Some(pane_id) = resolve_pane_for_cwd(tree, agent, cwd, check_dirs) else {
         return (error_reply(id, &format!("no pane running in {cwd}")), None);
     };
 
@@ -630,44 +705,73 @@ pub(super) fn handle_session_report_cwd(
     // resolved pane_id keeps every downstream rule identical by construction.
     let mut injected = params.clone();
     injected["pane_id"] = serde_json::json!(pane_id.to_string());
-    handle_session_report(id, &injected, tree)
+    handle_session_report(id, &injected, tree, snapshot)
 }
 
 /// The pane a cwd-keyed report belongs to, or `None`. Three tiers in
 /// order — claimed by this agent, then an unclaimed pane whose spawn
 /// command names the agent, then any unclaimed pane in the directory —
 /// each resolved to the lowest pane id so the pick is deterministic.
-fn resolve_pane_for_cwd(tree: &MuxTree, agent: &str, cwd: &str) -> Option<crate::mux::ids::PaneId> {
-    let payload = std::path::PathBuf::from(cwd);
+///
+/// `check` asks the file system about every distinct directory once, with
+/// the tree lock free: one on a mount that does not answer must not stop
+/// the daemon. The tiers are decided under a second lock, from the panes
+/// and claims as they are then.
+fn resolve_pane_for_cwd(
+    tree: &Arc<Mutex<MuxTree>>,
+    agent: &str,
+    cwd: &str,
+    check: impl FnOnce(HashSet<PathBuf>) -> HashMap<PathBuf, DirState>,
+) -> Option<crate::mux::ids::PaneId> {
+    let payload = PathBuf::from(cwd);
     // Tree-wide pane walk: every session's every window, mirroring
     // roster_rows' iteration shape.
-    let pane_ids: Vec<_> = tree
-        .sessions()
-        .iter()
-        .filter_map(|sid| tree.session(*sid))
-        .flat_map(|session| {
-            session
-                .windows
-                .iter()
-                .filter_map(|w| tree.window(*w))
-                .flat_map(|window| window.panes())
-        })
-        .collect();
+    let panes: Vec<_> = {
+        let guard = tree.lock();
+        guard
+            .sessions()
+            .iter()
+            .filter_map(|sid| guard.session(*sid))
+            .flat_map(|session| {
+                session
+                    .windows
+                    .iter()
+                    .filter_map(|w| guard.window(*w))
+                    .flat_map(|window| window.panes())
+            })
+            // cwd_candidates names local directories only — an OSC 7 report
+            // naming a remote host (SEC-128) never matches.
+            .filter_map(|id| Some((id, guard.pane(id)?.cwd_candidates())))
+            .collect()
+    };
+    let found = check(
+        panes
+            .iter()
+            .flat_map(|(_, dirs)| dirs.iter().cloned())
+            .chain([payload.clone()])
+            .collect(),
+    );
+    let canonical = |dir: &Path| match found.get(dir) {
+        Some(DirState::Usable { canonical }) => Some(canonical),
+        _ => None,
+    };
     let mut claimed: Option<crate::mux::ids::PaneId> = None;
     let mut agent_named: Option<crate::mux::ids::PaneId> = None;
     let mut unclaimed: Option<crate::mux::ids::PaneId> = None;
-    for id in pane_ids {
-        let Some(pane) = tree.pane(id) else {
+    let guard = tree.lock();
+    for (id, dirs) in panes {
+        // The pane's directory is the first candidate that is one. Direct
+        // spelling first, then resolved paths — macOS spellings like /tmp
+        // vs /private/tmp of one directory must match.
+        let Some((dir, resolved)) = dirs.iter().find_map(|dir| Some((dir, canonical(dir)?))) else {
             continue;
         };
-        // respawn_cwd resolves local panes only — an OSC 7 report naming a
-        // remote host (SEC-128) never yields a path, so it never matches.
-        let Some(pane_cwd) = pane.respawn_cwd() else {
-            continue;
-        };
-        if !cwd_matches(&pane_cwd, &payload) {
+        if *dir != payload && Some(resolved) != canonical(&payload) {
             continue;
         }
+        let Some(pane) = guard.pane(id) else {
+            continue;
+        };
         match pane.agent_claim() {
             Some(claim) if claim.agent == agent => take_lowest(&mut claimed, id),
             None => {
@@ -695,20 +799,39 @@ fn take_lowest(slot: &mut Option<crate::mux::ids::PaneId>, id: crate::mux::ids::
     }
 }
 
-/// Compare the report's cwd against a pane's cwd: direct spelling first,
-/// then resolved paths — macOS spellings like /tmp vs /private/tmp of one
-/// directory must match. A pane whose directory no longer resolves can
-/// still match by exact spelling.
-fn cwd_matches(pane_cwd: &std::path::Path, payload: &std::path::Path) -> bool {
-    if pane_cwd == payload {
-        return true;
-    }
-    match (
-        std::fs::canonicalize(pane_cwd),
-        std::fs::canonicalize(payload),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+#[cfg(all(test, unix))]
+mod cwd_resolution_tests {
+    use super::*;
+    use crate::mux::pane::ShellPaneFactory;
+
+    /// The directory checks run with the tree lock free, so list-windows and
+    /// every other command answer while one of them blocks.
+    #[test]
+    fn directories_are_checked_with_the_tree_lock_free() {
+        let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
+        tree.new_session("t", 80, 24)
+            .expect("the test session spawns");
+        let pane_id = "%0".parse().expect("parses");
+        let dir = tree
+            .pane(pane_id)
+            .expect("pane")
+            .cwd_candidates()
+            .pop()
+            .expect("the shell has a cwd");
+        let tree = Arc::new(Mutex::new(tree));
+
+        let resolved = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
+            assert!(tree.try_lock().is_some(), "checked under the tree lock");
+            check_dirs(dirs)
+        });
+        assert_eq!(resolved, Some(pane_id));
+
+        // A pane removed during the check is not chosen.
+        let gone = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
+            tree.lock().kill_pane(pane_id).expect("the pane dies");
+            check_dirs(dirs)
+        });
+        assert_eq!(gone, None);
     }
 }
 

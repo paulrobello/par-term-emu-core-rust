@@ -224,28 +224,10 @@ fn is_label_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')
 }
 
-/// Quote one word for a POSIX remote shell — openssh concatenates the
-/// remote command and runs it through the login shell, so every relayed
-/// argument must survive that shell verbatim.
+/// Quote one word for a shell that is not ours to pick: the remote login
+/// shell openssh runs a relayed command through, or the shell of a pane.
 pub fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=,%@+^".contains(ch))
-    {
-        return word.to_string();
-    }
-    let mut quoted = String::with_capacity(word.len() + 2);
-    quoted.push('\'');
-    for ch in word.chars() {
-        if ch == '\'' {
-            quoted.push_str("'\\''");
-        } else {
-            quoted.push(ch);
-        }
-    }
-    quoted.push('\'');
-    quoted
+    crate::mux::foreground::quote_for_shell(word)
 }
 
 /// Split a documented `host:port` target into the ssh host and an optional
@@ -603,5 +585,52 @@ mod tests {
         assert_eq!(interactive[3], "par-mux attach -t 'a b'");
         assert_eq!(shell_quote("plain-arg.txt"), "plain-arg.txt");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    /// fish reads `\\` and `\'` as escapes inside single quotes, so no
+    /// backslash may stay inside them.
+    #[test]
+    fn shell_quote_keeps_backslashes_out_of_the_quotes() {
+        assert_eq!(shell_quote(r#"a\b"#), r#"'a'\\'b'"#);
+        assert_eq!(shell_quote(r#"\'"#), r#"''\\''\'''"#);
+        assert_eq!(shell_quote("=ls"), "'=ls'");
+        assert_eq!(shell_quote("%self"), "'%self'");
+        assert_eq!(shell_quote("a=%b"), "a=%b");
+    }
+
+    /// Every word arrives unchanged in sh, and in fish where installed.
+    #[cfg(unix)]
+    #[test]
+    fn shell_quote_round_trips_through_real_shells() {
+        let words = [
+            r#"a\b"#,
+            r#"\"#,
+            r#"\\"#,
+            "'",
+            r#"\'"#,
+            r#"don\'t; echo INJECTED; echo \'x"#,
+            "=ls",
+            "%self",
+            "$HOME a",
+            "",
+        ];
+        for shell in ["sh", "fish"] {
+            for word in words {
+                let script = format!("printf %s {}", shell_quote(word));
+                let output = match std::process::Command::new(shell)
+                    .args(["-c", &script])
+                    .output()
+                {
+                    Ok(output) => output,
+                    Err(_) if shell == "fish" => return,
+                    Err(err) => panic!("{shell}: {err}"),
+                };
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    word,
+                    "{shell}: {script}"
+                );
+            }
+        }
     }
 }

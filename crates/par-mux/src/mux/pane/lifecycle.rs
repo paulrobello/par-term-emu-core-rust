@@ -665,6 +665,7 @@ impl ShellPaneFactory {
             last_client_input_at: 0,
             last_viewed_at: 0,
             progress: crate::mux::progress::AgentProgress::default(),
+            matched_agent: None,
             snapshot_cache: Arc::new(Mutex::new(None)),
             agent_env: Arc::new(Mutex::new(None)),
             pane_endpoint,
