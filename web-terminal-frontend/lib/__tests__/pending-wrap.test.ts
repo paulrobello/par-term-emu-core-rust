@@ -233,3 +233,23 @@ describe('a restored cursor keeps its screen row when the screen scrolled', () =
   });
 });
 
+
+describe('the margins belong to the screen, not the buffer', () => {
+  const margins = (term: Terminal) => {
+    const { buffer } = (term as unknown as { _core: { _bufferService: { buffer: { scrollTop: number; scrollBottom: number } } } })
+      ._core._bufferService;
+    return [buffer.scrollTop, buffer.scrollBottom];
+  };
+
+  it.each([47, 1047, 1049])('mode %i carries them both ways', async (mode) => {
+    expect(margins(await sized(`\x1b[2;4r\x1b[?${mode}h`))).toEqual([1, 3]);
+    expect(margins(await sized(`\x1b[2;4r\x1b[?${mode}h\x1b[3;6r\x1b[?${mode}l`))).toEqual([2, 5]);
+    expect(margins(await sized(`\x1b[2;4r\x1b[?${mode}h\x1b[r\x1b[?${mode}l`))).toEqual([0, 7]);
+  });
+
+  it('limits a row restored by 1049 to the carried margin', async () => {
+    const term = await sized('\x1b[?6h\x1b[8;1H\x1b[?1049h\x1b[1;4r\x1b[?1049l');
+    expect(cursor(term)).toEqual([3, 0]);
+  });
+});
+

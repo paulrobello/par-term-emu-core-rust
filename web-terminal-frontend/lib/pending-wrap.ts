@@ -16,6 +16,7 @@ interface Core {
       x: number;
       y: number;
       ybase: number;
+      scrollTop: number;
       scrollBottom: number;
       savedX: number;
       lines: { get(row: number): { isWrapped: boolean } | undefined };
@@ -161,13 +162,25 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   };
   term.parser.registerEscHandler({ final: '8' }, restore);
   term.parser.registerCsiHandler({ final: 'u' }, restore);
+  // The margins belong to the screen for the server, to each buffer for
+  // xterm.js. Read before the switch: leaving the alternate buffer resets its own.
+  const keepMargins = (switchModes: () => void): void => {
+    const from = service.buffer;
+    const { scrollTop, scrollBottom } = from;
+    switchModes();
+    if (service.buffer === from) return;
+    service.buffer.scrollTop = scrollTop;
+    service.buffer.scrollBottom = scrollBottom;
+  };
   term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
     if (has(params, 7)) end();
-    if ((has(params, 47) || has(params, 1047)) && term.buffer.active.type === 'alternate') end();
-    if (!has(params, 1048) && !has(params, 1049)) return false;
-    originOff();
-    input.resetModePrivate(raw(params));
-    restored();
+    const screen = has(params, 47) || has(params, 1047);
+    if (screen && term.buffer.active.type === 'alternate') end();
+    const restores = has(params, 1048) || has(params, 1049);
+    if (!restores && !screen) return false;
+    if (restores) originOff();
+    keepMargins(() => input.resetModePrivate(raw(params)));
+    if (restores) restored();
     return true;
   });
 
@@ -176,7 +189,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     if (has(params, 1048) || has(params, 1049)) saveOrigin();
     const alternate = term.buffer.active.type === 'alternate';
     if (!has(params, 1049) && (alternate || (!has(params, 47) && !has(params, 1047)))) return false;
-    input.setModePrivate(raw(params));
+    keepMargins(() => input.setModePrivate(raw(params)));
     end();
     if (alternate) clearScreen();
     return true;
