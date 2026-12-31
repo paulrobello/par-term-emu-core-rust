@@ -532,3 +532,204 @@ fn the_open_zone_ends_at_the_primary_cursor_until_its_close() {
     t.process(b"\x1b[?1049l\x1b]133;D;0\x07");
     assert_eq!(t.open_zone(), None);
 }
+
+/// The output zone's rows, and the row the `D` mark's event reported.
+fn finished_output(bytes: &[u8]) -> ((usize, usize), Option<usize>) {
+    let mut t = Terminal::with_scrollback(20, 6, 100);
+    t.process(bytes);
+    let closed = t.poll_events().iter().rev().find_map(|e| match e {
+        TerminalEvent::ZoneClosed {
+            zone_type: crate::zone::ZoneType::Output,
+            abs_row_end,
+            ..
+        } => Some(*abs_row_end),
+        _ => None,
+    });
+    let zone = t.get_zones().last().unwrap();
+    ((zone.abs_row_start, zone.abs_row_end), closed)
+}
+
+/// r7-core-02: at column 0 the cursor's row is the next prompt's.
+#[test]
+fn an_output_zone_ends_above_the_next_prompt() {
+    let run = b"\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((1, 2), Some(2)));
+
+    let mut t = Terminal::with_scrollback(20, 6, 100);
+    t.process(run);
+    t.process(b"\x1b]133;A\x07user@host$ \x1b]133;B\x07typed");
+    assert_eq!(t.get_zone_text(1).as_deref(), Some("one\ntwo"));
+    assert_eq!(t.get_zone_text(3).as_deref(), Some("user@host$ typed"));
+}
+
+#[test]
+fn output_without_a_last_newline_keeps_its_row() {
+    let run = b"\x1b]133;C\x07one\r\ntwo\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((0, 1), Some(1)));
+}
+
+/// A zone never ends before it starts, so this one shares the prompt's row.
+#[test]
+fn an_empty_output_zone_stays_on_its_row() {
+    let run = b"$ true\r\n\x1b]133;C\x07\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((1, 1), Some(1)));
+}
+
+#[test]
+fn the_open_output_zone_ends_above_a_cursor_at_column_0() {
+    let mut t = Terminal::new(20, 6);
+    t.process(b"$ run\r\n\x1b]133;C\x07");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(1), "empty");
+    t.process(b"one\r\ntwo\r\n");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(2));
+    t.process(b"th");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(3));
+}
+
+/// Rows `head` and `keep`, one finished command printing `one` and `two` on
+/// screen rows 2 and 3, then `tail`.
+fn marked(scrollback: usize) -> Terminal {
+    let mut t = Terminal::with_scrollback(20, 8, scrollback);
+    t.process(b"head\r\nkeep\r\n");
+    t.start_command_execution("run".to_string());
+    t.process(b"\x1b]133;C;run\x07one\r\ntwo\r\n\x1b]133;D;0\x07");
+    t.end_command_execution(Some(0));
+    t.process(b"tail");
+    t
+}
+
+fn zone_and_output(t: &Terminal) -> (Option<String>, Option<String>) {
+    let zone = t.get_zones().first();
+    let text = zone.and_then(|z| t.get_zone_text(z.abs_row_start));
+    (text, output(t, 0))
+}
+
+/// r7-core-10: lines a program moves take their zone and output along.
+#[test]
+fn zones_and_outputs_follow_row_operations() {
+    let want = Some("one\ntwo".to_string());
+    for history in [100, 0] {
+        for seq in [
+            "\x1b[1;1H\x1b[L",
+            "\x1b[1;1H\x1b[M",
+            "\x1b[1;1H\x1bM",
+            "\x1b[2T",
+            "\x1b[S",
+            "\x1b[2S",
+            "\x1b[8;1H\n\n",
+            // Regions with top 0, then top above 0.
+            "\x1b[1;6r\x1b[S",
+            "\x1b[1;6r\x1b[6;1H\n\n",
+            "\x1b[1;6r\x1b[T",
+            "\x1b[2;7r\x1b[S",
+            "\x1b[2;7r\x1b[7;1H\n",
+            "\x1b[2;7r\x1b[T",
+        ] {
+            let mut t = marked(history);
+            t.process(seq.as_bytes());
+            let what = format!("history {history} {}", seq.escape_debug());
+            assert_eq!(zone_and_output(&t), (want.clone(), want.clone()), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_partly_deleted_zone_keeps_the_lines_left() {
+    for (seq, left) in [
+        // The first line, then the last one, of the output.
+        ("\x1b[3;1H\x1b[M", "two"),
+        ("\x1b[4;1H\x1b[M", "one"),
+        ("\x1b[1;4r\x1b[4;1H\x1b[L", "one"),
+        ("\x1b[1;4r\x1b[T", "one"),
+        ("\x1b[3;8r\x1b[S", "two"),
+    ] {
+        let mut t = marked(100);
+        t.process(b"\x1b]133;A\x07");
+        t.process(seq.as_bytes());
+        let left = Some(left.to_string());
+        let what = seq.escape_debug().to_string();
+        assert_eq!(zone_and_output(&t), (left.clone(), left), "{what}");
+    }
+}
+
+#[test]
+fn a_deleted_zone_and_output_are_forgotten() {
+    let mut t = marked(100);
+    t.process(b"\x1b]133;A\x07");
+    t.poll_events();
+    t.process(b"\x1b[3;1H\x1b[2M");
+    assert_eq!(t.get_zones().len(), 1, "{:?}", t.get_zones());
+    assert_eq!(output(&t, 0), None);
+    assert!(t.poll_events().iter().any(|e| matches!(
+        e,
+        TerminalEvent::ZoneScrolledOut {
+            zone_type: crate::zone::ZoneType::Output,
+            ..
+        }
+    )));
+}
+
+/// The next mark closes the newest zone, so it must still be the open one.
+#[test]
+fn the_open_zone_and_running_command_survive_their_line_leaving() {
+    for seq in [
+        "\x1b[2;1H\x1b[M",
+        "\x1b[2;8r\x1b[S",
+        "\x1b[1;2r\x1b[2;1H\x1b[L",
+    ] {
+        let mut t = Terminal::with_scrollback(20, 8, 100);
+        t.process(b"$ run\r\n");
+        t.start_command_execution("run".to_string());
+        t.process(b"\x1b]133;C;run\x07one");
+        let id = t.get_zones().last().unwrap().id;
+        t.process(seq.as_bytes());
+        let what = seq.escape_debug().to_string();
+        assert_eq!(t.get_zones().last().map(|z| z.id), Some(id), "{what}");
+        t.process(b"\x1b[r\x1b[5;1Hmore\r\n\x1b]133;D;0\x07");
+        t.end_command_execution(Some(0));
+        assert!(output(&t, 0).is_some_and(|o| o.ends_with("more")), "{what}");
+        let zone = t.get_zones().last().unwrap();
+        assert_eq!((zone.id, zone.abs_row_end), (id, 4), "{what}");
+    }
+}
+
+#[test]
+fn margin_columns_and_the_alternate_screen_move_no_zone() {
+    let rows = |t: &Terminal| -> Vec<(usize, usize)> {
+        let zones = t.get_zones().iter();
+        zones.map(|z| (z.abs_row_start, z.abs_row_end)).collect()
+    };
+    for seq in [
+        "\x1b[?69h\x1b[2;10s\x1b[1;2H\x1b[L",
+        "\x1b[?1049h\x1b[1;1H\x1b[L\x1b[2S\x1b[?1049l",
+    ] {
+        let mut t = marked(100);
+        let before = rows(&t);
+        t.process(seq.as_bytes());
+        assert_eq!(rows(&t), before, "{}", seq.escape_debug());
+    }
+}
+
+/// A program may clear by deleting every line of the region and draw again from
+/// its top: the open zone and the running command start there.
+#[test]
+fn the_open_zone_and_running_command_restart_at_the_top_of_a_cleared_region() {
+    for (region, clear, top) in [
+        ("", "\x1b[H\x1b[24M", 0),
+        ("", "\x1b[H\x1b[24L", 0),
+        ("\x1b[3;10r", "\x1b[8S", 2),
+        ("\x1b[3;10r", "\x1b[8T", 2),
+    ] {
+        let mut t = Terminal::with_scrollback(20, 24, 100);
+        t.process(format!("{region}\x1b[4;1H").as_bytes());
+        t.start_command_execution("run".to_string());
+        t.process(b"\x1b]133;C;run\x07old\r\nolder");
+        t.process(clear.as_bytes());
+        t.process(format!("\x1b[{};1Hn1\r\nn2\r\nn3\r\nn4\r\nn5\r\n", top + 1).as_bytes());
+        t.process(b"\x1b]133;D;0\x07");
+        t.end_command_execution(Some(0));
+        let want = Some("n1\nn2\nn3\nn4\nn5".to_string());
+        let what = format!("{region:?} {clear:?}");
+        assert_eq!(zone_and_output(&t), (want.clone(), want), "{what}");
+    }
+}

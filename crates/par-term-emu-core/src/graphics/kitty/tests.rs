@@ -3609,3 +3609,33 @@ fn a_frame_takes_base_0_as_no_base() {
         assert!(got.contains(reply), "c={base}: {got:?}");
     }
 }
+
+/// r7-graphics-03: `p=0` names no placement, as an absent `p` does.
+#[test]
+fn delete_by_id_with_placement_zero_removes_every_placement() {
+    for spec in ["i", "I"] {
+        let mut store = GraphicsStore::new();
+        transmit_and_add(&mut store, 1, Some(7), (0, 0));
+        place_only(&mut store, 1, 8, (5, 0));
+        transmit_and_add(&mut store, 2, Some(1), (9, 0));
+        let mut put = KittyParser::new();
+        let _ = put.parse_chunk("a=p,i=1,p=3,U=1;").unwrap();
+        put.build_graphic((0, 0), &mut store).unwrap();
+        assert!(store.get_virtual_placement(1, 3).is_some());
+
+        let delete = |store: &mut GraphicsStore, p: u32| {
+            let mut parser = KittyParser::new();
+            let _ = parser
+                .parse_chunk(&format!("a=d,d={spec},i=1,p={p};"))
+                .unwrap();
+            parser.build_graphic((0, 0), store).unwrap();
+        };
+        delete(&mut store, 9);
+        assert_eq!(store.placements.len(), 3, "{spec} p=9");
+        assert!(store.get_virtual_placement(1, 3).is_some(), "{spec} p=9");
+        delete(&mut store, 0);
+        let left: Vec<_> = store.placements.iter().map(|g| g.kitty_image_id).collect();
+        assert_eq!(left, [Some(2)], "{spec} p=0");
+        assert!(store.get_virtual_placement(1, 3).is_none(), "{spec} p=0");
+    }
+}

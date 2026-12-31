@@ -17,6 +17,7 @@ mod reflow;
 mod scroll;
 mod snapshot;
 mod zone;
+pub(crate) use zone::RowShift;
 
 pub use reflow::{BufferPositions, BufferReflow};
 pub use scroll::ScreenPositions;

@@ -214,3 +214,38 @@ fn a_tall_image_adjusts_the_other_placements_once() {
         "{crowded:?} with 990 others, {alone:?} alone"
     );
 }
+
+/// The cells an iTerm2 image of `px` pixels takes on a 100x40 screen with
+/// cells of 1x2 pixels, asked for with `size`.
+fn requested_cells(px: (u32, u32), size: &str) -> (Option<u32>, Option<u32>) {
+    let mut term = Terminal::with_scrollback(100, 40, 100);
+    term.set_cell_dimensions(1, 2);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(px.0, px.1, image::Rgba([0, 255, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    term.process(format!("\x1b]1337;File=inline=1;{size}:{data}\x07").as_bytes());
+    let placement = &term.all_graphics()[0].placement;
+    (placement.columns, placement.rows)
+}
+
+/// r7-graphics-04: rounding up means the exact size, not one a float error
+/// has pushed past a cell.
+#[test]
+fn a_fitted_box_rounds_up_the_exact_size() {
+    let fit = |px, size: &str| requested_cells(px, size);
+    assert_eq!(fit((105, 315), "width=2;height=30"), (Some(2), Some(3)));
+    assert_eq!(fit((150, 300), "width=21;height=30"), (Some(21), Some(21)));
+    // The height binds.
+    assert_eq!(fit((315, 210), "width=90;height=1"), (Some(3), Some(1)));
+    assert_eq!(
+        fit((300, 150), "width=90;height=21px"),
+        (Some(42), Some(11))
+    );
+    assert_eq!(fit((20, 20), "width=7%").0, Some(7));
+    assert_eq!(
+        fit((105, 315), "width=2;height=30;preserveAspectRatio=0"),
+        (Some(2), Some(30))
+    );
+}

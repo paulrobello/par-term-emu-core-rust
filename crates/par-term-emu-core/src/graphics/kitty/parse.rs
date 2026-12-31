@@ -362,9 +362,10 @@ impl KittyParser {
             'a' => Some(KittyDeleteTarget::All),
             'c' => Some(KittyDeleteTarget::AtCursor),
             'f' => Some(KittyDeleteTarget::Frames),
+            // `p=0` names no placement, as an absent `p` does.
             'i' => self
                 .image_id
-                .map(|iid| KittyDeleteTarget::ById(iid, self.placement_id)),
+                .map(|iid| KittyDeleteTarget::ById(iid, self.placement_id.filter(|&p| p != 0))),
             'p' => match (self.source_x, self.source_y) {
                 (Some(x), Some(y)) => Some(KittyDeleteTarget::ByCell(x, y)),
                 _ => None,

@@ -14,7 +14,140 @@ pub(crate) const MAX_EVICTED_ZONES: usize = 10_000;
 /// cap: Command zones kept per screen; the oldest tenth is dropped at the cap.
 pub(crate) const MAX_ZONES: usize = 10_000;
 
+/// A row operation that moved some of the primary screen's lines, in absolute
+/// rows: a scroll, insert or delete of `n` lines in `top..=bottom`.
+pub(crate) struct RowShift {
+    pub(crate) top: usize,
+    pub(crate) bottom: usize,
+    pub(crate) n: usize,
+    pub(crate) down: bool,
+    /// The lines that left the top of the screen: the region's lines keep
+    /// their absolute rows and those below the region move by this much.
+    pub(crate) saved: usize,
+}
+
+impl RowShift {
+    /// The lowest row whose number changes.
+    fn first_changed(&self) -> usize {
+        if self.saved > 0 {
+            self.bottom + 1
+        } else {
+            self.top
+        }
+    }
+
+    fn contains(&self, row: usize) -> bool {
+        (self.top..=self.bottom).contains(&row)
+    }
+
+    /// Where a range starting on `row` starts now: its first surviving row.
+    fn start(&self, row: usize) -> usize {
+        if self.saved > 0 {
+            return if row > self.bottom {
+                row + self.saved
+            } else {
+                row
+            };
+        }
+        if !self.contains(row) {
+            row
+        } else if self.down {
+            if row + self.n > self.bottom {
+                self.bottom + 1
+            } else {
+                row + self.n
+            }
+        } else if row >= self.top + self.n {
+            row - self.n
+        } else if self.top + self.n > self.bottom {
+            self.bottom + 1
+        } else {
+            self.top
+        }
+    }
+
+    /// Where a range ending on `row` ends now: its last surviving row.
+    fn end(&self, row: usize) -> Option<usize> {
+        if self.saved > 0 || !self.contains(row) {
+            return Some(self.start(row));
+        }
+        let all = self.n > self.bottom - self.top;
+        if self.down {
+            if row + self.n <= self.bottom {
+                Some(row + self.n)
+            } else if all {
+                self.top.checked_sub(1)
+            } else {
+                Some(self.bottom)
+            }
+        } else if row >= self.top + self.n {
+            Some(row - self.n)
+        } else {
+            self.top.checked_sub(1)
+        }
+    }
+
+    /// The rows of `start..=end` that are left, `None` when none is.
+    pub(crate) fn range(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let new_start = self.start(start);
+        let new_end = self.end(end)?;
+        (new_start <= new_end).then_some((new_start, new_end))
+    }
+
+    /// Where a range that must be kept starts: in the region if it did. With
+    /// every line of the region gone, that is its top, where a program that
+    /// cleared it draws again.
+    pub(crate) fn clamped_start(&self, row: usize) -> usize {
+        let new = self.start(row);
+        if self.saved > 0 || !self.contains(row) {
+            new
+        } else if self.n > self.bottom - self.top {
+            self.top
+        } else {
+            new.min(self.bottom)
+        }
+    }
+}
+
 impl Grid {
+    /// Move the zones with the lines of a row operation. A zone with no line
+    /// left is retired, except the newest one, which the next OSC 133 mark
+    /// closes: it stays in the region.
+    pub(crate) fn shift_zones(&mut self, shift: &RowShift) {
+        let floor = shift.first_changed();
+        // Ordered zones end in ascending order, so those above are skipped.
+        let skip = if self.zones_ordered {
+            self.zones.partition_point(|z| z.abs_row_end < floor)
+        } else {
+            0
+        };
+        let moving = self.zones.split_off(skip);
+        let newest = moving.len().wrapping_sub(1);
+        let mut gone = Vec::new();
+        for (index, mut zone) in moving.into_iter().enumerate() {
+            match shift.range(zone.abs_row_start, zone.abs_row_end) {
+                Some((start, end)) => {
+                    zone.abs_row_start = start;
+                    zone.abs_row_end = end;
+                }
+                None if index == newest => {
+                    zone.abs_row_start = shift.clamped_start(zone.abs_row_start);
+                    zone.abs_row_end = zone.abs_row_start;
+                }
+                None => {
+                    gone.push(zone);
+                    continue;
+                }
+            }
+            self.zones_min_row = self.zones_min_row.min(zone.abs_row_start);
+            self.zones.push(zone);
+        }
+        self.zones_ordered = self.zones[skip.saturating_sub(1).min(self.zones.len())..]
+            .windows(2)
+            .all(|w| w[1].abs_row_start >= w[0].abs_row_end);
+        self.retire_zones(gone);
+    }
+
     /// Get all semantic zones
     pub fn zones(&self) -> &[Zone] {
         &self.zones

@@ -2,6 +2,18 @@
 
 use super::Terminal;
 use crate::shell_integration::ShellIntegration;
+use crate::zone::{Zone, ZoneType};
+
+/// Where `zone` ends if it closes with the cursor at (`abs_row`, `col`). At
+/// column 0 nothing of a command's output is on the cursor's row yet: the next
+/// prompt goes there, so the output ends on the row above. A zone never ends
+/// before it starts.
+pub(super) fn close_row(zone: &Zone, abs_row: usize, col: usize) -> usize {
+    let above = zone.zone_type == ZoneType::Output && col == 0;
+    abs_row
+        .saturating_sub(usize::from(above))
+        .max(zone.abs_row_start)
+}
 
 impl Terminal {
     /// Get shell integration state
@@ -22,8 +34,9 @@ impl Terminal {
     }
 
     /// The zone no marker has closed yet: the newest one, unless OSC 133;D
-    /// closed it. Its `abs_row_end` is the absolute row of the primary
-    /// screen's cursor, where a close would put it.
+    /// closed it. Its `abs_row_end` is where a close would put it: the
+    /// absolute row of the primary screen's cursor, or for an output zone with
+    /// the cursor at column 0 the row above (never before its start).
     pub fn open_zone(&self) -> Option<crate::zone::Zone> {
         let zone = self.grid.zones().last()?;
         if self.shell_state.closed_zone_id == Some(zone.id) {
@@ -37,7 +50,8 @@ impl Terminal {
             self.cursor
         };
         let mut zone = zone.clone();
-        zone.close(self.grid.screen_top_row() + cursor.row);
+        let row = self.grid.screen_top_row() + cursor.row;
+        zone.close(close_row(&zone, row, cursor.col));
         Some(zone)
     }
 

@@ -164,6 +164,10 @@ impl PyGraphic {
 
     /// Sample for half-block rendering at cell (col, row)
     /// Returns ((top_r, top_g, top_b, top_a), (bottom_r, bottom_g, bottom_b, bottom_a))
+    ///
+    /// Rows scrolled off above the screen (scroll_offset_rows) are skipped.
+    /// The image's own pixels are sampled at the cell size passed, without
+    /// the c=/r= scaling or the source crop of its placement.
     fn sample_half_block(
         &self,
         cell_col: usize,
@@ -177,6 +181,7 @@ impl PyGraphic {
                 self.width,
                 self.height,
                 self.position,
+                self.scroll_offset_rows,
             ),
             cell_col,
             cell_row,

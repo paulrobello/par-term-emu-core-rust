@@ -6,11 +6,11 @@ use super::graphics::{
     adjust_graphics_for_scrolled_lines,
 };
 use super::trigger::TriggerScanCtx;
-use super::{Terminal, TriggerEngine};
+use super::{CommandHistoryState, Terminal, TriggerEngine};
 use crate::color::Color;
 use crate::graphics::GraphicsStore;
 use crate::grid::erase::DEFAULT_BG;
-use crate::grid::Grid;
+use crate::grid::{Grid, RowShift};
 
 /// The background of the cells a scroll or an edit blanks while the pen has
 /// `current`. The host's default background, like the built-in one, leaves
@@ -27,6 +27,7 @@ pub(super) struct TrackedRows<'a> {
     pub(super) grid: &'a mut Grid,
     pub(super) scan: TriggerScanCtx<'a>,
     graphics: &'a mut GraphicsStore,
+    commands: &'a mut CommandHistoryState,
     /// The background and border pen of the cells a row operation blanks.
     bg: Color,
     border_id: u32,
@@ -61,6 +62,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
         pending_wrap,
         margins,
         theme,
+        command_history_state,
         ..
     } = term;
     let active = if *alt_screen_active {
@@ -81,6 +83,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
                 alt_screen: *alt_screen_active,
             },
             graphics: &mut graphics.graphics_store,
+            commands: command_history_state,
             bg: blank_bg(attrs.bg, theme.default_bg),
             border_id: attrs.border_id,
             columns,
@@ -153,6 +156,8 @@ impl ScrollCtx<'_> {
         adjust_graphics_for_scroll_down(self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(true, n, top, bottom);
         self.rows.scan.shift_marks(true, n, top, bottom, 0);
+        let screen_top = self.rows.grid.screen_top_row();
+        self.rows.shift_text_rows(true, n, top, bottom, screen_top);
     }
 }
 
@@ -162,6 +167,7 @@ impl TrackedRows<'_> {
     fn scroll_text_up(&mut self, n: usize, top: usize, bottom: usize) -> usize {
         self.scan_departing_trigger_rows(false, n, top, bottom);
         let history = self.grid.total_lines_scrolled();
+        let screen_top = self.grid.screen_top_row();
         self.grid
             .scroll_region_up_with_pen(n, top, bottom, self.bg, self.border_id);
         let saved = self.grid.total_lines_scrolled() - history;
@@ -173,7 +179,47 @@ impl TrackedRows<'_> {
                 .drop_saved_bookmarks(self.scan.bookmarks, stored);
         }
         self.scan.triggers.shift_pending(false, n, top, bottom);
+        // A scroll of the whole screen into the history, the common case,
+        // moves no line's absolute row.
+        let whole = top == 0 && bottom + 1 >= self.grid.rows();
+        if !(whole && self.grid.screen_top_row() > screen_top) {
+            self.shift_text_rows(false, n, top, bottom, screen_top);
+        }
         saved
+    }
+
+    /// Move the zones and the command output rows with the lines of a row
+    /// operation on the primary screen. `old_top` is the screen's first
+    /// absolute row from before it.
+    fn shift_text_rows(&mut self, down: bool, n: usize, top: usize, bottom: usize, old_top: usize) {
+        let rows = self.grid.rows();
+        if self.scan.alt_screen || rows == 0 {
+            return;
+        }
+        let bottom = bottom.min(rows - 1);
+        if n == 0 || top > bottom {
+            return;
+        }
+        let shift = RowShift {
+            top: old_top + top,
+            bottom: old_top + bottom,
+            n: n.min(bottom - top + 1),
+            down,
+            saved: self.grid.screen_top_row() - old_top,
+        };
+        self.grid.shift_zones(&shift);
+        self.commands.map_output_rows(|start, end| match end {
+            // Running: the next mark ends it.
+            None => Some((shift.clamped_start(start), None)),
+            // Printed nothing: the end stays above the start.
+            Some(end) if start > end => {
+                let start = shift.clamped_start(start);
+                Some((start, Some(start.checked_sub(1)?)))
+            }
+            Some(end) => shift
+                .range(start, end)
+                .map(|(start, end)| (start, Some(end))),
+        });
     }
 
     /// Do the row operation on the margin columns alone. `false` when whole
@@ -217,6 +263,8 @@ impl TrackedRows<'_> {
         adjust_graphics_for_scroll_down(self.graphics, n, row, bottom);
         self.scan.triggers.shift_pending(true, n, row, bottom);
         self.scan.shift_marks(true, n, row, bottom, 0);
+        let screen_top = self.grid.screen_top_row();
+        self.shift_text_rows(true, n, row, bottom, screen_top);
     }
 
     pub(super) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
@@ -230,6 +278,8 @@ impl TrackedRows<'_> {
         self.graphics.scroll_up(n, row, bottom, None);
         self.scan.triggers.shift_pending(false, n, row, bottom);
         self.scan.shift_marks(false, n, row, bottom, 0);
+        let screen_top = self.grid.screen_top_row();
+        self.shift_text_rows(false, n, row, bottom, screen_top);
     }
 
     pub(super) fn blank_pen(&self) -> (Color, u32) {
