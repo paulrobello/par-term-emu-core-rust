@@ -540,3 +540,46 @@ fn a_layout_load_replays_the_shown_panes_and_keeps_a_dead_panes_cue() {
         Some("(exited 3 — C-b r respawns)")
     );
 }
+
+/// r7-attach-04: text in the same run as the Enter that loads a layout waits
+/// for the new layout; a refused load leaves it where the view stays.
+#[test]
+fn text_behind_a_layout_load_waits_for_the_new_layout() {
+    for (tag, refused, pane) in [("load-run", false, "%5"), ("load-no", true, "%1")] {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert("list-layouts".to_string(), "dev".to_string());
+        let mut notify = std::collections::HashMap::new();
+        let mut failing = std::collections::HashSet::new();
+        if refused {
+            failing.insert("load-layout dev -f".to_string());
+        } else {
+            // The daemon writes the load's reply ahead of its push.
+            notify.insert(
+                "switch-client".to_string(),
+                "%layout-change @0 0000,80x23,0,0,5 0000,80x23,0,0,5 *".to_string(),
+            );
+        }
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                replies,
+                notify,
+                failing,
+                ..FakeScript::default()
+            },
+        );
+        session.enter_layouts();
+        session.route_stdin_bytes(&mut conn, b"j");
+        session.route_stdin_bytes(&mut conn, b"\r");
+        session.route_stdin_bytes(&mut conn, b"\r");
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, b"\rls");
+        pump_until_quiet(&mut session, &mut conn);
+        let sent = drained(&rx);
+        assert_eq!(
+            typed_lines(&sent),
+            [format!("send-keys -t {pane} -H 6c 73")],
+            "{tag}: {sent:?}"
+        );
+    }
+}

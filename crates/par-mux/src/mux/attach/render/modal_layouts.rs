@@ -9,6 +9,7 @@ use super::{Modal, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::panels::{compose_prompt_panel, HelpRow};
 use crate::mux::attach::text_input::display_width;
+use crate::mux::client::Reply;
 use par_term_emu_core::keyboard::TermKeyEvent;
 
 /// The dialog's overlay title.
@@ -163,17 +164,21 @@ impl WindowSession {
     /// Send `command` and flash its outcome on the status row.
     fn send_layout_command(&mut self, conn: &mut AttachConn, command: &str, done: String) {
         self.send_then(conn, command, move |s, _c, reply| {
-            let text = if reply.ok {
-                done
-            } else {
-                format!(
-                    "layouts: {}",
-                    reply.body.first().map(String::as_str).unwrap_or("failed")
-                )
-            };
-            s.chrome.flash(text);
-            s.draw_status_row();
+            s.flash_layout_outcome(&reply, done);
         });
+    }
+
+    fn flash_layout_outcome(&mut self, reply: &Reply, done: String) {
+        let text = if reply.ok {
+            done
+        } else {
+            format!(
+                "layouts: {}",
+                reply.body.first().map(String::as_str).unwrap_or("failed")
+            )
+        };
+        self.chrome.flash(text);
+        self.draw_status_row();
     }
 
     fn layouts_state(&self) -> Option<&LayoutsState> {
@@ -255,11 +260,15 @@ impl WindowSession {
             }
             LayoutsState::LoadConfirm { name } => {
                 // The dialog is the confirmation, so the load is forced.
-                self.send_layout_command(
-                    conn,
-                    &format!("load-layout {name} -f"),
-                    format!("layout loaded: {name}"),
-                );
+                // The load replaces the panes, so input behind the confirm
+                // waits for the new layout.
+                let command = format!("load-layout {name} -f");
+                let done = format!("layout loaded: {name}");
+                self.navigation(|s| {
+                    s.send_then_settled(conn, &command, move |s, reply| {
+                        s.flash_layout_outcome(&reply, done);
+                    });
+                });
                 self.leave_layouts();
             }
         }
