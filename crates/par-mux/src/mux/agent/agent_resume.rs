@@ -486,6 +486,8 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
     let mut ref_pending = false;
     // An unknown flag has had the one word that may be its value.
     let mut unknown_fed = false;
+    // A plain word no flag claims has gone by: a later one is prompt text.
+    let mut unclaimed_seen = false;
     let mut iter = args.iter().peekable();
     while let Some(token) = iter.next() {
         if token == "--" && matches!(unclaimed, Takes::Nothing) {
@@ -515,6 +517,17 @@ fn strip_resume_args(args: &[String], agent: &str) -> Vec<String> {
                 Takes::Many => !unknown_fed,
             };
             unknown_fed = true;
+            if matches!(plain, Takes::Nothing) && !resume_seen {
+                // These subcommands accept flags `codex resume` refuses, so
+                // nothing behind one may reach the resume.
+                if agent == "codex"
+                    && !unclaimed_seen
+                    && matches!(token.as_str(), "exec" | "e" | "review")
+                {
+                    break;
+                }
+                unclaimed_seen = true;
+            }
             if ref_pending && !may_be_value {
                 ref_pending = false;
                 continue;
@@ -698,6 +711,33 @@ mod tests {
             resume_argv("codex", &session("codex", Some("abc-123"), None)),
             argv(&["codex", "resume", "abc-123"])
         );
+    }
+
+    /// `exec`, `e` and `review` take flags `codex resume` refuses (`--json`),
+    /// so the resume keeps only what stood before the subcommand.
+    #[test]
+    fn a_codex_exec_or_review_launch_keeps_only_what_stood_before_the_subcommand() {
+        let resume = |launch: &str| {
+            let launch: Vec<String> = launch.split(' ').map(str::to_string).collect();
+            compose_restore_argv(&launch, &session("codex", Some("SID"), None))
+                .expect("composes")
+                .join(" ")
+        };
+        for (launch, expected) in [
+            ("codex exec --json TASK", "codex resume SID"),
+            ("codex e --json TASK", "codex resume SID"),
+            ("codex review --uncommitted", "codex resume SID"),
+            ("codex -m o3 exec --json TASK", "codex -m o3 resume SID"),
+            ("codex --yolo exec TASK", "codex --yolo resume SID"),
+            ("codex exec resume OLD", "codex resume SID"),
+            ("codex exec --json resume --last", "codex resume SID"),
+            ("codex -m o3 PROMPT", "codex -m o3 resume SID"),
+            ("codex resume OLD --yolo", "codex --yolo resume SID"),
+            ("codex -m exec TASK", "codex -m exec resume SID"),
+            ("codex PROMPT review --yolo", "codex --yolo resume SID"),
+        ] {
+            assert_eq!(resume(launch), expected, "{launch}");
+        }
     }
 
     #[test]

@@ -14,22 +14,69 @@
 # session id — proof of ownership for the release, and the resume identity
 # a state report re-establishes after a claim-losing event.
 # PAR_MUX_INTEGRATION_ID=claude
-# PAR_MUX_INTEGRATION_VERSION=5
+# PAR_MUX_INTEGRATION_VERSION=6
 
 if ($env:PAR_MUX_ENV -ne "1") { exit 0 }
 if ([string]::IsNullOrWhiteSpace($env:PAR_MUX_SOCKET)) { exit 0 }
 if ([string]::IsNullOrWhiteSpace($env:PAR_MUX_PANE_ID)) { exit 0 }
 
-# The same toward-matching bias as the daemon's argv matcher (foreground.rs
-# argv_matches): the label may ride argv[0], a path component, or a package
-# path an interpreter executes.
+# Only the program a process runs counts, never its arguments: a shell that
+# holds claude in its command text, or a claude-named path passed as an
+# option, is not a second claude. Narrower on purpose than the daemon's argv
+# matcher, which looks for the claude of a pane and may lean toward a match.
+function Test-ClaudeName([string]$Name) {
+    return $Name -eq "claude" -or $Name -like "claude-*" -or $Name -like "claude_*" -or $Name -like "claude.*"
+}
+
+# The first word that is neither a flag nor the value of one.
+function Get-ScriptWord([string[]]$Words, [string[]]$ValueFlags) {
+    $skip = $false
+    foreach ($word in $Words) {
+        if ($skip) { $skip = $false }
+        elseif ($ValueFlags -ccontains $word) { $skip = $true }
+        elseif (-not ($word.StartsWith("-") -or $word.StartsWith("+"))) { return $word }
+    }
+    return ""
+}
+
 function Test-ClaudeCommand([string]$Line) {
-    foreach ($token in $Line -split "\s+") {
-        if (-not $token) { continue }
-        foreach ($component in ($token -split "[\\/]")) {
-            if ($component -eq "claude" -or $component.StartsWith("claude-") -or $component.StartsWith("claude_") -or $component.StartsWith("claude.")) {
-                return $true
+    # Windows quotes a word that holds spaces (C:\Program Files\...).
+    $words = @([regex]::Matches($Line, '"[^"]*"|\S+') | ForEach-Object { $_.Value.Trim('"') })
+    if ($words.Count -eq 0) { return $false }
+    $path = @($words[0] -split "[\\/]")
+    $program = $path[-1].TrimStart("-")
+    if (Test-ClaudeName $program) { return $true }
+    # The native install runs as ...\claude\versions\<version>[.exe].
+    if ($path.Count -ge 3 -and $path[-3] -eq "claude" -and $path[-2] -eq "versions") { return $true }
+    $program = $program -replace "\.exe$", ""
+    $rest = @($words | Select-Object -Skip 1)
+    if ($program -eq "cmd") { return $false }
+    if ($program -in @("pwsh", "powershell")) {
+        for ($i = 0; $i -lt $rest.Count; $i++) {
+            if ($rest[$i] -match "^[-/](f|file)$") {
+                $script = ($rest[$i + 1] -split "[\\/]")[-1]
+                return ($script -replace "\.ps1$", "") -eq "claude"
             }
+            # -Command and -EncodedCommand, in any abbreviation.
+            if ($rest[$i] -match "^[-/](c(o(m(m(a(nd?)?)?)?)?)?|e|ec|en(c[a-z]*)?)$") { return $false }
+        }
+        return $false
+    }
+    if ($program -in @("sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish")) {
+        foreach ($word in $rest) {
+            if ($word -eq "--command" -or $word -cmatch "^-[A-Za-bd-z]*c") { return $false }
+            if (-not ($word.StartsWith("-") -or $word.StartsWith("+"))) { break }
+        }
+        $script = Get-ScriptWord $rest @("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+        return (($script -split "[\\/]")[-1]) -eq "claude"
+    }
+    if ($program -in @("node", "nodejs", "bun", "deno")) {
+        if ($program -in @("bun", "deno") -and $rest.Count -gt 0 -and $rest[0] -eq "run") {
+            $rest = @($rest | Select-Object -Skip 1)
+        }
+        $script = Get-ScriptWord $rest @("-r", "--require", "--import", "--loader", "--title")
+        foreach ($component in ($script -split "[\\/]")) {
+            if (Test-ClaudeName $component) { return $true }
         }
     }
     return $false

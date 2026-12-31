@@ -279,6 +279,44 @@ fn still_registered(repo: &Path, checkout: &Path) -> Result<bool, String> {
     }))
 }
 
+/// Whether `checkout` is this repository's to delete: `worktree list`
+/// registers it, or it is the leftover of a worktree git stopped
+/// registering, its `.git` FILE still pointing into the repository's
+/// `worktrees` directory. Read it once, before the first git call of a
+/// removal: a failed removal can drop both pieces of evidence.
+pub(crate) fn owns(repo: &Path, checkout: &Path) -> bool {
+    still_registered(repo, checkout).unwrap_or(false) || is_leftover(repo, checkout)
+}
+
+fn is_leftover(repo: &Path, checkout: &Path) -> bool {
+    let dot_git = checkout.join(".git");
+    if !dot_git.is_file() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(dot_git) else {
+        return false;
+    };
+    let Some(gitdir) = text.strip_prefix("gitdir: ") else {
+        return false;
+    };
+    let gitdir = checkout.join(gitdir.trim_end_matches(['\r', '\n']));
+    let Some(worktrees) = gitdir
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|name| name == "worktrees"))
+    else {
+        return false;
+    };
+    // The entry itself, and `worktrees` with the last one, may be gone:
+    // compare the common git directories, which exist.
+    let Ok(common) = run_str(repo, &["rev-parse", "--git-common-dir"]) else {
+        return false;
+    };
+    let common = repo.join(common.trim_end_matches(['\r', '\n']));
+    worktrees
+        .parent()
+        .is_some_and(|dir| canonical(dir) == canonical(&common))
+}
+
 /// `git worktree remove [--force] <checkout>` from the main checkout. A
 /// checkout whose directory is already gone is pruned instead — git
 /// refuses to remove what it cannot find.
@@ -288,8 +326,10 @@ fn still_registered(repo: &Path, checkout: &Path) -> Result<bool, String> {
 /// only ever answer "is not a working tree" while the checkout lingers
 /// (a live process holding it as its cwd, the windows pane case). When
 /// nothing registers the checkout anymore, the teardown git committed to
-/// is finished by removing the leftover directory directly.
-pub(crate) fn remove(repo: &Path, checkout: &Path, force: bool) -> Result<(), String> {
+/// is finished by removing the leftover directory directly. Only for a
+/// checkout [`owns`] answered yes for (`owned`): anything else at the path,
+/// another clone included, is never deleted, `--force` or not.
+pub(crate) fn remove(repo: &Path, checkout: &Path, force: bool, owned: bool) -> Result<(), String> {
     if !checkout.exists() {
         return run_str(repo, &["worktree", "prune"]).map(|_| ());
     }
@@ -302,6 +342,12 @@ pub(crate) fn remove(repo: &Path, checkout: &Path, force: bool) -> Result<(), St
     run(repo, &args)
         .map(|_| ())
         .or_else(|err| match still_registered(repo, checkout) {
+            _ if !owned => Err(format!(
+                "{err}; {} is left as it is, it is not a worktree of {}; close the workspace \
+                 with kill-workspace",
+                checkout.display(),
+                repo.display()
+            )),
             Ok(true) => Err(err),
             Ok(false) => std::fs::remove_dir_all(checkout)
                 .map_err(|left| format!("{err}; leftover checkout {}: {left}", checkout.display())),
@@ -358,6 +404,12 @@ pub(crate) mod tests {
         test_git(&repo, &["commit", "-q", "-m", "init"]);
         let repo = canonical(&repo);
         (dir, repo)
+    }
+
+    /// [`remove`] as the dispatcher calls it: ownership read first.
+    fn remove(repo: &Path, checkout: &Path, force: bool) -> Result<(), String> {
+        let owned = owns(repo, checkout);
+        super::remove(repo, checkout, force, owned)
     }
 
     #[test]
@@ -440,6 +492,35 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(repo.join(".git").join("worktrees").join("topic")).unwrap();
         remove(&repo, &checkout, true).unwrap();
         assert!(!checkout.exists(), "the leftover checkout is gone");
+    }
+
+    /// A directory at a worktree's old path that this repository never made
+    /// a worktree (another clone) holds the user's only copy of its work:
+    /// git refuses it, and `remove` must not delete it in git's stead.
+    #[test]
+    fn remove_never_deletes_another_clone_at_the_path() {
+        let (_dir, repo) = test_repo();
+        let checkout = default_checkout_path(&repo, "topic");
+        add(&repo, &checkout, "topic", "HEAD").unwrap();
+        remove(&repo, &checkout, false).unwrap();
+        test_git(
+            &repo,
+            &[
+                "clone",
+                "-q",
+                repo.to_str().unwrap(),
+                checkout.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(checkout.join("unpushed"), "x").unwrap();
+        test_git(&checkout, &["add", "unpushed"]);
+        test_git(&checkout, &["commit", "-q", "-m", "unpushed"]);
+        for force in [false, true] {
+            let err = remove(&repo, &checkout, force).unwrap_err();
+            assert!(err.contains("kill-workspace"), "names the way out: {err}");
+            assert!(!err.contains('\n'), "one-line error: {err}");
+            assert!(checkout.join("unpushed").exists(), "force={force}");
+        }
     }
 
     /// Point `repo`'s config at an fsmonitor hook that always answers "no
