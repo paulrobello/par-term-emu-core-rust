@@ -127,6 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux (Unix): a SIGTERM sent just after the daemon starts listening takes
   the clean shutdown path. It ended the daemon with no final save and left the
   socket and the registry entry. (`04e1c1d9`)
+- par-mux (macOS): a daemon started by `--restart` no longer crashes when it
+  is stopped. The crash could come before the daemon removed its socket and had
+  ended its panes' processes. (`a208f845`)
 - par-mux: a Ctrl-Z of an `attach` client that runs under a wrapper script
   no longer sometimes leaves the client stopped with the terminal still in raw
   mode. SIGTTIN and SIGTTOU now give the terminal back as SIGTSTP does. On
