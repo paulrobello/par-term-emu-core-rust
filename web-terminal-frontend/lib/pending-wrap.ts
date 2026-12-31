@@ -99,13 +99,15 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   };
   term.parser.registerCsiHandler({ final: 'I' }, ends);
   term.parser.registerCsiHandler({ final: 'Z' }, ends);
-  // The server saves origin mode with the cursor, per screen; xterm.js does not.
+  // The server saves origin mode and the screen row with the cursor, per screen.
+  // xterm.js keeps no origin mode, and a row counted from the top of the
+  // history, which moves up as lines scroll off.
   // Set as a field: CSI ? 6 h would home the cursor.
   // Read through the service each time: a reset replaces the mode object.
   const modes = core?.coreService;
-  const origins = new WeakMap<object, boolean>();
+  const saves = new WeakMap<object, { origin: boolean; y: number }>();
   const saveOrigin = (): boolean => {
-    if (modes) origins.set(service.buffer, modes.decPrivateModes.origin);
+    saves.set(service.buffer, { origin: modes?.decPrivateModes.origin ?? false, y: service.buffer.y });
     return false;
   };
   // Off for the built-in restore, which else limits the row to the region.
@@ -115,7 +117,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   term.parser.registerEscHandler({ final: '7' }, saveOrigin);
   term.parser.registerCsiHandler({ final: 's' }, saveOrigin);
   term.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, () => {
-    origins.delete(service.buffer);
+    saves.delete(service.buffer);
     return ends();
   });
   parser.setExecuteHandler('\t', () => {
@@ -143,8 +145,10 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
 
   // A restored cursor waits if it did when saved, unless autowrap is now off.
   const restored = (): void => {
+    const saved = saves.get(service.buffer);
+    service.buffer.y = Math.min(saved?.y ?? 0, term.rows - 1);
     if (modes) {
-      modes.decPrivateModes.origin = origins.get(service.buffer) ?? false;
+      modes.decPrivateModes.origin = saved?.origin ?? false;
       if (modes.decPrivateModes.origin) service.buffer.y = Math.min(service.buffer.y, service.buffer.scrollBottom);
     }
     if (service.buffer.savedX === service.cols && term.modes.wraparoundMode) waitAgain();

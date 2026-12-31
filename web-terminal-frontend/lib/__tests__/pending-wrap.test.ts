@@ -184,3 +184,52 @@ describe('origin mode is saved with the cursor', () => {
     expect(await zAfter(data)).toEqual([1, 0]);
   });
 });
+
+/** The server's screen after `data`, on a terminal big enough to scroll. */
+async function sized(data: string, rowCount = 8): Promise<Terminal> {
+  const term = new Terminal({ cols: 10, rows: rowCount, allowProposedApi: true });
+  endPendingWrapLikeTheServer(term);
+  await new Promise<void>((done) => term.write(data, done));
+  return term;
+}
+
+const cursor = (term: Terminal): [number, number] => [term.buffer.active.cursorY, term.buffer.active.cursorX];
+
+const history = (term: Terminal): string[] =>
+  Array.from(
+    { length: term.buffer.active.baseY },
+    (_, row) => term.buffer.active.getLine(row)?.translateToString(true) ?? '',
+  );
+
+/** The background of each screen row's first cell, `-` for the default one. */
+const backgrounds = (term: Terminal): (number | '-')[] =>
+  Array.from({ length: term.rows }, (_, row) => {
+    const cell = term.buffer.active.getLine(term.buffer.active.baseY + row)?.getCell(0);
+    return !cell || cell.isBgDefault() ? '-' : cell.getBgColor();
+  });
+
+describe('a restored cursor keeps its screen row when the screen scrolled', () => {
+  it.each([
+    ['DECSC/DECRC', '\x1b7', '\x1b8'],
+    ['SCOSC/SCORC', '\x1b[s', '\x1b[u'],
+    ['1048', '\x1b[?1048h', '\x1b[?1048l'],
+  ])('%s after one and three line feeds', async (_name, save, restore) => {
+    for (const feeds of [1, 3]) {
+      const term = await sized(`\x1b[4;1Hlast${save}${'\r\nnew'.repeat(feeds)}${restore}X`, 4);
+      expect(cursor(term)).toEqual([3, 5]);
+      expect(rows(term)[3]).toBe('new X');
+    }
+  });
+
+  it('1049, with a scroll before the switch', async () => {
+    const term = await sized('\x1b[4;1H\x1b7\r\nnew\x1b[4;5H\x1b[?1049h\x1b[?1049lX', 4);
+    expect(cursor(term)).toEqual([3, 5]);
+    const scrolled = await sized('\x1b[4;5H\x1b[?1049h\x1b[?47l\r\n\n\x1b[?1049lX', 4);
+    expect(cursor(scrolled)).toEqual([3, 5]);
+  });
+
+  it('without a save, goes to the first row', async () => {
+    expect(cursor(await sized('\r\n\r\n\x1b8', 4))).toEqual([0, 0]);
+  });
+});
+
