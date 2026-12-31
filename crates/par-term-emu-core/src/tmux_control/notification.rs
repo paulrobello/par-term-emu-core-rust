@@ -394,8 +394,8 @@ pub enum TmuxNotification {
     /// A pane's process exited and the pane is held (remain-on-exit):
     /// the pane, its window, and its frozen screen stay in the tree for
     /// `respawn-pane`. The exit code is `None` only when the daemon had
-    /// no exit status to read as it observed the death; a death by signal
-    /// reports `1`.
+    /// no exit status to read as it observed the death; a child killed by a
+    /// signal reports the negated signal number.
     /// Arguments: pane_id, exit_code (empty = none)
     PaneExited {
         /// Pane id (e.g. `%1`).

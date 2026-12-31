@@ -31,8 +31,9 @@ pub struct PyTmuxNotification {
     /// type's title rides here too)
     pub name: Option<String>,
 
-    /// Exit code of the pane's process (for `pane-exited`); None on signal
-    /// death, when unreadable, and for every other notification type
+    /// Exit code of the pane's process (for `pane-exited`); a child killed by
+    /// a signal reports the negated signal number. None only when no exit
+    /// status could be read, and for every other notification type
     pub exit_code: Option<i32>,
 
     /// Client name (for client-related notifications)
