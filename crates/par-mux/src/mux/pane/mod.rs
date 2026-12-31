@@ -117,6 +117,10 @@ pub struct MuxPane {
     /// ssh or a wrapper, or one not started yet, never matches. Ephemeral,
     /// cleared with the claim.
     pub(crate) matched_agent: Option<String>,
+    /// The claimed agent's process as the last accepted hook report found
+    /// it. Not the claim's `agent_pid` stamp, which the save gate reads.
+    /// Ephemeral, cleared with the claim.
+    pub(crate) claimed_process: Option<i32>,
     /// The hook-reported telemetry, parsed and encoded once on write so the
     /// roster reads it without re-parsing JSON under the tree lock
     /// (ARC-113). Ephemeral like the rest of the claim: never persisted,

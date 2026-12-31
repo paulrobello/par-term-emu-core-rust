@@ -2973,3 +2973,20 @@ fn one_agent_process_or_its_launcher_pair_may_rekey_the_claim() {
         }
     }
 }
+
+/// Restarted before any sweep: the ended run's claim goes whole.
+#[test]
+fn a_fresh_start_after_the_claimed_process_ended_drops_its_launch_flags() {
+    let (tree, pane_id, child) = agent_claimed_pane("droid");
+    handle_report_with(
+        &agent_report(pane_id, "pane.report_agent_session", "droid", "BBBB", "startup", 2),
+        &tree,
+        &table_below(child, &[(20, 0, "droid")]),
+    );
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("BBBB")
+    );
+    assert_eq!(meta(&tree, pane_id, "agent_launch_argv"), None);
+    assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
+}

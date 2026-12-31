@@ -97,8 +97,11 @@ pub(super) fn handle_state_report(
         reported("agent_session_id"),
         reported("agent_session_path"),
     );
-    let table = table_for(tree, header.pane_id, snapshot, |claim| {
-        hook && (claim.agent != header.agent || names_another_session(claim, session))
+    let table = table_for(tree, header.pane_id, snapshot, |claim, process| {
+        hook && (process.is_none()
+            || claim.is_none_or(|claim| {
+                claim.agent != header.agent || names_another_session(claim, session)
+            }))
     });
 
     let notification = {
@@ -147,6 +150,9 @@ pub(super) fn handle_state_report(
         let mut claim = pane.agent_claim().unwrap_or_default();
         let prior_resume = resume_key(&claim);
         let state = super::derive_state(claim.state.as_deref(), state, in_view);
+        if claim.agent != header.agent {
+            pane.claimed_process = None;
+        }
         claim.agent = header.agent.clone();
         claim.state = Some(state.to_string());
         // The state report makes this pane authoritative under the report's
@@ -214,6 +220,7 @@ pub(super) fn handle_state_report(
             .map(|message| crate::mux::strip_controls(&message).into_owned())
             .filter(|message| !message.is_empty());
         pane.set_agent_claim(&claim);
+        remember_claimed_process(pane, &claim, table.as_ref());
         record_seq(pane, header.source.as_deref(), header.seq);
         // The report path is the `last_report_at` half of the roster's
         // activity signal: an accepted report IS the agent's liveness.
@@ -313,12 +320,8 @@ pub(super) fn handle_session_report(
     // classification here, a resumed agent stays invisible until its first
     // state event, which a quiet session may not fire for hours.
     let fresh_start = matches!(start_source, Some("startup") | Some("new"));
-    let table = match reported_pid {
-        Some(_) => snapshot(),
-        None => table_for(tree, header.pane_id, snapshot, |claim| {
-            claim.agent != header.agent || names_another_session(claim, (session_id, session_path))
-        }),
-    };
+    // Read for every session report: it also finds the claimed process.
+    let table = snapshot();
     let needs_classify;
     let notification = {
         let mut guard = tree.lock();
@@ -389,7 +392,8 @@ pub(super) fn handle_session_report(
         {
             // Unless the claimed process is provably gone: then this is the
             // next agent in the pane, and nothing of the dead claim is its.
-            let gone = match (claim.agent_pid, pane.child_pid(), &table) {
+            let known = claim.agent_pid.or(pane.claimed_process);
+            let gone = match (known, pane.child_pid(), &table) {
                 (Some(pid), Some(child), Some(table)) => {
                     table.pid_in_tree(child, pid) == Some(false)
                 }
@@ -413,6 +417,7 @@ pub(super) fn handle_session_report(
         // A fresh claim for a new agent is not displaced by anything, so
         // the duplicate marker clears with the rest of the old claim.
         if claim.agent != header.agent {
+            pane.claimed_process = None;
             claim.state = None;
             claim.state_source = None;
             claim.message = None;
@@ -484,6 +489,7 @@ pub(super) fn handle_session_report(
             claim.superseded = false;
         }
         pane.set_agent_claim(&claim);
+        remember_claimed_process(pane, &claim, table.as_ref());
         record_seq(pane, header.source.as_deref(), header.seq);
         // Same activity stamp as a state report: identity refreshes are
         // liveness too.
@@ -530,14 +536,22 @@ fn table_for(
     tree: &Arc<Mutex<MuxTree>>,
     pane_id: crate::mux::ids::PaneId,
     snapshot: &Snapshot,
-    needed: impl Fn(&AgentClaim) -> bool,
+    needed: impl Fn(Option<&AgentClaim>, Option<i32>) -> bool,
 ) -> Option<ProcessTable> {
     let wanted = crate::mux::tree::with_tree(tree, |t| {
         t.pane(pane_id)
-            .and_then(MuxPane::agent_claim)
-            .is_some_and(|claim| needed(&claim))
+            .is_some_and(|pane| needed(pane.agent_claim().as_ref(), pane.claimed_process))
     });
     wanted.then(snapshot).flatten()
+}
+
+/// Keep the claimed agent's process, so a later report can tell whether it
+/// has ended. Without a table the last finding stands.
+fn remember_claimed_process(pane: &mut MuxPane, claim: &AgentClaim, table: Option<&ProcessTable>) {
+    if let (Some(table), Some(child)) = (table, pane.child_pid()) {
+        let known = claim.agent_pid.or(pane.claimed_process);
+        pane.claimed_process = table.agent_process(child, &claim.agent, known);
+    }
 }
 
 /// Whether a hook report's session id and path name another conversation
@@ -581,7 +595,7 @@ fn from_a_nested_agent(
         }
     }
     table
-        .agent_process(child, &claim.agent, claim.agent_pid)
+        .agent_process(child, &claim.agent, claim.agent_pid.or(pane.claimed_process))
         .is_some_and(|parent| table.runs_nested(parent, agent))
 }
 
