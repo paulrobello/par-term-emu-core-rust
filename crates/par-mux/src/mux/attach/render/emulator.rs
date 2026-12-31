@@ -546,8 +546,6 @@ impl PaneEmulator {
         let (grew, shrank) = (now.saturating_sub(history), history.saturating_sub(now));
         self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
         if let Some(reflow) = reflow {
-            // How far below the first frozen line the view can go.
-            let rows_below = self.history_len() - self.frozen_base().unwrap_or(now);
             // A frozen view may have moved since the resize; its line is
             // still numbered as before.
             let top = match &self.frozen {
@@ -556,10 +554,11 @@ impl PaneEmulator {
             };
             let top = reflow.position(top, 0).map_or(0, |(line, _)| line);
             self.scroll = now.saturating_sub(top);
+            // How far below the first frozen line the view can go.
+            let rows = self.term.size().1;
             if let Some(frozen) = &mut self.frozen {
                 frozen.base = reflow.boundary;
-                frozen.top = top;
-                frozen.top = frozen.top.min(reflow.boundary + rows_below);
+                frozen.top = top.min(frozen.base + frozen.rows.len().saturating_sub(rows));
                 self.reflow = Some(reflow);
             }
         }

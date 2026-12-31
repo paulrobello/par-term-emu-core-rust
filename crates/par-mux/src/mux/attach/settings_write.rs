@@ -147,18 +147,22 @@ fn toggle_entry(list: &mut toml_edit::Array, entry: &str, on: bool, order: &[&st
     if !on {
         while let Some(at) = held(list) {
             let gone = list.remove(at);
-            // The comments around the entry stay: what stood before it, and
-            // what was written after it, which the next one holds.
+            // The comments around the entry stay: what stood before it, what
+            // stood between it and its comma or the closing bracket, and what
+            // was written after that comma, which the next one holds.
             let before = raw(gone.decor().prefix());
+            let behind = raw(gone.decor().suffix());
             let after = match list.get_mut(at) {
                 Some(next) => raw(next.decor().prefix()),
                 None => raw(Some(list.trailing())),
             };
-            let kept = match (before.contains('#'), after.contains('#')) {
-                (true, true) => format!("{}\n{}", before.trim_end(), after.trim_start()),
-                (false, true) => after,
-                _ => before,
-            };
+            // Each comment ends its own line, so joined ones stay apart.
+            let kept = [&before, &behind, &after]
+                .into_iter()
+                .filter(|part| part.contains('#'))
+                .cloned()
+                .reduce(|all, part| format!("{}\n{}", all.trim_end(), part.trim_start()))
+                .unwrap_or(before);
             match list.get_mut(at) {
                 Some(next) if kept.contains('#') || at == 0 => next.decor_mut().set_prefix(kept),
                 None if kept.contains('#') => list.set_trailing(kept),
@@ -653,6 +657,20 @@ mod tests {
                 vec!["a", "b"],
             ),
             ("[client]\nk = []\n", "a", true, vec!["a"]),
+            // No trailing comma: the last comment is the entry's own.
+            (
+                "[client]\nk = [\n  \"a\", # one\n  \"c\" # three\n]\n",
+                "c",
+                false,
+                vec!["a"],
+            ),
+            // A comment between an entry and its comma.
+            (
+                "[client]\nk = [\n  \"a\" # one\n  ,\n  \"c\", # three\n]\n",
+                "a",
+                false,
+                vec!["c"],
+            ),
         ];
         for (text, entry, on, want) in cases {
             std::fs::write(&path, text).unwrap();
