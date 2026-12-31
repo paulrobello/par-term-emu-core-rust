@@ -632,6 +632,9 @@ impl SessionFactory for MuxSessionFactory {
                 if let Some(size) = newest(&mut rx) {
                     *link_for_resize.viewer_size.lock() = Some(size);
                 }
+                if link_for_resize.closed.load(Ordering::Relaxed) {
+                    break;
+                }
                 let link = Arc::clone(&link_for_resize);
                 let _ = tokio::task::spawn_blocking(move || link.claim_viewer_size()).await;
             }
