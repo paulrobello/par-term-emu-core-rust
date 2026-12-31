@@ -278,7 +278,9 @@ impl WindowSession {
             Hit::SidebarSplitDrag => self.start_sidebar_split_drag(mouse.row - 1),
             Hit::SidebarWheel { area, delta } => self.scroll_sidebar(area, delta),
             Hit::SidebarThumbPress { area } => self.start_sidebar_thumb_drag(area, mouse.row - 1),
-            Hit::SidebarDrag { x, y, release } => self.sidebar_drag_event(x, y, release),
+            Hit::SidebarDrag { x, y, release } => {
+                self.unowed(|s| s.sidebar_drag_event(x, y, release))
+            }
             _ => return None,
         }
         Some(false)

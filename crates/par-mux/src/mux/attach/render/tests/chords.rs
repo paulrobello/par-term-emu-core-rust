@@ -2458,8 +2458,9 @@ fn a_zoomed_swap_and_a_refused_select() {
 #[test]
 fn a_row_click_leaves_a_zoom_for_its_pane() {
     let mut notify = std::collections::HashMap::new();
+    // The unzoom is the select's push, ahead of the landing query's reply.
     notify.insert(
-        "switch-client -t %1".to_string(),
+        "select-pane -t %1".to_string(),
         format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *"),
     );
     let mut replies = std::collections::HashMap::new();
