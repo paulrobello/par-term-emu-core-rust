@@ -220,3 +220,27 @@ fn the_title_stack_is_counted_and_bounded() {
     assert_eq!(kept.len(), 10);
     assert_eq!((kept[0].as_str(), kept[9].as_str()), ("15", "24"));
 }
+
+#[test]
+fn the_insecure_filter_leaves_no_hyperlink_open() {
+    let link =
+        |term: &Terminal, col: usize| term.active_grid().get(col, 0).unwrap().flags.hyperlink_id;
+    let mut source = Terminal::new(20, 2);
+    source.process(b"\x1b]8;;http://example.invalid/\x1b\\AB");
+    let snapshot = source.capture_snapshot();
+
+    source.set_disable_insecure_sequences(true);
+    source.process(b"CD");
+    assert!(link(&source, 1).is_some());
+    assert!(link(&source, 2).is_none());
+
+    let mut restored = Terminal::new(20, 2);
+    restored.set_disable_insecure_sequences(true);
+    restored.restore_from_snapshot(snapshot);
+    restored.process(b"CD");
+    assert!(
+        link(&restored, 1).is_some(),
+        "written cells keep their link"
+    );
+    assert!(link(&restored, 2).is_none());
+}

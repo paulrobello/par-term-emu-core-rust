@@ -689,18 +689,21 @@ impl Terminal {
             self.cursor.col = end - 1;
             if self.modes.auto_wrap {
                 self.pending_wrap = true;
+            } else {
+                self.charset_state.printed_in_last_column = true;
             }
         }
     }
 
     /// The cell holding the character written last, where a combining
     /// mark attaches: the cell before the cursor, or the cursor's own cell
-    /// while a wrap is pending (the cursor stays on the character it wrote
-    /// in the last column). A wide character's spacer resolves to the wide
+    /// while a wrap is pending or after a print into the last column with
+    /// autowrap off (the cursor stays on the character it wrote there). A wide character's spacer resolves to the wide
     /// character. `None` when there is no cell before the cursor on its row.
     fn last_written_cell(&self, cols: usize) -> Option<(usize, usize)> {
         let (col, row) = (self.cursor.col, self.cursor.row);
-        let (prev_col, prev_row) = if self.pending_wrap {
+        let on_cursor = self.pending_wrap || self.charset_state.printed_in_last_column;
+        let (prev_col, prev_row) = if on_cursor {
             (col.min(cols - 1), row)
         } else if col > 0 {
             (col - 1, row)
@@ -815,6 +818,8 @@ impl Terminal {
                     self.cursor.col = end - 1;
                     if self.modes.auto_wrap {
                         self.pending_wrap = true;
+                    } else {
+                        self.charset_state.printed_in_last_column = true;
                     }
                 }
             }
@@ -890,8 +895,9 @@ impl Terminal {
             return self.write_regional_indicator_first(c, cols);
         }
         // Check if previous cell is also a regional indicator (first half of a flag)
-        // A pair never spans rows.
-        if self.cursor.col == 0 {
+        // A pair never spans rows. An indicator left in the last column is
+        // under the cursor, with no room for a pair.
+        if self.cursor.col == 0 || self.charset_state.printed_in_last_column {
             return self.write_regional_indicator_first(c, cols);
         }
         let (prev_col, prev_row) = (self.cursor.col - 1, self.cursor.row);
@@ -966,6 +972,7 @@ impl Terminal {
                     self.pending_wrap = true;
                 } else {
                     self.cursor.col = end - 1;
+                    self.charset_state.printed_in_last_column = true;
                 }
             }
 
@@ -1090,6 +1097,7 @@ impl Terminal {
             self.pending_wrap = true;
         } else if self.cursor.col >= end {
             self.cursor.col = end - 1;
+            self.charset_state.printed_in_last_column = true;
         }
     }
 }

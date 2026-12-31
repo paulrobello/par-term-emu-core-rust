@@ -244,6 +244,8 @@ impl Terminal {
         self.security_state.disable_insecure_sequences = disable;
         if disable {
             self.fail_multipart_transfer("insecure sequences disabled".to_string());
+            // The closing OSC 8 is dropped from now on.
+            self.hyperlink_state.current_hyperlink_id = None;
         }
     }
 

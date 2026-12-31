@@ -69,6 +69,7 @@ impl Terminal {
     ///
     /// Use this to update session variables that will be used in badge evaluation.
     pub fn session_variables_mut(&mut self) -> &mut crate::badge::SessionVariables {
+        self.badge_state.host_edited = true;
         &mut self.badge_state.session_variables
     }
 

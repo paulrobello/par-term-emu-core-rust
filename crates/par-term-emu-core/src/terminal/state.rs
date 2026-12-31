@@ -59,28 +59,37 @@ impl Charset {
         }
         // ACS byte → Unicode mapping (VT100 manual §3.3.4)
         match c {
+            '`' => '◆', // U+25C6
+            'a' => '▒', // U+2592
+            'b' => '␉', // U+2409
+            'c' => '␌', // U+240C
+            'd' => '␍', // U+240D
+            'e' => '␊', // U+240A
+            'f' => '°', // U+00B0
+            'g' => '±', // U+00B1
+            'h' => '␤', // U+2424
+            'i' => '␋', // U+240B
             'j' => '┘', // U+2518
             'k' => '┐', // U+2510
             'l' => '┌', // U+250C
             'm' => '└', // U+2514
             'n' => '┼', // U+253C
+            'o' => '⎺', // U+23BA
+            'p' => '⎻', // U+23BB
             'q' => '─', // U+2500
+            'r' => '⎼', // U+23BC
+            's' => '⎽', // U+23BD
             't' => '├', // U+251C
             'u' => '┤', // U+2524
             'v' => '┴', // U+2534
             'w' => '┬', // U+252C
             'x' => '│', // U+2502
-            'a' => '▒', // U+2592
-            '`' => '◆', // U+25C6
-            'f' => '°', // U+00B0
-            'g' => '±', // U+00B1
-            '~' => '•', // U+00B7
-            'o' => '⎺', // U+23BA
-            'p' => '⎻', // U+23BB
-            'r' => '⎼', // U+23BC
-            's' => '⎽', // U+23BD
-            'i' => '␋', // U+240B
-            'h' => '▒', // U+2592
+            'y' => '≤', // U+2264
+            'z' => '≥', // U+2265
+            '{' => 'π', // U+03C0
+            '|' => '≠', // U+2260
+            '}' => '£', // U+00A3
+            '~' => '·', // U+00B7
             _ => c,
         }
     }
@@ -583,6 +592,10 @@ pub(crate) struct CharsetState {
     /// Every other parser callback clears it, as in xterm.js, so REP only
     /// repeats a character it directly follows.
     pub(crate) rep_char: Option<char>,
+    /// The last print ended in the last column with autowrap off: the cursor
+    /// stays on that character, and a mark joins it. SGR, OSC and DCS keep
+    /// this; every other control, ESC or CSI sequence clears it.
+    pub(crate) printed_in_last_column: bool,
     /// Cells REP has printed since the last read began (see
     /// [`REP_SCREENFULS_PER_READ`]). RIS keeps it.
     pub(crate) rep_cells: usize,
@@ -600,6 +613,7 @@ impl Default for CharsetState {
             g1_charset: Charset::Ascii,
             active_g: 0,
             rep_char: None,
+            printed_in_last_column: false,
             rep_cells: 0,
         }
     }
@@ -1646,6 +1660,9 @@ pub(crate) struct BadgeState {
     pub(crate) announced: Option<String>,
     /// Something `evaluate` reads changed since `announced` was compared.
     pub(crate) changed: bool,
+    /// The host took the variables mutably: record its text before the next
+    /// comparison.
+    pub(crate) host_edited: bool,
 }
 
 /// cap: Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept.
@@ -1667,6 +1684,13 @@ impl BadgeState {
     pub(crate) fn record_announced(&mut self) {
         self.announced = self.evaluate();
         self.changed = false;
+    }
+
+    /// Record, without announcing, what the host wrote into the variables.
+    pub(crate) fn absorb_host_edits(&mut self) {
+        if std::mem::take(&mut self.host_edited) {
+            self.announced = self.evaluate();
+        }
     }
 
     /// Publish `BadgeChanged` if a change since the last comparison altered
