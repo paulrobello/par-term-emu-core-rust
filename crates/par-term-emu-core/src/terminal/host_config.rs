@@ -213,9 +213,16 @@ impl Terminal {
     /// Set whether inline graphics from terminal output are accepted
     ///
     /// Enabled by default. A host that does not draw images disables it
-    /// before the first feed. While disabled, a Kitty graphics command is
-    /// discarded without a reply and without opening a file. The setting
-    /// survives a full reset (`ESC c`).
+    /// before the first feed. While disabled:
+    ///
+    /// - the primary device attributes omit `4` (Sixel)
+    /// - Sixel data is discarded
+    /// - a Kitty graphics command is discarded without a reply and without
+    ///   opening a file
+    /// - an OSC 1337 inline image is dropped with an `InlineImageDropped`
+    ///   event; file downloads still work
+    ///
+    /// The setting survives a full reset (`ESC c`).
     pub fn set_graphics_enabled(&mut self, enabled: bool) {
         self.security_state.graphics_enabled = enabled;
     }

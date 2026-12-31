@@ -585,6 +585,30 @@ void ptec_terminal_set_cell_borders(Terminal *term, bool on);
 void ptec_terminal_set_accept_osc7(Terminal *term, bool on);
 
 /**
+ * Drop potentially hostile escape sequences before their handlers run
+ * (`Terminal::set_disable_insecure_sequences`): OSC 8, 9, 52, 99 and 777,
+ * the color changes, Sixel graphics, and the OSC 1337 file and image
+ * commands; "Escape Sequence Output Gating" in docs/SECURITY.md has the
+ * list. Kitty graphics are not gated. Off by default; survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_disable_insecure_sequences(Terminal *term, bool on);
+
+/**
+ * Whether Kitty graphics commands may name a file. True, the default, allows
+ * only the temp-file medium (`t=t`): a `tty-graphics-protocol` file under a
+ * temp directory, which is deleted once it decodes. False refuses every file
+ * medium, so no file is opened or deleted. This call cannot widen access
+ * beyond the default. Survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_allow_file_media(Terminal *term, bool on);
+
+/**
  * Enable the opt-in per-code-point emoji width mode
  * (`Terminal::set_codepoint_widths`): ZWJ sequences and VS16 emoji take
  * one cell per code point instead of one wide cell per cluster, so a
@@ -614,14 +638,56 @@ void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t he
  * Tell the terminal the host's default foreground and background, each
  * `0xRRGGBB`, which answer `OSC 10`/`OSC 11` queries and color default
  * cells. A color the program set with `OSC 10`/`11` stays in force, and
- * `OSC 110`/`111` and `ESC c` return to the host's colors. Cells already
- * written keep their color and no row is marked dirty, so redraw the whole
- * window after a change.
+ * `OSC 110`/`111` and `ESC c` return to the host's colors. Default cells
+ * already written, in the screen and in the history, read back with the new
+ * colors. No row is marked dirty, so after a change read the whole window
+ * again, and any copy of the history the host keeps. Cells written while a
+ * program's own `OSC 10`/`11` color was in force keep that color.
  *
  * # Safety
  * `term` must be a valid pointer to a `Terminal`.
  */
 void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
+
+/**
+ * Take the bytes of a completed file transfer, `id` as in the
+ * `file_transfer_completed` event, and return their count. When `out` is not
+ * NULL and `cap` holds them all, they are copied and the transfer is
+ * removed. Otherwise nothing is copied and the transfer is kept, so a sizing
+ * call loses no data. Returns 0 for an unknown, unfinished, failed or
+ * cancelled id. The bytes come from the program. Call it after
+ * `ptec_terminal_feed` returns, not inside the callback.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_take_transfer(Terminal *term, uint64_t id, uint8_t *out, uint32_t cap);
+
+/**
+ * Say whether this host draws images (`Terminal::set_graphics_enabled`). On
+ * by default. The C API cannot read images, so a host that does not draw
+ * them turns this off before the first feed. While off, the device
+ * attributes reply does not offer Sixel, Kitty graphics commands get no
+ * reply and open no file, Sixel data is discarded and an OSC 1337 inline
+ * image is dropped. File downloads still work. Survives RIS.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_graphics_enabled(Terminal *term, bool on);
+
+/**
+ * Set one of the host's 16 ANSI colors, `rgb` as `0xRRGGBB`. It is the
+ * color `OSC 104`, `OSC 4` resets and `ESC c` return to, and it replaces
+ * the live entry too, a program's `OSC 4` color included. Call it before the
+ * first feed; after a later change no row is marked dirty, so redraw the
+ * whole window. An `index` above 15 is a no-op.
+ *
+ * # Safety
+ * `term` must be NULL or a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_palette_color(Terminal *term, uint32_t index, uint32_t rgb);
 
 /**
  * Coalesce the dirty-row generations into inclusive row ranges.
@@ -804,6 +870,67 @@ uint32_t ptec_terminal_read_scrollback_cell_grapheme(const Terminal *term,
                                                      uint32_t col,
                                                      uint8_t *out,
                                                      uint32_t cap);
+
+/**
+ * Read the URL of the hyperlink (OSC 8) a cell belongs to.
+ *
+ * Writes up to `cap` bytes (no NUL terminator) and returns the URL's total
+ * byte length, with the buffer convention of
+ * `ptec_terminal_read_cell_grapheme`. Returns 0 for a cell with no link and
+ * for a position outside the active grid. The URL comes from the program:
+ * check it before opening it.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+ * sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_cell_hyperlink(const Terminal *term,
+                                           uint32_t row,
+                                           uint32_t col,
+                                           uint8_t *out,
+                                           uint32_t cap);
+
+/**
+ * The scrollback counterpart of `ptec_terminal_read_cell_hyperlink`, with
+ * `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+ * sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_scrollback_cell_hyperlink(const Terminal *term,
+                                                      uint32_t line,
+                                                      uint32_t col,
+                                                      uint8_t *out,
+                                                      uint32_t cap);
+
+/**
+ * Read how a cell is underlined: a `TERM_UNDERLINE_*` code. When `color` is
+ * not NULL it receives the underline color (SGR 58) as `0xRRGGBB`, resolved
+ * through the palette, or `UINT32_MAX` when the program set none. A position
+ * outside the active grid gives `TERM_UNDERLINE_NONE` and `UINT32_MAX`.
+ *
+ * # Safety
+ * `color` must be NULL or valid for one write. `term` must be NULL or a
+ * valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_read_cell_underline(const Terminal *term,
+                                          uint32_t row,
+                                          uint32_t col,
+                                          uint32_t *color);
+
+/**
+ * The scrollback counterpart of `ptec_terminal_read_cell_underline`, with
+ * `line` and `col` as in `ptec_terminal_read_scrollback_cell_grapheme`.
+ *
+ * # Safety
+ * `color` must be NULL or valid for one write. `term` must be NULL or a
+ * valid pointer to a `Terminal`.
+ */
+uint8_t ptec_terminal_read_scrollback_cell_underline(const Terminal *term,
+                                                     uint32_t line,
+                                                     uint32_t col,
+                                                     uint32_t *color);
 
 /**
  * Number of lines currently held in scrollback.

@@ -37,8 +37,8 @@ impl SnapshotEntry {
     }
 }
 
-/// Host settings that change how input bytes are applied. A
-/// [`TerminalSnapshot`] does not carry them.
+/// Host settings that change how input bytes are applied, and the program
+/// state a [`TerminalSnapshot`] does not carry.
 #[derive(Debug, Clone)]
 struct HostSettings {
     width_config: crate::unicode_width_config::WidthConfig,
@@ -53,6 +53,11 @@ struct HostSettings {
     disable_insecure_sequences: bool,
     max_osc_data_length: usize,
     file_media_off: bool,
+    graphics_enabled: bool,
+    /// Holds the user variables, the one part a program can make large.
+    badge: super::state::BadgeState,
+    pointer: super::state::PointerShapeState,
+    progress: super::state::ProgressBellState,
 }
 
 impl HostSettings {
@@ -69,7 +74,43 @@ impl HostSettings {
             disable_insecure_sequences: terminal.disable_insecure_sequences(),
             max_osc_data_length: terminal.max_osc_data_length(),
             file_media_off: terminal.allow_file_media() == FileMediaMode::Off,
+            graphics_enabled: terminal.graphics_enabled(),
+            badge: terminal.badge_state.clone(),
+            pointer: terminal.pointer_state.clone(),
+            progress: terminal.progress_state.clone(),
         }
+    }
+
+    /// Bytes of the strings copied from program output, for the memory budget.
+    fn copied_string_bytes(&self) -> usize {
+        let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let vars = &self.badge.session_variables;
+        let named = [
+            &vars.hostname,
+            &vars.username,
+            &vars.path,
+            &vars.job,
+            &vars.last_command,
+            &vars.profile_name,
+            &vars.tty,
+            &vars.selection,
+            &vars.tmux_pane_title,
+            &vars.session_name,
+            &vars.title,
+        ];
+        let custom: usize = vars.custom.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let bars: usize = self
+            .progress
+            .named_progress_bars
+            .values()
+            // The id is stored as key, field and order entry.
+            .map(|b| 3 * b.id.len() + len(&b.label))
+            .sum();
+        named.into_iter().map(len).sum::<usize>()
+            + custom
+            + bars
+            + len(&self.badge.badge_format)
+            + len(&self.pointer.shape)
     }
 
     fn apply(&self, terminal: &mut Terminal) {
@@ -78,6 +119,10 @@ impl HostSettings {
         terminal.set_codepoint_widths(self.codepoint_widths);
         terminal.set_cell_borders(self.cell_borders);
         terminal.theme = self.theme.clone();
+        terminal.set_graphics_enabled(self.graphics_enabled);
+        terminal.badge_state = self.badge.clone();
+        terminal.pointer_state = self.pointer.clone();
+        terminal.progress_state = self.progress.clone();
         // Both as recorded: a host may set the cell size apart from the
         // text-area size.
         terminal.pixels = self.pixels;
@@ -118,6 +163,9 @@ pub struct SnapshotManager {
     /// Settings of the terminal last passed to `take_snapshot`, which an
     /// entry from `push_entry` takes.
     last_settings: Option<HostSettings>,
+    /// Output was missed while disabled, so the newest entry takes no more
+    /// bytes.
+    gap: bool,
 }
 
 impl SnapshotManager {
@@ -132,6 +180,7 @@ impl SnapshotManager {
             enabled: true,
             entry_settings: VecDeque::new(),
             last_settings: None,
+            gap: false,
         }
     }
 
@@ -164,12 +213,16 @@ impl SnapshotManager {
     ///
     /// Also notes the terminal's host settings (width, normalization, cell
     /// borders, colours, pixel and cell size, sixel limits, the insecure
-    /// sequence and OSC length limits, and Kitty file media set to `Off`),
-    /// which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
+    /// sequence and OSC length limits, whether graphics are accepted, and
+    /// Kitty file media set to `Off`)
+    /// and the pointer shape, badge format, session and user variables,
+    /// progress bars and bell count, which [`reconstruct_at`](Self::reconstruct_at) applies to the frames
     /// of this entry.
     pub fn take_snapshot(&mut self, terminal: &Terminal) -> usize {
-        self.last_settings = Some(HostSettings::of(terminal));
-        let snapshot = terminal.capture_snapshot();
+        let settings = HostSettings::of(terminal);
+        let mut snapshot = terminal.capture_snapshot();
+        snapshot.estimated_size_bytes += settings.copied_string_bytes();
+        self.last_settings = Some(settings);
         let entry = SnapshotEntry {
             snapshot,
             input_bytes: Vec::new(),
@@ -177,6 +230,7 @@ impl SnapshotManager {
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
         self.entry_settings.push_back(self.last_settings.clone());
+        self.gap = false;
         self.last_snapshot_time = Some(Instant::now());
         self.evict();
         self.entries.len() - 1
@@ -185,13 +239,14 @@ impl SnapshotManager {
     /// Record input bytes that were fed to `Terminal::process()`.
     ///
     /// The bytes are appended to the most recent entry's `input_bytes`.
-    /// No-op if the manager is disabled or has no entries.
+    /// No-op if the manager is disabled or has no entries, and after it was
+    /// enabled again until the next snapshot.
     ///
     /// Resizes are not recorded: only bytes are kept. Call
     /// [`take_snapshot`](Self::take_snapshot) right after each resize, or the
     /// frames replayed from the current entry keep the old size.
     pub fn record_input(&mut self, bytes: &[u8]) {
-        if !self.enabled || self.entries.is_empty() {
+        if !self.enabled || self.gap || self.entries.is_empty() {
             return;
         }
         if let Some(entry) = self.entries.back_mut() {
@@ -238,7 +293,15 @@ impl SnapshotManager {
     }
 
     /// Set whether the manager is enabled.
+    ///
+    /// Output fed while disabled is not recorded. On enabling again a
+    /// snapshot is due at once, and [`record_input`](Self::record_input)
+    /// ignores bytes until there is one.
     pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled && !self.enabled {
+            self.last_snapshot_time = None;
+            self.gap = !self.entries.is_empty();
+        }
         self.enabled = enabled;
     }
 
@@ -253,6 +316,7 @@ impl SnapshotManager {
         self.entry_settings.clear();
         self.current_memory_bytes = 0;
         self.last_snapshot_time = None;
+        self.gap = false;
     }
 
     /// Return the time range of stored snapshots as `(oldest_ms, newest_ms)`.
@@ -278,6 +342,7 @@ impl SnapshotManager {
         self.current_memory_bytes += entry.size_bytes();
         self.entries.push_back(entry);
         self.entry_settings.push_back(self.last_settings.clone());
+        self.gap = false;
         self.evict();
     }
 
@@ -504,6 +569,109 @@ pub(crate) mod tests {
         mgr.set_enabled(false);
         mgr.record_input(b"ignored");
         assert!(mgr.get_entry(0).unwrap().input_bytes.is_empty());
+    }
+
+    /// The text of the last frame the manager would replay.
+    fn last_frame(mgr: &SnapshotManager) -> String {
+        let index = mgr.entry_count() - 1;
+        let len = mgr.get_entry(index).unwrap().input_bytes.len();
+        mgr.reconstruct_at(index, len)
+            .unwrap()
+            .content()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn test_output_after_a_pause_waits_for_a_snapshot() {
+        let mut term = make_terminal();
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        let feed = |term: &mut Terminal, mgr: &mut SnapshotManager, bytes: &[u8]| {
+            term.process(bytes);
+            mgr.record_input(bytes);
+        };
+        mgr.take_snapshot(&term);
+        feed(&mut term, &mut mgr, b"one");
+        mgr.set_enabled(false);
+        feed(&mut term, &mut mgr, b"\x1b[2J\x1b[Htwo");
+        mgr.set_enabled(true);
+        assert!(mgr.should_snapshot(), "a snapshot is due at once");
+
+        // A host that does not ask yet records nothing.
+        feed(&mut term, &mut mgr, b" three");
+        assert_eq!(mgr.get_entry(0).unwrap().input_bytes, b"one");
+        assert_eq!(last_frame(&mgr), "one");
+
+        mgr.take_snapshot(&term);
+        feed(&mut term, &mut mgr, b" four");
+        assert_eq!(last_frame(&mgr), "two three four");
+    }
+
+    #[test]
+    fn test_repeated_enable_keeps_recording() {
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        mgr.take_snapshot(&make_terminal());
+        mgr.set_enabled(true);
+        assert!(!mgr.should_snapshot());
+        mgr.record_input(b"kept");
+        assert_eq!(mgr.get_entry(0).unwrap().input_bytes, b"kept");
+    }
+
+    #[test]
+    fn test_pause_before_the_first_snapshot_changes_nothing() {
+        let mut mgr = SnapshotManager::new(1024 * 1024, Duration::from_secs(60));
+        mgr.set_enabled(false);
+        mgr.set_enabled(true);
+        assert!(mgr.should_snapshot());
+        let term = make_terminal();
+        let entry = {
+            let mut other = SnapshotManager::with_defaults();
+            other.take_snapshot(&term);
+            other.get_entry(0).unwrap().clone()
+        };
+        // An entry pushed after a pause records again.
+        mgr.push_entry(entry);
+        mgr.set_enabled(false);
+        mgr.set_enabled(true);
+        mgr.push_entry(mgr.get_entry(0).unwrap().clone());
+        mgr.record_input(b"kept");
+        assert_eq!(mgr.get_entry(1).unwrap().input_bytes, b"kept");
+    }
+
+    #[test]
+    fn test_reconstruct_keeps_pointer_badge_variables_and_progress() {
+        let mut live = make_terminal();
+        live.process(
+            b"\x1b]22;text\x07\x1b]1337;SetBadgeFormat=aGk=\x07\x1b]1337;SetUserVar=k=dg==\x07\
+              \x1b]9;4;1;40\x07\x1b]934;set;build;percent=55;label=b\x07\x07",
+        );
+        let mut mgr = SnapshotManager::with_defaults();
+        mgr.take_snapshot(&live);
+        let frame = mgr.reconstruct_at(0, 0).unwrap();
+        assert_eq!(frame.pointer_shape(), Some("text"));
+        assert_eq!(frame.badge_format(), live.badge_format());
+        assert_eq!(frame.get_user_var("k"), Some("v"));
+        assert_eq!(frame.progress_value(), 40);
+        assert_eq!(frame.named_progress_bars(), live.named_progress_bars());
+        assert!(!frame.named_progress_bars().is_empty());
+        assert_ne!(frame.bell_count(), 0);
+        assert_eq!(frame.bell_count(), live.bell_count());
+    }
+
+    #[test]
+    fn test_user_variables_count_against_the_memory_budget() {
+        let mut live = make_terminal();
+        let mut mgr = SnapshotManager::new(64 * 1024 * 1024, Duration::from_secs(60));
+        mgr.take_snapshot(&live);
+        let before = mgr.memory_usage();
+        live.set_user_var("big".to_string(), "v".repeat(100_000));
+        mgr.clear();
+        mgr.take_snapshot(&live);
+        assert!(
+            mgr.memory_usage() >= before + 100_000,
+            "{} {before}",
+            mgr.memory_usage()
+        );
     }
 
     #[test]
