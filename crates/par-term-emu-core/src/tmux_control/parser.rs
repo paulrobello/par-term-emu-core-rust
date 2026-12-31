@@ -280,7 +280,7 @@ impl TmuxControlParser {
                     if let TmuxNotification::Begin { command_number, .. } = notification {
                         self.reply = Some(command_number);
                     }
-                    let exit = matches!(notification, TmuxNotification::Exit);
+                    let exit = matches!(notification, TmuxNotification::Exit { .. });
                     notifications.push(notification);
                     if exit && self.auto_detect {
                         self.control_mode = false;

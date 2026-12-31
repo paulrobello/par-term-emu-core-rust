@@ -201,7 +201,10 @@ pub fn emit(notification: &TmuxNotification) -> String {
         // Sent to every client on a graceful shutdown, before the sockets
         // close, so a client learns the daemon ended deliberately rather
         // than inferring death from a dropped connection.
-        TmuxNotification::Exit => "%exit\n".to_string(),
+        TmuxNotification::Exit { reason: None } => "%exit\n".to_string(),
+        TmuxNotification::Exit {
+            reason: Some(reason),
+        } => format!("%exit {reason}\n"),
         TmuxNotification::AgentStateChanged {
             pane_id,
             agent,
@@ -1027,9 +1030,13 @@ mod tests {
 
     #[test]
     fn exit_round_trips() {
-        let parsed = round_trip(&TmuxNotification::Exit);
+        let parsed = round_trip(&TmuxNotification::Exit { reason: None });
         assert_eq!(parsed.len(), 1, "one line in, one notification out");
-        assert_eq!(parsed[0], TmuxNotification::Exit);
+        assert_eq!(parsed[0], TmuxNotification::Exit { reason: None });
+        let with_reason = TmuxNotification::Exit {
+            reason: Some("too far behind".to_string()),
+        };
+        assert_eq!(round_trip(&with_reason), [with_reason]);
     }
 
     #[test]

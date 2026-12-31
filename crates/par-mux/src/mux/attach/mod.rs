@@ -697,7 +697,7 @@ impl Session {
                     status_dirty.mark();
                 }
             }
-            TmuxNotification::Exit => return false,
+            TmuxNotification::Exit { .. } => return false,
             TmuxNotification::PaneExited { pane_id, exit_code } if *pane_id == self.pane => {
                 self.exited = Some(*exit_code);
                 // Whatever arrives next is a replacement's, with its own

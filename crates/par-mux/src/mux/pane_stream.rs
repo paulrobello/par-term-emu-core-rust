@@ -275,7 +275,7 @@ impl StreamDecoder {
                 self.fence = None;
                 Some(StreamEvent::Respawned)
             }
-            TmuxNotification::Exit => Some(StreamEvent::Closed),
+            TmuxNotification::Exit { .. } => Some(StreamEvent::Closed),
             _ => None,
         }
     }

@@ -242,7 +242,12 @@ pub enum TmuxNotification {
     },
 
     /// Client exited (only with -CC flag)
-    Exit,
+    /// Arguments: reason (optional)
+    Exit {
+        /// Why tmux ended the client, such as `too far behind`; None for a
+        /// bare `%exit`.
+        reason: Option<String>,
+    },
 
     /// Pane output paused (flow control)
     /// Arguments: pane_id
@@ -473,7 +478,7 @@ impl TmuxNotification {
             Self::ClientDetached { .. } => "client-detached",
             Self::ClientAttached { .. } => "client-attached",
             Self::ClientLeft { .. } => "client-left",
-            Self::Exit => "exit",
+            Self::Exit { .. } => "exit",
             Self::Pause { .. } => "pause",
             Self::ExtendedOutput { .. } => "extended-output",
             Self::Continue { .. } => "continue",

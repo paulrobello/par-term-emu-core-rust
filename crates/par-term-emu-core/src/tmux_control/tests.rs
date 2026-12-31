@@ -362,7 +362,7 @@ fn test_parse_exit() {
     assert_eq!(notifications.len(), 1);
 
     match &notifications[0] {
-        TmuxNotification::Exit => {}
+        TmuxNotification::Exit { reason } => assert_eq!(*reason, None),
         _ => panic!("Expected Exit notification"),
     }
 }
@@ -377,7 +377,7 @@ fn test_parse_multiple_lines() {
         &notifications[0],
         TmuxNotification::SessionsChanged
     ));
-    assert!(matches!(&notifications[1], TmuxNotification::Exit));
+    assert!(matches!(&notifications[1], TmuxNotification::Exit { .. }));
 }
 
 #[test]
@@ -586,7 +586,10 @@ fn test_notification_type() {
         TmuxNotification::SessionsChanged.notification_type(),
         "sessions-changed"
     );
-    assert_eq!(TmuxNotification::Exit.notification_type(), "exit");
+    assert_eq!(
+        TmuxNotification::Exit { reason: None }.notification_type(),
+        "exit"
+    );
     assert_eq!(
         TmuxNotification::AgentTelemetryChanged {
             pane_id: "%1".to_string(),
@@ -870,7 +873,7 @@ fn malformed_known_notifications_are_dropped_and_parsing_continues() {
         let parsed = parser.parse(format!("{line}\n%exit\n").as_bytes());
         assert_eq!(
             parsed,
-            vec![TmuxNotification::Exit],
+            vec![TmuxNotification::Exit { reason: None }],
             "`{line}` must be dropped and the next line still parse"
         );
     }
@@ -1344,7 +1347,7 @@ fn an_unended_line_is_bounded_and_the_next_line_parses() {
     }
     let got = parser.parse(b"tail\n%exit\n");
     assert_eq!(got.len(), 1, "{got:?}");
-    assert!(matches!(got[0], TmuxNotification::Exit), "{got:?}");
+    assert!(matches!(got[0], TmuxNotification::Exit { .. }), "{got:?}");
 
     // A line that arrives whole is not held, so no limit applies.
     let mut line = b"%output %1 ".to_vec();
@@ -1447,7 +1450,10 @@ fn dropping_control_state_closes_the_open_reply_block() {
         let mut parser = TmuxControlParser::new(true);
         parser.parse(b"%begin 1 5 1\n");
         reset(&mut parser);
-        assert_eq!(parser.parse(b"%exit\n"), [TmuxNotification::Exit]);
+        assert_eq!(
+            parser.parse(b"%exit\n"),
+            [TmuxNotification::Exit { reason: None }]
+        );
     }
 }
 

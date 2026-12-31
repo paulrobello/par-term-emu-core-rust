@@ -79,7 +79,8 @@ pub struct PyTmuxNotification {
 
     /// The agent state's message (the blocked reason, for
     /// `agent-state-changed`; the `notification` type's body rides here
-    /// too). None when the daemon sent no `msg=` token or empty body
+    /// too), and the reason of `exit`. None when the daemon sent no `msg=`
+    /// token or empty body, and for a bare `%exit`
     pub message: Option<String>,
 
     /// For `output`, the line's `gen=` stamp (None when the line has none):
@@ -246,7 +247,7 @@ impl From<&crate::tmux_control::TmuxNotification> for PyTmuxNotification {
             ClientDetached { client => client: own };
             ClientAttached { client => client: own };
             ClientLeft { client => client: own, session_id => session_id: opt, window_id => window_id: opt };
-            Exit;
+            Exit { reason => message: opt };
             AgentStateChanged { pane_id => pane_id: own, agent => name: own, state => value: own,
                                 source => source: own, ws => workspace_id: nonempty,
                                 msg => message: nonempty };
@@ -627,7 +628,7 @@ mod tests {
                 session_id: Some("s-client-left".to_string()),
                 window_id: Some("w-client-left".to_string()),
             },
-            TmuxNotification::Exit,
+            TmuxNotification::Exit { reason: None },
             TmuxNotification::AgentStateChanged {
                 pane_id: "p-agent-state".to_string(),
                 agent: "agent-state".to_string(),
@@ -777,7 +778,7 @@ mod tests {
                 TmuxNotification::ClientDetached { .. } => (),
                 TmuxNotification::ClientAttached { .. } => (),
                 TmuxNotification::ClientLeft { .. } => (),
-                TmuxNotification::Exit => (),
+                TmuxNotification::Exit { .. } => (),
                 TmuxNotification::AgentStateChanged { .. } => (),
                 TmuxNotification::AgentReleased { .. } => (),
                 TmuxNotification::AgentTelemetryChanged { .. } => (),
