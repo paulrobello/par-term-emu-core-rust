@@ -306,3 +306,42 @@ describe('VPR stops at the bottom margin', () => {
   });
 });
 
+
+describe('CSI S sends the top lines to the history', () => {
+  const lines = 'one\r\ntwo\r\nthree';
+
+  it.each([
+    ['the whole screen', ''],
+    ['margins 1-3', '\x1b[1;3r'],
+  ])('with %s', async (_name, margins) => {
+    const term = await sized(`${lines}${margins}\x1b[2;2H\x1b[2S`);
+    expect(history(term)).toEqual(['one', 'two']);
+    expect(rows(term)[0]).toBe('three');
+    expect(cursor(term)).toEqual([1, 1]);
+  });
+
+  it('counts no more than the region has rows', async () => {
+    expect((await sized(`${lines}\x1b[1;3r\x1b[99S`)).buffer.active.baseY).toBe(3);
+  });
+
+  it('keeps the background of the pen on the new lines', async () => {
+    expect(backgrounds(await sized('\x1b[44m\x1b[2S', 4))).toEqual(['-', '-', 4, 4]);
+  });
+
+  it('leaves no history from the alternate screen or a lower region', async () => {
+    expect((await sized(`\x1b[?1049h${lines}\x1b[2S`)).buffer.active.baseY).toBe(0);
+    const term = await sized(`${lines}\x1b[2;4r\x1b[2S`);
+    expect(term.buffer.active.baseY).toBe(0);
+    expect(rows(term).slice(0, 4)).toEqual(['one', '', '', '']);
+  });
+
+  it('does not move a reader who has scrolled up', async () => {
+    const term = await sized(`${'x\r\n'.repeat(20)}`);
+    term.scrollLines(-5);
+    const top = term.buffer.active.viewportY;
+    await new Promise<void>((done) => term.write('\x1b[2S', done));
+    expect(term.buffer.active.viewportY).toBe(top);
+    expect(term.buffer.active.baseY).toBeGreaterThan(top + 5);
+  });
+});
+

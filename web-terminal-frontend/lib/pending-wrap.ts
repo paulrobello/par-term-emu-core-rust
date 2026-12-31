@@ -13,6 +13,7 @@ type Params = (number | number[])[];
 interface Core {
   _bufferService?: {
     cols: number;
+    scroll(eraseAttr: unknown): void;
     buffer: {
       x: number;
       y: number;
@@ -42,6 +43,7 @@ interface Core {
     cursorCharAbsolute(params: unknown): boolean;
     hPositionRelative(params: unknown): boolean;
     charPosAbsolute(params: unknown): boolean;
+    _eraseAttrData(): unknown;
     _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
@@ -54,6 +56,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   const parser = input?._parser;
   if (
     !service?.buffer ||
+    typeof service.scroll !== 'function' ||
     !input ||
     typeof parser?.setExecuteHandler !== 'function' ||
     [
@@ -74,6 +77,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       input.cursorCharAbsolute,
       input.hPositionRelative,
       input.charPosAbsolute,
+      input._eraseAttrData,
     ].some((method) => typeof method !== 'function')
   ) {
     return;
@@ -257,4 +261,14 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
   }
   // VPR: the server moves as CUD does, which stops at the bottom margin.
   term.parser.registerCsiHandler({ final: 'e' }, (params) => relative((p) => input.cursorDown(p), params));
+
+  const count = (params: Params): number => Number(params[0]) || 1;
+  // SU: lines leaving a region that starts at the first row go to the history,
+  // by the path of a line feed. xterm.js drops them.
+  term.parser.registerCsiHandler({ final: 'S' }, (params) => {
+    if (term.buffer.active.type === 'alternate' || service.buffer.scrollTop !== 0) return false;
+    const lines = Math.min(count(params), service.buffer.scrollBottom + 1);
+    for (let i = 0; i < lines; i++) service.scroll(input._eraseAttrData());
+    return true;
+  });
 }
