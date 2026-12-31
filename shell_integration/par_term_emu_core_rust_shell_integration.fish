@@ -136,9 +136,8 @@ if begin; status --is-interactive; and \
     # Example:
     #   function par_term_emu_print_user_vars
     #     set -l git_branch (git branch --show-current 2>/dev/null)
-    #     if test -n "$git_branch"
-    #       par_term_emu_set_user_var git_branch $git_branch
-    #     end
+    #     # Send it when empty too: that clears the variable
+    #     par_term_emu_set_user_var git_branch "$git_branch"
     #   end
     if functions -q -- par_term_emu_print_user_vars
       par_term_emu_print_user_vars

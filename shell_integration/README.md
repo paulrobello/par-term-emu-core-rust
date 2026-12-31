@@ -103,27 +103,23 @@ You can define custom variables that the terminal can access. This is useful for
 
 #### Bash/Zsh
 
-Define a `par_term_emu_print_user_vars` function:
+Define a `par_term_emu_print_user_vars` function. The terminal keeps a variable
+until it is sent again, so send each one at every prompt: an empty value clears
+it.
 
 ```bash
 # Add to your .bashrc or .zshrc
 par_term_emu_print_user_vars() {
   # Set git branch
   local git_branch=$(git branch --show-current 2>/dev/null)
-  if [ -n "$git_branch" ]; then
-    par_term_emu_set_user_var "git_branch" "$git_branch"
-  fi
+  par_term_emu_set_user_var "git_branch" "$git_branch"
 
   # Set kubernetes context
   local k8s_context=$(kubectl config current-context 2>/dev/null)
-  if [ -n "$k8s_context" ]; then
-    par_term_emu_set_user_var "k8s_context" "$k8s_context"
-  fi
+  par_term_emu_set_user_var "k8s_context" "$k8s_context"
 
   # Set Python virtual environment
-  if [ -n "$VIRTUAL_ENV" ]; then
-    par_term_emu_set_user_var "venv" "$(basename $VIRTUAL_ENV)"
-  fi
+  par_term_emu_set_user_var "venv" "$(basename "${VIRTUAL_ENV-}")"
 }
 ```
 
@@ -134,20 +130,14 @@ par_term_emu_print_user_vars() {
 function par_term_emu_print_user_vars
   # Set git branch
   set -l git_branch (git branch --show-current 2>/dev/null)
-  if test -n "$git_branch"
-    par_term_emu_set_user_var git_branch $git_branch
-  end
+  par_term_emu_set_user_var git_branch "$git_branch"
 
   # Set kubernetes context
   set -l k8s_context (kubectl config current-context 2>/dev/null)
-  if test -n "$k8s_context"
-    par_term_emu_set_user_var k8s_context $k8s_context
-  end
+  par_term_emu_set_user_var k8s_context "$k8s_context"
 
   # Set Python virtual environment
-  if set -q VIRTUAL_ENV
-    par_term_emu_set_user_var venv (basename $VIRTUAL_ENV)
-  end
+  par_term_emu_set_user_var venv (basename "$VIRTUAL_ENV")
 end
 ```
 

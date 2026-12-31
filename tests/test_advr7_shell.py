@@ -3,13 +3,21 @@
 A shell that is not installed is skipped.
 """
 
+import base64
 import os
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from conftest import WAIT
 from test_advr3_shell import (
+    FISH,
     PROMPT_END,
+    SCRIPTS,
+    SI,
     ZSH,
     Shell,
     _bash_rc,
@@ -140,3 +148,85 @@ def test_zsh_precmd_hooks_never_see_the_marks(tmp_path: Path) -> None:
 
     for out in outs:
         assert b"SEEN" not in out and out.count(b"(env) ") == 1, outs
+
+
+# r7-embed-05
+def _readme_user_vars(language: str) -> str:
+    text = (SI / "README.md").read_text()
+    blocks = re.findall(rf"```{language}\n(.*?)```", text, re.S)
+    (block,) = [b for b in blocks if "git branch --show-current" in b]
+    return block
+
+
+def _user_vars(out: bytes) -> dict[str, str]:
+    """The last value of each user variable in the output."""
+    found = re.findall(rb"\x1b\]1337;SetUserVar=([^=]*)=([^\x07]*)\x07", out)
+    return {k.decode(): base64.b64decode(v).decode() for k, v in found}
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_readme_user_vars_example(shell: str, tmp_path: Path) -> None:
+    exe = {"bash": shutil.which("bash"), "zsh": ZSH, "fish": FISH}[shell]
+    git = shutil.which("git", path="/usr/bin:/bin")
+    if exe is None or git is None:
+        pytest.skip(f"needs {shell} and git")
+    repo = tmp_path / "repo"
+    subprocess.run([git, "init", "-q", str(repo)], check=True, timeout=WAIT)
+    subprocess.run(
+        [git, "-C", str(repo), "symbolic-ref", "HEAD", "refs/heads/topic"],
+        check=True,
+        timeout=WAIT,
+    )
+
+    block = _readme_user_vars("fish" if shell == "fish" else "bash")
+    script = tmp_path / "vars"
+    calls = [
+        "cd repo",
+        "export VIRTUAL_ENV='/x/a b c/env'",
+        "par_term_emu_print_user_vars",
+        "cd ..",
+        "unset VIRTUAL_ENV",
+        "par_term_emu_print_user_vars",
+    ]
+    if shell == "fish":
+        calls[1] = "set -gx VIRTUAL_ENV '/x/a b c/env'"
+        calls[4] = "set -e VIRTUAL_ENV"
+    # The integration installs in an interactive shell only; its setter is all
+    # the example needs
+    source = SCRIPTS[shell].read_text()
+    if shell == "fish":
+        setter = re.search(
+            r"^ *function par_term_emu_set_user_var\n.*?^  end$", source, re.M | re.S
+        )
+        strip = "function par_term_emu_strip_controls; echo $argv; end"
+    else:
+        setter = re.search(
+            r"^ *(?:function )?par_term_emu_set_user_var\(\) \{.*?^ *\}$",
+            source,
+            re.M | re.S,
+        )
+        name = "__par_term_emu" if shell == "bash" else "par_term_emu"
+        out_var = "__par_term_emu_clean" if shell == "bash" else "REPLY"
+        strip = f'{name}_strip_controls() {{ {out_var}=$1; }}'
+    assert setter, source
+    script.write_text("\n".join([strip, setter.group(0), block, *calls]) + "\n")
+    flags = {"bash": ["--norc"], "zsh": ["-f"], "fish": ["--no-config"]}[shell]
+
+    def run(upto: int) -> tuple[dict[str, str], bytes]:
+        lines = script.read_text().splitlines()
+        part = tmp_path / "part"
+        part.write_text("\n".join(lines[: len(lines) - len(calls) + upto]) + "\n")
+        done = subprocess.run(
+            [exe, *flags, str(part)],
+            cwd=tmp_path,
+            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            timeout=WAIT,
+        )
+        return _user_vars(done.stdout), done.stderr
+
+    inside, err = run(3)
+    assert inside["git_branch"] == "topic" and inside["venv"] == "env", (inside, err)
+    assert b"basename" not in err, err
+    outside, err = run(len(calls))
+    assert outside["git_branch"] == "" and outside["venv"] == "", (outside, err)
