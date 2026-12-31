@@ -45,6 +45,12 @@ const COMPRESSION_THRESHOLD: usize = 256;
 /// cap: Decompressed bytes accepted from one zlib-compressed streaming frame.
 pub(crate) const MAX_DECOMPRESSED_SIZE: usize = 9 * 1024 * 1024;
 
+/// A screen is sent whole, so this holds the largest accepted pane (1000x500)
+/// with its colours; the web client uses the same value.
+///
+/// cap: Decompressed bytes accepted from one zlib-compressed server frame by a client.
+const MAX_SERVER_DECOMPRESSED_SIZE: usize = 64 * 1024 * 1024;
+
 /// Wire format flags
 const FLAG_UNCOMPRESSED: u8 = 0x00;
 const FLAG_COMPRESSED: u8 = 0x01;
@@ -78,8 +84,10 @@ pub fn encode_client_message(msg: &AppClientMessage) -> Result<Vec<u8>> {
 }
 
 /// Decode a server message from binary format
+///
+/// A compressed payload may decompress to at most 64 MiB.
 pub fn decode_server_message(data: &[u8]) -> Result<AppServerMessage> {
-    let payload = decode_with_decompression(data)?;
+    let payload = decode_with_decompression(data, MAX_SERVER_DECOMPRESSED_SIZE)?;
     let proto_msg = pb::ServerMessage::decode(&*payload)
         .map_err(|e| StreamingError::InvalidMessage(format!("Protobuf decode error: {}", e)))?;
 
@@ -87,8 +95,10 @@ pub fn decode_server_message(data: &[u8]) -> Result<AppServerMessage> {
 }
 
 /// Decode a client message from binary format
+///
+/// A compressed payload may decompress to at most 9 MiB.
 pub fn decode_client_message(data: &[u8]) -> Result<AppClientMessage> {
-    let payload = decode_with_decompression(data)?;
+    let payload = decode_with_decompression(data, MAX_DECOMPRESSED_SIZE)?;
     let proto_msg = pb::ClientMessage::decode(&*payload)
         .map_err(|e| StreamingError::InvalidMessage(format!("Protobuf decode error: {}", e)))?;
 
@@ -124,10 +134,10 @@ fn encode_with_compression(payload: &[u8]) -> Result<Vec<u8>> {
 
 /// Internal: decode payload with optional decompression
 ///
-/// Decompressed output is capped at [`MAX_DECOMPRESSED_SIZE`] to mitigate
+/// Decompressed output is capped at `limit` to mitigate
 /// zip-bomb denial of service. Reads from the decoder in fixed chunks and
 /// bails as soon as the cap is exceeded.
-fn decode_with_decompression(data: &[u8]) -> Result<Vec<u8>> {
+fn decode_with_decompression(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     if data.is_empty() {
         return Err(StreamingError::InvalidMessage("Empty message".into()));
     }
@@ -147,10 +157,10 @@ fn decode_with_decompression(data: &[u8]) -> Result<Vec<u8>> {
             if read == 0 {
                 break;
             }
-            if decompressed.len() + read > MAX_DECOMPRESSED_SIZE {
+            if decompressed.len() + read > limit {
                 return Err(StreamingError::InvalidMessage(format!(
                     "Decompressed payload exceeds {} byte limit",
-                    MAX_DECOMPRESSED_SIZE
+                    limit
                 )));
             }
             decompressed.extend_from_slice(&chunk[..read]);
@@ -1580,5 +1590,32 @@ mod tests {
         };
         assert_eq!(scope, "recent");
         assert_eq!(max_commands, Some(10));
+    }
+
+    #[test]
+    fn a_server_message_over_the_client_limit_decodes() {
+        // A 1000x300 pane of coloured cells is about 11.5 MB.
+        let msg = AppServerMessage::output("x".repeat(12 * 1024 * 1024));
+        let encoded = encode_server_message(&msg).unwrap();
+        let AppServerMessage::Output { data, .. } = decode_server_message(&encoded).unwrap() else {
+            panic!("Wrong message type");
+        };
+        assert_eq!(data.len(), 12 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_server_message_over_64_mib_is_refused() {
+        let msg = AppServerMessage::output("x".repeat(64 * 1024 * 1024 + 1));
+        let encoded = encode_server_message(&msg).unwrap();
+        let error = decode_server_message(&encoded).unwrap_err();
+        assert!(error.to_string().contains("67108864 byte limit"), "{error}");
+    }
+
+    #[test]
+    fn a_client_message_over_9_mib_is_refused() {
+        let msg = AppClientMessage::input("x".repeat(9 * 1024 * 1024 + 1));
+        let encoded = encode_client_message(&msg).unwrap();
+        let error = decode_client_message(&encoded).unwrap_err();
+        assert!(error.to_string().contains("9437184 byte limit"), "{error}");
     }
 }
