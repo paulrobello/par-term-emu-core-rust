@@ -4,51 +4,26 @@ use crate::color::Color;
 use crate::unicode_width_config::{str_width, WidthConfig};
 
 /// Strip all ANSI escape sequences from text
+///
+/// Uses the parser the terminal uses, so what stays is what a terminal prints,
+/// plus the control characters it executes (newlines, tabs, ...). A sequence
+/// left unfinished at the end is dropped.
 pub fn strip_ansi(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
+    let mut printed = Printed(String::with_capacity(text.len()));
+    vte::Parser::new().advance(&mut printed, text.as_bytes());
+    printed.0
+}
 
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            // Check for CSI sequence
-            if chars.peek() == Some(&'[') {
-                chars.next(); // consume '['
-                              // Skip until we hit a letter (sequence terminator)
-                while let Some(&next_c) = chars.peek() {
-                    chars.next();
-                    if next_c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            // Check for OSC sequence
-            else if chars.peek() == Some(&']') {
-                chars.next(); // consume ']'
-                              // Skip until ST (ESC \ or BEL)
-                while let Some(next_c) = chars.next() {
-                    if next_c == '\x07' {
-                        break; // BEL
-                    }
-                    if next_c == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next(); // consume '\'
-                        break; // ST
-                    }
-                }
-            }
-            // Other escape sequences
-            else if let Some(&next_c) = chars.peek() {
-                chars.next();
-                if !next_c.is_ascii_alphabetic() {
-                    // Two-byte sequence, skip one more
-                    chars.next();
-                }
-            }
-        } else {
-            result.push(c);
-        }
+struct Printed(String);
+
+impl vte::Perform for Printed {
+    fn print(&mut self, c: char) {
+        self.0.push(c);
     }
 
-    result
+    fn execute(&mut self, byte: u8) {
+        self.0.push(char::from(byte));
+    }
 }
 
 /// Measure text width without ANSI codes (accounts for wide characters)
@@ -301,6 +276,27 @@ mod tests {
             "beforeboldafter"
         );
         assert_eq!(strip_ansi("\x1b[31m\x1b[1m\x1b[0m"), "");
+    }
+
+    #[test]
+    fn test_strip_ansi_keeps_what_follows_a_sequence() {
+        for (input, shown) in [
+            ("\x1b7hello\x1b8", "hello"),
+            ("\x1b=ab\x1b>cd", "abcd"),
+            ("\x1b[3~xy", "xy"),
+            ("\x1b[2@hello", "hello"),
+            ("\x1bP$qm\x1b\\text", "text"),
+            ("\x1b_Ga=q;AAAA\x1b\\text", "text"),
+            ("\x1bXsos\x1b\\a\x1b^pm\x1b\\b", "ab"),
+            ("\x1b[3\x18ok", "\x18ok"),
+            ("\x1b(Bok", "ok"),
+            ("a\r\n\tb\x08\x07\x0c", "a\r\n\tb\x08\x07\x0c"),
+            ("a\x7fb é 世界", "a\x7fb é 世界"),
+            ("done\x1b[3", "done"),
+            ("done\x1b]0;title", "done"),
+        ] {
+            assert_eq!(strip_ansi(input), shown, "{input:?}");
+        }
     }
 
     #[test]

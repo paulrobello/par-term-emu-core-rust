@@ -5,6 +5,7 @@ the PTY.
 """
 
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -83,7 +84,8 @@ def _session(
             },
         )
     try:
-        _read_prompt(fd)
+        first = _read_prompt(fd)
+        assert first.count(PROMPT_END) == 1, first
         results = []
         for line in lines:
             os.write(fd, line.encode() + b"\n")
@@ -418,3 +420,78 @@ def test_encoding_leaves_an_unset_locale_alone(
     expected = b"LEN=2" if "LC_ALL" in env else b"LEN=1"
     assert expected + b"\r\n" in seen, seen
     assert b"warning" not in seen, seen
+
+
+# Stand-ins that wrap PS1 the way the real terminal scripts do. Their marks end
+# with ST, not BEL: PROMPT_END must be the integration's own mark only.
+# WezTerm: a precmd hook wraps PS1, a preexec hook puts the saved one back if
+# PS1 is still the wrapped one.
+_WEZTERM = r"""
+w_run=
+w_pre() { if [ "$w_run" != 0 ]; then w_save="$PS1"; PS1="\[\e]133;P;k=i\e\\\\\]$PS1\[\e]133;B\e\\\\\]"; w_check="$PS1"; fi; w_run=0; }
+w_exec() { if [ -n "${w_save+1}" ] && [ "${w_check-}" = "$PS1" ]; then PS1="$w_save"; unset w_save; fi; w_run=1; }
+precmd_functions+=(w_pre)
+preexec_functions+=(w_exec)
+"""
+# iTerm2: restore PS1 if unchanged, take a changed one for the user's, wrap it.
+# No preexec runs for an empty line.
+_ITERM2 = r"""
+i_restore() { if [ -n "${i_orig+1}" ] && [ "$PS1" = "$i_prev" ]; then PS1="$i_orig"; fi; }
+i_pre() { i_restore; [ "$PS1" = "${i_prev-}" ] || i_orig="$PS1"; PS1="\[\e]133;A\e\\\\\]$i_orig\[\e]133;B\e\\\\\]"; i_prev="$PS1"; }
+precmd_functions+=(i_pre)
+preexec_functions+=(i_restore)
+"""
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("other", [_WEZTERM, _ITERM2], ids=["wezterm", "iterm2"])
+def test_prompt_keeps_its_size_beside_another_marking_script(
+    bash: str, where: str, other: str, tmp_path: Path
+) -> None:
+    before, after = (other, "") if where == "before" else ("", other)
+    lines = ["true"] * 4 + [""] * 4 + ["true", "", "echo SIZE-DONE"]
+    results = _session(bash, tmp_path, before, lines, after=after)
+
+    # A prompt runs from the directory report to the end of the input line
+    assert [r.count(PROMPT_END) for r in results] == [1] * len(lines), results
+    stream = b"".join(results)
+    drawn = re.findall(rb"\x1b\]7;file://[^\x07]*\x07(.*?)\n", stream, re.DOTALL)
+    sizes = [len(p) for p in drawn]
+    # _session read the first prompt, and the last one has no input line yet
+    assert len(sizes) == len(lines) - 1, stream
+    # sizes[n] is the prompt at which lines[n + 1] was typed
+    commands, empty = sizes[1:3], sizes[4:7]
+    assert len(set(commands)) == 1, sizes
+    assert len(set(empty)) == 1, sizes
+    assert sizes[8] == empty[0], sizes
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    "before",
+    [
+        "export PS0='[run]'\nexport PROMPT_COMMAND=:",
+        (
+            "bash_preexec_imported=defined\n__bp_interactive_mode() { :; }\n"
+            "export PROMPT_COMMAND=__bp_interactive_mode"
+        ),
+    ],
+    ids=["exported", "beside-bash-preexec"],
+)
+@pytest.mark.parametrize("when", ["at-a-prompt", "from-the-rc"])
+def test_shell_without_the_functions_gets_no_hook_names(
+    bash: str, before: str, when: str, tmp_path: Path
+) -> None:
+    # As tmux or `bash --norc` would be: the environment, none of the functions
+    nested = 'echo true | TERM=screen "$BASH" --norc -i 2>"$HOME/err"'
+    if "bash_preexec" in before:
+        # Its stand-in function does not exist in the nested shell by design
+        before += "\nexport -f __bp_interactive_mode"
+    after = nested if when == "from-the-rc" else ""
+    lines = [nested if when == "at-a-prompt" else "true"]
+    _session(bash, tmp_path, before, lines, after=after)
+
+    err = (tmp_path / "err").read_text(errors="replace")
+    assert "exit" in err, err  # it ran as an interactive shell to the end
+    assert "__par_term_emu" not in err and "__bp_precmd" not in err, err

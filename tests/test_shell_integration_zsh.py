@@ -1,6 +1,7 @@
 """The zsh shell integration, driven through a real interactive zsh."""
 
 import os
+import re
 import select
 import shutil
 import sys
@@ -38,13 +39,17 @@ def _read_prompt(fd: int) -> bytes:
 
 
 def _session(
-    home: Path, before: str, lines: list[str], locale: str = "en_US.UTF-8"
+    home: Path,
+    before: str,
+    lines: list[str],
+    locale: str = "en_US.UTF-8",
+    after: str = "",
 ) -> list[bytes]:
     """Return what the first prompt and then each line produced."""
     import pty
 
     assert ZSH is not None
-    (home / ".zshrc").write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n')
+    (home / ".zshrc").write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(
@@ -157,3 +162,38 @@ def test_encoding_leaves_an_unset_locale_alone(variable: str, tmp_path: Path) ->
         os.close(fd)
         os.waitpid(pid, 0)
     assert b"LEN=1\r\n" in seen, seen
+
+
+# Stand-in that wraps PS1 the way WezTerm's and iTerm2's zsh scripts do: a
+# precmd hook wraps it, a preexec hook puts the saved one back if unchanged. Its
+# marks end with ST, not BEL: PROMPT_END must be the integration's own mark only.
+_WRAPPER = r"""
+w_run=
+w_pre() { if [[ "$w_run" != 0 ]]; then w_save="$PS1"; PS1=$'%{\e]133;P;k=i\e\\%}'$PS1$'%{\e]133;B\e\\%}'; w_check="$PS1"; fi; w_run=0 }
+w_exec() { if [[ -n "${w_save+1}" && "${w_check-}" == "$PS1" ]]; then PS1="$w_save"; unset w_save; fi; w_run=1 }
+precmd_functions+=(w_pre)
+preexec_functions+=(w_exec)
+"""
+
+
+@pytest.mark.parametrize("options", ["", "setopt ksharrays nounset"])
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_prompt_keeps_its_size_beside_another_marking_script(
+    where: str, options: str, tmp_path: Path
+) -> None:
+    # nounset would stop the stand-in itself on its unset variables
+    other = "w_save= w_check=\n" + _WRAPPER if options else _WRAPPER
+    rc = f"{options}\n{other if where == 'before' else ''}"
+    lines = ["true"] * 4 + [""] * 4 + ["echo SIZE-DONE"]
+    after = other if where == "after" else ""
+    results = _session(tmp_path, rc, lines, after=after)
+
+    # One result per prompt, the first one included
+    assert [r.count(PROMPT_END) for r in results] == [1] * (len(lines) + 1), results
+    stream = b"".join(results)
+    drawn = re.findall(rb"\x1b\]7;file://[^\x07]*\x07(.*?)\n", stream, re.DOTALL)
+    sizes = [len(p) for p in drawn]
+    # The last prompt has no input line yet
+    assert len(sizes) == len(lines), stream
+    assert len(set(sizes[2:4])) == 1, sizes
+    assert len(set(sizes[5:8])) == 1, sizes

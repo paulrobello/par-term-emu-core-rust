@@ -99,11 +99,8 @@ impl Terminal {
         content: String,
         label: Option<String>,
     ) {
-        let content = if content.len() > MAX_CLIPBOARD_CONTENT_SIZE {
-            content[..MAX_CLIPBOARD_CONTENT_SIZE].to_string()
-        } else {
-            content
-        };
+        let mut content = content;
+        content.truncate(content.floor_char_boundary(MAX_CLIPBOARD_CONTENT_SIZE));
 
         let entry = ClipboardEntry {
             content,

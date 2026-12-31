@@ -269,6 +269,11 @@ By default, shell integration is disabled inside tmux or screen sessions (`TERM`
 export ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX=1
 ```
 
+In bash the integration removes the export attribute from `PROMPT_COMMAND` and
+`PS0`, which hold the names of its functions. A nested shell (tmux, `screen`,
+`bash --norc`) therefore does not inherit your own `PROMPT_COMMAND` or `PS0` text
+and takes it from its startup files.
+
 ## Troubleshooting
 
 ### Integration not working
@@ -298,8 +303,13 @@ If you already use bash-preexec or have custom DEBUG traps:
 1. Source shell integration **after** other prompt customizations. In zsh, and
    in bash beside bash-preexec, a `precmd` hook added later that sets `PS1`
    leaves the first prompt unmarked.
-2. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
-3. In bash, your `DEBUG` trap does not run for the script's own commands, the
+2. Other scripts that mark `PS1` (WezTerm's, iTerm2's, VS Code's) can be
+   sourced before or after this one. The integration takes its marks off `PS1`
+   ahead of the other hooks. A hook that is later put at the front of
+   `preexec_functions` or `precmd_functions` still sees them, and the prompt can
+   then grow.
+3. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
+4. In bash, your `DEBUG` trap does not run for the script's own commands, the
    last `PROMPT_COMMAND` entry included, so a trap that waits for that entry to
    find the prompt does not see it. liquidprompt is handled.
 

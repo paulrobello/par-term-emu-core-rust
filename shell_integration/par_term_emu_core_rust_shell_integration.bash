@@ -775,6 +775,10 @@ function __par_term_emu_prompt_command () {
     # Build PS1 with markers
     PS1="\[$mark\]$PAR_TERM_EMU_ORIG_PS1\[$suffix\]"
     PAR_TERM_EMU_PREV_PS1="$PS1"
+
+    # Both name our functions. Exported by the user, they would hand those to
+    # shells that lack them, which print errors at every prompt.
+    export -n PROMPT_COMMAND PS0
 }
 
 # A theme's precmd hook runs behind the prompt function at the first prompt and
@@ -790,8 +794,13 @@ __par_term_emu_first_prompt() {
     __par_term_emu_prompt_command
 }
 
-# Install our functions
-preexec_functions+=(__par_term_emu_preexec)
+# Install our functions. PS1 loses our marks ahead of every other hook: a script
+# that wraps PS1 too (WezTerm's, iTerm2's) then finds its own text, not ours
+# around it. The ${a[@]+...} form is for bash 3.2 under set -u.
+preexec_functions=(__par_term_emu_restore_ps1
+    ${preexec_functions[@]+"${preexec_functions[@]}"} __par_term_emu_preexec)
+precmd_functions=(__par_term_emu_restore_ps1
+    ${precmd_functions[@]+"${precmd_functions[@]}"})
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
 # prompt function to it, ahead of __bp_interactive_mode.
 if ! declare -F __bp_arrange_prompt_command > /dev/null; then
@@ -830,6 +839,10 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
     fi
     unset __par_term_emu_head __par_term_emu_tail __par_term_emu_placed __par_term_emu_i
 fi
+
+# As at the end of the prompt function: a line behind this script in .bashrc can
+# start tmux before the first prompt
+export -n PROMPT_COMMAND
 
 # Send initial state
 par_term_emu_print_state_data
