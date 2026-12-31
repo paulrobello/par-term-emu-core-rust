@@ -63,6 +63,9 @@ impl TmuxControlParser {
     }
 
     /// Enable or disable control mode
+    ///
+    /// Enabling it also enables auto-detect, so the mode ends at `%exit` (see
+    /// [`parse`](Self::parse)).
     pub fn set_control_mode(&mut self, enabled: bool) {
         self.control_mode = enabled;
         if !enabled {
@@ -114,54 +117,91 @@ impl TmuxControlParser {
     /// 1. Return any data before `%begin` as TerminalOutput
     /// 2. Switch to control mode
     /// 3. Parse the remaining data as tmux control protocol
+    ///
+    /// With auto-detect on, control mode ends at a `%exit` line outside a
+    /// reply block: what follows it, in the same read or a later one, is
+    /// terminal output again, and a later opener switches the mode back on.
+    /// Without auto-detect (a parser from `new(true)` that never had the mode
+    /// or detection set) every byte stays control protocol.
     pub fn parse(&mut self, data: &[u8]) -> Vec<TmuxNotification> {
-        if !self.control_mode {
-            // Not in control mode yet
+        if !self.control_mode && !self.auto_detect {
             if data.is_empty() {
                 return Vec::new();
             }
-
-            if self.auto_detect {
-                return self.detect(data);
-            }
-
             let mut output = self.take_held();
             output.extend_from_slice(data);
             return vec![TmuxNotification::TerminalOutput { data: output }];
         }
 
-        // Control mode is enabled, parse as tmux protocol
-        self.line_buffer.append(&mut self.held);
-        self.parse_control_data(data)
-    }
-
-    /// Pass terminal output through until an opener switches control mode on.
-    /// An opener may arrive over any number of reads.
-    fn detect(&mut self, data: &[u8]) -> Vec<TmuxNotification> {
-        let mut buf = std::mem::take(&mut self.held);
-        buf.extend_from_slice(data);
-
-        let (output, control) = match self.find_opener(&buf) {
-            Opener::Found { output, control } => (output, Some(control)),
-            Opener::Partial(at) => {
-                self.held = buf.split_off(at);
-                (at, None)
-            }
-            Opener::Absent => (buf.len(), None),
-        };
-
         let mut notifications = Vec::new();
-        if output > 0 {
-            self.at_line_start = buf[output - 1] == b'\n';
-            notifications.push(TmuxNotification::TerminalOutput {
-                data: buf[..output].to_vec(),
-            });
+        let mut buf;
+        // How much of `buf` is known to hold no newline.
+        let mut searched = 0;
+        if self.control_mode {
+            let mut data = data;
+            buf = std::mem::take(&mut self.line_buffer);
+            searched = self.searched;
+            buf.append(&mut self.held);
+            if self.skipping {
+                match data.iter().position(|&b| b == b'\n') {
+                    Some(newline) => {
+                        data = &data[newline + 1..];
+                        self.skipping = false;
+                    }
+                    None => data = &[],
+                }
+            }
+            buf.extend_from_slice(data);
+        } else {
+            buf = std::mem::take(&mut self.held);
+            buf.extend_from_slice(data);
         }
-        if let Some(control) = control {
-            self.control_mode = true;
-            notifications.extend(self.parse_control_data(&buf[control..]));
+
+        // One read may hold any number of control sessions: walk `buf` by
+        // offset, switching between detection and parsing.
+        let mut at = 0;
+        loop {
+            if !self.control_mode {
+                match self.detect(&buf[at..], &mut notifications) {
+                    Some(control) => at += control,
+                    None => break,
+                }
+            }
+            let consumed = self.parse_control_data(&buf[at..], searched, &mut notifications);
+            at += consumed;
+            searched = 0;
+            if self.control_mode {
+                buf.drain(..at);
+                self.keep_unended(buf);
+                break;
+            }
         }
         notifications
+    }
+
+    /// Pass terminal output through until an opener switches control mode on,
+    /// and say where in `data` the control protocol starts. An opener may
+    /// arrive over any number of reads.
+    fn detect(&mut self, data: &[u8], notifications: &mut Vec<TmuxNotification>) -> Option<usize> {
+        let (output, control) = match self.find_opener(data) {
+            Opener::Found { output, control } => (output, Some(control)),
+            Opener::Partial(at) => {
+                self.held = data[at..].to_vec();
+                (at, None)
+            }
+            Opener::Absent => (data.len(), None),
+        };
+
+        if output > 0 {
+            self.at_line_start = data[output - 1] == b'\n';
+            notifications.push(TmuxNotification::TerminalOutput {
+                data: data[..output].to_vec(),
+            });
+        }
+        if control.is_some() {
+            self.control_mode = true;
+        }
+        control
     }
 
     /// The first opener, or possible start of one: `%begin` at the start of a
@@ -205,29 +245,22 @@ impl TmuxControlParser {
         }
     }
 
-    /// Parse data as tmux control protocol
-    fn parse_control_data(&mut self, data: &[u8]) -> Vec<TmuxNotification> {
-        let mut notifications = Vec::new();
-
-        let mut data = data;
-        if self.skipping {
-            let Some(newline) = data.iter().position(|&b| b == b'\n') else {
-                return notifications;
-            };
-            data = &data[newline + 1..];
-            self.skipping = false;
-        }
-
-        // Append new data to the line buffer
-        self.line_buffer.extend_from_slice(data);
-
+    /// Parse the complete lines of `data` as tmux control protocol and return
+    /// how many bytes they took. With auto-detect on, a `%exit` line outside
+    /// a reply block ends control mode and nothing behind it is read here.
+    fn parse_control_data(
+        &mut self,
+        data: &[u8],
+        searched: usize,
+        notifications: &mut Vec<TmuxNotification>,
+    ) -> usize {
         // Process complete lines
         let mut start = 0;
-        let mut from = self.searched;
-        while let Some(found) = self.line_buffer[from..].iter().position(|&b| b == b'\n') {
+        let mut from = searched;
+        while let Some(found) = data[from..].iter().position(|&b| b == b'\n') {
             let newline = from + found;
             // Without the newline, and without the \r tmux sends before it
-            let line = &self.line_buffer[start..newline];
+            let line = &data[start..newline];
             let line = line.strip_suffix(b"\r").unwrap_or(line);
 
             if let Some(open) = self.reply {
@@ -247,13 +280,25 @@ impl TmuxControlParser {
                     if let TmuxNotification::Begin { command_number, .. } = notification {
                         self.reply = Some(command_number);
                     }
+                    let exit = matches!(notification, TmuxNotification::Exit);
                     notifications.push(notification);
+                    if exit && self.auto_detect {
+                        self.control_mode = false;
+                        self.searched = 0;
+                        self.at_line_start = true;
+                        return newline + 1;
+                    }
                 }
             }
             start = newline + 1;
             from = start;
         }
-        self.line_buffer.drain(..start);
+        start
+    }
+
+    /// Keep the unended line for the next read.
+    fn keep_unended(&mut self, line: Vec<u8>) {
+        self.line_buffer = line;
         self.searched = self.line_buffer.len();
 
         if self.line_buffer.len() > MAX_UNENDED_LINE {
@@ -261,8 +306,6 @@ impl TmuxControlParser {
             self.searched = 0;
             self.skipping = true;
         }
-
-        notifications
     }
 
     /// Unescape tmux output data (octal escape sequences)

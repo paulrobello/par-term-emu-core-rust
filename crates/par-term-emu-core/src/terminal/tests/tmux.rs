@@ -30,3 +30,17 @@ fn test_tmux_control_mode_suppresses_raw_protocol() {
     let notifications = term.drain_tmux_notifications();
     assert!(notifications.len() >= 2);
 }
+
+#[test]
+fn test_tmux_control_mode_ends_at_exit() {
+    let mut term = Terminal::new(80, 24);
+    term.set_tmux_control_mode(true);
+
+    term.process(b"%begin 1 1 0\n%end 1 1 0\n%exit\r\n\x1b\\  two\r\n");
+    term.process(b"%5 line\r\n");
+
+    assert!(!term.is_tmux_control_mode());
+    let content = term.content();
+    assert!(content.starts_with("  two"), "{content:?}");
+    assert!(content.contains("%5 line"), "{content:?}");
+}
