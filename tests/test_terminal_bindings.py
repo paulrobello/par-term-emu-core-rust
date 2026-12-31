@@ -250,7 +250,7 @@ class TestColorOperations:
         term.process_str("\x1b[38;5;123m256 Color")
 
         color = term.get_fg_color(0, 0)
-        assert color == (102, 255, 255)
+        assert color == (135, 255, 255)
 
     def test_color_reset(self):
         """Test color reset to defaults"""

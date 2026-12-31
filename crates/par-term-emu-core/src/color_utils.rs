@@ -6,7 +6,7 @@
 //! - Color space conversions (RGB, HSL)
 //! - WCAG contrast ratio calculations
 
-use crate::color::Color;
+use crate::color::{Color, CUBE_LEVELS};
 
 /// Calculate perceived brightness of an RGB color using NTSC formula.
 ///
@@ -217,14 +217,13 @@ impl Color {
     pub fn to_ansi_256(&self) -> u8 {
         let (r, g, b) = self.to_rgb();
 
-        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
         let distance = |other: (u8, u8, u8)| {
             let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
             d(r, other.0) + d(g, other.1) + d(b, other.2)
         };
         let level = |v: u8| {
             (0..6u8)
-                .min_by_key(|&i| v.abs_diff(LEVELS[usize::from(i)]))
+                .min_by_key(|&i| v.abs_diff(CUBE_LEVELS[usize::from(i)]))
                 .unwrap_or(0)
         };
 
@@ -232,9 +231,9 @@ impl Color {
         // the grey ramp (232-255, values 8 + 10i).
         let (ri, gi, bi) = (level(r), level(g), level(b));
         let cube = (
-            LEVELS[usize::from(ri)],
-            LEVELS[usize::from(gi)],
-            LEVELS[usize::from(bi)],
+            CUBE_LEVELS[usize::from(ri)],
+            CUBE_LEVELS[usize::from(gi)],
+            CUBE_LEVELS[usize::from(bi)],
         );
         let mean = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
         let step = (mean.saturating_sub(3) / 10).min(23) as u8;
