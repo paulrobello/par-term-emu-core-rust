@@ -594,6 +594,9 @@ impl Terminal {
         self.charset_state.g0_charset = snap.charsets.g0;
         self.charset_state.g1_charset = snap.charsets.g1;
         self.charset_state.active_g = snap.charsets.active_g.min(1);
+        // A viewer of a restored screen is sent the badge with it.
+        self.sync_title_variable();
+        self.badge_state.record_announced();
         // Input this terminal had in progress belongs to the replaced state.
         self.resume_unfinished_input(&snap.unfinished_input);
         // The snapshot is untrusted: REP must not print a control, and the

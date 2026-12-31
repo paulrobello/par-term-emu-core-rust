@@ -83,6 +83,7 @@ impl Terminal {
             }
 
             if let Some(encoded) = data.strip_prefix("SetBadgeFormat=") {
+                self.sync_title_variable();
                 handle_set_badge_format(&mut self.badge_state, &mut self.events, encoded);
             } else if let Some(payload) = data.strip_prefix("SetUserVar=") {
                 handle_set_user_var(&mut self.badge_state, &mut self.events, payload);
@@ -135,6 +136,7 @@ pub(crate) fn handle_set_badge_format(
 
     if encoded.is_empty() {
         badge.badge_format = None;
+        badge.record_announced();
         events.push(crate::terminal::TerminalEvent::BadgeChanged(None));
         debug::log(debug::DebugLevel::Debug, "OSC1337", "Cleared badge format");
         return;
@@ -144,7 +146,8 @@ pub(crate) fn handle_set_badge_format(
         Ok(format) => {
             crate::debug_log!("OSC1337", "Set badge format: {:?}", format);
             badge.badge_format = Some(format.clone());
-            let badge_text = badge.evaluate();
+            badge.record_announced();
+            let badge_text = badge.announced.clone();
             events.push(crate::terminal::TerminalEvent::BadgeChanged(badge_text));
         }
         Err(e) => {

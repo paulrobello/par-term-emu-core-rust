@@ -533,6 +533,8 @@ impl TriggerEngine {
             },
             rows_to_scan,
         );
+        // A `set_variable` action runs outside the parse of a chunk.
+        term.badge_state.announce_change(&mut term.events);
     }
 
     /// Scan the given visible rows of the active grid and run the actions

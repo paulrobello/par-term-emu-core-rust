@@ -1642,6 +1642,10 @@ pub(crate) struct BadgeState {
     pub(crate) badge_format: Option<String>,
     /// Session variables for badge format evaluation
     pub(crate) session_variables: crate::badge::SessionVariables,
+    /// The badge text viewers were last told, or that the host last set.
+    pub(crate) announced: Option<String>,
+    /// Something `evaluate` reads changed since `announced` was compared.
+    pub(crate) changed: bool,
 }
 
 /// cap: Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept.
@@ -1657,6 +1661,25 @@ impl BadgeState {
         self.badge_format
             .as_ref()
             .map(|format| crate::badge::evaluate_badge_format(format, &self.session_variables))
+    }
+
+    /// Take the current text as known to viewers: nothing is announced for it.
+    pub(crate) fn record_announced(&mut self) {
+        self.announced = self.evaluate();
+        self.changed = false;
+    }
+
+    /// Publish `BadgeChanged` if a change since the last comparison altered
+    /// the evaluated text. Several changes make one event.
+    pub(crate) fn announce_change(&mut self, events: &mut EventBroker) {
+        if !std::mem::take(&mut self.changed) || self.badge_format.is_none() {
+            return;
+        }
+        let text = self.evaluate();
+        if text != self.announced {
+            self.announced.clone_from(&text);
+            events.push(TerminalEvent::BadgeChanged(text));
+        }
     }
 
     /// Set a user variable, publishing `UserVarChanged` only when the value changed.
@@ -1678,6 +1701,7 @@ impl BadgeState {
             .custom
             .insert(name.clone(), value.clone());
         if changed {
+            self.changed = true;
             events.push(TerminalEvent::UserVarChanged {
                 name,
                 value,
