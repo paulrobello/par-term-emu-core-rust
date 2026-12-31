@@ -5557,4 +5557,30 @@ fn title_and_name_notifications_carry_the_stored_text() {
             "{expected:?}: {sent:?}"
         );
     }
+
+    // `%session-changed` goes to the issuer alone.
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &h.tree,
+        clients: &h.clients,
+        command_number: 7,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let (tx, rx) = crate::mux::server::client_channel();
+    let issue = |line| tx.send(line).is_ok();
+    let line = "new-session -s 'n\u{202e}s'";
+    let command = parse_command(line).unwrap();
+    assert_ok(&dispatch_command(command, &ctx, None, Some(&issue)));
+    let expected = format!("%session-changed {} ns", h.session_named("ns"));
+    let told: String = rx.try_iter().collect();
+    assert!(
+        told.lines().any(|l| l == expected),
+        "{expected:?}: {told:?}"
+    );
 }

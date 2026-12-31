@@ -90,7 +90,7 @@ pub(super) fn cmd_new_session(
     // until the insert lands. The workspace target resolves here (under
     // the lock, against the tree): an unknown one fails the command before
     // anything spawns.
-    let (name, plan, factory, lazy_workspace) = {
+    let (plan, factory, lazy_workspace) = {
         let mut guard = ctx.tree.lock();
         // A nameless new-session takes the lowest unused numeric name
         // (tmux's default), so repeated nameless creates keep working
@@ -113,7 +113,7 @@ pub(super) fn cmd_new_session(
             plan = plan.with_window_name(window_name);
         }
         let plan = plan.with_cwd(cwd).with_detached(detached);
-        (name, plan, guard.factory(), lazy.then_some(workspace_id))
+        (plan, guard.factory(), lazy.then_some(workspace_id))
     };
     let window_id = plan.window_id;
     let first_pane_id = plan.pane_id;
@@ -142,9 +142,13 @@ pub(super) fn cmd_new_session(
             if detached && displayed != Some(session_id) {
                 return result;
             }
+            // What the tree stored, which is what every later listing shows.
+            let stored = crate::mux::tree::with_tree(ctx.tree, |tree| {
+                tree.session(session_id).map(|session| session.name.clone())
+            });
             result.telling_issuer(TmuxNotification::SessionChanged {
                 session_id: session_id.to_string(),
-                name,
+                name: stored.unwrap_or_default(),
             })
         }
         Err(err) => {

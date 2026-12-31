@@ -467,11 +467,12 @@ pub struct PersistPane {
     /// byte-identically to the pre-change format.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub agent_session: Option<PersistAgentSession>,
-    /// The pane's last cwd (its shell's OSC 7 report, else the child's live
-    /// cwd at capture), so a restore re-lands the pane — and a resumed
+    /// The pane's last cwd, so a restore re-lands the pane — and a resumed
     /// agent — where it left off instead of in the daemon's start
     /// directory. Skipped when absent and defaulted on load, so pre-cwd
-    /// save files still restore.
+    /// save files still restore. It is captured from the shell's OSC 7
+    /// report (for a live pane only when that names this machine), else the
+    /// child's live cwd, else the directory the pane was spawned in.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -481,7 +482,9 @@ pub struct PersistPane {
     /// was an OSC 7 report (a remote shell's report names its host). Restore
     /// seeds it beside the cwd on a held-dead pane so `respawn-pane` still
     /// rejects a remote directory (SEC-128). Skipped when absent and
-    /// defaulted on load, so older save files restore as before.
+    /// defaulted on load, so older save files restore as before. A live pane
+    /// is saved without a remote host, and a restore ignores the cwd of a
+    /// live pane in an older file whose host is not local.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

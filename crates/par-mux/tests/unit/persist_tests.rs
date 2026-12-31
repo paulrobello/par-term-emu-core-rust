@@ -2122,7 +2122,8 @@ fn a_save_file_without_the_dead_fields_loads_alive() {
 }
 
 /// The persisted cwd of a dead pane survives the restore (where
-/// `begin_respawn` reads it) without any spawn-time landing logic.
+/// `respawn-pane` picks it, from `MuxPane::cwd_candidates`) without any
+/// spawn-time landing logic.
 #[cfg(unix)]
 #[test]
 fn a_dead_panes_cwd_survives_restore_for_respawn() {

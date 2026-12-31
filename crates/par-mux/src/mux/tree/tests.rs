@@ -3782,3 +3782,30 @@ fn a_planned_session_reserves_its_name_until_the_plan_drops() {
     begin(&mut tree, "dup").unwrap();
     tree.rename_session(other, "other").unwrap();
 }
+
+/// r6-daemon-01: a layout loaded while a session's pane spawns may bring the
+/// planned name; the create is then refused.
+#[test]
+fn a_create_is_refused_when_a_loaded_layout_took_its_name() {
+    let mut old = tree();
+    old.new_session("other", 80, 24).unwrap();
+    let workspace = old.active_workspace().unwrap();
+    let plan = old
+        .begin_session_at(workspace, "dup", 80, 24, &BTreeMap::new())
+        .unwrap();
+    let mut loaded = tree();
+    loaded.new_session("dup", 80, 24).unwrap();
+    loaded.inherit_daemon_state(&mut old);
+
+    let pane_id = plan.pane_id;
+    let pane = loaded
+        .spawn_from(&pane_id, plan.cols, plan.rows, None, &plan.context())
+        .unwrap();
+    assert!(matches!(
+        loaded.complete_session(plan, pane),
+        Err(MuxError::DuplicateSessionName(name)) if name == "dup"
+    ));
+    let named = loaded.sessions.values().filter(|s| s.name == "dup");
+    assert_eq!(named.count(), 1);
+    assert!(loaded.pane(pane_id).is_none());
+}

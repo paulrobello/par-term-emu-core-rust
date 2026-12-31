@@ -949,8 +949,9 @@ fn spawn_restored_pane(
     // none and the factory default answered).
     created.set_spawn_cwd(cwd.as_deref());
     if held {
-        // `begin_respawn` reads the pane's cwd from the terminal's OSC 7
-        // state (the dead pane has no child to ask), and the next save
+        // `respawn-pane` picks the directory from `MuxPane::cwd_candidates`,
+        // which reads the terminal's OSC 7 state (the dead pane has no child
+        // to ask), and the next save
         // captures it from the same place — so the persisted cwd is
         // seeded there rather than lost with the process.
         if let Some(dir) = &pane.cwd {
