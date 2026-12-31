@@ -1,8 +1,9 @@
 /**
- * After a character in the last column the cursor waits to wrap, which
- * xterm.js holds as `buffer.x === cols`. xterm.js and the server's terminal
- * disagree on which sequences end that wait, so the server's rule is applied
- * here. It needs xterm.js internals and does nothing when they are missing.
+ * Where xterm.js moves the cursor, the margins or the screen differently from
+ * the server's terminal, the server's rule is applied here. That includes the
+ * wait to wrap after a character in the last column, which xterm.js holds as
+ * `buffer.x === cols`. It needs xterm.js internals and does nothing when they
+ * are missing.
  */
 import type { Terminal } from '@xterm/xterm';
 
@@ -32,6 +33,15 @@ interface Core {
     eraseInLine(params: unknown, selective: boolean): boolean;
     resetModePrivate(params: unknown): boolean;
     setModePrivate(params: unknown): boolean;
+    cursorUp(params: unknown): boolean;
+    cursorDown(params: unknown): boolean;
+    cursorForward(params: unknown): boolean;
+    cursorBackward(params: unknown): boolean;
+    cursorNextLine(params: unknown): boolean;
+    cursorPrecedingLine(params: unknown): boolean;
+    cursorCharAbsolute(params: unknown): boolean;
+    hPositionRelative(params: unknown): boolean;
+    charPosAbsolute(params: unknown): boolean;
     _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
@@ -55,6 +65,15 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       input.eraseInDisplay,
       input.eraseInLine,
       input.setModePrivate,
+      input.cursorUp,
+      input.cursorDown,
+      input.cursorForward,
+      input.cursorBackward,
+      input.cursorNextLine,
+      input.cursorPrecedingLine,
+      input.cursorCharAbsolute,
+      input.hPositionRelative,
+      input.charPosAbsolute,
     ].some((method) => typeof method !== 'function')
   ) {
     return;
@@ -207,4 +226,33 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     pen.bg = bg;
     service.buffer.y = y;
   };
+
+  // Relative moves ignore origin mode in the server's terminal. xterm.js adds
+  // the top margin to their result again, so they run with it off.
+  const relative = (run: (params: unknown) => boolean, params: Params): boolean => {
+    const origin = modes?.decPrivateModes.origin ?? false;
+    originOff();
+    try {
+      run(raw(params));
+    } finally {
+      if (modes) modes.decPrivateModes.origin = origin;
+    }
+    return true;
+  };
+  const moves: [string, (params: unknown) => boolean][] = [
+    ['A', (p) => input.cursorUp(p)],
+    ['B', (p) => input.cursorDown(p)],
+    ['C', (p) => input.cursorForward(p)],
+    ['D', (p) => input.cursorBackward(p)],
+    ['E', (p) => input.cursorNextLine(p)],
+    ['F', (p) => input.cursorPrecedingLine(p)],
+    ['G', (p) => input.cursorCharAbsolute(p)],
+    ['a', (p) => input.hPositionRelative(p)],
+    ['`', (p) => input.charPosAbsolute(p)],
+  ];
+  for (const [final, run] of moves) {
+    term.parser.registerCsiHandler({ final }, (params) =>
+      modes?.decPrivateModes.origin ? relative(run, params) : false,
+    );
+  }
 }

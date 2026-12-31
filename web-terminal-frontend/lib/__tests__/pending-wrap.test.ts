@@ -271,3 +271,26 @@ describe('the alternate screen is entered with the default background', () => {
   });
 });
 
+
+describe('a relative move under origin mode', () => {
+  // Region rows 3..6 and the cursor on row 4, column 3 (indexes 3 and 2).
+  const start = '\x1b[3;6r\x1b[?6h\x1b[2;3H';
+  it.each([
+    ['CUU', '\x1b[A', [2, 2]],
+    ['CUU past the top', '\x1b[9A', [2, 2]],
+    ['CUD', '\x1b[B', [4, 2]],
+    ['CUD past the bottom', '\x1b[9B', [5, 2]],
+    ['CUF', '\x1b[2C', [3, 4]],
+    ['CUB', '\x1b[D', [3, 1]],
+    ['CNL', '\x1b[E', [4, 0]],
+    ['CPL', '\x1b[F', [2, 0]],
+    ['CHA', '\x1b[7G', [3, 6]],
+    ['HPR', '\x1b[2a', [3, 4]],
+    ['HPA', '\x1b[7`', [3, 6]],
+  ])('%s', async (_name, move, where) => {
+    const term = await sized(start + move);
+    expect(cursor(term)).toEqual(where);
+    expect(term.modes.originMode).toBe(true);
+  });
+});
+
