@@ -188,6 +188,7 @@ impl Terminal {
         let bars = !self.progress_state.named_progress_bars.is_empty()
             || queued(|e| matches!(e, Event::ProgressBarChanged { .. }));
         let badge = queued(|e| matches!(e, Event::BadgeChanged(_)));
+        let announced = self.badge_state.announced.clone();
         let zone = self.open_zone();
 
         self.reset_from_stream();
@@ -216,9 +217,10 @@ impl Terminal {
                 label: None,
             });
         }
-        // The format survives the reset; only the queued change is lost.
-        if badge {
-            let value = self.evaluate_badge();
+        // The format survives the reset. A queued change is lost with the
+        // queue, and dropping the variables may change the text.
+        let value = self.evaluate_badge();
+        if badge || value != announced {
             self.events.push(Event::BadgeChanged(value));
         }
         self.events.push(Event::ScreenCleared {

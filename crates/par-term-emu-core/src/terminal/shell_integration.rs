@@ -355,6 +355,7 @@ pub(crate) fn record_host_change(
         Some(ref u) => badge.session_variables.set_username(u.clone()),
         None => badge.session_variables.username = None,
     }
+    badge.changed |= hostname != old_hostname || username != old_username;
 
     if hostname != old_hostname {
         events.push(crate::terminal::TerminalEvent::EnvironmentChanged {
@@ -399,6 +400,7 @@ pub(crate) fn record_cwd_change(
     // Update current state
     shell.shell_integration.set_cwd(change.new_cwd.clone());
     badge.session_variables.set_path(change.new_cwd.clone());
+    badge.changed = true;
 
     // Emit CwdChanged event
     events.push(crate::terminal::TerminalEvent::CwdChanged(change.clone()));

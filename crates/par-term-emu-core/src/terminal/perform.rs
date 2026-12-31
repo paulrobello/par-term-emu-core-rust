@@ -76,6 +76,7 @@ impl Perform for Terminal {
                 self.progress_state.bell_count = self.progress_state.bell_count.wrapping_add(1);
                 // Also increment in session variables for badge evaluation
                 self.badge_state.session_variables.increment_bell_count();
+                self.badge_state.changed = true;
                 // Add bell event based on volume settings
                 let event = if self.bell_volumes.warning > 0 {
                     BellEvent::WarningBell(self.bell_volumes.warning)

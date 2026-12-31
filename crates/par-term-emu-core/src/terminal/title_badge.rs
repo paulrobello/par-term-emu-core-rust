@@ -40,11 +40,13 @@ impl Terminal {
     /// The format string should contain `\(variable)` placeholders.
     pub fn set_badge_format(&mut self, format: Option<String>) {
         self.badge_state.badge_format = format;
+        self.badge_state.record_announced();
     }
 
     /// Clear the badge format
     pub fn clear_badge_format(&mut self) {
         self.badge_state.badge_format = None;
+        self.badge_state.record_announced();
     }
 
     /// Get a reference to the session variables
@@ -97,5 +99,6 @@ impl Terminal {
     /// Set a user variable, emitting a UserVarChanged event if the value changed
     pub fn set_user_var(&mut self, name: String, value: String) {
         self.badge_state.set_user_var(name, value, &mut self.events);
+        self.badge_state.record_announced();
     }
 }

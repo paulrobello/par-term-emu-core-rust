@@ -471,6 +471,8 @@ impl Terminal {
             unicode_state: UnicodeConfigState::default(),
             badge_state: BadgeState {
                 badge_format: None,
+                announced: None,
+                changed: false,
                 session_variables: crate::badge::SessionVariables::with_dimensions(
                     cols as u16,
                     rows as u16,
@@ -811,10 +813,8 @@ impl Terminal {
         self.alt_cursor.col = self.alt_cursor.col.min(active_cols.saturating_sub(1));
         self.alt_cursor.row = self.alt_cursor.row.min(active_rows.saturating_sub(1));
 
-        // Update session variables for badge evaluation
-        self.badge_state
-            .session_variables
-            .set_dimensions(cols as u16, rows as u16);
+        self.badge_state.changed |= (cols, rows) != (old_cols, old_rows);
+        self.badge_state.announce_change(&mut self.events);
 
         self.record_resize(cols, rows);
         viewport_top
@@ -1623,6 +1623,7 @@ impl Terminal {
     /// zones as `ZoneScrolledOut`, deliver pending events to observers
     /// inline, then cap the event queue.
     pub(crate) fn finish_applied_actions(&mut self) {
+        self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         self.dispatch_events();
         self.cap_terminal_events();
@@ -1667,6 +1668,7 @@ impl Terminal {
     /// [`Terminal::finish_applied_actions`], handing the observer delivery to
     /// the caller.
     fn finish_applied_actions_deferred(&mut self) -> ObserverDispatchBatch {
+        self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         let batch = self.take_observer_dispatch_batch();
         self.cap_terminal_events();
@@ -1942,6 +1944,8 @@ impl Terminal {
             &mut fresh.badge_state.badge_format,
             &mut self.badge_state.badge_format,
         );
+        // The host called `reset`: it is not told what it did.
+        fresh.badge_state.record_announced();
 
         // An in-flight recording keeps recording. The whole-struct swap
         // carries the shared `is_recording` flag Arc through the `*self =

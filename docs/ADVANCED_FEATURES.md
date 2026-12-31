@@ -1114,6 +1114,8 @@ badge_text = term.evaluate_badge()  # "prod/main"
 
 Variables are automatically updated by Shell Integration (OSC 133, OSC 7, OSC 1337).
 
+When output or a resize changes a variable the format shows, the terminal raises `BadgeChanged` with the new text. Values the host sets itself raise nothing.
+
 ## Sixel Graphics
 
 The core decodes Sixel DCS sequences into RGBA graphics. Frontends choose how to render the decoded images.
@@ -2744,7 +2746,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `HyperlinkAdded`: Hyperlink added (OSC 8)
 - `UserVarChanged`: User variable set or changed (OSC 1337 SetUserVar or a trigger's `set_variable` action)
 - `ProgressBarChanged`: Named progress bar changed (OSC 934)
-- `BadgeChanged`: Badge text changed (OSC 1337 SetBadgeFormat)
+- `BadgeChanged`: Badge text changed (OSC 1337 SetBadgeFormat, or a change to a variable the badge shows, including the size)
 - `SelectionChanged`: Selection changed
 - `ClipboardSync`: Clipboard sync event (OSC 52), sent to the session when a viewer sets the clipboard (operation `set`) and to the asking viewer as the reply to a get (`get_response`); a program's OSC 52 is not reported by it but stays in the output
 - `ShellIntegrationEvent`: Shell integration event (FinalTerm sequences)
