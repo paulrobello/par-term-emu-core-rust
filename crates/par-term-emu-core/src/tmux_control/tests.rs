@@ -362,7 +362,7 @@ fn test_parse_exit() {
     assert_eq!(notifications.len(), 1);
 
     match &notifications[0] {
-        TmuxNotification::Exit => {}
+        TmuxNotification::Exit { reason } => assert_eq!(*reason, None),
         _ => panic!("Expected Exit notification"),
     }
 }
@@ -377,7 +377,7 @@ fn test_parse_multiple_lines() {
         &notifications[0],
         TmuxNotification::SessionsChanged
     ));
-    assert!(matches!(&notifications[1], TmuxNotification::Exit));
+    assert!(matches!(&notifications[1], TmuxNotification::Exit { .. }));
 }
 
 #[test]
@@ -586,7 +586,10 @@ fn test_notification_type() {
         TmuxNotification::SessionsChanged.notification_type(),
         "sessions-changed"
     );
-    assert_eq!(TmuxNotification::Exit.notification_type(), "exit");
+    assert_eq!(
+        TmuxNotification::Exit { reason: None }.notification_type(),
+        "exit"
+    );
     assert_eq!(
         TmuxNotification::AgentTelemetryChanged {
             pane_id: "%1".to_string(),
@@ -870,7 +873,7 @@ fn malformed_known_notifications_are_dropped_and_parsing_continues() {
         let parsed = parser.parse(format!("{line}\n%exit\n").as_bytes());
         assert_eq!(
             parsed,
-            vec![TmuxNotification::Exit],
+            vec![TmuxNotification::Exit { reason: None }],
             "`{line}` must be dropped and the next line still parse"
         );
     }
@@ -1344,7 +1347,7 @@ fn an_unended_line_is_bounded_and_the_next_line_parses() {
     }
     let got = parser.parse(b"tail\n%exit\n");
     assert_eq!(got.len(), 1, "{got:?}");
-    assert!(matches!(got[0], TmuxNotification::Exit), "{got:?}");
+    assert!(matches!(got[0], TmuxNotification::Exit { .. }), "{got:?}");
 
     // A line that arrives whole is not held, so no limit applies.
     let mut line = b"%output %1 ".to_vec();
@@ -1447,6 +1450,93 @@ fn dropping_control_state_closes_the_open_reply_block() {
         let mut parser = TmuxControlParser::new(true);
         parser.parse(b"%begin 1 5 1\n");
         reset(&mut parser);
-        assert_eq!(parser.parse(b"%exit\n"), [TmuxNotification::Exit]);
+        assert_eq!(
+            parser.parse(b"%exit\n"),
+            [TmuxNotification::Exit { reason: None }]
+        );
     }
+}
+
+/// Parse `stream` in the given reads; the bytes passed through as terminal
+/// output, and the types of the other notifications.
+fn exit_run(parser: &mut TmuxControlParser, reads: &[&[u8]]) -> (Vec<u8>, Vec<String>) {
+    let mut output = Vec::new();
+    let mut kinds = Vec::new();
+    for read in reads {
+        for notification in parser.parse(read) {
+            match notification {
+                TmuxNotification::TerminalOutput { data } => output.extend(data),
+                other => kinds.push(other.notification_type().to_string()),
+            }
+        }
+    }
+    (output, kinds)
+}
+
+const EXIT_STREAM: &[u8] =
+    b"$ tmux -CC\r\n\x1bP1000p%begin 1 1 0\r\n%end 1 1 0\r\n%exit\r\n\x1b\\  two\r\n%5 line\r\n$ ";
+const EXIT_OUTPUT: &[u8] = b"$ tmux -CC\r\n\x1b\\  two\r\n%5 line\r\n$ ";
+
+#[test]
+fn control_mode_ends_at_exit_wherever_the_reads_split() {
+    for split in 0..=EXIT_STREAM.len() {
+        let mut parser = TmuxControlParser::new(false);
+        parser.set_auto_detect(true);
+        let (head, tail) = EXIT_STREAM.split_at(split);
+        let (output, kinds) = exit_run(&mut parser, &[head, tail]);
+        assert_eq!(
+            (String::from_utf8_lossy(&output), kinds),
+            (
+                String::from_utf8_lossy(EXIT_OUTPUT),
+                vec!["begin".to_string(), "end".into(), "exit".into()]
+            ),
+            "split at {split}"
+        );
+        assert!(!parser.is_control_mode(), "split at {split}");
+        assert_eq!(parser.buffer_len(), 0);
+    }
+}
+
+#[test]
+fn a_second_control_mode_is_detected_after_exit() {
+    let mut parser = TmuxControlParser::new(false);
+    parser.set_control_mode(true);
+    let (output, kinds) = exit_run(
+        &mut parser,
+        &[b"%exit\n\x1b\\$ tmux -CC\n\x1bP1000p%begin 2 7 0\n"],
+    );
+    assert_eq!(output, b"\x1b\\$ tmux -CC\n");
+    assert_eq!(kinds, ["exit", "begin"]);
+    assert!(parser.is_control_mode());
+}
+
+#[test]
+fn exit_inside_a_reply_block_is_output_of_the_command() {
+    let mut parser = TmuxControlParser::new(false);
+    parser.set_auto_detect(true);
+    let (output, kinds) = exit_run(&mut parser, &[b"%begin 1 3 0\n%exit\n%end 1 3 0\n"]);
+    assert!(output.is_empty());
+    assert_eq!(kinds, ["begin", "reply-body", "end"]);
+    assert!(parser.is_control_mode());
+}
+
+#[test]
+fn many_control_sessions_in_one_read() {
+    const PAIRS: usize = 20_000;
+    let stream = b"\x1bP1000p%begin 1 1 0\n%end 1 1 0\n%exit\n\x1b\\".repeat(PAIRS);
+    let mut parser = TmuxControlParser::new(false);
+    parser.set_auto_detect(true);
+    let (output, kinds) = exit_run(&mut parser, &[&stream]);
+    assert_eq!(output, b"\x1b\\".repeat(PAIRS));
+    assert_eq!(kinds.len(), 3 * PAIRS);
+    assert!(!parser.is_control_mode());
+}
+
+#[test]
+fn a_parser_without_auto_detect_stays_in_control_mode_after_exit() {
+    let mut parser = TmuxControlParser::new(true);
+    let (output, kinds) = exit_run(&mut parser, &[b"%exit\n%sessions-changed\n"]);
+    assert!(output.is_empty());
+    assert_eq!(kinds, ["exit", "sessions-changed"]);
+    assert!(parser.is_control_mode());
 }

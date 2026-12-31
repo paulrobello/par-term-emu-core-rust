@@ -868,7 +868,7 @@ fn notification_bytes(notification: &TmuxNotification) -> usize {
             N::ReplyBody { data, .. } => data.capacity(),
             N::Unknown { line } => cap(line),
             N::TerminalOutput { data } => data.capacity(),
-            N::SessionsChanged | N::WorkspacesChanged | N::ConfigChanged | N::Exit => 0,
+            N::SessionsChanged | N::WorkspacesChanged | N::ConfigChanged | N::Exit { .. } => 0,
         }
 }
 

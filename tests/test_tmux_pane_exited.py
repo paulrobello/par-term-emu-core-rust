@@ -1,5 +1,6 @@
 """TmuxNotification.exit_code for par-mux's %pane-exited (QA-190)."""
 
+import pytest
 from par_term_emu_core_rust import Terminal
 from par_term_emu_core_rust._native import TmuxNotification
 
@@ -51,3 +52,16 @@ def test_reply_block_text_is_not_a_notification() -> None:
     ]
     assert [n.data for n in notifications[1:3]] == [b"%exit", b"  text"]
     assert notifications[1].command_number == 5
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [(b"%exit\r\n", None), (b"%exit too far behind\r\n", "too far behind")],
+)
+def test_exit_reports_its_reason(line: bytes, reason: str | None) -> None:
+    term = Terminal(80, 24)
+    term.set_tmux_control_mode(True)
+    term.process(line)
+    (notification,) = term.drain_tmux_notifications()
+    assert notification.notification_type == "exit"
+    assert notification.message == reason

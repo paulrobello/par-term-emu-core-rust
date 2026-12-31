@@ -4,6 +4,9 @@ use super::Terminal;
 
 impl Terminal {
     /// Enable or disable tmux control mode
+    ///
+    /// The mode ends by itself at tmux's `%exit` line; what follows is printed
+    /// to the screen again, and auto-detection stays on.
     pub fn set_tmux_control_mode(&mut self, enabled: bool) {
         self.tmux.tmux_parser.set_control_mode(enabled);
     }
@@ -14,6 +17,8 @@ impl Terminal {
     }
 
     /// Enable or disable tmux control mode auto-detection
+    ///
+    /// While on, an opener switches control mode on and `%exit` ends it.
     pub fn set_tmux_auto_detect(&mut self, enabled: bool) {
         self.tmux.tmux_parser.set_auto_detect(enabled);
         if !enabled {

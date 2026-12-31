@@ -9,8 +9,8 @@ streams all terminal output in real-time via WebSocket.
 Usage:
     python examples/streaming_demo.py [--port PORT] [--host HOST] [--theme THEME]
 
-Then open examples/streaming_client.html in your web browser and connect to:
-    ws://localhost:8080 (or your custom host:port)
+Then open http://127.0.0.1:8080/ (or your custom host:port) in your web browser.
+The demo serves the bundled web terminal from web_term/. Viewers are read-only.
 """
 
 import argparse
@@ -164,7 +164,7 @@ def print_help():
     print("  Ctrl+C   - Quit the streaming server")
     print("  s        - Show connection statistics")
     print()
-    print("Connect via the web client and type commands in your shell!")
+    print("Web clients are read-only: they watch the shell and cannot type into it.")
     print()
 
 
@@ -206,7 +206,11 @@ def main():
     print(f"Creating streaming server on {addr}...")
 
     try:
-        streaming_server = terminal_core.StreamingServer(pty_terminal, addr)
+        config = terminal_core.StreamingConfig(
+            enable_http=True,
+            web_root=str(Path(__file__).resolve().parent.parent / "web_term"),
+        )
+        streaming_server = terminal_core.StreamingServer(pty_terminal, addr, config)
     except Exception as e:
         print(f"Error: Failed to create streaming server: {e}")
         print("\nMake sure the module was built with streaming support:")
@@ -227,9 +231,7 @@ def main():
     print(f"\n{'='*60}")
     print(f"  Terminal streaming server is running!")
     print(f"{'='*60}")
-    print(f"\n  WebSocket URL: ws://{addr}")
-    print(f"\n  1. Open examples/streaming_client.html in your browser or run `make dev-server` for enhanced demo")
-    print(f"  2. Click 'Connect' to start streaming")
+    print(f"\n  Open http://{addr}/ in your browser")
     print(f"\n{'='*60}\n")
 
     print_help()

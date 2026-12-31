@@ -66,14 +66,11 @@ THEME = {
 # `type` is filled in from the id. These pin keys AND values, including the
 # encode defaults and the deliberately-preserved quirks.
 SERVER_CASES = [
-    # output ignores a `timestamp` kwarg (constructor sets None). The
-    # damage fields are server-generated: no kwargs, and the decoded dict
-    # carries damage_generation None (unknown) with the damage key omitted
-    # while empty.
+    # `damage` takes no keyword: the decoded dict omits the key while empty.
     (
         "output",
-        {"data": "hello", "timestamp": 999},
-        {"data": "hello", "timestamp": None, "damage_generation": None},
+        {"data": "hello", "timestamp": 999, "damage_generation": 4},
+        {"data": "hello", "timestamp": 999, "damage_generation": 4},
     ),
     (
         "output",
@@ -176,10 +173,6 @@ SERVER_CASES = [
             "initial_screen": "screen\x1b[m",
             "session_id": "sess-1",
             "theme": THEME,
-            # QUIRK: encode never reads badge/faint_text_alpha/cwd/
-            # modify_other_keys/client_id/readonly/pointer_shape/
-            # pane_create_allowed kwargs — the Connected constructors
-            # hard-code them to None.
             "badge": "main",
             "faint_text_alpha": 0.7,
             "cwd": "/tmp",
@@ -193,12 +186,12 @@ SERVER_CASES = [
             "initial_screen": "screen\x1b[m",
             "session_id": "sess-1",
             "theme": THEME,
-            "badge": None,
-            "faint_text_alpha": None,
-            "cwd": None,
-            "modify_other_keys": None,
-            "client_id": None,
-            "readonly": None,
+            "badge": "main",
+            "faint_text_alpha": pytest.approx(0.7),
+            "cwd": "/tmp",
+            "modify_other_keys": 2,
+            "client_id": "c-7",
+            "readonly": True,
             "pointer_shape": None,
             "pane_create_allowed": None,
             "cwd_hostname": None,
@@ -752,3 +745,34 @@ def test_decoded_agent_carries_workspace_project_and_pane_label():
     roster = field(number("ServerMessage", "agent_roster"), field(1, entry))
     (agent,) = decode_server_message(b"\0" + roster)["agents"]
     assert {key: agent[key] for key in wanted} == wanted
+
+
+def test_connected_optional_fields_roundtrip() -> None:
+    fields = {
+        "badge": "b",
+        "faint_text_alpha": 0.5,
+        "cwd": "/a",
+        "modify_other_keys": 2,
+        "client_id": "c",
+        "readonly": True,
+        "pointer_shape": "text",
+        "pane_create_allowed": True,
+        "cwd_hostname": "h",
+        "cwd_is_local": True,
+        "pane_resize_reflow": True,
+        "drop_cell_supported": True,
+    }
+    decoded = roundtrip_server(
+        "connected", {"cols": 80, "rows": 24, "session_id": "s", **fields}
+    )
+    assert {key: decoded[key] for key in fields} == fields
+
+
+def test_decoded_connected_message_encodes_to_the_same_message() -> None:
+    first = roundtrip_server(
+        "connected",
+        {"cols": 80, "rows": 24, "readonly": False, "badge": "b"},
+    )
+    assert (first["readonly"], first["badge"]) == (False, "b")
+    kwargs = {key: value for key, value in first.items() if key != "type"}
+    assert roundtrip_server("connected", kwargs) == first

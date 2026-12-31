@@ -73,7 +73,9 @@ pub(super) fn parse_line(raw: &[u8]) -> Option<TmuxNotification> {
         "client-detached" => session::parse_client_detached(args),
         "client-attached" => session::parse_client_attached(args),
         "client-left" => session::parse_client_left(args),
-        "exit" => Some(TmuxNotification::Exit),
+        "exit" => Some(TmuxNotification::Exit {
+            reason: (!args.is_empty()).then(|| args.to_string()),
+        }),
         "pause" => output::parse_pause(args),
         "extended-output" => output::parse_extended_output(args.as_bytes()),
         "continue" => output::parse_continue(args),
@@ -143,7 +145,13 @@ mod tests {
 
     #[test]
     fn bare_keywords_without_arguments() {
-        assert_eq!(line("%exit"), Some(TmuxNotification::Exit));
+        assert_eq!(line("%exit"), Some(TmuxNotification::Exit { reason: None }));
+        assert_eq!(
+            line("%exit too far behind"),
+            Some(TmuxNotification::Exit {
+                reason: Some("too far behind".to_string())
+            })
+        );
         assert_eq!(
             line("%sessions-changed"),
             Some(TmuxNotification::SessionsChanged)

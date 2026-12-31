@@ -846,7 +846,7 @@ impl MuxServer {
             if self.shutdown.requested() {
                 // Tell the clients the daemon is ending deliberately, so
                 // they do not have to infer death from a dropped socket.
-                broadcast_notification(&self.clients, &TmuxNotification::Exit);
+                broadcast_notification(&self.clients, &TmuxNotification::Exit { reason: None });
                 break;
             }
             // What the loop waits on is the platform's: the listener itself

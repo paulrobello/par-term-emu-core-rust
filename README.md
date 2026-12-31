@@ -657,7 +657,6 @@ See the `examples/` directory for comprehensive examples:
 
 ### Terminal Streaming
 - `streaming_demo.py` - Python WebSocket streaming server
-- `streaming_client.html` - Browser-based terminal client
 
 ### Macros and Automation
 - `demo.yaml` - Example macro definition

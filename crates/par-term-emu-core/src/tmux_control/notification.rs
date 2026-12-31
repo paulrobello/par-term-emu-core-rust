@@ -242,7 +242,12 @@ pub enum TmuxNotification {
     },
 
     /// Client exited (only with -CC flag)
-    Exit,
+    /// Arguments: reason (optional)
+    Exit {
+        /// Why tmux ended the client, such as `too far behind`; None for a
+        /// bare `%exit`.
+        reason: Option<String>,
+    },
 
     /// Pane output paused (flow control)
     /// Arguments: pane_id
@@ -389,8 +394,8 @@ pub enum TmuxNotification {
     /// A pane's process exited and the pane is held (remain-on-exit):
     /// the pane, its window, and its frozen screen stay in the tree for
     /// `respawn-pane`. The exit code is `None` only when the daemon had
-    /// no exit status to read as it observed the death; a death by signal
-    /// reports `1`.
+    /// no exit status to read as it observed the death; a child killed by a
+    /// signal reports the negated signal number.
     /// Arguments: pane_id, exit_code (empty = none)
     PaneExited {
         /// Pane id (e.g. `%1`).
@@ -473,7 +478,7 @@ impl TmuxNotification {
             Self::ClientDetached { .. } => "client-detached",
             Self::ClientAttached { .. } => "client-attached",
             Self::ClientLeft { .. } => "client-left",
-            Self::Exit => "exit",
+            Self::Exit { .. } => "exit",
             Self::Pause { .. } => "pause",
             Self::ExtendedOutput { .. } => "extended-output",
             Self::Continue { .. } => "continue",
