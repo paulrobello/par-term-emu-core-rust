@@ -2360,7 +2360,7 @@ Encode a server message into binary protobuf format.
 | `"selection_changed"` | `start_col`, `start_row`, `end_col`, `end_row`, `text`, `mode`, `cleared` | Selection change event |
 | `"clipboard_sync"` | `operation`, `content`, `target` | Clipboard sync event |
 | `"shell_integration"` | `event_type`, `command`, `exit_code`, `timestamp`, `cursor_line` | Shell integration event |
-| `"cwd_changed"` | `new_cwd`, `old_cwd`, `hostname`, `username`, `timestamp` | Working directory changed |
+| `"cwd_changed"` | `new_cwd`, `old_cwd`, `hostname`, `username`, `is_local`, `timestamp` | Working directory changed |
 | `"trigger_matched"` | `trigger_id`, `row`, `col`, `end_col`, `text`, `captures`, `timestamp` | Trigger pattern matched |
 | `"user_var_changed"` | `name`, `value`, `old_value` | User variable changed (OSC 1337 SetUserVar or a trigger's `set_variable` action) |
 | `"progress_bar_changed"` | `action`, `id`, `state`, `percent`, `label` | Progress bar state changed (OSC 9;4 / OSC 934) |

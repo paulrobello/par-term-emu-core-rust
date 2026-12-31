@@ -78,11 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming: a `session` id that is not 1 to 64 characters of `A-Z a-z 0-9 _ -`
   is refused with `session_refused`, "invalid session id" and close code 1013.
   It joined the shared `default` session. A missing or empty `session` still
-  means `default`, and
-  with `preset` an unusable id is still ignored.
+  means `default`, and with `preset` an unusable id is still ignored.
 - A Kitty keyboard pop that finds the stack empty (`CSI < u`,
-  `pop_keyboard_flags`) resets the flags to 0, so flags set with `CSI =` are no
-  longer left on for viewers that did not see them set.
+  `pop_keyboard_flags`) resets the flags to 0. Flags set with `CSI =` or
+  `set_keyboard_flags` and no push are cleared by a pop, where they stayed on
+  before.
 - Rust, tmux control: `TmuxNotification::SubscriptionChanged` has the new fields
   `session_id`, `window_id` and `pane_id`. Code that builds the variant or
   matches all its fields must add them or use `..`.
@@ -594,10 +594,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Titles (OSC 0, 2 and 21), OSC 7 directories and OSC 99 text keep every
   semicolon. A title or directory was cut at the first one.
+- OSC 8 links and OSC 9 and 777 texts with many semicolons are no longer cut.
 - OSC 99 support queries, `close`, `alive`, icon and button messages and empty
   notifications are no longer shown as notifications.
 - A replay snapshot taken inside a character keeps the broken characters ahead
   of it.
+- A Kitty graphics command directly behind a cut-off UTF-8 character ends that
+  character, so U+FFFD is shown before the image.
 - `mode_changed` is raised when a program turns the Kitty keyboard protocol or
   `modifyOtherKeys` on or off.
 - A full reset (`ESC c`) from the program raises `zone_closed`, `title_changed`,
@@ -654,7 +657,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: a directory on a mount that does not answer no longer stops the
   daemon on `respawn-pane` or `split-window`, or keeps it from starting. The
   check gives up after 2 s. A restored pane with such a directory is held dead
-  and retried at the next start.
+  and retried at the next start. A session report matched by its directory no
+  longer holds up the daemon on such a mount.
 - par-mux: such a directory under one agent pane no longer stops the host
   telemetry of every pane.
 - par-mux: a pane whose directory was removed and made again is restored there,
@@ -670,7 +674,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or other control character no longer arrives as `\011` text.
 - par-mux: a restart resumes the agent conversation that ran, not that of a
   killed agent which was started again in its pane. An agent run by the pane's
-  agent, such as codex under claude, no longer takes over its claim.
+  agent, such as codex under claude, no longer takes over or releases its
+  claim. A `pane.report_agent` state report that moves a pane to another session
+  now clears the stored `session_resume_argv`.
 - par-mux: a pane in which an agent without hooks once ran is free again after
   the agent ends.
 - Streaming: a viewer's refresh or lag resync no longer waits behind every queued
@@ -687,8 +693,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming, par-mux sessions: a resize sent while the shown pane closes reaches
   the pane the viewer moves to, a `workspace-active` viewer is not refused when
   that pane closes while it connects, a paste cut by a pane switch gets its end
-  marker, and input accepted before the last viewer leaves is written for up to
-  2 s instead of being dropped.
+  marker.
+- Streaming: input already queued when a session is torn down is written instead
+  of being dropped, for every session kind. A par-mux session writes it for up
+  to 2 s.
 - `encode_server_message("cwd_changed", ...)` keeps `old_cwd`, `hostname`,
   `username` and `is_local` when no `timestamp` is given.
 - `%subscription-changed` keeps the session, window and pane ids, also in the
@@ -698,7 +706,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documents now say when `clipboard_sync` is sent and how a refused connection
   closes.
 - Web terminal: `CSI 1 J` in the last column no longer stops the page. A screen
-  switch ends a pending wrap, `ESC 8` restores origin mode, a full reset or pane
+  switch ends a pending wrap, a second `CSI ? 1049 h` clears the alternate
+  screen as in the pane, `ESC 8` restores origin mode, a full reset or pane
   switch ends new line mode, and zero-width characters, wide characters at the
   last column and `CSI b` land as they do in the pane.
 - bash and zsh integration: the prompt no longer grows at every prompt beside
@@ -749,9 +758,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Screenshots apply `minimum_contrast` to the text colour before faint dimming,
   so `faint_text_alpha` below 0.5 now has an effect, and faint text that had too
   little contrast is darker.
-- With graphics disabled, the device attributes no longer report Sixel, Sixel
-  data is discarded, Kitty graphics commands get no reply and OSC 1337 inline
-  images raise `InlineImageDropped`. File downloads still work.
 - par-mux attach: in resize mode only the key that leaves the mode is consumed.
   The rest of the same read reaches the pane.
 - bash integration: it removes the export attribute from `PROMPT_COMMAND` and
@@ -808,7 +814,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ptec_terminal_set_graphics_enabled`.
 - Rust: `Terminal::set_graphics_enabled`, `graphics_enabled`,
   `completed_transfer` and `configured_colors`, and the field
-  `KittyParser::cell_dimensions`. None has a Python binding.
+  `KittyParser::cell_dimensions`. None has a Python binding. Graphics are
+  enabled by default. When a host turns them off with
+  `set_graphics_enabled(false)` or `ptec_terminal_set_graphics_enabled`, the
+  device attributes do not report Sixel, Sixel data is discarded, Kitty
+  graphics commands get no reply and OSC 1337 inline images raise
+  `InlineImageDropped`. File downloads still work.
 
 ## [0.105.0] - 2026-12-27
 
