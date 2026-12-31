@@ -198,17 +198,24 @@ impl WindowSession {
     }
 
     /// A replay rewrapped the pane's history: copy mode's positions follow
-    /// their text. The selection, marks and matches are dropped when the
-    /// replayed history is another one.
+    /// their text. When the replayed history is another one, the matches in
+    /// the lost history are dropped; those on the frozen screen stay.
     pub(super) fn remap_copy_state(&mut self, pane: u32, reflow: &Reflow) {
         if self.modals.copy_pane() != Some(pane) {
             return;
         }
-        let kept = self.modals.with_copy_state(|s| s.remap(reflow)) == Some(true);
+        // Read before the remap renumbers the first frozen line.
+        let base = self.modals.with_copy_state(|s| s.scrollback_len);
+        let lost = if reflow.same_history() {
+            0
+        } else {
+            base.unwrap_or(0)
+        };
+        self.modals.with_copy_state(|s| s.remap(reflow));
         let current = self.modals.scroll_match_ix;
         let (mut ix, mut gone) = (0, 0);
         self.modals.scroll_matches.retain_mut(|at| {
-            let new = reflow.position(at.0, at.1).filter(|_| kept);
+            let new = reflow.position(at.0, at.1).filter(|_| at.0 >= lost);
             match new {
                 Some(new) => *at = new,
                 None if ix < current => gone += 1,

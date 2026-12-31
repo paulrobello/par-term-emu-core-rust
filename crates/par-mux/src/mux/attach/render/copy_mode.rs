@@ -203,26 +203,28 @@ impl CopyModeState {
     }
 
     /// A width change rewrapped the history: every position follows its
-    /// text, and one whose line is gone lands on line 0. False when the
-    /// replayed history is another one: the selection and the marks are
-    /// dropped then.
-    pub(crate) fn remap(&mut self, reflow: &Reflow) -> bool {
-        let kept = reflow.same_history();
+    /// text, and one whose line is gone lands on line 0. When the replayed
+    /// history is another one, a selection anchor or mark that was in the
+    /// old history is dropped; the frozen screen's stay.
+    pub(crate) fn remap(&mut self, reflow: &Reflow) {
+        let (kept, base) = (reflow.same_history(), self.scrollback_len);
+        let lost = |line: usize| !kept && line < base;
         let moved = |line, col| reflow.position(line, col).unwrap_or((0, col));
-        self.end = reflow.boundary + self.end.saturating_sub(self.scrollback_len);
-        (self.cursor_absolute_line, self.cursor_col) =
-            moved(self.cursor_absolute_line, self.cursor_col);
-        if kept {
-            self.selection_anchor = self.selection_anchor.map(|(line, col)| moved(line, col));
-            for mark in self.marks.values_mut() {
-                (mark.absolute_line, mark.col) = moved(mark.absolute_line, mark.col);
-            }
+        self.end = reflow.boundary + self.end.saturating_sub(base);
+        (self.cursor_absolute_line, self.cursor_col) = if lost(self.cursor_absolute_line) {
+            (0, self.cursor_col)
         } else {
-            self.clear_visual();
-            self.marks.clear();
+            moved(self.cursor_absolute_line, self.cursor_col)
+        };
+        match self.selection_anchor {
+            Some((line, _)) if lost(line) => self.clear_visual(),
+            anchor => self.selection_anchor = anchor.map(|(line, col)| moved(line, col)),
+        }
+        self.marks.retain(|_, mark| !lost(mark.absolute_line));
+        for mark in self.marks.values_mut() {
+            (mark.absolute_line, mark.col) = moved(mark.absolute_line, mark.col);
         }
         self.scrollback_len = reflow.boundary;
-        kept
     }
 
     /// Forget the scrollback. A position in it lands on the first screen
