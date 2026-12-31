@@ -569,7 +569,8 @@ offset from its parent, moves with it and is deleted with it, and placing it
 never moves the cursor. Errors reply `ENOPARENT` (no such parent), `ECYCLE` or
 `ETOODEEP` (more than 8 levels, counting the children the placement already has). A child of a virtual or scrolled-off parent
 is placed at the cursor. A negative column is held at 0. A virtual placement
-that names a parent answers `EINVAL`.
+that names a parent answers `EINVAL`. A virtual placement takes a missing or 0
+`c=` or `r=` from the image size in cells, and both are capped at 16384.
 
 **Additional features:**
 - Animation support with frame control and composition modes

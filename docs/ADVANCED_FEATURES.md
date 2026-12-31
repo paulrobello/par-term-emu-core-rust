@@ -306,6 +306,8 @@ The minimum contrast algorithm:
 
 This ensures text remains readable while preserving the visual intent of the original colors.
 
+The adjustment applies to the text colour before faint (SGR 2) dimming, so faint text can end below the minimum contrast.
+
 ## Alternate Screen Buffer
 
 The alternate screen buffer allows applications to use a separate screen without affecting the primary buffer. This is commonly used by full-screen applications like vim, less, and tmux.
@@ -667,12 +669,12 @@ Kitty's desktop notification protocol adds metadata the simpler formats cannot c
 | --- | --- | --- |
 | `i` | Notification id (groups/updates a notification) | Any string |
 | `d` | Done flag | `1` last chunk (default), `0` more chunks follow |
-| `p` | Payload type | `title` (default), `body` |
+| `p` | Payload type | `title` (default), `body`. Others are ignored: `?`, `close` and `alive` do nothing, and the payload of `icon`, `buttons` or an unknown type is dropped while the rest of the message applies |
 | `e` | Payload encoding | `0` raw (default), `1` base64 |
 | `u` | Urgency | `0` low, `1` normal (default), `2` critical |
 | `a` | Requested actions | Comma-separated, e.g. `focus,report` |
 
-Unknown metadata keys are ignored for forward compatibility. Chunked notifications accumulate: repeated sequences sharing the same `i` append their payloads to the title or body until a chunk arrives with `d=1`. If no explicit body chunk arrives, the accumulated title text is treated as the message, mirroring OSC 9/777's single-string semantics.
+Unknown metadata keys are ignored for forward compatibility. Chunked notifications accumulate: repeated sequences sharing the same `i` append their payloads to the title or body until a chunk arrives with `d=1`. If no explicit body chunk arrives, the accumulated title text is treated as the message, mirroring OSC 9/777's single-string semantics. A notification with no title and no body is not shown.
 
 ```python
 term = Terminal(80, 24)
@@ -1027,7 +1029,7 @@ results = term.poll_action_results()
 
 ### Highlighting
 
-Highlights are overlay regions that move with their text when the screen or a scroll region scrolls, and are dropped when the line leaves the screen. Bookmarks added by `mark_line` (or by hand) move too, and follow their line into the scrollback with a negative row. A resize and scrolls inside left/right margins move neither. You can query active highlights for rendering:
+Highlights are overlay regions that move with their text when the screen or a scroll region scrolls, and are dropped when the line leaves the screen. Bookmarks added by `mark_line` (or by hand) move too, and follow their line into the scrollback with a negative row. A resize and scrolls inside left/right margins move neither. A highlight is returned only while the screen it was made on is shown and its cells hold the text it was made on; blanking the alternate screen (modes 1047 and 1049) drops its highlights. You can query active highlights for rendering:
 
 ```python
 highlights = term.get_trigger_highlights()
@@ -1348,8 +1350,8 @@ term.process_str("\x1b_Ga=d,d=p,x=3,y=2\x1b\\")
 | Frame Number | `r` | Animation frame to edit in place (on `a=f`; without it a frame is appended) | `r=1` |
 | Frame Delay | `z` | Delay in milliseconds | `z=500` |
 | Virtual | `U` | Virtual placement flag | `U=1` |
-| Columns | `c` | Columns for virtual placement | `c=3` |
-| Rows | `r` | Rows for virtual placement | `r=2` |
+| Columns | `c` | Columns for virtual placement. Missing or 0: the image width divided by the cell width, rounded up; at most 16384 | `c=3` |
+| Rows | `r` | Rows for virtual placement. Missing or 0: the image height divided by the cell height, rounded up; at most 16384 | `r=2` |
 | Loop Count | `v` | Animation loop count | `v=1` (infinite) |
 
 **Note:** The `r` parameter is context-dependent - it's used for frame number in animations and row count in virtual placements. The `v` parameter is used for both image height and animation loop count depending on context.

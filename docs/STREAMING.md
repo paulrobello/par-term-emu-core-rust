@@ -948,7 +948,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 - On mux-backed sessions, output after a layout change waits for the pane's new size. If the reply is lost, it waits about 1 s, or less once 512 lines are held.
 - A mux mirror waits 5 ms for a chunk's damage report. A later report leaves the frame without damage fields, so the client has to scan the whole screen.
 - A screen frame (connect, resync or pane switch) that would be too large for the decoder loses its oldest history. The visible screen stays.
-- A lag resync on a mux-backed session and on a `par-term-streamer` shell session also sends `title`, `badge_changed`, `pointer_shape_changed` and, when a directory is known, `cwd_changed`, to a viewer that takes their events.
+- A lag resync on a mux-backed session and on a `par-term-streamer` shell session also sends `title`, `badge_changed`, `pointer_shape_changed` and, when a directory is known, `cwd_changed`, to a viewer that takes their events. It also sends `progress_bar_changed`: a `remove_all`, then one `set` per held bar.
 - A session keeps at most 64 MiB of large image payloads for viewers that have not read them. A viewer further behind misses the older images.
 
 ### Inline Images
@@ -1047,7 +1047,8 @@ message Color {
 ```
 
 **Implementation Notes:**
-- Server applies theme to terminal and sends it to clients via `ThemeInfo`
+- The server sends the theme to clients via `ThemeInfo`
+- A session without a theme of its own sends one named `terminal`, made of the default colours and palette the host configured on the terminal (`set_default_fg`, `set_default_bg`, `set_ansi_palette_color`), with built-in colours for the rest. Colours a program set are not part of it. A host that configured none sends no theme
 - Client (xterm.js) applies the theme on connection for consistent colors
 - Theme is synchronized across all connected clients
 
@@ -1622,7 +1623,7 @@ Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 f
 
 **Stalled viewers.** A viewer is also dropped, without a closing handshake, when it takes no bytes for that keepalive deadline, capped at 60 s, or 30 s with keepalive disabled. On Linux and macOS the server counts the bytes the viewer's TCP has acknowledged; on Windows it counts the bytes its own socket accepts, so a slow viewer can be dropped there while it reads. After a server shutdown, queued frames get 2 s to leave. A slow viewer that keeps reading stays connected within two limits. Its TCP reopens a full receive window in steps, so a viewer slow enough to take one step in longer than the deadline is dropped. A ping waits behind the queued output, and the server allows for a read rate of 64 KiB/s with at most 60 s of extra time, so a slower viewer of output that never pauses can miss the ping deadline. In a test on Linux loopback, a viewer reading 50 kB/s with a 32 KiB receive buffer and `--keepalive 1` stayed connected for 32 s.
 
-**Session ids and admission.** With the mux bridge, `pane-N` names daemon pane N strictly: a number that fits `u32` resolves to that pane; one that does not (or carries a sign) is refused. An id of the form `pane-…` or `workspace-…` that is not valid is refused. Any other id mints a new named session by design (ST-006, documented decision): admission control is the operator's `--max-sessions` cap (default 10), and the server binds loopback by default with optional `--api-key` auth, so an idle-connection lockout requires a client that can already reach the server. Raise `--max-sessions` for more concurrent named sessions; front the server with auth if untrusted local clients exist.
+**Session ids and admission.** With the mux bridge, `pane-N` names daemon pane N strictly: a number that fits `u32` resolves to that pane; one that does not (or carries a sign) is refused. A session id is 1 to 64 characters of `A-Z a-z 0-9 _ -`; anything else is refused. An invalid `pane-…` or `workspace-…` id is refused too. Any other valid id that names no session mints a new named session by design (ST-006, documented decision): admission control is the operator's `--max-sessions` cap (default 10), and the server binds loopback by default with optional `--api-key` auth, so an idle-connection lockout requires a client that can already reach the server. Raise `--max-sessions` for more concurrent named sessions; front the server with auth if untrusted local clients exist.
 
 ### Sessions Endpoint (`/sessions`)
 
@@ -1672,7 +1673,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 
 Cap values are in the [SECURITY.md Resource Limits Reference](SECURITY.md#resource-limits-reference).
 
-A session with no PTY writer drops Input, Paste, Mouse and FocusChange from a non-read-only client. A session has no writer when none was attached (the Python `StreamingServer(pty_terminal, ...)` constructor attaches the PTY's writer; a Rust embedder calls `StreamingServer::set_pty_writer`), or when the session was closed, which detaches it. Each dropped message is logged server-side and counted in `dropped_messages`. The client receives no reply or notification, and its WebSocket stays open, so the bundled frontend does not reconnect. Non-input messages (Ping, RequestRefresh, and so on) still get their replies. Macro playback (`par-term-streamer --macro-file`) has no PTY writer and serves every viewer read-only, so its viewers' input is ignored before this check and is not counted.
+A session with no PTY writer drops Input, Paste, Mouse and FocusChange from a non-read-only client. A session has no writer when none was attached (the Python `StreamingServer(pty_terminal, ...)` constructor attaches the PTY's writer; a Rust embedder calls `StreamingServer::set_pty_writer`), or when the session was closed, which detaches it. After a close this applies to input that arrives afterwards: input accepted before it is still written (on a mux session for at most 2 s, as the table above says). Each dropped message is logged server-side and counted in `dropped_messages`. The client receives no reply or notification, and its WebSocket stays open, so the bundled frontend does not reconnect. Non-input messages (Ping, RequestRefresh, and so on) still get their replies. Macro playback (`par-term-streamer --macro-file`) has no PTY writer and serves every viewer read-only, so its viewers' input is ignored before this check and is not counted.
 
 `dropped_messages` is not input-only: a server message broadcast while the session has no connected client also counts, so the counter grows on an idle session that keeps producing output. To diagnose input loss, compare the counter before and after typing while a client is connected.
 
@@ -1850,7 +1851,7 @@ par-term-streamer --mux-socket /path/to/par-mux-default.sock --enable-http
 # active workspace shows (re-resolved on every change of the active pane, window, session or workspace)
 ```
 
-The session id selects the pane: `pane-N` mirrors pane `%N`; `workspace-active` follows the daemon's active workspace; an invalid `pane-` or `workspace-` id is refused; any other id mirrors the daemon's first pane (`list-panes`). The connect handshake reports which pane a session landed on: a `workspace-active` dial's `Connected.session_id` is the resolved `pane-N` (the pane being mirrored right now, re-resolved after every follow), so the client can label the pane without a second control round-trip; every other id echoes the requested id verbatim. From Rust, build the server with `MuxSessionFactory::new(socket, MuxPaneSelector::FromSessionId)` (or `MuxPaneSelector::Pane(n)` for a fixed pane) through `StreamingServer::with_factory`; it needs the `streaming` and `mux` features together.
+The session id selects the pane: `pane-N` mirrors pane `%N`; `workspace-active` follows the daemon's active workspace; an id longer than 64 characters or with a character outside `A-Z a-z 0-9 _ -` is refused, as is an invalid `pane-` or `workspace-` id; any other id mirrors the daemon's first pane (`list-panes`). The connect handshake reports which pane a session landed on: a `workspace-active` dial's `Connected.session_id` is the resolved `pane-N` (the pane being mirrored right now, re-resolved after every follow), so the client can label the pane without a second control round-trip; every other id echoes the requested id verbatim. From Rust, build the server with `MuxSessionFactory::new(socket, MuxPaneSelector::FromSessionId)` (or `MuxPaneSelector::Pane(n)` for a fixed pane) through `StreamingServer::with_factory`; it needs the `streaming` and `mux` features together.
 
 | Concern | Behavior |
 |---------|----------|
@@ -1998,6 +1999,8 @@ ws.send(encodeClientMessage(msg));
 - `visible`: Current visible screen only
 - `recent`: Last N commands (specify max_commands)
 - `full`: Full scrollback history
+
+The `text` of the oldest zones is empty when overlapping zones cover more than four times the buffer. A snapshot whose JSON does not fit one frame loses its oldest text, in this order: the zones' `text`, the commands' `output`, then whole leading lines of `scrollback_text`. If it is still too large the server answers with an `error` that names the limit.
 
 **Server Response:**
 - `semantic_snapshot`: JSON-encoded snapshot with command history, zones, exit codes
@@ -2281,7 +2284,7 @@ A refused connection gets an `error` message with code `session_refused` followe
 - `session is full`: the session has `max_clients_per_session` viewers; close one or raise the cap.
 - `session limit reached`: raise `--max-sessions`, or close viewers of another session.
 - `mux daemon unreachable` or `mux daemon unresponsive`: check that the par-mux daemon is running and answering on `--mux-socket`.
-- `invalid session id`: a `pane-` or `workspace-` id longer than 64 characters, or with a character other than ASCII letters, digits, `-` and `_`.
+- `invalid session id`: an id longer than 64 characters, or with a character other than ASCII letters, digits, `-` and `_`.
 - `session id is not valid or out of range`: a malformed `pane-` or `workspace-` id, or a pane number above 4294967295.
 - `session is closing, retry`: the id's previous session is still being torn down; connect again.
 - `the session's command could not be started` or `unknown preset '<name>'`: a shell session's command or `preset` is wrong.
