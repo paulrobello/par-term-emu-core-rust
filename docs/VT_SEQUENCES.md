@@ -61,7 +61,7 @@ VT100 screen clearing and erasing sequences.
 
 - `n=0` - Clear from cursor to end
 - `n=1` - Clear from beginning to cursor
-- `n=2` - Clear entire screen
+- `n=2` - Clear entire screen. The images on the screen are removed; the scrollback stays, with its images
 - `n=3` - Clear the scrollback and the images in it, as xterm and tmux do. The screen, the images on it and the cursor stay. An image cut by the top of the screen keeps the part showing. Zones, command output rows and bookmarks on the screen move with the restarted row numbers, and those in the scrollback are dropped. On the alternate screen it changes nothing on either screen. `CSI ? 3 J` (DECSED 3) is the same
 
 `n=0` and `n=1` (and DECSED 0 and 1) also remove the Sixel and iTerm2 images of the screen in use whose cells all lie in the erased range. Kitty images, images only partly in the range, the scrollback and the other screen stay. Two limits: text written over an image, EL and ECH do not cut it (xterm does), and a terminal that mirrors images from a stream labels every one of them as iTerm2, so there a Kitty image is removed too.
@@ -512,7 +512,7 @@ Supported capabilities: `TN`/`name` -> `xterm-256color`, `Co`/`colors` -> `256`,
 - Invalid: `DCS 0 $ r ST`
 
 Supported mnemonics:
-- `m` - SGR attributes, e.g. `DCS 1 $ r 0;1;4m ST` for bold+underline
+- `m` - SGR attributes, e.g. `DCS 1 $ r 0;1;4m ST` for bold+underline. A double, curly, dotted or dashed underline is reported as `4:2` to `4:5`, overline as `53`, and an underline colour as `58:5:n` or `58:2::r:g:b` (colon forms, so a parser without SGR 58 skips the whole parameter)
 - ` q` (space + `q`) - DECSCUSR cursor style, e.g. `DCS 1 $ r 2 q ST` for steady block
 - `r` - DECSTBM scroll margins, e.g. `DCS 1 $ r 1;24r ST`
 

@@ -199,7 +199,9 @@ par-mux --cmd "kill-workspace -t +2 -g"    # close app and every linked worktree
 - `worktree-remove` refuses a dirty checkout (modified or untracked files) or a
   workspace with any agent pane (any `list-agents` row, `idle` included)
   unless `-f`. It refuses a repo workspace. git runs first, so a refusal leaves
-  everything open.
+  everything open. A directory at the checkout path that is not this
+  repository's worktree is never deleted, even with `-f`; close that workspace
+  with `kill-workspace`.
 - `--cmd` allows `worktree-create`/`worktree-remove` 10 minutes to reply.
 
 ## The two gotchas

@@ -313,7 +313,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `get_underline_color(col: int, row: int) -> tuple[int, int, int] | None`: Get underline color (RGB)
 - `get_attributes(col: int, row: int) -> Attributes | None`: Get text attributes and cell border masks
 - `get_hyperlink(col: int, row: int) -> str | None`: Get hyperlink URL at position (OSC 8)
-- `is_line_wrapped(row: int) -> bool`: Check if line is wrapped from previous line
+- `is_line_wrapped(row: int) -> bool`: True when the row soft-wraps, that is, continues on the next row
 
 #### Terminal Modes
 - `is_alt_screen_active() -> bool`: Check if alternate screen buffer is active
@@ -629,6 +629,8 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
 - Zones are only created on the primary screen buffer; alternate screen (e.g., vim, less) does not generate zones.
 - Zones are automatically evicted when their rows scroll out of the scrollback buffer.
 - A prompt redrawn on the same row keeps its Prompt and Command zone and sends no new zone events.
+- An output zone ends on the last row the command wrote. When the cursor is at column 0 at `OSC 133;D`, that row is the one above the cursor, where the next prompt goes. Output without a last newline, and a command that printed nothing, share one row with the prompt, because a zone never ends before it starts.
+- Zones move with their lines when a program inserts, deletes or scrolls lines on the primary screen. A zone whose lines are all deleted raises `zone_scrolled_out`.
 - Zones are cleared on terminal reset.
 
 **Example:**
@@ -645,7 +647,7 @@ term.process_str("$ ")
 term.process_str("\x1b]133;B\x07")
 term.process_str("ls -la")
 term.process_str("\x1b]133;C\x07")
-term.process_str("file1.txt\nfile2.txt\n")
+term.process_str("\r\nfile1.txt\r\nfile2.txt\r\n")
 term.process_str("\x1b]133;D;0\x07")
 
 zones = term.get_zones()
@@ -777,6 +779,7 @@ General-purpose file transfer support via OSC 1337 `File=` protocol with `inline
 
 #### Retrieve and Consume
 
+- The terminal always keeps the newest 32 finished transfers, whatever their size. It keeps older ones too while there are at most 2048 in all and their data, file names and parameters total at most 16 MiB. Past that it discards the oldest without an event, and `take_completed_transfer` returns `None` for them. Take each file after the call that completed it.
 - `take_completed_transfer(transfer_id: int) -> dict | None`: Remove a completed transfer from the buffer and return it with the raw file data. Returns `None` if not found. The returned dict includes all keys from `get_active_transfers()` plus:
   - `data` (`bytes`): The raw decoded file content
 
@@ -908,7 +911,7 @@ The benchmarks leave this terminal unchanged. Profiling data and performance met
 
 Terminal multiplexer integration:
 
-- `set_tmux_control_mode(enabled: bool)`: Enable/disable tmux control mode parsing (also enables auto-detect)
+- `set_tmux_control_mode(enabled: bool)`: Enable/disable tmux control mode parsing (also enables auto-detect). With auto-detection on, control mode ends at tmux's `%exit` line outside a reply block: what follows is printed to the screen again, and a later `tmux -CC` switches the mode back on
 - `is_tmux_control_mode() -> bool`: Check if tmux control mode is active
 - `set_tmux_auto_detect(enabled: bool)`: Enable/disable auto-detection of tmux control mode (auto-switches when `%begin` is seen)
 - `is_tmux_auto_detect() -> bool`: Check if auto-detection is enabled
@@ -1039,7 +1042,7 @@ A URL ends at white space, `<`, `>`, `"`, a backtick, the quote it opened behind
 - `get_url_at(col: int, row: int) -> str | None`: Detect and extract URL at cursor. A wrapped URL is returned whole from any of its rows. `get_word_at` and `select_word` still stop at the end of the row.
 - `get_line_unwrapped(row: int) -> str | None`: Get full logical line following wrapping
 - `find_matching_bracket(col: int, row: int) -> tuple[int, int] | None`: Find matching bracket/parenthesis (supports (), [], {}, <>)
-- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters, or `None` when the position is not inside any. The selection is not changed
+- `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters, or `None` when the position is not inside any. The selection is not changed. Quotes are paired from the left within the row, so a position between two quoted strings is inside neither. An apostrophe between two letters or digits is not a quote. An earlier stray quote in the row shifts the pairing
 - `select_word(col: int, row: int, word_chars: str | None = None) -> tuple[tuple[int, int], tuple[int, int]] | None`: Get word boundaries at a position for smart selection. Returns `((start_col, start_row), (end_col, end_row))`, or `None` if not on a word. Distinct from `select_word_at()`, which sets the active selection instead of just returning boundaries.
 
 #### Selection Management
@@ -1419,7 +1422,7 @@ Protocol-agnostic graphic representation (Sixel, iTerm2, or Kitty).
 - `get_pixel(x: int, y: int) -> tuple[int, int, int, int] | None`: Get RGBA color at pixel coordinates, or `None` if out of bounds
 - `pixels() -> bytes`: Get raw RGBA pixel data in row-major order
 - `cell_size(cell_width: int, cell_height: int) -> tuple[int, int]`: Get size in terminal cells `(cols, rows)`
-- `sample_half_block(cell_col: int, cell_row: int, cell_width: int, cell_height: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None`: Sample top/bottom half-block colors for rendering
+- `sample_half_block(cell_col: int, cell_row: int, cell_width: int, cell_height: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None`: Sample top/bottom half-block colors for rendering. Rows scrolled off above the screen (`scroll_offset_rows`) are skipped. The image's native pixels are sampled at the cell size passed, without the `c=`/`r=` scaling or the source crop of its placement
 
 ### ImagePlacement
 
@@ -1945,7 +1948,7 @@ Tmux control mode notification.
 - `window_id: str | None`: Window identifier
 - `session_id: str | None`: Session identifier
 - `name: str | None`: Session/window name; for `agent-state-changed`, `agent-released` and `agent-telemetry-changed`, the agent label; for `notification`, the title; for `pane-exited`, the exit code as a decimal string (deprecated — read `exit_code`; kept for one release)
-- `message: str | None`: For `agent-state-changed`, the decoded blocked/transition reason the agent's hook report carried (`msg=` token, base64-decoded); for `notification`, the body; `None` for every other notification type and for lines without a `msg=` token or body
+- `message: str | None`: For `agent-state-changed`, the decoded blocked/transition reason the agent's hook report carried (`msg=` token, base64-decoded); for `notification`, the body; for `exit`, tmux's reason (for example `too far behind`), `None` for a bare `%exit`; `None` for every other notification type and for lines without a `msg=` token or body
 - `exit_code: int | None`: For `pane-exited`, the held pane's exit code; a child killed by a signal reports the negated signal number; `None` when it was unreadable (reaped before the daemon read it) and for every other notification type
 - `client: str | None`: Client name; for the par-mux `client-attached` and `client-left` types, the daemon's decimal connection id (only clients that reported a size are announced; `client-left` also sets `session_id`/`window_id` to the view the client was displaying)
 - `data: bytes | None`: For `output` and `extended-output`, the pane's bytes (one character can be split over two notifications). For `reply-body`, one raw line of a command's output without its line end
@@ -2354,12 +2357,12 @@ Encode a server message into binary protobuf format.
 
 | Message Type | Required kwargs | Description |
 |---|---|---|
-| `"output"` | `data` | Terminal output data |
+| `"output"` | `data` | Terminal output data. Optional: `timestamp`, `damage_generation` |
 | `"resize"` | `cols`, `rows` | Terminal resize event |
 | `"title"` | `title` | Title change |
 | `"bell"` | *(none)* | Bell event |
 | `"pong"` | *(none)* | Ping response |
-| `"connected"` | `cols`, `rows`, `session_id`, `initial_screen`, `theme` | Connection acknowledgement |
+| `"connected"` | `cols`, `rows`, `session_id`, `initial_screen`, `theme` | Connection acknowledgement. Optional: `badge`, `faint_text_alpha`, `cwd`, `modify_other_keys`, `client_id`, `readonly`, `pointer_shape`, `pane_create_allowed`, `cwd_hostname`, `cwd_is_local`, `pane_resize_reflow`, `drop_cell_supported` |
 | `"error"` | `message`, `code` | Error message |
 | `"shutdown"` | `reason` | Server shutdown |
 | `"cursor"` | `col`, `row`, `visible` | Cursor position update |
@@ -2386,7 +2389,7 @@ Encode a server message into binary protobuf format.
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
 | `"zone_opened"` | `zone_id`, `zone_type`, `abs_row_start` | Semantic zone opened |
 | `"zone_closed"` | `zone_id`, `zone_type`, `abs_row_start`, `abs_row_end`, `exit_code` | Semantic zone closed |
-| `"zone_scrolled_out"` | `zone_id`, `zone_type` | Semantic zone evicted from scrollback |
+| `"zone_scrolled_out"` | `zone_id`, `zone_type` | A zone left the scrollback, or a program deleted all of its lines |
 | `"environment_changed"` | `key`, `value`, `old_value` | Environment variable changed |
 | `"remote_host_transition"` | `hostname`, `username`, `old_hostname`, `old_username` | Remote host changed |
 | `"sub_shell_detected"` | `depth`, `shell_type` | Sub-shell depth changed |
@@ -2437,7 +2440,7 @@ msg = encode_server_message(
 decode_server_message(data: bytes) -> dict
 ```
 
-Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields.
+Decode a binary protobuf server message into a Python dict with a `"type"` key and message-specific fields. A compressed frame may decompress to at most 64 MiB; `decode_client_message` accepts at most 9 MiB.
 
 **Agent dict:** each item of `agent_roster`'s `agents`, and `agent_state_changed`'s `agent`, holds `pane_id`, `agent`, `state`, `source`, `reason`, `workspace`, `project`, `pane_label`, `last_activity_at`, `last_report_at`, `last_input_at`, `viewer_count`, `last_viewed_at`, `cpu_ms` and `stalled`. `workspace`, `project` and `pane_label` are empty strings when unknown.
 

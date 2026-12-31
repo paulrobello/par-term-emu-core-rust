@@ -39,7 +39,7 @@ Lifecycle events for semantic zones (prompt, command, output blocks):
 |-------|-------------|
 | `ZoneOpened` | A zone was created |
 | `ZoneClosed` | A zone was completed |
-| `ZoneScrolledOut` | A zone was evicted from scrollback |
+| `ZoneScrolledOut` | A zone left the scrollback, or a program deleted all of its lines |
 
 ### Command Events
 
