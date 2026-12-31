@@ -813,6 +813,7 @@ impl Terminal {
         self.alt_cursor.col = self.alt_cursor.col.min(active_cols.saturating_sub(1));
         self.alt_cursor.row = self.alt_cursor.row.min(active_rows.saturating_sub(1));
 
+        self.charset_state.printed_in_last_column = false;
         self.badge_state.changed |= (cols, rows) != (old_cols, old_rows);
         self.badge_state.announce_change(&mut self.events);
 

@@ -592,6 +592,10 @@ pub(crate) struct CharsetState {
     /// Every other parser callback clears it, as in xterm.js, so REP only
     /// repeats a character it directly follows.
     pub(crate) rep_char: Option<char>,
+    /// The last print ended in the last column with autowrap off: the cursor
+    /// stays on that character, and a mark joins it. SGR, OSC and DCS keep
+    /// this; every other control, ESC or CSI sequence clears it.
+    pub(crate) printed_in_last_column: bool,
     /// Cells REP has printed since the last read began (see
     /// [`REP_SCREENFULS_PER_READ`]). RIS keeps it.
     pub(crate) rep_cells: usize,
@@ -609,6 +613,7 @@ impl Default for CharsetState {
             g1_charset: Charset::Ascii,
             active_g: 0,
             rep_char: None,
+            printed_in_last_column: false,
             rep_cells: 0,
         }
     }

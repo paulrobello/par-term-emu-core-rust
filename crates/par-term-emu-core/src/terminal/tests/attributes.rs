@@ -138,3 +138,39 @@ fn test_underline_style_dashed() {
     assert!(cell.flags.underline());
     assert_eq!(cell.flags.underline_style, UnderlineStyle::Dashed);
 }
+
+fn first_row(input: &str) -> Vec<String> {
+    let mut term = Terminal::new(8, 3);
+    term.process(input.as_bytes());
+    (0..8)
+        .map(|col| term.active_grid().get(col, 0).unwrap().get_grapheme())
+        .collect()
+}
+
+#[test]
+fn a_mark_joins_the_character_in_the_last_column_without_autowrap() {
+    for between in ["", "\x1b[31m", "\x1b]0;t\x07"] {
+        let row = first_row(&format!("\x1b[?7labcdefge{between}\u{301}"));
+        assert_eq!(row[6..], ["g", "e\u{301}"], "{between:?}");
+    }
+    // A wide character that ends in the last column.
+    let row = first_row("\x1b[?7labcdef\u{4e00}\u{301}");
+    assert_eq!(row[6], "\u{4e00}\u{301}");
+    // After cursor movement the mark joins the cell before the cursor.
+    let row = first_row("\x1b[?7labcdefgh\x1b[8G\u{301}");
+    assert_eq!(row[6..], ["g\u{301}", "h"]);
+}
+
+#[test]
+fn dec_special_graphics_covers_the_vt100_set() {
+    let plain: String = ('`'..='~').collect();
+    let row = |designate: &str| -> String {
+        let mut term = Terminal::new(40, 1);
+        term.process(format!("{designate}{plain}").as_bytes());
+        (0..plain.len())
+            .map(|col| term.active_grid().get(col, 0).unwrap().c)
+            .collect()
+    };
+    assert_eq!(row("\x1b(0"), "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·");
+    assert_eq!(row("\x1b(B"), plain);
+}
