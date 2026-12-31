@@ -159,10 +159,9 @@ pub fn begin(filename: &str, total_bytes: u64) -> Result<u64, String> {
     registry.next_id += 1;
     let id = registry.next_id;
     // A name collision is possible across daemon restarts (ids restart,
-    // committed files persist), so a `-N` suffix disambiguates instead of
-    // failing the begin.
-    let stem = format!("upload-{id:06}-{name}");
-    let mut path = staging_dir().join(&stem);
+    // committed files persist), so an `-N` behind the id disambiguates
+    // instead of failing the begin, and the name keeps its extension.
+    let mut path = staging_dir().join(format!("upload-{id:06}-{name}"));
     let mut suffix = 0u32;
     let file = loop {
         let mut options = std::fs::OpenOptions::new();
@@ -176,7 +175,7 @@ pub fn begin(filename: &str, total_bytes: u64) -> Result<u64, String> {
             Ok(file) => break file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && suffix < 1000 => {
                 suffix += 1;
-                path = staging_dir().join(format!("{stem}-{suffix}"));
+                path = staging_dir().join(format!("upload-{id:06}-{suffix}-{name}"));
             }
             Err(err) => return Err(format!("cannot open the upload spool file: {err}")),
         }
@@ -444,6 +443,8 @@ mod tests {
             "upload-000001-photo.png",
             "upload-000002-photo.png",
             "upload-000001-passwd",
+            "upload-000001-again.png",
+            "upload-000001-1-again.png",
         ] {
             let _ = std::fs::remove_file(staging_dir().join(stale));
         }
@@ -503,6 +504,22 @@ mod tests {
         // parallel suite sharing the staging directory) starts clean.
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&second_path);
+
+        // A committed file from an earlier daemon holds the first path
+        // (ids restart at 1): the retry keeps the name, extension included.
+        init();
+        let id = begin("again.png", 0).expect("begin");
+        let first = commit(id).expect("commit");
+        reset_for_tests();
+        let id = begin("again.png", 0).expect("begin beside the earlier file");
+        let retry = commit(id).expect("commit");
+        assert_eq!(
+            retry.file_name().and_then(|n| n.to_str()),
+            Some("upload-000001-1-again.png")
+        );
+        assert!(first.exists(), "the earlier file is left alone");
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&retry);
 
         // Per-chunk cap: an oversize chunk aborts the upload.
         init();
