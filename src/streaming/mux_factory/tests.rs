@@ -5933,6 +5933,11 @@ fn a_torn_down_mirror_still_writes_queued_input_for_a_while() {
     let session = mirror_session(&server, "pane-1");
     let link = factory.sessions.read()["pane-1"].clone();
     let writer = session.pty_writer.read().clone().expect("a writer");
+    // Teardown keeps a time already set: the window cannot run out on a busy
+    // machine before the write below.
+    link.closed_at
+        .set(Instant::now() + CEILING)
+        .expect("not torn down yet");
 
     factory.teardown_session("pane-1");
     wait("the drain to end", || {
