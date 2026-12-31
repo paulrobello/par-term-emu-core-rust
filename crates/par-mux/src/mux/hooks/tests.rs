@@ -2832,3 +2832,64 @@ fn a_self_report_from_a_nested_agent_still_takes_the_claim() {
     );
     assert_eq!(meta(&tree, pane_id, "agent").as_deref(), Some("codex"));
 }
+
+/// A second pane beside `first`, naming `dir` in its OSC 7 like the first.
+#[cfg(unix)]
+fn split_in_cwd(
+    tree: &Arc<Mutex<MuxTree>>,
+    first: PaneId,
+    command: Option<&str>,
+    dir: &std::path::Path,
+) -> PaneId {
+    let mut guard = tree.lock();
+    let second = guard
+        .split_pane(first, SplitDirection::Vertical, 0.5, command)
+        .expect("split spawns");
+    let terminal = guard.pane(second).expect("pane exists").terminal();
+    terminal.write().set_accept_osc7(true);
+    terminal
+        .write()
+        .process(format!("\x1b]7;file://{}\x1b\\", dir.display()).as_bytes());
+    second
+}
+
+/// A late report from an ended program must not take the conversation from
+/// the pane that runs it now.
+#[test]
+fn a_session_report_for_a_dead_pane_is_refused_and_supersedes_nothing() {
+    let (tree, live) = tree_with_pane();
+    let held = tree
+        .lock()
+        .split_pane(live, crate::mux::layout::SplitDirection::Vertical, 0.5, None)
+        .expect("split spawns");
+    handle_report(&claude_session(live, "AAAA", "startup", None, 1), &tree);
+    tree.lock().pane_mut(held).expect("pane").mark_dead();
+
+    let (reply, notification) =
+        handle_report(&claude_session(held, "AAAA", "resume", None, 2), &tree);
+
+    assert!(reply.contains(&format!("pane {held} has exited")), "{reply}");
+    assert!(notification.is_none());
+    assert_eq!(meta(&tree, held, "agent"), None);
+    let claim = tree.lock().pane(live).expect("pane").agent_claim();
+    assert!(!claim.expect("the live claim stays").superseded);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_keyed_report_skips_a_dead_pane() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (tree, held) = tree_with_pane_in_cwd(dir.path());
+    let live = split_in_cwd(&tree, held, None, dir.path());
+    handle_report(&cwd_report(dir.path(), "muse", "m-1", 1), &tree);
+    assert_eq!(meta(&tree, held, "agent").as_deref(), Some("muse"));
+    tree.lock().pane_mut(held).expect("pane").mark_dead();
+
+    let (reply, _) = handle_report(&cwd_report(dir.path(), "muse", "m-2", 2), &tree);
+
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    assert_eq!(
+        meta(&tree, live, "agent_session_id").as_deref(),
+        Some("m-2")
+    );
+}

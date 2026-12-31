@@ -330,6 +330,15 @@ pub(super) fn handle_session_report(
                 None,
             );
         };
+        // As for a state report: an ended program's late report would claim
+        // the held pane and supersede the claim of the pane that runs the
+        // conversation now.
+        if pane.dead() {
+            return (
+                error_reply(id, &format!("pane {} has exited", header.pane_id)),
+                None,
+            );
+        }
         if is_stale(pane, header.source.as_deref(), header.seq) {
             return (stale_reply(id), None);
         }
@@ -645,8 +654,8 @@ fn parse_resume_argv(params: &serde_json::Value) -> Result<Option<Vec<String>>, 
 /// and broadcast semantics by construction.
 ///
 /// Resolution is deliberately conservative (a wrong pane must never
-/// receive a claim): local panes only (a remote OSC 7 cwd never matches),
-/// and three tiers in order —
+/// receive a claim): live local panes only (a remote OSC 7 cwd never
+/// matches), and three tiers in order —
 /// 1. a pane already claimed by this agent (re-report/refresh),
 /// 2. an unclaimed pane whose spawn command names the agent as a word
 ///    (`muse`, `muse-code`, but not `mymuse`),
@@ -769,7 +778,7 @@ fn resolve_pane_for_cwd(
         if *dir != payload && Some(resolved) != canonical(&payload) {
             continue;
         }
-        let Some(pane) = guard.pane(id) else {
+        let Some(pane) = guard.pane(id).filter(|pane| !pane.dead()) else {
             continue;
         };
         match pane.agent_claim() {
