@@ -499,6 +499,7 @@ impl SessionFactory for MuxSessionFactory {
             }),
             terminal: Arc::clone(&terminal),
             writer: Arc::clone(&writer),
+            commands: Default::default(),
             daemon,
             viewer_size: Mutex::new(None),
             alive: AtomicBool::new(true),
@@ -613,29 +614,26 @@ impl SessionFactory for MuxSessionFactory {
         let link_for_resize = Arc::clone(&link);
         tokio::spawn(async move {
             let mut rx = resize_rx.lock().await;
-            while let Some((cols, rows)) = rx.recv().await {
+            // Sizes a newer request replaced are skipped.
+            let newest = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<(u16, u16)>| {
+                std::iter::from_fn(|| rx.try_recv().ok()).last()
+            };
+            while let Some(size) = rx.recv().await {
                 if link_for_resize.closed.load(Ordering::Relaxed) {
                     break;
                 }
                 // Stored before the write: with no connection to write on,
                 // the reconnect sends it.
-                *link_for_resize.viewer_size.lock() = Some((cols, rows));
-                // The writer mutex is shared with the input path and the
-                // socket write can block on the daemon: both stay off the
-                // runtime worker.
+                *link_for_resize.viewer_size.lock() = Some(newest(&mut rx).unwrap_or(size));
+                // The wait, the writer mutex and the socket write can block:
+                // all stay off the runtime worker.
                 let link = Arc::clone(&link_for_resize);
-                // A failed write is the drain's to notice.
-                let _ = tokio::task::spawn_blocking(move || {
-                    let mut guard = link.writer.lock();
-                    // Read under the lock: see the drain's claim after a move.
-                    let pane = link.pane();
-                    let stream = guard
-                        .as_mut()
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    writeln!(stream, "refresh-client -t %{pane} -C {cols}x{rows}")
-                        .and_then(|()| stream.flush())
-                })
-                .await;
+                let _ = tokio::task::spawn_blocking(move || link.await_size_claim()).await;
+                if let Some(size) = newest(&mut rx) {
+                    *link_for_resize.viewer_size.lock() = Some(size);
+                }
+                let link = Arc::clone(&link_for_resize);
+                let _ = tokio::task::spawn_blocking(move || link.claim_viewer_size()).await;
             }
         });
         Ok(())

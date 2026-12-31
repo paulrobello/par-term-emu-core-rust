@@ -74,6 +74,14 @@ fn pump_detached(producer: &Arc<OutputProducer>) {
     tokio::task::spawn_blocking(move || producer.pump());
 }
 
+/// `size`, or the last one queued behind it: applying those a newer request
+/// replaced would keep the pane changing size long after a burst.
+fn newest_size(rx: &mut mpsc::UnboundedReceiver<(u16, u16)>, size: (u16, u16)) -> (u16, u16) {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .last()
+        .unwrap_or(size)
+}
+
 /// Apply a client's resize request. The applied-output hook announces a
 /// change; a request the terminal adjusted back to its old size is answered
 /// here so that client learns the real size.
@@ -395,7 +403,8 @@ impl ServerState {
     async fn handle_resize_requests(&self) {
         let mut rx = self.resize_rx.lock().await;
 
-        while let Some((cols, rows)) = rx.recv().await {
+        while let Some(size) = rx.recv().await {
+            let (cols, rows) = newest_size(&mut rx, size);
             info!("Resizing terminal to {}x{}", cols, rows);
 
             if let Err(e) = apply_resize(&self.pty_session, &self.producer, (cols, rows)) {
@@ -844,7 +853,8 @@ impl SessionFactory for BinarySessionFactory {
         let session_id_clone = session_id.to_string();
         tokio::spawn(async move {
             let mut rx = resize_rx.lock().await;
-            while let Some((cols, rows)) = rx.recv().await {
+            while let Some(size) = rx.recv().await {
+                let (cols, rows) = newest_size(&mut rx, size);
                 let Some(pty) = pty_weak.upgrade() else { break };
                 info!(
                     "Resizing session '{}' to {}x{}",

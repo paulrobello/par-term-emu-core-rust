@@ -274,6 +274,7 @@ pub(super) fn spawn_drain(
         hold: Hold::default(),
         pane_closed: false,
         follow_due: false,
+        query_due: false,
         backoff: BACKOFF_INITIAL,
         connected_at: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
@@ -466,6 +467,8 @@ struct Drain {
     /// `workspace-active` mirror resolves again once the batch is handled, so
     /// a burst costs one connection.
     follow_due: bool,
+    /// A layout changed while a `pane-info` query was unanswered.
+    query_due: bool,
     /// The wait before the next reconnect, and when the connection in use
     /// was opened.
     backoff: Duration,
@@ -594,6 +597,7 @@ impl Drain {
         self.hold = Hold::default();
         self.reseed = Reseed::default();
         self.reported_borders = None;
+        self.query_due = false;
         self.next_status = Instant::now();
         let (reader, open) = adopt_redialed(&self.link, &self.session_id, &self.server, redialed);
         self.reader = reader;
@@ -654,9 +658,11 @@ impl Drain {
         // daemon handles the report, it must not retain the old one.
         if self.reported_borders.is_some_and(|(old, _)| old != pane) || desired.is_none() {
             writeln!(writer, "set-client-cell-borders -c")?;
+            self.link.commands.wrote();
         }
         if let Some((pane, features)) = desired {
             writeln!(writer, "set-client-cell-borders -t %{pane} -f {features}")?;
+            self.link.commands.wrote();
         }
         writer.flush()?;
         self.reported_borders = desired;
@@ -692,6 +698,7 @@ impl Drain {
         let mut guard = self.link.writer.lock();
         let writer = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writeln!(writer, "refresh-client -t %{pane} -G{}", self.link.history)?;
+        self.link.commands.wrote();
         writer.flush()?;
         self.reseed.due = None;
         self.reseed.at_once = false;
@@ -775,6 +782,10 @@ impl Drain {
             pane_prefix,
             line,
         ) else {
+            // Ahead of the check below, which then awaits this query's size.
+            if self.reply_scan.open.is_none() {
+                self.send_due_query();
+            }
             let size = self.reply_scan.size.take();
             let resized = size.is_some_and(|metrics| self.resize_mirror(metrics));
             // A new size is the one awaited. A reply that keeps the size is,
@@ -940,22 +951,9 @@ impl Drain {
         let _ = query_viewer_status(&self.link);
         // A resize written for the pane left behind was refused. Claimed
         // ahead of the replay, which then has the size.
-        self.claim_viewer_size();
+        self.link.claim_viewer_size();
         let stamped = self.link.output_fence.lock().is_some();
         self.reseed.replaced(Instant::now(), stamped);
-    }
-
-    /// Claim the size a viewer last asked for on the pane shown now. Size and
-    /// pane are read under the writer lock, as the resize task reads the pane,
-    /// so the last claim written is the newest size.
-    fn claim_viewer_size(&self) {
-        let mut guard = self.link.writer.lock();
-        let size = *self.link.viewer_size.lock();
-        if let (Some(writer), Some((cols, rows))) = (guard.as_mut(), size) {
-            let pane = self.link.pane();
-            // A failed write shows at the next poll.
-            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
-        }
     }
 
     /// Apply one `%output` to the mirror terminal and forward it, with its
@@ -1054,9 +1052,22 @@ impl Drain {
             self.follow_or_end();
             return;
         }
-        if query_viewer_status(&self.link).is_ok() {
-            self.next_status = Instant::now() + Duration::from_secs(1);
-            self.hold.until = Some(Instant::now() + RESIZE_HOLD);
+        // One query at a time: a burst of layouts would leave one each. The
+        // reply to the one out asks for the last layout.
+        if !self.link.cwd_polls.lock().is_answered(self.link.pane()) {
+            self.query_due = true;
+        } else if query_viewer_status(&self.link).is_err() {
+            return;
+        }
+        self.next_status = Instant::now() + Duration::from_secs(1);
+        self.hold.until = Some(Instant::now() + RESIZE_HOLD);
+    }
+
+    /// Send the query a layout change is owed, once none is unanswered.
+    fn send_due_query(&mut self) {
+        if self.query_due && self.link.cwd_polls.lock().is_answered(self.link.pane()) {
+            // A failed write ends the drain at its next poll.
+            self.query_due = query_viewer_status(&self.link).is_err();
         }
     }
 
@@ -1189,6 +1200,7 @@ impl ReplyScan {
         };
         if block_number(&line, "%end") == Some(open) {
             self.open = None;
+            link.commands.ended();
             if closing_flag(&line, "gen").is_some() {
                 self.seed = Some((std::mem::take(&mut self.body), line));
             } else if self.body.len() == 1 {
@@ -1196,6 +1208,7 @@ impl ReplyScan {
             }
         } else if block_number(&line, "%error") == Some(open) {
             self.open = None;
+            link.commands.ended();
             self.failed = true;
             crate::debug_error!(
                 "STREAMING",
@@ -1466,6 +1479,7 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            commands: Default::default(),
             daemon: Default::default(),
             viewer_size: Default::default(),
             pending_utf8: Mutex::new(Vec::new()),
@@ -1693,6 +1707,7 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            commands: Default::default(),
             daemon: Default::default(),
             viewer_size: Default::default(),
             alive: AtomicBool::new(true),

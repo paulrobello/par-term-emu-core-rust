@@ -5870,6 +5870,48 @@ fn a_resize_refused_for_a_closing_pane_is_claimed_for_the_next_one() {
     });
 }
 
+/// r7-mirror-03: a burst of sizes leaves one claim unanswered, and the last
+/// size follows its reply.
+#[test]
+fn a_burst_of_resizes_sends_only_the_newest_behind_the_unanswered_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        let claim = line.contains(" -C ");
+        let first = claim && !seen.lock().iter().any(|l| l.contains(" -C "));
+        seen.lock().push(line.to_string());
+        let deadline = Instant::now() + CEILING;
+        while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        answer_for(line)
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+
+    session.resize_tx.send((40, 10)).expect("resize");
+    wait("the first claim", || {
+        (count(&log, "refresh-client -t %1 -C 40x10") == 0).then(String::new)
+    });
+    for cols in 100..1100 {
+        session.resize_tx.send((cols, 30)).expect("resize");
+    }
+    read.store(true, Ordering::SeqCst);
+    wait("the last size", || {
+        (count(&log, "refresh-client -t %1 -C 1099x30") == 0).then(|| log.lock().join("\n"))
+    });
+    let claims: Vec<String> = log
+        .lock()
+        .iter()
+        .filter(|line| line.contains(" -C "))
+        .cloned()
+        .collect();
+    assert_eq!(claims.len(), 2, "{claims:?}");
+}
+
 /// r6-mirror-01: a mirror whose viewers asked for no size claims none when it
 /// moves.
 #[test]

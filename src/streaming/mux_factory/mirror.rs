@@ -21,7 +21,7 @@ use crate::streaming::session::{
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
 use crate::terminal::{keyboard_push_sequences, ProgressBarAction, Terminal, TerminalEvent};
 use interprocess::TryClone as _;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -113,6 +113,49 @@ impl CwdPolls {
     }
 }
 
+/// The commands written on a link's connection against the replies read
+/// there, which come in order. Counted under the writer lock.
+#[derive(Default)]
+pub(super) struct Commands {
+    state: Mutex<CommandCounts>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct CommandCounts {
+    written: u64,
+    ended: u64,
+    /// The number of the last `refresh-client -C` written.
+    claim: u64,
+}
+
+impl Commands {
+    pub(super) fn wrote(&self) {
+        self.state.lock().written += 1;
+    }
+
+    /// A `refresh-client -C` was written.
+    pub(super) fn claimed(&self) {
+        let mut state = self.state.lock();
+        state.written += 1;
+        state.claim = state.written;
+    }
+
+    pub(super) fn ended(&self) {
+        self.state.lock().ended += 1;
+        self.ended.notify_all();
+    }
+
+    /// The connection was replaced.
+    fn reset(&self) {
+        *self.state.lock() = CommandCounts::default();
+        self.ended.notify_all();
+    }
+}
+
+/// How often a wait for a size claim's reply looks whether it can still come.
+const CLAIM_CHECK: Duration = Duration::from_millis(50);
+
 /// One streaming session's link to its pane.
 pub(super) struct MirrorLink {
     /// The session-shared pane handle: `setup_session` gives follows-active
@@ -149,6 +192,7 @@ pub(super) struct MirrorLink {
     /// size claim, so it is sent again.
     pub(super) viewer_size: Mutex<Option<(u16, u16)>>,
     pub(super) writer: Arc<Mutex<Option<LocalStream>>>,
+    pub(super) commands: Commands,
     /// False once the daemon connection closed or the pane went away.
     pub(super) alive: AtomicBool,
     /// Set by teardown so the drain thread stops forwarding.
@@ -534,6 +578,45 @@ pub(super) fn apply_pane_cwd(link: &MirrorLink, line: &str) -> Option<CwdUpdate>
 }
 
 impl MirrorLink {
+    /// Wait for the reply to the last size claim, so that a burst of resizes
+    /// leaves one unanswered. Ends too when no reply is to be expected, and
+    /// after [`MUX_REPLY_TIMEOUT`](super::MUX_REPLY_TIMEOUT). Blocks.
+    pub(super) fn await_size_claim(&self) {
+        let deadline = Instant::now() + super::MUX_REPLY_TIMEOUT;
+        loop {
+            {
+                let mut state = self.commands.state.lock();
+                if state.ended >= state.claim {
+                    return;
+                }
+                self.commands.ended.wait_for(&mut state, CLAIM_CHECK);
+            }
+            let lost = self.writer.try_lock().is_some_and(|w| w.is_none());
+            if lost || self.closed.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                return;
+            }
+        }
+    }
+
+    /// Ask the daemon for the size a viewer last asked for, on the pane
+    /// shown now. Size and pane are read under the writer lock, so the last
+    /// claim written is the newest size. With no connection the reconnect
+    /// sends it.
+    pub(super) fn claim_viewer_size(&self) {
+        let mut guard = self.writer.lock();
+        let size = *self.viewer_size.lock();
+        if let (Some(writer), Some((cols, rows))) = (guard.as_mut(), size) {
+            let pane = self.pane();
+            // A failed write shows at the next poll.
+            if writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}")
+                .and_then(|()| writer.flush())
+                .is_ok()
+            {
+                self.commands.claimed();
+            }
+        }
+    }
+
     /// Wake a drain thread parked in its status-poll wait: the daemon's
     /// reply to a status query is a line the drain's receive returns on, and
     /// a closed link then ends the loop at once instead of at the next
@@ -551,6 +634,7 @@ impl MirrorLink {
             // as soon as the line is out.
             self.cwd_polls.lock().sent(pane);
             if writeln!(writer, "pane-info -t %{pane} -M").is_ok() {
+                self.commands.wrote();
                 let _ = writer.flush();
             } else {
                 self.cwd_polls.lock().unsent(pane);
@@ -569,6 +653,7 @@ pub(super) fn query_viewer_status(link: &MirrorLink) -> io::Result<()> {
     link.cwd_polls.lock().sent(pane);
     writeln!(writer, "pane-info -t %{pane} -M")
         .inspect_err(|_| link.cwd_polls.lock().unsent(pane))?;
+    link.commands.wrote();
     writer.flush()
 }
 
@@ -1974,12 +2059,15 @@ pub(super) fn adopt_redialed(
     {
         let mut slot = link.writer.lock();
         let writer = slot.insert(writer);
+        link.commands.reset();
         // A resize asked for meanwhile found no connection to go out on.
         let size = *link.viewer_size.lock();
         if let Some((cols, rows)) = size.filter(|_| size != claimed) {
             let pane = link.pane();
             // A failed write shows at the next poll.
-            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
+            if writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}").is_ok() {
+                link.commands.claimed();
+            }
         }
     }
     // Teardown marks the link closed and then wakes the writer it finds: one
