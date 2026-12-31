@@ -1,0 +1,71 @@
+"""Shell integration findings of adversarial round 7, driven through real shells.
+
+A shell that is not installed is skipped.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from test_advr3_shell import (
+    PROMPT_END,
+    ZSH,
+    Shell,
+    _bash_rc,
+    _major_minor,
+    _zsh_rc,
+)
+from test_advr4_shell import ALL_BASHES, PROMPT_START, _marks, _run
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix PTY")
+
+NOT_INSTALLED = b"Shell Integration not installed"
+ZSHES = [ZSH] if ZSH else []
+
+
+def _two_commands(shell: str, home: Path, rc: str) -> bytes:
+    """Everything a shell that marks no prompt prints around two commands."""
+    sh = Shell(shell, home, rc)
+    try:
+        os.write(sh.fd, b"echo AL''IVE\n")
+        seen = sh.read_until(b"ALIVE\r\n")
+        os.write(sh.fd, b"echo DO''NE\n")
+        return seen + sh.read_until(b"DONE\r\n")
+    finally:
+        sh.close()
+
+
+# r7-embed-08
+@pytest.mark.parametrize("shell", ALL_BASHES + ZSHES)
+def test_readonly_ps1_is_not_installed(shell: str, tmp_path: Path) -> None:
+    if shell.endswith("zsh"):
+        rc = _zsh_rc("typeset -r PS1='%# '")
+    else:
+        rc = _bash_rc("readonly PS1")
+    seen = _two_commands(shell, tmp_path, rc)
+
+    assert seen.count(NOT_INSTALLED) == 1, seen
+    assert b"PS1 is readonly" in seen, seen
+    assert b"variable" not in seen and b"\x1b]133;" not in seen, seen
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("opts", ["", "set -eu"])
+def test_bash_readonly_ps0_still_marks_each_command(
+    bash: str, opts: str, tmp_path: Path
+) -> None:
+    rc = _bash_rc(f"{opts}\nPS0=''\nreadonly PS0")
+    start, (ran, failed, _) = _run(
+        bash, tmp_path, rc, ["echo OUT-$((1+1))", "(exit 7) && :"]
+    )
+
+    # Below 4.4 bash does not print PS0, so there is nothing to say
+    said = 1 if _major_minor(bash) >= (4, 4) else 0
+    assert start.count(b"PS0 is readonly") == said, start
+    assert b"readonly variable" not in start + ran + failed, start + ran + failed
+    assert b"PS0 is readonly" not in ran + failed, ran + failed
+    mark = b"\x1b]133;C;echo OUT-$((1+1))\x07"
+    assert ran.index(mark) < ran.index(b"OUT-2\r\n"), ran
+    assert _marks(ran, b"D") == [b"0"] and _marks(failed, b"D") == [b"7"]
+    assert PROMPT_START in ran and len(_marks(ran, b"C")) == 1, ran

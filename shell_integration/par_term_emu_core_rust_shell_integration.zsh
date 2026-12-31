@@ -26,6 +26,13 @@ if [[ -o interactive ]]; then
         "${TERM-}" != linux &&
         "${TERM-}" != dumb ]]; then
 
+    if [[ ${(t)PS1} == *readonly* ]]; then
+      echo "par-term-emu-core-rust Shell Integration not installed."
+      echo ""
+      echo "PS1 is readonly, so the prompt cannot be marked."
+      return 0
+    fi
+
     PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
     # Under all_export a nested shell would inherit these: it has not installed
     # the integration, and has run no command
