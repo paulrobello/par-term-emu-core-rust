@@ -994,6 +994,13 @@ impl Drain {
         let (dispatch_batch, events, chunk, images, left_alt) = {
             let mut term = self.link.terminal.write();
             let was_alt = term.is_alt_screen_active();
+            // What viewers have, of a badge that shows the user's title.
+            let labelled_badge = self
+                .link
+                .label
+                .lock()
+                .is_some()
+                .then(|| term.evaluate_badge());
             // The program's output acts on its own title, not the user's.
             if let Some(user) = self.link.label.lock().as_ref() {
                 term.set_title(user.program.clone());
@@ -1022,6 +1029,15 @@ impl Drain {
                 user.program = term.title().to_string();
                 term.set_title(user.label.clone());
                 events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
+                // Evaluated with the program's title in place: say it again
+                // with the label back.
+                if let Some(before) = labelled_badge {
+                    events.retain(|event| !matches!(event, TerminalEvent::BadgeChanged(_)));
+                    let badge = term.evaluate_badge();
+                    if badge != before {
+                        events.push(TerminalEvent::BadgeChanged(badge));
+                    }
+                }
             }
             (batch, events, chunk, images, left_alt)
         };
@@ -1075,6 +1091,7 @@ impl Drain {
     fn resize_mirror(&mut self, ((cols, rows), cell): PaneMetrics) -> bool {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
+        let mut events = Vec::new();
         let dispatch_batch = {
             let mut term = self.link.terminal.write();
             if term.cell_dimensions() != cell {
@@ -1096,7 +1113,10 @@ impl Drain {
                 self.link
                     .output_applied
                     .fetch_add(RESIZE_UNIT, Ordering::Release);
-                term.resize_deferred(cols, rows)
+                let batch = term.resize_deferred(cols, rows);
+                // A badge can show the size.
+                events = term.poll_events();
+                batch
             })
         };
         let resized = dispatch_batch.is_some();
@@ -1110,6 +1130,7 @@ impl Drain {
             // the mirror applied them.
             send_chunk(&self.link, OutputChunk::resize(cols as u16, rows as u16));
         }
+        forward_pane_events(&self.link, &self.server, &self.session_id, events);
         resized
     }
 
@@ -1573,6 +1594,65 @@ pub(super) mod tests {
         handle.join().expect("the writer thread finishes");
         assert!(link.pane() == 1 || link.pane() == 2);
         assert!(checks >= 1_000, "the reader made real progress: {checks}");
+    }
+
+    /// The badge texts and resizes buffered for the viewers, in order.
+    fn buffered_badges(link: &MirrorLink) -> Vec<String> {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .filter_map(|chunk| {
+                if let Some((cols, rows)) = chunk.resize {
+                    return Some(format!("{cols}x{rows}"));
+                }
+                match chunk.event.as_deref()? {
+                    ServerMessage::BadgeChanged { badge } => badge.clone(),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// r7-mirror-05: a badge that shows the size follows the resize.
+    #[test]
+    fn a_resize_tells_viewers_the_badge_it_changed() {
+        let mut harness = DrainHarness::start();
+        harness
+            .link
+            .terminal
+            .write()
+            .process(b"\x1b]1337;SetBadgeFormat=XChjb2x1bW5zKQ==\x07");
+        harness.link.terminal.write().poll_events();
+        harness.resize_pane(100, 30);
+        harness.run(&[]);
+        assert_eq!(buffered_badges(&harness.link), ["100x30", "100"]);
+    }
+
+    /// r7-mirror-06: under a user title the badge shows that title, whatever
+    /// the program calls itself.
+    #[test]
+    fn a_badge_under_a_user_title_shows_the_user_title() {
+        let link = buffering_link();
+        link.terminal
+            .write()
+            .process(b"\x1b]1337;SetBadgeFormat=XCh0aXRsZSk=\x07");
+        link.terminal.write().poll_events();
+        apply_user_title(
+            &link,
+            "mine".to_string(),
+            std::path::Path::new("unused"),
+            Duration::from_secs(1),
+        );
+        assert_eq!(buffered_badges(&link), ["mine"]);
+
+        let mut harness = DrainHarness::start_with(link, None);
+        harness.run(&[
+            "%output %1 \\033]0;program\\007",
+            "%output %1 \\033]0;other\\007x",
+        ]);
+        assert_eq!(buffered_badges(&harness.link), ["mine"]);
     }
 
     /// r4-mirror-12: what a pane's output raises reaches the viewers as the

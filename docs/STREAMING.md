@@ -901,7 +901,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `hyperlink_added` | `url: string`, `row: uint32`, `col: uint32`, `id?: string` | Hyperlink added (OSC 8) |
 | `user_var_changed` | `name: string`, `value: string`, `old_value?: string` | User variable changed (OSC 1337 SetUserVar or a trigger's `set_variable` action) |
 | `progress_bar_changed` | `action: string`, `id: string`, `state?: string`, `percent?: uint32`, `label?: string` | Named progress bar changed (OSC 934). One `set` per held bar is also sent right after `connected` |
-| `badge_changed` | `badge?: string` | Badge text changed (OSC 1337 SetBadgeFormat) |
+| `badge_changed` | `badge?: string` | Badge text changed: OSC 1337 SetBadgeFormat, or a change to something the format reads, such as the title, a user variable or the size. On a mux session a user title (`select-pane -T`) is the title the badge shows |
 | `selection_changed` | `start_col?: uint32`, `start_row?: uint32`, `end_col?: uint32`, `end_row?: uint32`, `text?: string`, `mode: string`, `cleared: bool` | Selection state changed |
 | `clipboard_sync` | `operation: string`, `content: string`, `target?: string` | Clipboard content sync (OSC 52). Sent to the session when a viewer sets the clipboard (`operation` `set`) and to the asking viewer as the reply to a get (`get_response`). A program's OSC 52 is not reported by it but stays in the output |
 | `shell_integration_event` | `event_type: string`, `command?: string`, `exit_code?: int32`, `timestamp?: uint64`, `cursor_line?: uint64` | Shell integration marker (FinalTerm OSC 133) |

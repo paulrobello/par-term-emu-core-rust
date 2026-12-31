@@ -503,8 +503,9 @@ pub(super) fn apply_user_title(
             crate::debug_error!("STREAMING", "pane-title after a cleared label: {err}");
         })
     });
-    let (changed, title) = {
+    let (changed, title, badge) = {
         let mut term = link.terminal.write();
+        let badge_before = term.evaluate_badge();
         let mut held = link.label.lock();
         let program = match held.take() {
             Some(held) => held.program,
@@ -522,10 +523,19 @@ pub(super) fn apply_user_title(
         };
         let changed = term.title() != title;
         term.set_title(title.clone());
-        (changed, title)
+        // A badge can show the title.
+        let badge = term.evaluate_badge();
+        let badge = (badge != badge_before).then_some(badge);
+        (changed, title, badge)
     };
     if changed {
         send_chunk(link, OutputChunk::event(ServerMessage::title(title)));
+    }
+    if let Some(badge) = badge {
+        send_chunk(
+            link,
+            OutputChunk::event(ServerMessage::badge_changed(badge)),
+        );
     }
 }
 
