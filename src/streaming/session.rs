@@ -636,7 +636,25 @@ pub(crate) struct QueuedInput {
     /// names the pane it shows now.
     pane: Option<u32>,
     shown: Option<Arc<Mutex<u32>>>,
+    /// Set for an entry that writes nothing and holds the queue for the
+    /// holder of an [`InputHold`].
+    hold: Option<QueuedHold>,
 }
+
+/// The drain's end of an [`InputHold`].
+struct QueuedHold {
+    /// Taken by a waiting holder alone: one that gave up is skipped.
+    turn: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+/// The turn in the session's input queue: the input accepted before it has
+/// been written, and what comes later waits until this is dropped or the
+/// shown pane changes.
+pub(crate) struct InputHold(#[allow(dead_code)] Option<std::sync::mpsc::Sender<()>>);
+
+/// How often a held input queue looks whether the shown pane changed.
+const HOLD_PANE_CHECK: Duration = Duration::from_millis(100);
 
 /// What opens a full-screen push to a client that may stand inside an
 /// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
@@ -802,6 +820,9 @@ pub struct StreamSessionState {
     /// of the queued chunks, so a client feeding a child that never reads
     /// stdin drops input instead of growing session memory without limit.
     pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<QueuedInput>>>,
+    /// Holds queued so far, for a test to wait on.
+    #[cfg(test)]
+    pub(crate) queued_input_holds: std::sync::atomic::AtomicUsize,
     /// Bytes currently sitting in the PTY input queue (QA-131), plus
     /// [`INPUT_CHUNK_OVERHEAD`] per chunk. Counted up by
     /// [`Self::enqueue_pty_input`], down by the drain task as it takes
@@ -984,6 +1005,8 @@ impl StreamSessionState {
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
             pty_writer: RwLock::new(None),
             pty_input_tx: RwLock::new(None),
+            #[cfg(test)]
+            queued_input_holds: Default::default(),
             queued_input_bytes: AtomicUsize::new(0),
             last_input_drop_log_ms: AtomicU64::new(0),
             shut_down: AtomicBool::new(false),
@@ -1896,9 +1919,18 @@ impl StreamSessionState {
     ///
     /// Returns whether the input was queued.
     pub(crate) fn enqueue_pty_input(self: &Arc<Self>, bytes: Vec<u8>) -> bool {
-        // Fast path: the drain task is up, hand it the bytes.
-        if let Some(tx) = self.pty_input_tx.read().as_ref().cloned() {
-            return self.try_enqueue_pty_input(&tx, bytes);
+        let Some(tx) = self.input_queue() else {
+            self.note_dropped_input(bytes.len(), "no drain thread");
+            return false;
+        };
+        self.try_enqueue_pty_input(&tx, bytes)
+    }
+
+    /// The sender of the input queue, its drain thread started on first use.
+    fn input_queue(self: &Arc<Self>) -> Option<std::sync::mpsc::Sender<QueuedInput>> {
+        // Fast path: the drain task is up.
+        if let Some(tx) = self.pty_input_tx.read().as_ref() {
+            return Some(tx.clone());
         }
 
         // First input after attach: create the channel and start the drain
@@ -1936,11 +1968,36 @@ impl StreamSessionState {
                 }
             }
         }
-        let Some(tx) = guard.as_ref() else {
-            self.note_dropped_input(bytes.len(), "no drain thread");
-            return false;
+        guard.clone()
+    }
+
+    /// Wait up to `limit` for a turn in the input queue, behind all input
+    /// accepted so far. `None` when that input is still not written. Blocks.
+    pub(crate) fn hold_input(self: &Arc<Self>, limit: Duration) -> Option<InputHold> {
+        let Some(tx) = self.input_queue() else {
+            return Some(InputHold(None));
         };
-        self.try_enqueue_pty_input(tx, bytes)
+        // A rendezvous: the drain's send fails once this side has given up.
+        let (turn, turn_rx) = std::sync::mpsc::sync_channel(0);
+        let (release_tx, release) = std::sync::mpsc::channel();
+        let shown = self.connected_pane.read().clone();
+        let queued = QueuedInput {
+            bytes: Vec::new(),
+            writer: None,
+            pane: shown.as_ref().map(|shown| *shown.lock()),
+            shown,
+            hold: Some(QueuedHold { turn, release }),
+        };
+        if tx.send(queued).is_err() {
+            return Some(InputHold(None));
+        }
+        #[cfg(test)]
+        self.queued_input_holds.fetch_add(1, Ordering::SeqCst);
+        match turn_rx.recv_timeout(limit) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            // Disconnected: the drain is gone and writes nothing more.
+            _ => Some(InputHold(Some(release_tx))),
+        }
     }
 
     /// Body of the per-session drain thread: write each queued chunk to its
@@ -1957,8 +2014,19 @@ impl StreamSessionState {
             writer,
             pane,
             shown,
+            hold,
         }) = rx.recv()
         {
+            if let Some(QueuedHold { turn, release }) = hold {
+                // Every chunk before this one was flushed.
+                if turn.send(()).is_ok() {
+                    while release.recv_timeout(HOLD_PANE_CHECK)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        && pane == shown.as_ref().map(|shown| *shown.lock())
+                    {}
+                }
+                continue;
+            }
             // Off the queue: release the budget whether this chunk is
             // written or not.
             let writer = match weak.upgrade() {
@@ -2058,6 +2126,7 @@ impl StreamSessionState {
             writer: self.pty_writer.read().as_ref().cloned(),
             pane: shown.as_ref().map(|shown| *shown.lock()),
             shown,
+            hold: None,
         };
         if tx.send(queued).is_err() {
             self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);

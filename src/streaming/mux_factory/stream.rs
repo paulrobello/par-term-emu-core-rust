@@ -219,7 +219,20 @@ impl Write for SendKeysWriter {
         Ok(buf.len())
     }
 
+    /// Wait until the daemon has answered every line sent, giving up as
+    /// `write` does: an upload's path goes out behind this.
     fn flush(&mut self) -> io::Result<()> {
+        let Some((pane, entry)) = &self.held else {
+            return Ok(());
+        };
+        let link = &self.link;
+        let gone = || link.refuses_input() || link.pane() != *pane;
+        if let Some(conn) = lock_input(entry, &gone)
+            .as_ref()
+            .and_then(|slot| slot.as_ref())
+        {
+            conn.wait_answered(gone);
+        }
         Ok(())
     }
 }

@@ -5681,6 +5681,136 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
     assert!(got[fill..].iter().all(|&byte| byte == b'm'));
 }
 
+/// Upload a small file as `phone` up to the commit.
+#[cfg(unix)]
+fn upload_up_to_commit(
+    rt: &tokio::runtime::Runtime,
+    phone: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+) {
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadBegin {
+            filename: "after-paste.txt".into(),
+            total_bytes: 4,
+        },
+    );
+    rt.block_on(next_wire_message(phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    }));
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadChunk {
+            data: b"xxxx".to_vec(),
+        },
+    );
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+    );
+}
+
+/// r7-streamer-01: the path of an upload goes behind the input sent before it
+/// and ahead of the input sent after it.
+#[cfg(unix)]
+#[test]
+fn an_uploads_path_follows_the_paste_sent_before_it() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    let file = dir.path().join("got");
+    let go = dir.path().join("go");
+    let (reader, _shell) = two_windows(
+        &mut control,
+        &pane,
+        &format!(
+            "stty raw -echo; echo READY; while [ ! -e \"{}\" ]; do sleep 0.05; done; cat > \"{}\"",
+            go.display(),
+            file.display()
+        ),
+    );
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &reader[1..]));
+    wait_pane(&mut control, &reader, "READY");
+    let mut phone = attach_phone(&rt, &server, &session);
+
+    let paste = 200_000;
+    session.send_input(vec![b'k'; paste]);
+    upload_up_to_commit(&rt, &mut phone);
+    wait("the commit to queue", || {
+        (session.queued_input_holds.load(Ordering::SeqCst) == 0).then(String::new)
+    });
+    session.send_input(b"AFTER".to_vec());
+    std::fs::write(&go, "").expect("let the program read");
+    let path = match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            path: Some(path), ..
+        } => path,
+        other => panic!("commit failed: {other:?}"),
+    };
+
+    let mut want = vec![b'k'; paste];
+    want.extend_from_slice(path.as_bytes());
+    wait("the input", || {
+        let got = std::fs::read(&file).unwrap_or_default();
+        (!got.ends_with(b"AFTER")).then(|| format!("{} bytes", got.len()))
+    });
+    let got = std::fs::read(&file).expect("the pane's input");
+    let at = got.windows(path.len()).position(|w| w == path.as_bytes());
+    assert_eq!(at, Some(paste), "the path is not behind the paste");
+    assert_eq!(got.len(), want.len() + "AFTER".len());
+}
+
+/// r7-streamer-01: a commit behind input nobody reads fails, and frees the
+/// session's upload.
+#[cfg(unix)]
+#[test]
+fn a_commit_behind_unread_input_fails_and_frees_the_upload() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let (deaf, _shell) = two_windows(
+        &mut control,
+        &pane,
+        "stty raw -echo; echo READY; exec sleep 120",
+    );
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &deaf[1..]));
+    wait_pane(&mut control, &deaf, "READY");
+    let mut phone = attach_phone(&rt, &server, &session);
+
+    session.send_input(vec![b'k'; 200_000]);
+    upload_up_to_commit(&rt, &mut phone);
+    match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert!(reason.contains("has not read the input"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    phone_send(
+        &rt,
+        &mut phone,
+        PhoneMessage::UploadBegin {
+            filename: "next.txt".into(),
+            total_bytes: 4,
+        },
+    );
+    rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    }));
+    control.send(&format!("kill-pane -t {deaf}")).ok();
+}
+
 /// r5-new-code-01: a new mirror of a pane on the alternate screen has the
 /// main screen's keyboard flags.
 #[cfg(unix)]
