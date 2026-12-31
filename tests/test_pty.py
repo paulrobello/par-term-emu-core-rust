@@ -13,7 +13,7 @@ import time
 
 import pytest
 from conftest import WAIT, wait_for
-from par_term_emu_core_rust import PtyTerminal
+from par_term_emu_core_rust import CursorStyle, PtyTerminal
 
 
 def test_import_pty_terminal():
@@ -1202,3 +1202,149 @@ sys.exit(code)
 """,
         WAIT + 20,
     )
+
+
+# A child that writes the first half of something, waits for a file, writes the
+# second half, and saves everything typed into it.
+SPLIT_CHILD = """
+import os, select, sys, time, tty
+tty.setraw(0)
+first, second, go, out = sys.argv[1:]
+typed = b""
+
+def read(seconds):
+    global typed
+    if select.select([0], [], [], seconds)[0]:
+        typed += os.read(0, 4096)
+
+os.write(1, b"READY" + bytes.fromhex(first))
+while not os.path.exists(go):
+    read(0.02)
+os.write(1, bytes.fromhex(second))
+# The test types this marker after the call under test.
+while b"END" not in typed:
+    read(0.02)
+open(out, "wb").write(typed)
+os.write(1, b"\\r\\nDONE")
+"""
+
+SPLITS = {
+    "title": (b"\x1b]0;my ti", b"tle\x07end"),
+    "colour": (b"\x1b[38;2;1;2", b";3mred"),
+    "character": (b"\xe2\x82", b"\xacuro"),
+}
+
+
+def _split_output(tmp_path, split, act):
+    """Run `act` while the child has written half of `split`."""
+    first, second = SPLITS[split]
+    script, go, out = tmp_path / "split.py", tmp_path / "go", tmp_path / "out"
+    script.write_text(SPLIT_CHILD)
+    term = PtyTerminal(60, 6)
+    term.spawn(
+        sys.executable, args=[str(script), first.hex(), second.hex(), str(go), str(out)]
+    )
+    try:
+        assert term.wait_for_text("READY", timeout=WAIT)
+        # The half follows READY in one write; let the reader take all of it.
+        wait_for(lambda: not term.has_updates_since(_settled(term)))
+        act(term)
+        go.touch()
+        term.write(b"END")
+        assert term.wait_for_text("DONE", timeout=WAIT)
+        return (
+            term.content().split("\n")[0].rstrip(),
+            term.title(),
+            out.read_bytes(),
+            term.drain_responses(),
+        )
+    finally:
+        term.kill()
+
+
+def _settled(term):
+    generation = term.update_generation()
+    time.sleep(0.2)
+    return generation
+
+
+HOST_CALLS = {
+    "set_cursor_style": lambda t: t.set_cursor_style(CursorStyle.SteadyBar),
+    "set_keyboard_flags": lambda t: t.set_keyboard_flags(0),
+    "report_keyboard_flags": lambda t: t.set_keyboard_flags(0, 3),
+    "query_keyboard_flags": lambda t: t.query_keyboard_flags(),
+    "push_keyboard_flags": lambda t: t.push_keyboard_flags(0),
+    "pop_keyboard_flags": lambda t: t.pop_keyboard_flags(),
+    "query_default_fg": lambda t: t.query_default_fg(),
+    "query_default_bg": lambda t: t.query_default_bg(),
+    "query_cursor_color": lambda t: t.query_cursor_color(),
+}
+
+HOST_REPLIES = {
+    "report_keyboard_flags": b"\x1b[?0u",
+    "query_keyboard_flags": b"\x1b[?0u",
+    "query_default_fg": b"\x1b]10;rgb:",
+    "query_default_bg": b"\x1b]11;rgb:",
+    "query_cursor_color": b"\x1b]12;rgb:",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+@pytest.mark.parametrize("split", sorted(SPLITS))
+@pytest.mark.parametrize("call", sorted(HOST_CALLS))
+def test_host_calls_do_not_enter_the_childs_output(tmp_path, split, call):
+    screen, title, typed, replies = _split_output(tmp_path, split, HOST_CALLS[call])
+
+    want = {
+        "title": ("READYend", "my title"),
+        "colour": ("READYred", ""),
+        "character": ("READY\u20acuro", ""),
+    }[split]
+    assert (screen, title) == want
+    assert typed == b"END", "an answer to the host was typed into the child"
+    reply = HOST_REPLIES.get(call)
+    if reply is None:
+        assert replies == b""
+    else:
+        assert replies.startswith(reply)
+
+
+def test_host_answers_are_drained_once_and_bounded():
+    term = PtyTerminal(80, 24)
+    assert not term.has_pending_responses()
+    term.query_keyboard_flags()
+    assert term.has_pending_responses()
+    assert term.drain_responses() == b"\x1b[?0u"
+    assert not term.has_pending_responses()
+    for _ in range(20_000):
+        term.query_default_fg()
+    assert 0 < len(term.drain_responses()) <= 64 * 1024
+
+
+def test_host_keyboard_stack_calls():
+    term = PtyTerminal(80, 24)
+    term.set_keyboard_flags(1)
+    term.push_keyboard_flags(2)
+    term.set_keyboard_flags(4, 2)
+    assert term.keyboard_flags() == 6
+    term.pop_keyboard_flags(0)
+    assert term.keyboard_flags() == 1
+    term.pop_keyboard_flags(2**62)
+    assert term.keyboard_flags() == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_a_query_of_the_child_is_answered_to_the_child():
+    term = PtyTerminal(80, 24)
+    term.spawn(
+        "/bin/sh",
+        args=[
+            "-c",
+            "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -c; sleep 30",
+        ],
+    )
+    try:
+        assert term.wait_for_text("?   0   u", timeout=WAIT)
+        assert term.drain_responses() == b""
+    finally:
+        term.kill()

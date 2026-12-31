@@ -56,6 +56,27 @@ impl PyTerminal {
     fn term_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::terminal::Terminal> + '_ {
         &mut self.inner
     }
+
+    // The per-type halves of the shared macros; `PyPtyTerminal` differs.
+    fn push_host_reply(&mut self, reply: &[u8]) {
+        self.inner.push_response(reply);
+    }
+
+    fn take_responses(&mut self) -> Vec<u8> {
+        self.inner.drain_responses()
+    }
+
+    fn responses_pending(&self) -> bool {
+        self.inner.has_pending_responses()
+    }
+
+    fn answer_upload(&mut self, _py: Python<'_>, answer: &[u8]) -> PyResult<()> {
+        self.inner.push_response(answer);
+        Ok(())
+    }
+
+    /// Only a `PtyTerminal` counts updates.
+    fn content_changed(&self) {}
 }
 
 // ARC-003/QA-001: shared query/state getters generated from one definition.

@@ -107,30 +107,19 @@ fn handle_dynamic_color(
     command: &str,
     params: &[&[u8]],
 ) {
-    let palette = theme.ansi_palette;
-    let Some(slot) = dynamic_color_slot(theme, command) else {
-        return;
-    };
     let Some(data) = params.get(1).and_then(|p| std::str::from_utf8(p).ok()) else {
         return;
     };
     let data = data.trim();
     if data == "?" {
-        // A named colour means the palette entry it is painted with.
-        let (r, g, b) = match *slot {
-            Color::Named(named) => palette[named as usize].to_rgb(),
-            color => color.to_rgb(),
-        };
-        let r16 = (r as u16) * 257;
-        let g16 = (g as u16) * 257;
-        let b16 = (b as u16) * 257;
-        let reply = format!(
-            "\x1b]{};rgb:{:04x}/{:04x}/{:04x}\x1b\\",
-            command, r16, g16, b16
-        );
-        response.extend_from_slice(reply.as_bytes());
+        if let Some(reply) = color_query_reply(theme, command) {
+            response.extend_from_slice(reply.as_bytes());
+        }
         return;
     }
+    let Some(slot) = dynamic_color_slot(theme, command) else {
+        return;
+    };
     if disable_insecure_sequences {
         return;
     }

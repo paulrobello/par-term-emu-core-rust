@@ -3,6 +3,7 @@
 //! Capability boundary (ARC-002): the handler takes only the keyboard
 //! protocol state and the reply buffer, not `&mut Terminal`.
 
+use crate::terminal::keyboard_api::flags_reply;
 use crate::terminal::KeyboardState;
 use vte::Params;
 
@@ -18,8 +19,7 @@ pub(crate) fn handle_csi_keyboard(
         // Kitty keyboard protocol
         if intermediates.contains(&b'?') {
             // Query current flags: CSI ? u
-            let reply = format!("\x1b[?{}u", keyboard.keyboard_flags);
-            response.extend_from_slice(reply.as_bytes());
+            response.extend_from_slice(flags_reply(keyboard.keyboard_flags).as_bytes());
         } else if intermediates.contains(&b'>') {
             // Push flags: CSI > flags u
             let mut iter = params.iter();
@@ -54,8 +54,7 @@ pub(crate) fn handle_csi_keyboard(
                     2 => keyboard.keyboard_flags |= flags, // Add
                     3 => {
                         // Report (as per par-term tests)
-                        let reply = format!("\x1b[?{}u", keyboard.keyboard_flags);
-                        response.extend_from_slice(reply.as_bytes());
+                        response.extend_from_slice(flags_reply(keyboard.keyboard_flags).as_bytes());
                     }
                     _ => keyboard.keyboard_flags = flags, // Default to set
                 }

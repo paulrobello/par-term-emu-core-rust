@@ -56,7 +56,13 @@ pub struct PyPtyTerminal {
     spawner_pid: AtomicU32,
     /// Terminal writes that do not wait for `inner`.
     writer: pty_session::TerminalWriter,
+    /// Answers to the host's own queries. The terminal's response buffer is
+    /// not used: the reader types it into the child.
+    host_replies: parking_lot::Mutex<Vec<u8>>,
 }
+
+/// cap: Answers to a PtyTerminal host's own queries kept until drain_responses()
+const HOST_REPLIES_MAX: usize = 64 * 1024;
 
 impl PyPtyTerminal {
     /// Lock the session, releasing the GIL while another thread holds it:
@@ -119,6 +125,36 @@ impl PyPtyTerminal {
             }
             Python::attach(|py| py.detach(|| std::thread::sleep(wait)));
         }
+    }
+
+    // The per-type halves of the shared macros; `PyTerminal` differs.
+
+    /// An answer that does not fit whole is dropped.
+    fn push_host_reply(&self, reply: &[u8]) {
+        let mut replies = self.host_replies.lock();
+        if replies.len() + reply.len() <= HOST_REPLIES_MAX {
+            replies.extend_from_slice(reply);
+        }
+    }
+
+    /// The host's answers, then what the terminal holds.
+    fn take_responses(&self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut *self.host_replies.lock());
+        out.extend(self.term_mut().drain_responses());
+        out
+    }
+
+    fn responses_pending(&self) -> bool {
+        !self.host_replies.lock().is_empty() || self.terminal.read().has_pending_responses()
+    }
+
+    fn answer_upload(&self, py: pyo3::Python<'_>, answer: &[u8]) -> PyResult<()> {
+        let input = self.session().input_handle();
+        write_pty(py, input, &[answer])
+    }
+
+    fn content_changed(&self) {
+        self.session().mark_content_changed();
     }
 }
 
@@ -321,6 +357,7 @@ impl PyPtyTerminal {
             writer: inner.terminal_writer(),
             inner: parking_lot::Mutex::new(inner),
             spawner_pid: AtomicU32::new(0),
+            host_replies: parking_lot::Mutex::new(Vec::new()),
         })
     }
 
@@ -2016,6 +2053,7 @@ mod tests {
             writer: inner.terminal_writer(),
             inner: parking_lot::Mutex::new(inner),
             spawner_pid: AtomicU32::new(0),
+            host_replies: parking_lot::Mutex::new(Vec::new()),
         };
         term.term_mut().process(b"\x1b[5;10H");
         assert_eq!(term.inner.lock().cursor_position(), (9, 4));

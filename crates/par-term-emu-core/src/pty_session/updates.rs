@@ -28,7 +28,6 @@ impl PtySession {
     /// `process_data`), nothing else ever advances the generation, so a
     /// generation-keyed render cache would serve stale cells forever.
     pub fn mark_updated(&self) {
-        self.update_generation.fetch_add(1, Ordering::SeqCst);
         self.last_output_at.store(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -36,6 +35,15 @@ impl PtySession {
                 .as_millis() as u64,
             Ordering::Relaxed,
         );
+        self.mark_content_changed();
+    }
+
+    /// The generation bump and waiter wake of [`Self::mark_updated`] for a
+    /// change the host made itself (a resize, cleared graphics): it is not
+    /// output, so [`Self::last_output_epoch_ms`] stays. Call it with the
+    /// terminal unlocked.
+    pub fn mark_content_changed(&self) {
+        self.update_generation.fetch_add(1, Ordering::SeqCst);
         let _guard = self.update_signal.0.lock();
         self.update_signal.1.notify_all();
     }
