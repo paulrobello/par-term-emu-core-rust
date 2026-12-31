@@ -982,7 +982,7 @@ Rust embedders call `Terminal::set_cell_borders` and `Terminal::set_cell_border_
 
 ### Progress Bar (OSC 9;4)
 
-Single active progress bar state, separate from the multiple concurrent [Named Progress Bars (OSC 934)](#named-progress-bars-osc-934).
+Single active progress bar state, separate from the multiple concurrent [Named Progress Bars (OSC 934)](#named-progress-bars-osc-934). A change to it raises no event: read it with `progress_bar()`.
 
 - `progress_state() -> ProgressState`: Get the current progress bar state
 - `progress_value() -> int`: Get the current progress percentage (0-100); only meaningful when state is Normal, Warning, or Error
@@ -2376,7 +2376,7 @@ Encode a server message into binary protobuf format.
 | `"cwd_changed"` | `new_cwd`, `old_cwd`, `hostname`, `username`, `is_local`, `timestamp` | Working directory changed |
 | `"trigger_matched"` | `trigger_id`, `row`, `col`, `end_col`, `text`, `captures`, `timestamp` | Trigger pattern matched |
 | `"user_var_changed"` | `name`, `value`, `old_value` | User variable changed (OSC 1337 SetUserVar or a trigger's `set_variable` action) |
-| `"progress_bar_changed"` | `action`, `id`, `state`, `percent`, `label` | Progress bar state changed (OSC 9;4 / OSC 934) |
+| `"progress_bar_changed"` | `action`, `id`, `state`, `percent`, `label` | Named progress bar changed (OSC 934) |
 | `"file_transfer_started"` | `id`, `direction`, `filename`, `total_bytes` | A file download or upload has begun |
 | `"file_transfer_progress"` | `id`, `bytes_transferred`, `total_bytes` | Progress update during multipart transfer |
 | `"file_transfer_completed"` | `id`, `filename`, `size` | Transfer finished successfully |
