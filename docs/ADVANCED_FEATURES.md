@@ -2753,7 +2753,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `SystemStats`: System resource statistics (CPU, memory, disk, network)
 - `ZoneOpened`: Semantic zone opened (prompt, command, output)
 - `ZoneClosed`: Semantic zone closed
-- `ZoneScrolledOut`: Semantic zone evicted from scrollback
+- `ZoneScrolledOut`: A zone left the scrollback, or a program deleted all of its lines
 - `ScreenCleared`: Screen cleared (ED 2J), scrollback cleared with the screen kept (ED 3J), or both (`ESC c`). `include_scrollback` is true for the last two. ED 3J on the alternate screen clears nothing and raises no event
 - `AgentRoster`: Agent roster updated (par-mux agent integrations)
 - `AgentStateChanged`: Agent state changed (par-mux agent integrations)

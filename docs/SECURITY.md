@@ -606,7 +606,9 @@ sequences before their handlers run. The default is `False` (everything listed
 below executes). When enabled, it blocks:
 
 - **OSC 52** (clipboard), **OSC 8** (hyperlinks), **OSC 9**, **OSC 777**, and
-  **OSC 99** (notifications) — dropped whole
+  **OSC 99** (notifications) — dropped whole. A hyperlink still open when the
+  filter is turned on is closed, and a restored snapshot leaves none open while
+  the filter is on. Cells already written keep their link
 - **OSC 4** (palette set), **OSC 104** (palette reset), and **OSC 110/111/112**
   (default fg/bg/cursor color resets) — dropped
 - **OSC 10/11/12** color *sets* — dropped; a `?` query on those codes is still
@@ -1196,8 +1198,9 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
   placement with huge row counts cannot stall the parser.
 - OSC data is capped (`DEFAULT_MAX_OSC_DATA_LENGTH`, configurable via
   `Terminal::set_max_osc_data_length` — QA-012).
-- zlib decompression is capped on both paths: streaming frames by
-  `MAX_DECOMPRESSED_SIZE` (wire frames only), and the Kitty graphics
+- zlib decompression is capped on both paths: streaming frames at 9 MiB for a
+  client frame (protects the server) and 64 MiB for a server frame a client
+  decodes (wire frames only), and the Kitty graphics
   APC path by `MAX_KITTY_PAYLOAD_BYTES` / `MAX_KITTY_DECOMPRESSED_BYTES`
   / `MAX_KITTY_APC_BYTES` (SEC-116) — a small compressed payload that
   inflates past its geometry-derived limit errors during inflation,

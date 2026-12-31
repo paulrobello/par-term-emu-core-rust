@@ -89,6 +89,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rust, par-mux: `MuxTree::begin_respawn` no longer picks a directory, so
   `cwd = None` means the factory's default, and `MuxTree::complete_session` can
   return `DuplicateSessionName`.
+- Rust, tmux control: `TmuxNotification::Exit` is now
+  `Exit { reason: Option<String> }`. Match it as `Exit { .. }`, or give a
+  reason. Not breaking for Python: a `TmuxNotification` of type `exit` now
+  carries tmux's reason in `message` (None for a bare `%exit`), which was
+  always None.
+- Python: `PtyTerminal.send_upload_data` and `cancel_upload` write to the PTY,
+  and before a spawn raise as `write()` does. Their bytes no longer appear in
+  `drain_responses()`, and a program waiting for the answer now gets it.
+- The zone of a command's output no longer includes the next prompt: with the
+  cursor at column 0, `OSC 133;D` and `open_zone()` end it on the row above,
+  and `ZoneClosed` reports that row. Check code that reads `abs_row_end`.
+- par-mux wire: a `pane-info -M` reply has no `cmd=` and no `cpu_ms=`, so an
+  idle streaming viewer no longer makes the daemon read the process table every
+  second. The plain `pane-info` is unchanged.
 
 ### Security
 - `disable_insecure_sequences` (off by default) also drops the OSC 1337
@@ -119,6 +133,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `--machine` and `agent-start` quote backslashes and a leading `=` or
   `%`, so a fish or zsh login shell cannot run or expand part of an argument.
   Text with a backslash before an apostrophe left the quotes under fish.
+- Turning on the insecure sequence filter closes a hyperlink that is still
+  open, and a snapshot restore leaves none open while the filter is on. Before,
+  all later text linked to the program's URL.
+- par-mux: `worktree-remove` no longer deletes a directory that is not a
+  worktree of the repository, such as another clone at the old path, with or
+  without `-f`. Close such a workspace with `kill-workspace`.
+- Streaming: a viewer that joins inside a hidden SOS, PM or APC string is no
+  longer shown its text.
 
 ### Fixed
 - Streaming: a viewer that joins while its session closes, or lags past the
@@ -717,6 +739,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another script that marks `PS1` (WezTerm, iTerm2, VS Code).
 - bash integration: nested shells no longer print errors for the integration's
   function names from an exported `PROMPT_COMMAND` or `PS0`.
+- par-mux: an agent's session stays with the pane that runs it. A file named
+  after an agent (`vim cursor.rs`) no longer lists the pane as that agent, a
+  session report for an exited pane is refused (`pane %N has exited`), an agent
+  of the same kind started below it no longer takes the claim, an agent ended
+  and started again at once replaces the old session and launch flags, grok's
+  `/new` re-keys the pane, and a second muse in one directory leaves the first
+  one's pane alone.
+- par-mux: the claude hook counts only a process whose program is claude, so
+  with fish or sh as the login shell, or a start command the shell stays above,
+  a restart resumes the conversation instead of submitting the first prompt
+  again. Reinstall the hooks to get it (claude integration version 6).
+- par-mux: a restored codex `exec`, `e` or `review` pane resumes with only the
+  flags given before the subcommand, a command line codex accepts.
+- par-mux: an upload whose name collides keeps its extension
+  (`upload-000001-1-photo.png`).
+- par-mux attach (render mode): a keycap emoji in the bottom right cell, or a
+  wide character cut by a narrower view, no longer crashes the client, and text
+  after some joined emoji and halfwidth kana with sound marks is no longer
+  lost.
+- par-mux attach (render mode): prefix with an arrow, `prefix o` and the pane
+  swaps work while a pane is zoomed. Text typed right after a click on a tab,
+  session, workspace or agent row, after closing a tab or workspace from its
+  menu, or after loading a layout goes where the view lands. A paste into the
+  copy-mode search line is added to the query.
+- par-mux attach copy mode: another key ends a pending `g`, `m` or `'`, `q`
+  after `m` or `'` names a mark, and a history clear that arrives with a width
+  change keeps the selection and marks on the frozen screen.
+- Streaming: sessions on one pane share its input connection, so input after a
+  reconnect no longer lands inside the earlier paste. An upload's path is pasted
+  behind the input sent before the commit, and the commit fails if the program
+  has not read that input within 10 s.
+- Streaming: a burst of resizes applies only the newest size, a DCS or Kitty
+  APC string ended with the 8-bit ST no longer swallows viewers' later output,
+  and a joining viewer is told the named progress bars the pane holds.
+- Streaming: `badge_changed` is sent, and `BadgeChanged` raised, when output or
+  a resize changes what the badge shows, not only for `SetBadgeFormat`, and a
+  badge showing `\(title)` shows the title the program sets (on a mux session,
+  a user title). The `title` session variable now follows the terminal title,
+  so a value the host writes to it is replaced.
+- `encode_server_message` no longer drops the optional fields of `connected`,
+  or `timestamp` and `damage_generation` of `output`.
+- With tmux auto-detection on, which `set_tmux_control_mode(true)` also
+  enables, control mode ends at `%exit`, so the shell output after `tmux -CC`
+  is printed again.
+- With autowrap off, a combining mark, U+FE0F, skin tone or joined sequence
+  behind the last column joins that character, not the one before it. DEC
+  Special Graphics translates `b c d e y z { | }`, and shows `h` as U+2424 and
+  `~` as U+00B7.
+- Zones and command output rows move with the lines a program inserts, deletes
+  or scrolls, and a zone whose lines are all deleted is reported as
+  `ZoneScrolledOut`.
+- `CSI 2 J` and `CSI ? 2 J` keep the images in the scrollback. A Kitty delete
+  by image with `p=0` removes the image's placements, an iTerm2 image sized
+  with `width=` and `height=`, or in percent, gets no extra row or column from
+  rounding, and
+  `Graphic.sample_half_block` skips the rows scrolled off above the screen.
+- `adjust_hue`, `hsl_to_rgb` and HSV conversion wrap negative hues and hues of
+  360 and above. DECRQM reports only the mouse mode and encoding in force, the
+  DECRQSS SGR reply includes underline style, underline colour and overline,
+  and `ansi_utils::generate_sgr` writes 90-97 and 100-107 for bright colours.
+- `select_semantic_region` no longer returns the text between two quoted
+  strings, and `export_html` writes overline, underline style and colour and
+  defines the blink animation.
+- A C host or Python caller keeps the files of downloads completed in one feed
+  past the 32nd (see the retention limit under Changed).
+- Python: the keyboard flag calls, `set_cursor_style` and the colour queries of
+  `PtyTerminal` no longer feed bytes into the child's output, where they broke a
+  half-read sequence, and their answers come from `drain_responses()`.
+  `resize`, `resize_pixels` and `clear_graphics` raise `update_generation()`,
+  and `get_semantic_snapshot` and `add_async_observer` no longer make a
+  concurrent `process()` raise "Already borrowed".
+- Python and Rust: a large coloured screen (for example 1000x300) can be
+  decoded from a server frame.
+- Web page: a restored cursor keeps its screen row after a scroll, scroll
+  margins hold across a screen switch, the alternate screen starts with the
+  default background, relative moves are right under origin mode, `CSI e`
+  stops at the bottom margin, `CSI S` lines reach the history, `CSI T` lines
+  take the current background, reverse wraparound is ignored, writing on the
+  right half of a wide character keeps it as the server does, and the page stops
+  redialing a session id the server rejects.
+- Shell integration: a readonly `PS1` or `PS0` no longer prints errors at every
+  prompt (with a readonly `PS1` the integration is not installed, with one
+  message), bash's `par_term_emu_generate_ps1` sees the last command's status in
+  `$?`, zsh no longer lets a `precmd` hook add its prefix twice, and the README's
+  user-variables example works with spaces in a path and clears values that no
+  longer apply.
+- Documentation: a pane whose program is killed by a signal reports the negated
+  signal number, not 1; OSC 9;4 raises no `progress_bar_changed` event; and
+  Python screenshot calls have no spacing multiplier limits.
 
 ### Changed
 - The graphics count limit applies to the primary and the alternate screen
@@ -765,6 +876,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The rest of the same read reaches the pane.
 - bash integration: it removes the export attribute from `PROMPT_COMMAND` and
   `PS0`, so a nested shell takes your own text in them from its startup files.
+- 256-colour cube entries 16 to 231 use xterm's levels 0, 95, 135, 175, 215 and
+  255, not multiples of 51. Screenshots, HTML export, C cell colours and Python
+  colour getters show the new values.
+- Colour specifications: a one-digit part is scaled (`rgb:f/f/f` is white), and
+  signs, empty parts and parts over 4 digits are refused.
+- Completed file transfers: the newest 32 are always kept, and older ones while
+  there are at most 2048 and they total at most 16 MiB (was 32 in all).
+- `decode_server_message` accepts a compressed frame of up to 64 MiB (was
+  9 MiB). `decode_client_message` keeps 9 MiB.
+- `examples/streaming_demo.py` serves the bundled web terminal at
+  `http://127.0.0.1:8080/`.
+- par-mux: the process tree names an agent only by the program, or the script
+  an interpreter runs. An agent reached only through another command line (such
+  as `sh -c '...' droid`) is no longer enrolled or read idle; an existing claim
+  is kept. A muse report that fits several muse panes changes nothing and is
+  answered with an error.
 
 ### Added
 - Rust: `PtySession::output_injector` returns an `OutputInjector`, which adds
@@ -823,6 +950,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device attributes do not report Sixel, Sixel data is discarded, Kitty
   graphics commands get no reply and OSC 1337 inline images raise
   `InlineImageDropped`. File downloads still work.
+- Python: `pty_encode_key` and `pty_mouse_encoding`, which give a `PtyTerminal`
+  host the bytes for keys and the mouse report encoding its program selected.
+- C ABI 10, additive: `ptec_terminal_row_wrapped` and
+  `ptec_terminal_scrollback_row_wrapped`, `ptec_terminal_send_upload` and
+  `ptec_terminal_cancel_upload`, and `ptec_terminal_cursor_color` and
+  `ptec_terminal_set_cursor_color`.
+- Rust: `Terminal::set_host_cursor_color`, `dynamic_color_reply`,
+  `keyboard_flags_reply`, `push_query_reply` and `eight_bit_st_rewriter`,
+  `PtySession::mark_content_changed`, `file_transfer::upload_response` and
+  `file_transfer::UPLOAD_CANCEL`.
+
+### Removed
+- The example page `streaming_client.html`, which spoke JSON to a protobuf
+  server and showed nothing.
 
 ## [0.105.0] - 2026-12-27
 

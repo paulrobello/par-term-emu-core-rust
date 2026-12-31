@@ -103,7 +103,7 @@ CSI (Control Sequence Introducer) sequences follow the pattern: `ESC [ params in
 
 | Sequence | Name | VT Level | Notes |
 |----------|------|----------|-------|
-| `CSI n J` | ED (Erase in Display) | VT100 | 0=below, 1=above, 2=all, 3=scrollback only (the screen stays) |
+| `CSI n J` | ED (Erase in Display) | VT100 | 0=below, 1=above, 2=all (removes the screen's images; the scrollback and its images stay), 3=scrollback only (the screen stays) |
 | `CSI n K` | EL (Erase in Line) | VT100 | 0=right, 1=left, 2=entire line |
 | `CSI n X` | ECH (Erase Characters) | VT220 | Param 0→1, erase n chars from cursor |
 
@@ -274,7 +274,7 @@ CSI 49 m    - Default background
 
 **Color Parsing Notes:**
 - Supports both colon (`:`) and semicolon (`;`) separators for sub-parameters
-- 256-color palette: 0-15 (standard), 16-231 (6×6×6 cube), 232-255 (grayscale)
+- 256-color palette: 0-15 (standard), 16-231 (6×6×6 cube with xterm's levels 0, 95, 135, 175, 215, 255), 232-255 (grayscale)
 - True color uses 8-bit RGB values (0-255)
 - Underline color (SGR 58) is independent from foreground/background colors
 - When underline color is not set, foreground color is used for underline rendering
@@ -716,7 +716,7 @@ Mode 1049 saves into the primary screen's slot on entry and restores from it on 
 - Respects scroll region boundaries
 - New line filled with blanks using the current background
 
-**Background color erase (bce):** the blank cells these operations create take the current background color, and no other attribute: ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA), LF, IND, NEL and autowrap when they scroll at the bottom margin, RI, SU, SD, IL, DL, ICH, DCH and insert mode (IRM), with or without left/right margins. This is the `bce` capability that `TERM=xterm-256color`, which a PTY session sets, declares. After `SGR 49` or `SGR 0` the scrolls and edits leave plain default cells. tmux differs in one case: the row an autowrap scrolls in keeps the default background there. xterm.js differs for SD, which it fills with the default background.
+**Background color erase (bce):** the blank cells these operations create take the current background color, and no other attribute: ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA), LF, IND, NEL and autowrap when they scroll at the bottom margin, RI, SU, SD, IL, DL, ICH, DCH and insert mode (IRM), with or without left/right margins. This is the `bce` capability that `TERM=xterm-256color`, which a PTY session sets, declares. After `SGR 49` or `SGR 0` the scrolls and edits leave plain default cells. tmux differs in one case: the row an autowrap scrolls in keeps the default background there. xterm.js differs for SD, which it fills with the default background. The bundled web page corrects this, so it shows what the server does.
 
 ### Index (IND) Behavior
 
@@ -937,7 +937,9 @@ terminal.clear_progress()
 
 **Color specification formats:**
 - `rgb:RR/GG/BB` (hex values, case-insensitive)
-- `#RRGGBB` (hex format)
+- `#RRGGBB` (hex format, exactly six digits)
+
+An `rgb:` part is 1 to 4 hex digits. One digit `d` means `d` times 17 (`f` is full intensity); two to four digits give their first two. A value with a sign or an empty part is ignored.
 
 #### Color Palette Stack
 

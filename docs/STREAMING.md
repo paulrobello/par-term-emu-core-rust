@@ -791,7 +791,7 @@ const getResponsiveFontSize = (): number => {
 **Auto-Reconnect:**
 - Exponential backoff: 500ms → 1s → 2s → 4s → 5s (max)
 - Infinite retry with cancel button
-  - Exception: when the server refuses a `pane-N` session with `session_refused` because the pane does not exist, the page stops retrying and reports the session as ended. A manual connect still works
+  - Exception: when the server refuses with `session_refused` because the session id is invalid (`invalid session id`, or `session id is not valid or out of range`), or because the pane of a `pane-N` session does not exist, the page stops retrying and reports the session as ended. A manual connect still dials
 - Connection state preserved across reconnects
 
 **UI Toggle:**
@@ -908,7 +908,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `system_stats` | `cpu?, memory?, disks[], networks[], load_average?, hostname?, os_name?, os_version?, kernel_version?, uptime_secs?, timestamp?` | System resource statistics (requires `--enable-system-stats`) |
 | `zone_opened` | `zone_id: uint64`, `zone_type: string`, `abs_row_start: uint64` | Zone opened (prompt, command, or output block started) |
 | `zone_closed` | `zone_id: uint64`, `zone_type: string`, `abs_row_start: uint64`, `abs_row_end: uint64`, `exit_code?: int32` | Zone closed (prompt, command, or output block ended) |
-| `zone_scrolled_out` | `zone_id: uint64`, `zone_type: string` | Zone evicted from scrollback |
+| `zone_scrolled_out` | `zone_id: uint64`, `zone_type: string` | A zone left the scrollback, or a program deleted all of its lines |
 | `environment_changed` | `key: string`, `value: string`, `old_value?: string` | Environment variable changed |
 | `remote_host_transition` | `hostname: string`, `username?: string`, `old_hostname?: string`, `old_username?: string` | Remote host transition detected |
 | `sub_shell_detected` | `depth: uint64`, `shell_type?: string` | Sub-shell detected |
@@ -1970,7 +1970,7 @@ The streaming protocol reports semantic zone boundaries (prompt, command, output
 **Server → Client Events:**
 - `zone_opened`: Zone started (zone_id, zone_type, abs_row_start)
 - `zone_closed`: Zone ended (zone_id, zone_type, abs_row_start, abs_row_end, exit_code for output zones)
-- `zone_scrolled_out`: Zone evicted from scrollback (zone_id, zone_type)
+- `zone_scrolled_out`: A zone left the scrollback, or a program deleted all of its lines (zone_id, zone_type)
 
 **Use Cases:**
 - Command history navigation
