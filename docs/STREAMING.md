@@ -2276,11 +2276,15 @@ A refused connection gets an `error` message with code `session_refused` followe
 
 **Solutions:**
 - Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)). The `error` message names the reason class, and the raw refusal is in the server log.
-- `mux pane does not exist`: the id names no pane the mux factory can mirror, or a dial found its session gone or not yet registered and no mirror could be kept for 2 s. A dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused.
+- `mux pane does not exist`: the daemon has no pane with the number of a `pane-N` id. A `workspace-active` or first-pane dial reads the same if the pane it picked kept closing for 2 s.
+- `session unavailable`: a `workspace-active` dial found no active workspace session, or a dial that takes the daemon's first pane found no panes. It is also the answer when a dial found its session gone or not yet registered and no mirror could be kept for 2 s; a dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused. Any other failure without a text of its own reads the same.
 - `session is full`: the session has `max_clients_per_session` viewers; close one or raise the cap.
 - `session limit reached`: raise `--max-sessions`, or close viewers of another session.
 - `mux daemon unreachable` or `mux daemon unresponsive`: check that the par-mux daemon is running and answering on `--mux-socket`.
-- `invalid session id`: the id is not one the server accepts.
+- `invalid session id`: a `pane-` or `workspace-` id longer than 64 characters, or with a character other than ASCII letters, digits, `-` and `_`.
+- `session id is not valid or out of range`: a malformed `pane-` or `workspace-` id, or a pane number above 4294967295.
+- `session is closing, retry`: the id's previous session is still being torn down; connect again.
+- `the session's command could not be started` or `unknown preset '<name>'`: a shell session's command or `preset` is wrong.
 
 **Problem:** Client connects but no output
 
