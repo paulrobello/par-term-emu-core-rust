@@ -91,7 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return `DuplicateSessionName`.
 - Rust, tmux control: `TmuxNotification::Exit` is now
   `Exit { reason: Option<String> }`. Match it as `Exit { .. }`, or give a
-  reason.
+  reason. Not breaking for Python: a `TmuxNotification` of type `exit` now
+  carries tmux's reason in `message` (None for a bare `%exit`), which was
+  always None.
 - Python: `PtyTerminal.send_upload_data` and `cancel_upload` write to the PTY,
   and before a spawn raise as `write()` does. Their bytes no longer appear in
   `drain_responses()`, and a program waiting for the answer now gets it.
@@ -132,8 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `%`, so a fish or zsh login shell cannot run or expand part of an argument.
   Text with a backslash before an apostrophe left the quotes under fish.
 - Turning on the insecure sequence filter closes a hyperlink that is still
-  open, and a snapshot restore leaves none open while the filter is on. All
-  later text linked to the program's URL.
+  open, and a snapshot restore leaves none open while the filter is on. Before,
+  all later text linked to the program's URL.
 - par-mux: `worktree-remove` no longer deletes a directory that is not a
   worktree of the repository, such as another clone at the old path, with or
   without `-f`. Close such a workspace with `kill-workspace`.
@@ -790,7 +792,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZoneScrolledOut`.
 - `CSI 2 J` and `CSI ? 2 J` keep the images in the scrollback. A Kitty delete
   by image with `p=0` removes the image's placements, an iTerm2 image sized
-  with `width=` and `height=` gets no extra row or column from rounding, and
+  with `width=` and `height=`, or in percent, gets no extra row or column from
+  rounding, and
   `Graphic.sample_half_block` skips the rows scrolled off above the screen.
 - `adjust_hue`, `hsl_to_rgb` and HSV conversion wrap negative hues and hues of
   360 and above. DECRQM reports only the mouse mode and encoding in force, the
@@ -959,8 +962,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_transfer::UPLOAD_CANCEL`.
 
 ### Removed
-- `examples/streaming_client.html`, which spoke JSON to a protobuf server and
-  showed nothing.
+- The example page `streaming_client.html`, which spoke JSON to a protobuf
+  server and showed nothing.
 
 ## [0.105.0] - 2026-12-27
 
