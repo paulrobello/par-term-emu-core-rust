@@ -1004,6 +1004,47 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
     });
 }
 
+/// Whether screen row `row` continues on the next one: `true` for a soft wrap,
+/// `false` for a row that ended with a newline or was never full. `false` for a
+/// row outside the screen and for NULL `term`.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_row_wrapped(term: *const Terminal, row: u32) -> bool {
+    if term.is_null() {
+        return false;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        term_ref.active_grid().is_line_wrapped(row as usize)
+    })
+}
+
+/// Whether history line `line` continues on the next one, 0 the oldest as in
+/// `ptec_terminal_read_scrollback_row`. The newest history line continues on
+/// screen row 0. `false` for a line outside the history and for NULL `term`.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_scrollback_row_wrapped(
+    term: *const Terminal,
+    line: u32,
+) -> bool {
+    if term.is_null() {
+        return false;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        term_ref.active_grid().is_scrollback_wrapped(line as usize)
+    })
+}
+
 /// Take the replies the terminal owes the program (device attributes, cursor
 /// position, colour queries, …). A host writes them to the PTY after each
 /// `ptec_terminal_feed` or `ptec_terminal_resize`.
@@ -4404,6 +4445,57 @@ mod host_control_tests {
                 ptec_terminal_read_scrollback_cell_underline(term, 99, 2, std::ptr::null_mut()),
                 0
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod host_state_tests {
+    use super::*;
+
+    fn feed(term: *mut Terminal, bytes: &[u8]) {
+        // SAFETY: `term` is live; `bytes` is valid for its length.
+        unsafe { ptec_terminal_feed(term, bytes.as_ptr(), bytes.len() as u32) };
+    }
+
+    fn drain(term: *mut Terminal) -> Vec<u8> {
+        // SAFETY: `term` is live; NULL with cap 0 is the sizing call, and
+        // `out` holds the size it returned.
+        unsafe {
+            let len = ptec_terminal_drain_responses(term, std::ptr::null_mut(), 0);
+            let mut out = vec![0u8; len as usize];
+            assert_eq!(
+                ptec_terminal_drain_responses(term, out.as_mut_ptr(), len),
+                len
+            );
+            out
+        }
+    }
+
+    #[test]
+    fn a_wrapped_row_differs_from_one_ended_by_a_newline() {
+        let mut term = Terminal::new(10, 4);
+        let term: *mut Terminal = &mut term;
+        let screen = |row| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_row_wrapped(term, row) }
+        };
+        let history = |line| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_scrollback_row_wrapped(term, line) }
+        };
+        feed(term, b"0123456789\r\nabc\r\n0123456789abc");
+        assert_eq!([0, 1, 2, 3].map(screen), [false, false, true, false]);
+        assert!(!screen(4) && !screen(u32::MAX));
+        assert!(!history(0));
+
+        feed(term, b"\r\n\n\n\n\n");
+        assert_eq!([0, 1, 2, 3].map(history), [false, false, true, false]);
+        assert!(!history(1000) && !history(u32::MAX));
+        // SAFETY: NULL is a documented false.
+        unsafe {
+            assert!(!ptec_terminal_row_wrapped(std::ptr::null(), 2));
+            assert!(!ptec_terminal_scrollback_row_wrapped(std::ptr::null(), 2));
         }
     }
 }

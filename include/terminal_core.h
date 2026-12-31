@@ -522,6 +522,26 @@ void ptec_terminal_free(Terminal *term);
 void ptec_terminal_feed(Terminal *term, const uint8_t *bytes, uint32_t len);
 
 /**
+ * Whether screen row `row` continues on the next one: `true` for a soft wrap,
+ * `false` for a row that ended with a newline or was never full. `false` for a
+ * row outside the screen and for NULL `term`.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_row_wrapped(const Terminal *term, uint32_t row);
+
+/**
+ * Whether history line `line` continues on the next one, 0 the oldest as in
+ * `ptec_terminal_read_scrollback_row`. The newest history line continues on
+ * screen row 0. `false` for a line outside the history and for NULL `term`.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_scrollback_row_wrapped(const Terminal *term, uint32_t line);
+
+/**
  * Take the replies the terminal owes the program (device attributes, cursor
  * position, colour queries, …). A host writes them to the PTY after each
  * `ptec_terminal_feed` or `ptec_terminal_resize`.
