@@ -246,8 +246,9 @@ fn quoted_text(chars: &[char], at: usize, quote: char) -> Option<String> {
         .filter(|&i| chars[i] == quote)
         .filter(|&i| !(quote == '\'' && i > 0 && in_word(i - 1) && in_word(i + 1)))
         .collect();
-    quotes
-        .chunks_exact(2)
+    let (pairs, _unpaired) = quotes.as_chunks::<2>();
+    pairs
+        .iter()
         .find(|pair| pair[0] < at && at < pair[1])
         .map(|pair| chars[pair[0] + 1..pair[1]].iter().collect())
 }
