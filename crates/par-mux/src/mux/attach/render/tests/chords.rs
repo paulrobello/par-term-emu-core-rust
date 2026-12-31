@@ -2454,6 +2454,34 @@ fn a_zoomed_swap_and_a_refused_select() {
     assert_eq!(session.pending.layout_focus, None);
 }
 
+/// r7-attach-01: an agent-row click on a pane the zoom hides lands on it.
+#[test]
+fn a_row_click_leaves_a_zoom_for_its_pane() {
+    let mut notify = std::collections::HashMap::new();
+    notify.insert(
+        "switch-client -t %1".to_string(),
+        format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *"),
+    );
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("switch-client -t %1".to_string(), "@0".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "z-row",
+        FakeScript {
+            notify,
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    apply_zoom(&mut session, &mut conn, 2);
+    drained(&rx);
+    session.navigation(|s| s.focus_pane(&mut conn, 1));
+    session.route_stdin_bytes(&mut conn, b"ls");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent), ["send-keys -t %1 -H 6c 73"], "{sent:?}");
+    assert_eq!(session.renderer.focused(), Some(1));
+}
+
 /// Copy mode's functional keys: Up/PgUp roam back, Down/PgDn forward,
 /// Home/End jump the line's ends, and q (plain byte or key) leaves the
 /// mode back at live.
