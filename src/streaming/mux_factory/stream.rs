@@ -13,7 +13,6 @@ use crate::cell_borders::CellBorderFeatures;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{terminal_event_to_server_message, ServerMessage};
 use crate::streaming::server::StreamingServer;
-use crate::streaming::session::take_complete_utf8;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
 use crate::streaming::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
@@ -1122,9 +1121,8 @@ impl Drain {
     /// reach the viewer. Then mark the link dead and close the session.
     fn finish(self) {
         let link = &self.link;
-        let tail = std::mem::take(&mut *link.pending_utf8.lock());
-        if !tail.is_empty() {
-            let text = String::from_utf8_lossy(&tail).into_owned();
+        let text = link.decoder.lock().take_tail();
+        if !text.is_empty() {
             link.output_applied
                 .fetch_add(text.len() as u64, Ordering::Release);
             send_chunk(link, OutputChunk::plain(text));
@@ -1350,15 +1348,7 @@ pub(super) fn chunk_for(
     data: &[u8],
     damage: Option<(u64, Vec<(u32, u32)>)>,
 ) -> OutputChunk {
-    let text = {
-        let mut pending = link.pending_utf8.lock();
-        if pending.is_empty() && std::str::from_utf8(data).is_ok() {
-            String::from_utf8_lossy(data).into_owned()
-        } else {
-            pending.extend_from_slice(data);
-            take_complete_utf8(&mut pending)
-        }
-    };
+    let text = link.decoder.lock().decode(data);
     link.output_applied
         .fetch_add(text.len() as u64, Ordering::Release);
     match damage {
@@ -1482,7 +1472,7 @@ pub(super) mod tests {
             commands: Default::default(),
             daemon: Default::default(),
             viewer_size: Default::default(),
-            pending_utf8: Mutex::new(Vec::new()),
+            decoder: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             closed_at: Default::default(),
@@ -1673,7 +1663,7 @@ pub(super) mod tests {
         // The reader-loop exit takes the held bytes and sends their lossy
         // form directly — a re-feed through `forward` would re-stash an
         // incomplete lead sequence and the tail would never surface.
-        let tail = std::mem::take(&mut *link.pending_utf8.lock());
+        let tail = link.decoder.lock().take_tail().into_bytes();
         send_chunk(
             &link,
             OutputChunk::plain(String::from_utf8_lossy(&tail).into_owned()),
@@ -1714,7 +1704,7 @@ pub(super) mod tests {
             closed: AtomicBool::new(false),
             closed_at: Default::default(),
             sink: Mutex::new(Sink::Closed),
-            pending_utf8: Mutex::new(Vec::new()),
+            decoder: Default::default(),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),

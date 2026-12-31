@@ -447,8 +447,7 @@ pub struct OutputProducer {
 #[derive(Debug)]
 struct ProducerState {
     queue: VecDeque<OutputChunk>,
-    /// The trailing bytes of a UTF-8 sequence the last read cut in two.
-    pending_utf8: Vec<u8>,
+    decoder: OutputDecoder,
     size: (usize, usize),
 }
 
@@ -457,8 +456,7 @@ impl OutputProducer {
     pub fn applied(&self, data: &[u8], size: (usize, usize)) {
         let mut state = self.state.lock();
         if !data.is_empty() {
-            state.pending_utf8.extend_from_slice(data);
-            let text = take_complete_utf8(&mut state.pending_utf8);
+            let text = state.decoder.decode(data);
             self.push_text(&mut state, text);
         }
         if state.size != size {
@@ -471,8 +469,7 @@ impl OutputProducer {
     #[cfg(any(feature = "python", feature = "python-test"))]
     pub(crate) fn discard(&self, data: &[u8]) {
         let mut state = self.state.lock();
-        state.pending_utf8.extend_from_slice(data);
-        take_complete_utf8(&mut state.pending_utf8);
+        state.decoder.decode(data);
     }
 
     /// Queue text the terminal never sees, without waiting. It counts like
@@ -538,7 +535,7 @@ impl OutputProducer {
     /// The output ended: a character it cut off is dropped, as the terminal
     /// drops it for the next program.
     pub fn finish(&self) {
-        self.state.lock().pending_utf8.clear();
+        self.state.lock().decoder.reset(&[]);
     }
 
     fn push_resize(&self, state: &mut ProducerState, size: (usize, usize)) {
@@ -571,6 +568,62 @@ impl OutputProducer {
     }
 }
 
+/// Turns a pane's output into the text a viewer's parser reads the same way,
+/// holding the character the last read cut in two.
+pub(crate) struct OutputDecoder {
+    pending: Vec<u8>,
+    /// [`Terminal::eight_bit_st_rewriter`].
+    rewrite: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync>,
+}
+
+impl Default for OutputDecoder {
+    fn default() -> Self {
+        Self {
+            pending: Vec::new(),
+            rewrite: Terminal::eight_bit_st_rewriter(),
+        }
+    }
+}
+
+impl std::fmt::Debug for OutputDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputDecoder")
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutputDecoder {
+    pub(crate) fn decode(&mut self, data: &[u8]) -> String {
+        let rewritten = (self.rewrite)(data);
+        let data = rewritten.as_deref().unwrap_or(data);
+        if self.pending.is_empty() {
+            if let Ok(text) = std::str::from_utf8(data) {
+                return text.to_owned();
+            }
+        }
+        self.pending.extend_from_slice(data);
+        take_complete_utf8(&mut self.pending)
+    }
+
+    /// Drop what is held and start behind `unfinished`, the
+    /// [`Terminal::unfinished_sequence`] of the screen the viewers now have.
+    pub(crate) fn reset(&mut self, unfinished: &[u8]) {
+        *self = Self::default();
+        (self.rewrite)(unfinished);
+    }
+
+    /// Whether no character is held.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// The character held at the end of the output, as replacement text.
+    pub(crate) fn take_tail(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
+    }
+}
+
 /// Decode all of `pending` except an unfinished sequence at its end.
 pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
     let mut end = 0;
@@ -592,7 +645,8 @@ pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
 
 /// Decode terminal bytes as the parser reads them, which is not lossy UTF-8
 /// decoding: a stray byte in 0x80-0x9F is a C1 control it ignores, and every
-/// other invalid sequence is one U+FFFD. A viewer fed anything else puts the
+/// other invalid sequence is one U+FFFD. The exception, 0x9C ending a string,
+/// is rewritten before the bytes get here ([`OutputDecoder`]). A viewer fed anything else puts the
 /// rest of the line in other columns.
 pub(crate) fn decode_as_parsed(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len());
@@ -612,6 +666,9 @@ fn pending_input(terminal: &Terminal) -> String {
     if terminal.synchronized_updates() {
         bytes.splice(..0, *b"\x1b[?2026h");
         bytes.extend_from_slice(terminal.synchronized_update_buffer());
+    }
+    if let Some(rewritten) = Terminal::eight_bit_st_rewriter()(&bytes) {
+        bytes = rewritten;
     }
     // An unfinished character is the producer's: it arrives with the rest.
     if let Err(error) = std::str::from_utf8(&bytes) {
@@ -2192,6 +2249,8 @@ impl StreamSessionState {
     pub fn output_producer(&self) -> Arc<OutputProducer> {
         let applied = Arc::new(AtomicU64::new(0));
         *self.output_applied.write() = Some(Arc::clone(&applied));
+        let mut decoder = OutputDecoder::default();
+        decoder.reset(&self.terminal.read().unfinished_sequence());
         Arc::new(OutputProducer {
             sender: self.output_tx.clone(),
             images_hidden: Arc::clone(&self.images_hidden),
@@ -2199,7 +2258,7 @@ impl StreamSessionState {
             applied,
             state: Mutex::new(ProducerState {
                 queue: VecDeque::new(),
-                pending_utf8: Vec::new(),
+                decoder,
                 size: self.terminal.read().size(),
             }),
             pump: Mutex::new(()),
@@ -3504,6 +3563,30 @@ mod tests {
             .write()
             .process(b"\x1b]934;remove;one\x07\x1b]934;remove;two\x07");
         assert!(session.held_progress_bar_messages().is_empty());
+    }
+
+    /// r7-mirror-02: a string the pane ends with an 8-bit ST ends for the
+    /// viewers too, also one that was open when the producer started.
+    #[test]
+    fn an_8_bit_st_reaches_a_viewer_as_a_terminator() {
+        for string in [&b"\x1bPq~"[..], b"\x1bP$qm", b"\x1b_Ga=q,i=1;AAAA"] {
+            let whole = [string, b"\x9cafter"].concat();
+            for at in 0..=whole.len() {
+                let mut decoder = OutputDecoder::default();
+                let text = decoder.decode(&whole[..at]) + &decoder.decode(&whole[at..]);
+                assert_eq!(
+                    text.as_bytes(),
+                    [string, b"\x1b\\after"].concat(),
+                    "at {at}"
+                );
+            }
+            let mut joined = OutputDecoder::default();
+            joined.reset(string);
+            assert_eq!(joined.decode(b"\x9cafter"), "\x1b\\after");
+        }
+        let mut decoder = OutputDecoder::default();
+        let plain = "\x1b]0;\u{dc}\x07 \u{dc}";
+        assert_eq!(decoder.decode(plain.as_bytes()), plain);
     }
 
     #[test]

@@ -35,6 +35,68 @@ pub(crate) struct Unfinished {
     cut_short: bool,
 }
 
+/// Follows raw output as the pre-filter and the parser read it, to find the
+/// 8-bit ST bytes that end a string.
+#[derive(Default)]
+struct EightBitSt {
+    filter: ApcFilterState,
+    /// The pre-filter's buffers; what is in them is not used.
+    payload: Vec<u8>,
+    passthrough: Vec<u8>,
+    parser: Unfinished,
+}
+
+impl EightBitSt {
+    fn follow(&mut self, data: &[u8]) {
+        if self.filter == ApcFilterState::Outside && memchr::memchr(0x1b, data).is_none() {
+            self.parser.follow_plain(data);
+            return;
+        }
+        self.passthrough.clear();
+        super::apc_filter::feed(
+            &mut self.filter,
+            &mut self.payload,
+            data,
+            &mut self.passthrough,
+            |_, _| {},
+        );
+        self.payload.clear();
+        self.parser.follow_escaped(&self.passthrough);
+    }
+
+    /// Whether a 0x9C read now ends a DCS or a Kitty APC.
+    fn in_string(&self) -> bool {
+        use ApcFilterState::*;
+        match self.filter {
+            InKittyApc | KittyApcOverflow | KittyApcOverflowSawEsc => true,
+            Outside => self.parser.state == State::DcsPassthrough,
+            _ => false,
+        }
+    }
+
+    /// `data` with each such byte as `ESC \\`, `None` when it has none.
+    fn rewrite(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let mut out: Option<Vec<u8>> = None;
+        let (mut followed, mut copied) = (0, 0);
+        for at in memchr::memchr_iter(0x9c, data) {
+            self.follow(&data[followed..at]);
+            followed = at;
+            if self.in_string() {
+                let out = out.get_or_insert_with(Vec::new);
+                out.extend_from_slice(&data[copied..at]);
+                out.extend_from_slice(b"\x1b\\");
+                self.follow(b"\x1b\\");
+                (followed, copied) = (at + 1, at + 1);
+            }
+        }
+        self.follow(&data[followed..]);
+        if let Some(out) = &mut out {
+            out.extend_from_slice(&data[copied..]);
+        }
+        out
+    }
+}
+
 impl Unfinished {
     /// Whether the parser is between sequences.
     pub(crate) fn is_ground(&self) -> bool {
@@ -205,6 +267,17 @@ fn holds_open_kitty(bytes: &[u8]) -> bool {
 }
 
 impl Terminal {
+    /// For output passed on to another terminal as text: a function, fed all
+    /// of it in order, that writes each 8-bit ST (0x9C) ending a DCS or a
+    /// Kitty APC as `ESC \\`, also inside a UTF-8 character. It returns `None`
+    /// for data it leaves as it is. A text decoder would drop the byte and
+    /// leave the other terminal inside the string.
+    #[allow(clippy::type_complexity)]
+    pub fn eight_bit_st_rewriter() -> Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync> {
+        let mut st = EightBitSt::default();
+        Box::new(move |data| st.rewrite(data))
+    }
+
     /// Drop the input this terminal has in progress and take up `input`, a
     /// snapshot's [`Self::unfinished_sequence`] and
     /// [`Self::unfinished_character`]. The bytes come from a file, so
@@ -470,6 +543,39 @@ mod tests {
                 source.cursor().col,
                 replica.cursor().col
             );
+        }
+    }
+
+    /// r7-mirror-02: a viewer fed the rewritten output as text ends each
+    /// string where the source does.
+    #[test]
+    fn a_rewritten_8_bit_st_keeps_a_viewer_in_step_at_every_split() {
+        const STREAMS: &[&[u8]] = &[
+            b"\x1bPq#0;2;0;0;0~~\x9cafter",
+            b"\x1bP$qm\x9cafter",
+            b"\x1b_Ga=q,i=1,s=1,v=1;AAAA\x9cafter",
+            b"\x1bP$qm\xc3\x9cafter",
+            b"\x1b]0;a\xc3\x9cb\x07after",
+            b"\xc3\x9c plain \x9cafter",
+            b"\x1b_Y\xc3\x9chidden\x1b\\after",
+        ];
+        for stream in STREAMS {
+            for at in 0..=stream.len() {
+                let mut source = Terminal::new(20, 5);
+                source.process(stream);
+                let mut rewrite = Terminal::eight_bit_st_rewriter();
+                let mut sent = Vec::new();
+                for part in [&stream[..at], &stream[at..]] {
+                    sent.extend(rewrite(part).unwrap_or_else(|| part.to_vec()));
+                }
+                // The text a viewer gets drops a stray C1 byte.
+                let text: String = sent.utf8_chunks().map(|chunk| chunk.valid()).collect();
+                let mut viewer = Terminal::new(20, 5);
+                viewer.process(text.as_bytes());
+                let what = format!("{:?} at {at}", String::from_utf8_lossy(stream));
+                assert_eq!(viewer.title(), source.title(), "{what}");
+                assert_eq!(viewer.content(), source.content(), "{what}");
+            }
         }
     }
 

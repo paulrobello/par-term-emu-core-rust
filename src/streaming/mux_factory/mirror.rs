@@ -15,8 +15,8 @@ use crate::streaming::protocol::{
 };
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::{
-    default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
-    RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
+    default_tab_stops, screen_frame_budget, trim_history, OutputChunk, OutputDecoder,
+    StreamSessionState, RESET_PROGRAM_COLORS, RESIZE_UNIT, SCREEN_RESET,
 };
 use crate::streaming::{apply_inline_image, inline_image_frame_struct};
 use crate::terminal::{keyboard_push_sequences, ProgressBarAction, Terminal, TerminalEvent};
@@ -208,7 +208,7 @@ pub(super) struct MirrorLink {
     /// continuation bytes arrive with the next chunk, so `from_utf8_lossy`
     /// never sees a half-glyph. Pane output is a byte stream — a glyph has
     /// no obligation to align with the daemon's `%output` line boundaries.
-    pub(super) pending_utf8: Mutex<Vec<u8>>,
+    pub(super) decoder: Mutex<OutputDecoder>,
     /// Graphics ids already streamed as InlineImage frames. A placement
     /// raises `GraphicsAdded` exactly once per mirror, but re-fits re-seed
     /// and a future seed carrying graphics could re-raise an id — this is
@@ -1559,7 +1559,7 @@ fn apply_workspace_target(
         );
     }
     // The old pane's partial UTF-8 and parser state cannot carry over.
-    link.pending_utf8.lock().clear();
+    link.decoder.lock().reset(&[]);
     let tabs = default_tab_stops(target.cols);
     // A viewer keeps its badge across the reset, as bytes or as a message.
     let mut badge = "";
@@ -1768,7 +1768,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
             && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
             && !term.synchronized_updates()
-            && link.pending_utf8.lock().is_empty()
+            && link.decoder.lock().is_empty()
         {
             let mine = term.export_screen_restore_sequence();
             if same_screen(&mine, &screen) || same_screen(&mine, &redrawn(&term, &screen)) {
@@ -1836,7 +1836,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], closin
         link.seeded_on_alt
             .store(term.is_alt_screen_active(), Ordering::Relaxed);
         // Cut and counted under the lock, for a joiner's snapshot.
-        link.pending_utf8.lock().clear();
+        link.decoder.lock().reset(&[]);
         let tabs = default_tab_stops(cols);
         let hidden = hidden_keyboard_sequences(&term);
         let budget = screen_frame_budget().saturating_sub(saved_len + hidden.len());
@@ -2053,7 +2053,7 @@ pub(super) fn adopt_redialed(
         target,
         claimed,
     } = redialed;
-    link.pending_utf8.lock().clear();
+    link.decoder.lock().reset(&[]);
     *link.cwd_polls.lock() = CwdPolls::default();
     apply_workspace_target(link, session_id, server, target);
     {

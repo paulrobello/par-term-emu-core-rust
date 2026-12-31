@@ -506,7 +506,7 @@ impl SessionFactory for MuxSessionFactory {
             closed: AtomicBool::new(false),
             closed_at: Default::default(),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
-            pending_utf8: Mutex::new(Vec::new()),
+            decoder: Default::default(),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::clone(&graphics_panes),
             session: RwLock::new(None),
