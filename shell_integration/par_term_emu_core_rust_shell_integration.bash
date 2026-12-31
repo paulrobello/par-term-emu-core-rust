@@ -73,15 +73,30 @@ fi
 # Read the attribute: a trial assignment ends a sourced script on bash 3.2
 __par_term_emu_readonly_prompt() {
     local attr
-    attr=$(declare -p PROMPT_COMMAND 2>/dev/null)
+    attr=$(declare -p "$1" 2>/dev/null)
     attr="${attr#declare }"
     [[ "${attr%% *}" == -*r* ]]
 }
-if __par_term_emu_readonly_prompt; then
-  echo "par-term-emu-core-rust Shell Integration not installed."
-  echo ""
-  echo "PROMPT_COMMAND is readonly, so the prompt cannot be marked."
-  return 0
+for __par_term_emu_var in PROMPT_COMMAND PS1; do
+  if __par_term_emu_readonly_prompt "$__par_term_emu_var"; then
+    echo "par-term-emu-core-rust Shell Integration not installed."
+    echo ""
+    echo "$__par_term_emu_var is readonly, so the prompt cannot be marked."
+    unset __par_term_emu_var
+    return 0
+  fi
+done
+unset __par_term_emu_var
+
+# Bash 4.4 prints PS0, where the start of a command is marked. A readonly one
+# stays as it is, and the DEBUG trap sends the mark, as on older versions.
+__par_term_emu_use_ps0=""
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+  if __par_term_emu_readonly_prompt PS0; then
+    echo "par-term-emu-core-rust Shell Integration: PS0 is readonly and stays as it is."
+  else
+    __par_term_emu_use_ps0="yes"
+  fi
 fi
 
 PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
@@ -268,7 +283,7 @@ __bp_arrange_prompt_command() {
         return 0
     fi
     # A readonly PROMPT_COMMAND keeps the layout it has
-    if __par_term_emu_readonly_prompt; then
+    if __par_term_emu_readonly_prompt PROMPT_COMMAND; then
         return 0
     fi
 
@@ -685,6 +700,11 @@ __par_term_emu_restore_ps1() {
     fi
 }
 
+# Returns $1: run directly before a hook of the user's, which then reads it as $?
+__par_term_emu_status_of() {
+    return "$1"
+}
+
 # Runs before prompt display
 function __par_term_emu_prompt_command () {
     # A "local" line ahead of this would replace $? and PIPESTATUS
@@ -721,7 +741,7 @@ function __par_term_emu_prompt_command () {
     __par_term_emu_ps0_status=""
     __par_term_emu_restore_ps1
 
-    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    if [[ -n "$__par_term_emu_use_ps0" ]]; then
         local ps0
         ps0="${PS0-}"
         ps0=${ps0//"$__par_term_emu_ps0_prefix"/}
@@ -747,6 +767,8 @@ function __par_term_emu_prompt_command () {
 
     # Allow dynamic PS1 generation
     if declare -F par_term_emu_generate_ps1 > /dev/null; then
+      # `&& :` keeps a failed status from firing the ERR trap or errexit
+      __par_term_emu_status_of "$code" && :
       par_term_emu_generate_ps1
     fi
 
