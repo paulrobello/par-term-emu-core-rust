@@ -403,22 +403,26 @@ impl SessionFactory for MuxSessionFactory {
         // its pane does not.
         let picks_pane = matches!(self.selector, MuxPaneSelector::FromSessionId)
             && matches!(pane_number_from_session_id(session_id), Ok(None));
-        let retry_until = (Instant::now() + RESOLVE_WINDOW).min(deadline);
+        // Opened by the first refusal: a slow first attempt is still retried.
+        let mut retry_until = None;
         let (pane, info, window, mut terminal, title, seed) = loop {
             // What an abandoned attempt was told is about its pane.
             reader.pushed.replace(Some(Vec::new()));
             match self.seed_pane(session_id, &mut writer, &reader, &advertises, &timeout) {
                 Ok(seeded) => break seeded,
-                // `Other` is the daemon's `%error` or a listing with no
-                // active pane.
-                Err((_, err))
-                    if picks_pane
-                        && err.kind() == io::ErrorKind::Other
-                        && Instant::now() + RESOLVE_PAUSE < retry_until =>
-                {
+                Err((what, err)) => {
+                    // `Other` is the daemon's `%error` or a listing with no
+                    // active pane.
+                    if !picks_pane || err.kind() != io::ErrorKind::Other {
+                        return Err(fail(what, err));
+                    }
+                    let until = *retry_until
+                        .get_or_insert_with(|| (Instant::now() + RESOLVE_WINDOW).min(deadline));
+                    if Instant::now() + RESOLVE_PAUSE >= until {
+                        return Err(fail(what, err));
+                    }
                     std::thread::sleep(RESOLVE_PAUSE);
                 }
-                Err((what, err)) => return Err(fail(what, err)),
             }
         };
         let history = history_flag(&terminal, advertises("refresh-client", "history"));

@@ -5987,3 +5987,29 @@ fn a_torn_down_mirror_gives_up_input_that_is_never_taken() {
         std::io::ErrorKind::BrokenPipe
     );
 }
+
+/// r6-mirror-04: the retry window opens at the first refusal, so a slow first
+/// attempt is still retried.
+#[test]
+fn a_pane_refused_late_in_the_dial_is_still_retried() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let gone = AtomicBool::new(false);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-info -t %1 ") && !gone.swap(true, Ordering::SeqCst) {
+            // The daemon takes the whole window to answer.
+            std::thread::sleep(super::mirror::RESOLVE_WINDOW);
+            crate::mux::emit_block(7, "can't find pane %1", false)
+        } else if line.starts_with("list-panes") && gone.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, _server) = scripted_factory(&socket);
+    dial(&factory, ACTIVE_WORKSPACE_SESSION_ID).expect("the next pane");
+    assert_eq!(
+        factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].pane(),
+        2
+    );
+}
