@@ -1211,7 +1211,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `get_default_shell() -> str`: Get the default shell path
 
 #### Keyboard Protocol (PTY-Specific)
-- `force_set_keyboard_flags(flags: int)`: Directly set the Kitty keyboard protocol flags on the underlying terminal (bypasses the CSI sequences that `set_keyboard_flags()` sends to the application). Useful for resetting a stuck keyboard protocol when an application fails to disable it on exit, e.g. `pty.force_set_keyboard_flags(0)`.
+- `force_set_keyboard_flags(flags: int)`: Set the Kitty keyboard protocol flags directly on the underlying terminal, with the same effect as `set_keyboard_flags(flags)`. Useful for resetting a stuck keyboard protocol when an application fails to disable it on exit, e.g. `pty.force_set_keyboard_flags(0)`.
 
 #### Kitty File-Media Gate (PTY-Specific)
 - `set_allow_file_media(mode: str)`: Control whether Kitty graphics may load image payloads from filesystem paths (`t=f`/`t=t`) — `"off"`, `"temp_only"` (default), or `"all"`; raises `ValueError` otherwise. Available on both `Terminal` and `PtyTerminal` (SEC-114) — see the [Graphics Extended](#graphics-extended) entry for the full semantics
@@ -1224,7 +1224,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `paste(content: str)`: Write text to the program, between the bracketed paste markers when it has bracketed paste on. Then every end marker in the text (`ESC[201~` and its U+009B form) is removed, so the text cannot end the paste early and have the rest read as typed input. Without bracketed paste the text is written unchanged
 
 #### Update Tracking
-- `update_generation() -> int`: Get current update generation counter. It rises when output of the child is applied and when `resize()`, `resize_pixels()`, `clear_graphics()` or `flush_synchronized_updates()` changes the content. Colour setters and other host settings do not raise it
+- `update_generation() -> int`: Get current update generation counter. It rises when output of the child is applied and when `resize()`, `resize_pixels()`, `clear_graphics()` or `flush_synchronized_updates()` changes the content. It also rises once when the child's output ends, so a poller sees the exit. Colour setters and other host settings do not raise it
 - `has_updates_since(last_generation: int) -> bool`: Check if terminal updated since generation
 - `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output A NaN `timeout` raises `ValueError`.
 - `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`. History and screen are searched in printed order with wrapped lines joined. Trailing spaces are removed from every line except the one holding the cursor, which keeps them up to the cursor, so a prompt such as `login: ` is found; a needle ending in a space on a line above the cursor is not

@@ -695,8 +695,9 @@ impl PyPtyTerminal {
     ///
     /// It rises when output of the child is applied and when resize(),
     /// resize_pixels(), clear_graphics() or a flush of held synchronized
-    /// output changes the content. Colour setters and other host settings do
-    /// not raise it: redraw after those yourself.
+    /// output changes the content. It also rises once when the child's output
+    /// ends, so a poller sees the exit. Colour setters and other host settings
+    /// do not raise it: redraw after those yourself.
     ///
     /// Returns:
     ///     The current generation number
@@ -1037,10 +1038,10 @@ impl PyPtyTerminal {
 
     // pop_keyboard_flags: provided by impl_terminal_exports! (ARC-007)
 
-    /// Force set keyboard protocol flags directly (bypasses protocol sequences)
+    /// Force set keyboard protocol flags directly
     ///
-    /// Unlike set_keyboard_flags() which sends CSI sequences to the application,
-    /// this method directly modifies the terminal's internal keyboard_flags state.
+    /// Sets the flags on the terminal, with the same effect as
+    /// set_keyboard_flags(flags).
     /// Useful for resetting stuck keyboard protocol when applications fail to
     /// properly disable it on exit.
     ///
