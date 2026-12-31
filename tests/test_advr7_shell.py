@@ -153,7 +153,7 @@ def test_zsh_precmd_hooks_never_see_the_marks(tmp_path: Path) -> None:
 # r7-embed-05
 def _readme_user_vars(language: str) -> str:
     text = (SI / "README.md").read_text()
-    blocks = re.findall(rf"```{language}\n(.*?)```", text, re.S)
+    blocks = re.findall(rf"```{language}\n(.*?)```", text, re.DOTALL)
     (block,) = [b for b in blocks if "git branch --show-current" in b]
     return block
 
@@ -196,14 +196,16 @@ def test_readme_user_vars_example(shell: str, tmp_path: Path) -> None:
     source = SCRIPTS[shell].read_text()
     if shell == "fish":
         setter = re.search(
-            r"^ *function par_term_emu_set_user_var\n.*?^  end$", source, re.M | re.S
+            r"^ *function par_term_emu_set_user_var\n.*?^  end$",
+            source,
+            re.MULTILINE | re.DOTALL,
         )
         strip = "function par_term_emu_strip_controls; echo $argv; end"
     else:
         setter = re.search(
             r"^ *(?:function )?par_term_emu_set_user_var\(\) \{.*?^ *\}$",
             source,
-            re.M | re.S,
+            re.MULTILINE | re.DOTALL,
         )
         name = "__par_term_emu" if shell == "bash" else "par_term_emu"
         out_var = "__par_term_emu_clean" if shell == "bash" else "REPLY"
@@ -222,6 +224,7 @@ def test_readme_user_vars_example(shell: str, tmp_path: Path) -> None:
             env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
             capture_output=True,
             timeout=WAIT,
+            check=False,
         )
         return _user_vars(done.stdout), done.stderr
 
