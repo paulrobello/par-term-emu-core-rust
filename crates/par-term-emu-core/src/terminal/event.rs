@@ -103,7 +103,8 @@ pub enum TerminalEvent {
         /// Optional label (only for Set action)
         label: Option<String>,
     },
-    /// Badge text changed (from OSC 1337 SetBadgeFormat)
+    /// Badge text changed: OSC 1337 SetBadgeFormat, or output or a resize that
+    /// changes a variable the badge shows
     BadgeChanged(Option<String>),
     /// Shell integration event (FinalTerm sequences)
     ShellIntegrationEvent {

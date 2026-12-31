@@ -83,7 +83,7 @@ Screen content and metadata changes:
 
 A full reset from the program (`ESC c`) raises, before `ScreenCleared`, one event for each thing it takes away: `ZoneClosed` (no exit code) for an open zone, `TitleChanged("")`, `PointerShapeChanged(None)`, `ProgressBarChanged` with `RemoveAll` for named progress bars, and `BadgeChanged` when a badge change was still unpolled or dropping the variables changes the badge text. It raises no `ModeChanged`. A reset the host performs raises nothing.
 
-`BadgeChanged` is raised at once for `SetBadgeFormat`. Otherwise it is raised at most once per processed chunk or resize, and only when the evaluated text differs from the last one. It covers user variables, host, user, path, bell count and size. What the host sets through a badge setter raises nothing.
+`BadgeChanged` is raised at once for `SetBadgeFormat`. Otherwise it is raised at most once per processed chunk or resize, and only when the evaluated text differs from the last one. It covers user variables, host, user, path, bell count, size and title. What the host sets through a badge setter raises nothing.
 
 ### File Transfer Events
 
