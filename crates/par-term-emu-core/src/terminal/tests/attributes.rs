@@ -174,3 +174,29 @@ fn dec_special_graphics_covers_the_vt100_set() {
     assert_eq!(row("\x1b(0"), "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·");
     assert_eq!(row("\x1b(B"), plain);
 }
+
+#[test]
+fn a_mark_after_an_image_does_not_join_the_new_line() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut png = Vec::new();
+    ::image::RgbaImage::from_pixel(2, 2, ::image::Rgba([255, 0, 0, 255]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            ::image::ImageFormat::Png,
+        )
+        .unwrap();
+    let images = [
+        "\x1bPq\"1;1;1;6#0;2;100;0;0#0~\x1b\\".to_string(),
+        format!("\x1b]1337;File=inline=1:{}\x07", STANDARD.encode(&png)),
+    ];
+    for image in images {
+        let mut term = Terminal::new(8, 4);
+        term.process(format!("\x1b[?7labcdefgh{image}").as_bytes());
+        let row = term.cursor().row;
+        assert_eq!(term.cursor().col, 0, "{image:?}");
+        assert!(row > 0, "the image moved the cursor: {image:?}");
+        term.process("\u{301}".as_bytes());
+        let cell = term.active_grid().get(0, row).unwrap();
+        assert_eq!(cell.get_grapheme(), " ", "{image:?}");
+    }
+}

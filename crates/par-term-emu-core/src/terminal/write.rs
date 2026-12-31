@@ -450,6 +450,7 @@ impl Terminal {
                     .min(cols.saturating_sub(1));
                 // CR clears pending wrap
                 self.pending_wrap = false;
+                self.charset_state.printed_in_last_column = false;
                 return;
             }
             '\n' | '\x0b' | '\x0c' => {
@@ -493,6 +494,7 @@ impl Terminal {
                 }
                 // LF/IND semantics clear pending wrap
                 self.pending_wrap = false;
+                self.charset_state.printed_in_last_column = false;
                 return;
             }
             '\t' => {
@@ -508,6 +510,7 @@ impl Terminal {
                 self.cursor.col = next_col.min(cols - 1);
                 // Horizontal cursor movement clears pending wrap
                 self.pending_wrap = false;
+                self.charset_state.printed_in_last_column = false;
                 return;
             }
             '\x08' => {
@@ -517,6 +520,7 @@ impl Terminal {
                 }
                 // Horizontal movement clears pending wrap
                 self.pending_wrap = false;
+                self.charset_state.printed_in_last_column = false;
                 return;
             }
             c if c.is_control() => {
@@ -698,8 +702,9 @@ impl Terminal {
     /// The cell holding the character written last, where a combining
     /// mark attaches: the cell before the cursor, or the cursor's own cell
     /// while a wrap is pending or after a print into the last column with
-    /// autowrap off (the cursor stays on the character it wrote there). A wide character's spacer resolves to the wide
-    /// character. `None` when there is no cell before the cursor on its row.
+    /// autowrap off (the cursor stays on the character it wrote there). A wide
+    /// character's spacer resolves to the wide character. `None` when there is
+    /// no cell before the cursor on its row.
     fn last_written_cell(&self, cols: usize) -> Option<(usize, usize)> {
         let (col, row) = (self.cursor.col, self.cursor.row);
         let on_cursor = self.pending_wrap || self.charset_state.printed_in_last_column;
