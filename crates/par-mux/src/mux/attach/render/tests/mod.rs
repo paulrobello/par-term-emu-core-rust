@@ -1600,7 +1600,7 @@ impl WindowSession {
 fn modal_hides_cursor_per_variant() {
     let prompt = Modal::Prompt(PromptState {
         text: String::new(),
-        target: PromptTarget::Pane,
+        target: PromptTarget::Pane(1),
     });
     let menu = Modal::Menu(MenuState {
         target: MenuTarget::Commands,
@@ -1639,7 +1639,7 @@ fn opening_a_modal_replaces_the_open_one() {
         !session.renderer.scroll_mode_active(1),
         "the replaced mode released its hold"
     );
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     assert!(session.is_prompt() && !session.is_help());
 }
 
@@ -1671,8 +1671,8 @@ struct FakeScript {
     replies: std::collections::HashMap<String, String>,
     failing: std::collections::HashSet<String>,
     notify: std::collections::HashMap<String, String>,
-    /// Per-line reply delays: the fake sleeps this long before the
-    /// line's reply block (a wedged daemon, for the status bound).
+    /// Per-line delays: the fake sleeps this long before the line's
+    /// pushes and reply block (a wedged daemon, for the status bound).
     delays: std::collections::HashMap<String, std::time::Duration>,
     /// Card 01a205ba: replies whose closing line carries the `gen=<N>`
     /// fence flag, as a real daemon's replay reply does.
@@ -1762,11 +1762,11 @@ fn fake_daemon(
             };
             number += 1;
             tx.send((name, trimmed.to_owned())).ok();
-            if let Some(note) = notify.get(trimmed).or_else(|| notify.get(&wildcard)) {
-                writer.write_all(format!("{note}\n").as_bytes()).ok();
-            }
             if let Some(delay) = delays.get(trimmed) {
                 std::thread::sleep(*delay);
+            }
+            if let Some(note) = notify.get(trimmed).or_else(|| notify.get(&wildcard)) {
+                writer.write_all(format!("{note}\n").as_bytes()).ok();
             }
             let ok = !failing.contains(trimmed) && !failing.contains(&wildcard);
             // A scripted flag reply always answers ok with its closing
@@ -2059,7 +2059,11 @@ fn reseed_replies(
 fn settle(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
     let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     session.dispatch_replies(conn);
-    while conn.outstanding() > 0 || !session.pending_cmds.is_empty() {
+    session.release_held_input(conn);
+    while conn.outstanding() > 0
+        || !session.pending_cmds.is_empty()
+        || !session.pending_cmds.input.is_empty()
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "settle: {} replies outstanding, {} continuations parked",
@@ -2067,6 +2071,7 @@ fn settle(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::Atta
             !session.pending_cmds.is_empty()
         );
         session.dispatch_replies(conn);
+        session.release_held_input(conn);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -2087,6 +2092,7 @@ fn two_pane_session(
         .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
     session.window = "@0".to_string();
     session.status.session_id = Some("$0".to_string());
+    session.pending_cmds.limit = Some(crate::mux::test_wait::CEILING);
     drained(&rx);
     (rx, conn, session)
 }

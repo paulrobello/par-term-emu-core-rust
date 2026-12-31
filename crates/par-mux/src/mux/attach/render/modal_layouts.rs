@@ -8,7 +8,7 @@
 use super::{Modal, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::attach::panels::{compose_prompt_panel, HelpRow};
-use crate::mux::attach::text_input::{display_width, prompt_text_char};
+use crate::mux::attach::text_input::display_width;
 use par_term_emu_core::keyboard::TermKeyEvent;
 
 /// The dialog's overlay title.
@@ -349,28 +349,12 @@ impl WindowSession {
         matches!(self.modals.current, Modal::Layouts(_))
     }
 
-    /// One key event while the dialog is up (the CSI-u / functional
-    /// spellings; plain bytes land in [`Self::layouts_byte`]).
-    pub(super) fn layouts_key(&mut self, conn: &mut AttachConn, ev: &TermKeyEvent) {
+    /// One functional key while the dialog is up: Up/Down move.
+    pub(super) fn layouts_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
-        let typing = self.layouts_text_mut().is_some();
         match (ev.key(), ev.modifiers) {
-            (TermKey::Escape, _) => self.layouts_back(conn),
-            (TermKey::Enter, 0) => self.layouts_activate(conn),
             (TermKey::Up, 0) => self.layouts_move(-1),
             (TermKey::Down, 0) => self.layouts_move(1),
-            (TermKey::Backspace, _) if typing => {
-                if let Some(text) = self.layouts_text_mut() {
-                    text.pop();
-                }
-                self.refresh_layouts();
-            }
-            (TermKey::Char, _) if typing => {
-                if let (Some(ch), Some(text)) = (prompt_text_char(ev), self.layouts_text_mut()) {
-                    text.push(ch);
-                    self.refresh_layouts();
-                }
-            }
             _ => {}
         }
     }

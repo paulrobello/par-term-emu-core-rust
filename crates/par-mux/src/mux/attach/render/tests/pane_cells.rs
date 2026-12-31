@@ -303,6 +303,8 @@ fn the_prefix_arrives_as_a_key_sequence() {
         session.route_stdin_bytes(&mut conn, PREFIX[form]);
         session.route_stdin_bytes(&mut conn, PERCENT[form]);
         wait_recorded(&rx, "split-window");
+        settle(&mut session, &mut conn);
+        drained(&rx);
 
         session.route_stdin_bytes(&mut conn, PREFIX[form]);
         session.route_stdin_bytes(&mut conn, PREFIX[form]);

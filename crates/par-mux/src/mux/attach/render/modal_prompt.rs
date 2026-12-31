@@ -10,8 +10,6 @@ use crate::mux::attach::panels::{
     PROMPT_PROMOTE_PANE_OVERLAY_TITLE, PROMPT_SETTING_OVERLAY_TITLE, PROMPT_WINDOW_OVERLAY_TITLE,
     PROMPT_WORKSPACE_OVERLAY_TITLE,
 };
-use crate::mux::attach::text_input::prompt_text_char;
-use par_term_emu_core::keyboard::TermKeyEvent;
 
 impl WindowSession {
     /// Open the prompt modal for `target`: the rename flows seed the
@@ -21,7 +19,7 @@ impl WindowSession {
     /// them) seed the next free index.
     pub(super) fn enter_prompt(&mut self, target: PromptTarget) {
         let seed = match &target {
-            PromptTarget::Pane => self.status.pane_title().to_string(),
+            PromptTarget::Pane(_) => self.status.pane_title().to_string(),
             PromptTarget::Window(id) => self
                 .status
                 .windows()
@@ -71,7 +69,7 @@ impl WindowSession {
             return;
         };
         let title = match &prompt.target {
-            PromptTarget::Pane => PROMPT_PANE_OVERLAY_TITLE,
+            PromptTarget::Pane(_) => PROMPT_PANE_OVERLAY_TITLE,
             PromptTarget::Window(_) => PROMPT_WINDOW_OVERLAY_TITLE,
             PromptTarget::NewWindow => PROMPT_NEW_WINDOW_OVERLAY_TITLE,
             PromptTarget::PromotePane(_) => PROMPT_PROMOTE_PANE_OVERLAY_TITLE,
@@ -138,32 +136,6 @@ impl WindowSession {
         }
         matches!(self.modals.current, Modal::Prompt(_))
     }
-    /// One key event while the prompt is up: characters append, Escape
-    /// cancels, everything else is consumed (the byte path carries the
-    /// controls).
-    pub(super) fn prompt_key(
-        &mut self,
-        conn: &mut crate::mux::attach::conn::AttachConn,
-        ev: &TermKeyEvent,
-    ) {
-        let _ = conn;
-        use par_term_emu_core::keyboard::TermKey;
-        match ev.key() {
-            TermKey::Char => {
-                if let (Some(ch), Modal::Prompt(prompt)) =
-                    (prompt_text_char(ev), &mut self.modals.current)
-                {
-                    prompt.text.push(ch);
-                }
-            }
-            TermKey::Escape => {
-                self.leave_prompt();
-                return;
-            }
-            _ => {}
-        }
-        self.refresh_prompt();
-    }
     /// Commit the prompt: the pane spelling sets the sticky user title
     /// (`select-pane -T`), the window and workspace spellings rename
     /// their target (`rename-window`, quoted only when the daemon would
@@ -175,6 +147,10 @@ impl WindowSession {
     /// shown session wears is refused: the prompt stays and the flash
     /// names the collision.
     pub(super) fn commit_prompt(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        self.navigation(|s| s.commit(conn));
+    }
+
+    fn commit(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let Modal::Prompt(prompt) = &self.modals.current else {
             return;
         };
@@ -210,12 +186,8 @@ impl WindowSession {
                 // dialog (the same restore as leave_prompt).
                 self.setting_prompt_commit(conn, &edit, &text);
             }
-            PromptTarget::Pane => {
-                let command = format!(
-                    "select-pane -t {} -T {}",
-                    self.focused_pane(),
-                    wire_quote(&text)
-                );
+            PromptTarget::Pane(pane) => {
+                let command = format!("select-pane -t %{pane} -T {}", wire_quote(&text));
                 self.send_naming(conn, &command);
                 self.leave_prompt();
                 self.status_inflight.dirty = true;

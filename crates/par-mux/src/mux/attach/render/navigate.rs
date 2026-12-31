@@ -71,7 +71,11 @@ impl WindowSession {
             ManagementKey::RenameWindow => {
                 self.enter_prompt(PromptTarget::Window(self.window.clone()));
             }
-            ManagementKey::RenamePane => self.enter_prompt(PromptTarget::Pane),
+            ManagementKey::RenamePane => {
+                if let Some(pane) = self.renderer.focused() {
+                    self.enter_prompt(PromptTarget::Pane(pane));
+                }
+            }
             ManagementKey::StatusBar => self.toggle_status_bar(),
             ManagementKey::BorderCycle => self.cycle_border_style(),
             ManagementKey::BorderColorCycle => self.chord_border_colors(conn),
@@ -375,7 +379,12 @@ impl WindowSession {
         };
         let next = order[((position as i32 + dir).rem_euclid(order.len() as i32)) as usize];
         let focused = self.focused_pane();
-        let _ = conn.send_forget(&format!("swap-pane -s {focused} -t %{next}"));
+        // Owed, so a second press is computed from the order this leaves.
+        self.send_then(
+            conn,
+            &format!("swap-pane -s {focused} -t %{next}"),
+            |_, _, _| {},
+        );
     }
 
     /// The move-active-tab chords (tmux's `<` / `>`): swap the shown
@@ -403,11 +412,18 @@ impl WindowSession {
             self.draw_status_row();
             return;
         };
-        let _ = conn.send_forget(&format!(
-            "swap-window -s {} -t {}",
-            self.window, windows[neighbor_at]
-        ));
-        self.status_inflight.dirty = true;
+        let (from, to) = (self.window.clone(), windows[neighbor_at].clone());
+        self.send_then(
+            conn,
+            &format!("swap-window -s {from} -t {to}"),
+            move |s, _c, reply| {
+                if reply.ok {
+                    s.status.swap_windows(&from, &to);
+                    s.status_inflight.dirty = true;
+                    s.draw_strips();
+                }
+            },
+        );
     }
 
     /// The tab-strip scroll chords: shift the overflowing strip's

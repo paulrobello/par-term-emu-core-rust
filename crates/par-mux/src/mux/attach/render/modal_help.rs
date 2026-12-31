@@ -59,49 +59,24 @@ impl WindowSession {
             Some((start, visible, content_len)),
         )));
     }
-    /// One key while the help panel is up: `/` opens the filter box
-    /// (typing edits it, Enter commits and keeps the filter, Esc closes
-    /// the panel), j/k/arrows/pgup/pgdn scroll, esc/Enter/q close. Every
-    /// key is consumed — nothing leaks into the pane.
+    /// One functional key while the help panel is up: the arrows and the
+    /// paging keys scroll, and any of them commits the filter box. Every
+    /// other key arrives at [`Self::help_byte`].
     pub(super) fn help_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
         let Modal::Help(help) = &mut self.modals.current else {
             return;
         };
         if help.filtering {
-            match ev.key() {
-                TermKey::Char => {
-                    if let Some(ch) = char::from_u32(ev.codepoint) {
-                        help.filter.push(ch);
-                    }
-                }
-                TermKey::Backspace => {
-                    help.filter.pop();
-                }
-                TermKey::Escape => {
-                    self.leave_help();
-                    return;
-                }
-                _ => help.filtering = false,
-            }
+            help.filtering = false;
             self.refresh_help();
             return;
         }
         match (ev.key(), ev.modifiers) {
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'/') => {
-                help.filtering = true;
-                self.refresh_help();
-            }
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'j') => self.help_scroll_by(1),
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'k') => self.help_scroll_by(-1),
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'q') => self.leave_help(),
             (TermKey::Up, 0) => self.help_scroll_by(-1),
             (TermKey::Down, 0) => self.help_scroll_by(1),
             (TermKey::PageUp, 0) => self.help_scroll_by(-10),
             (TermKey::PageDown, 0) => self.help_scroll_by(10),
-            // Enter (arrives as a byte via route_plain) closes too; every
-            // other key is ignored.
-            (TermKey::Enter | TermKey::Escape, _) => self.leave_help(),
             _ => {}
         }
     }
@@ -112,9 +87,10 @@ impl WindowSession {
         }
         self.refresh_help();
     }
-    /// One plain byte while the help panel is up — the same controls the
-    /// key path takes, for the byte spellings (Backspace pops the filter,
-    /// `/` opens it, Enter commits or closes, `q` closes).
+    /// One plain byte while the help panel is up: `/` opens the filter box
+    /// (typing edits it, Enter commits and keeps the filter, Esc closes
+    /// the panel), j/k scroll, esc/Enter/q close. Every byte is consumed —
+    /// nothing leaks into the pane.
     pub(super) fn help_byte(&mut self, byte: u8) -> bool {
         let Modal::Help(help) = &mut self.modals.current else {
             return false;

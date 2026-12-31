@@ -657,7 +657,7 @@ fn join_pane_chord_picks_a_window_and_joins() {
     // The picker is up with the join intent; walk to the @1 window row
     // (refs: @0, @1) with arrows (the filter is live, so typed letters
     // filter) and activate it.
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     chord(&mut session, &mut conn, b'\r');
     settle(&mut session, &mut conn);
     let lines = drained(&rx);
@@ -735,10 +735,10 @@ fn palette_encoded_keys_edit_and_activate_the_live_filter() {
     let (_rx, mut conn, mut session) = two_pane_session("palette-keys", FakeScript::default());
     session.enter_palette();
     session.route_plain(b"settX", &mut conn);
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Backspace, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Backspace, 0));
     assert_eq!(session.picker().filter, "sett");
     assert!(session.picker().filtering);
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Enter, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Enter, 0));
     assert!(matches!(session.modals.current, Modal::Settings(_)));
 }
 
@@ -772,7 +772,7 @@ fn palette_empty_results_and_selection_track_the_filtered_list() {
 
 #[test]
 fn help_search_shows_the_active_controls_and_clears_the_caret_on_commit() {
-    let (_rx, _conn, mut session) = two_pane_session("help-edit", FakeScript::default());
+    let (_rx, mut conn, mut session) = two_pane_session("help-edit", FakeScript::default());
     session.enter_help();
     session.help_byte(b'j');
     assert_eq!(session.help().scroll, 1);
@@ -784,7 +784,7 @@ fn help_search_shows_the_active_controls_and_clears_the_caret_on_commit() {
     }
     let text = overlay_text(&session).join("\n");
     assert!(text.contains("no matches") && text.contains("enter apply"));
-    session.help_key(&TermKeyEvent::functional(TermKey::Backspace, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Backspace, 0));
     assert_eq!(session.help().filter, "zoom");
     session.help_byte(b'\r');
     let text = overlay_text(&session).join("\n");
@@ -801,7 +801,7 @@ fn palette_arrows_move_while_filtering() {
     chord(&mut session, &mut conn, b':');
     drained(&rx);
     settle(&mut session, &mut conn);
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     settle(&mut session, &mut conn);
     assert!(
         overlay_text(&session)[0].starts_with(" /"),
@@ -1133,7 +1133,7 @@ fn rename_chords_open_seeded_prompts() {
     );
     session.leave_prompt();
     chord(&mut session, &mut conn, b'$');
-    assert_eq!(session.prompt().target, PromptTarget::Pane);
+    assert_eq!(session.prompt().target, PromptTarget::Pane(1));
     assert_eq!(session.prompt().text, "build");
 }
 
@@ -1298,7 +1298,7 @@ fn workspace_picker_opens_on_the_active_row_and_lands_on_enter() {
     );
     assert!(text.contains(" +2  gamma"), "{text}");
     drained(&rx);
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     settle(&mut session, &mut conn);
     session.picker_byte(&mut conn, b'\r');
     settle(&mut session, &mut conn);
@@ -1324,7 +1324,7 @@ fn prompt_commits_send_each_targets_wire_spelling() {
     let (rx, mut conn, mut session) = two_pane_session("prompt-ren", FakeScript::default());
     for (target, typed, wire) in [
         (
-            PromptTarget::Pane,
+            PromptTarget::Pane(1),
             "my build",
             "select-pane -t %1 -T 'my build'",
         ),
@@ -1449,10 +1449,10 @@ fn prompt_bytes_edit_the_buffer_and_escape_cancels() {
 #[test]
 fn prompt_keys_append_chars_and_swallow_the_mouse() {
     let (rx, mut conn, mut session) = two_pane_session("prompt-key", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
-    session.prompt_key(&mut conn, &TermKeyEvent::char_('é', 0));
-    session.prompt_key(&mut conn, &TermKeyEvent::functional(TermKey::Left, 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('é', 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Left, 0));
     assert_eq!(session.prompt().text, "é");
     session.route_mouse(
         &mut conn,
@@ -1466,7 +1466,7 @@ fn prompt_keys_append_chars_and_swallow_the_mouse() {
     assert_eq!(session.renderer.focused(), Some(1));
     assert!(session.is_prompt(), "the click did not dismiss it");
     assert!(drained(&rx).is_empty(), "the click selected nothing");
-    session.prompt_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
     assert!(!session.is_prompt());
 }
 
@@ -1475,7 +1475,7 @@ fn prompt_keys_append_chars_and_swallow_the_mouse() {
 #[test]
 fn csi_u_shifted_chars_land_in_the_rename_prompt_buffer() {
     let (_rx, mut conn, mut session) = two_pane_session("prompt-shift", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
     session.route_stdin_bytes(&mut conn, b"\x1b[64;2u\x1b[65;2u");
     assert_eq!(session.prompt().text, "@A");
@@ -2063,9 +2063,9 @@ fn menu_rows_open_their_prompts_and_q_or_escape_close() {
         session.menu_byte(&mut conn, b'x'),
         "other bytes leave it up"
     );
-    session.menu_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     assert!(session.menu().is_some());
-    session.menu_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
     assert!(session.menu().is_none());
     session.open_menu(MenuTarget::Commands);
     session.route_plain(b"aq", &mut conn);
@@ -2235,7 +2235,11 @@ fn plain_router_forwards_literals_and_consumes_unbound_keys() {
     assert!(!session.route_plain(b"xyz", &mut conn));
     settle(&mut session, &mut conn);
     assert!(!session.is_resize(), "a typed run leaves resize mode");
-    assert!(drained(&rx).is_empty(), "and nothing leaks into the pane");
+    assert_eq!(
+        drained(&rx),
+        vec!["send-keys -t %1 -H 79 7a".to_string()],
+        "only the key that leaves it is consumed"
+    );
 }
 
 /// IME / CJK input after the prefix: a non-ASCII chord key is
@@ -2283,7 +2287,7 @@ fn non_ascii_chord_key_is_swallowed_whole_or_folded() {
 #[test]
 fn cjk_text_reaches_the_prompt_and_commits_intact() {
     let (rx, mut conn, mut session) = two_pane_session("cjk-prompt", FakeScript::default());
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     type_and_commit(&mut session, &mut conn, "ビルド 1");
     assert_eq!(
         drained(&rx),
@@ -2294,7 +2298,7 @@ fn cjk_text_reaches_the_prompt_and_commits_intact() {
     assert_eq!(drained(&rx), vec!["rename-window -t @0 編集".to_string()]);
 
     // A torn byte (stray continuation) never enters the field.
-    session.enter_prompt(PromptTarget::Pane);
+    session.enter_prompt(PromptTarget::Pane(1));
     session.prompt_mut().text.clear();
     session.route_plain(&[0x80, b'a'], &mut conn);
     assert_eq!(session.prompt().text, "a");
@@ -2445,26 +2449,26 @@ fn scroll_chord_enters_copy_mode_on_alt_screen() {
 /// key commits the filter, and an unbound key closes the panel.
 #[test]
 fn help_keys_scroll_filter_and_close() {
-    let (_rx, _conn, mut session) = two_pane_session("helpkeys", FakeScript::default());
+    let (_rx, mut conn, mut session) = two_pane_session("helpkeys", FakeScript::default());
     session.enter_help();
-    session.help_key(&TermKeyEvent::char_('k', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('k', 0));
     assert_eq!(session.help().scroll, 0, "clamped at the top");
-    session.help_key(&TermKeyEvent::char_('j', 0));
-    session.help_key(&TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('j', 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     assert_eq!(session.help().scroll, 2);
-    session.help_key(&TermKeyEvent::functional(TermKey::Up, 0));
-    session.help_key(&TermKeyEvent::functional(TermKey::PageDown, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Up, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::PageDown, 0));
     assert_eq!(session.help().scroll, 11);
-    session.help_key(&TermKeyEvent::functional(TermKey::PageUp, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::PageUp, 0));
     assert_eq!(session.help().scroll, 1);
-    session.help_key(&TermKeyEvent::char_('/', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('/', 0));
     assert!(session.help().filtering);
     for c in "zoom".chars() {
-        session.help_key(&TermKeyEvent::char_(c, 0));
+        session.route_key(&mut conn, &TermKeyEvent::char_(c, 0));
     }
     assert_eq!(session.help().filter, "zoom");
     assert!(overlay_text(&session).join("\n").contains("zoom"));
-    session.help_key(&TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     assert!(
         !session.help().filtering,
         "a non-char key commits the filter"
@@ -2472,18 +2476,18 @@ fn help_keys_scroll_filter_and_close() {
     assert_eq!(session.help().filter, "zoom", "the filter is kept");
     assert!(session.is_help());
     for key in [TermKey::Tab, TermKey::End, TermKey::Left, TermKey::Insert] {
-        session.help_key(&TermKeyEvent::functional(key, 0));
+        session.route_key(&mut conn, &TermKeyEvent::functional(key, 0));
         assert!(session.is_help(), "{key:?} is ignored");
     }
-    session.help_key(&TermKeyEvent::char_('x', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('x', 0));
     assert!(session.is_help(), "an unbound character is ignored");
-    session.help_key(&TermKeyEvent::char_('q', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('q', 0));
     assert!(!session.is_help(), "q closes");
     assert_eq!(session.renderer.overlay, None);
 
     session.enter_help();
-    session.help_key(&TermKeyEvent::char_('/', 0));
-    session.help_key(&TermKeyEvent::functional(TermKey::Escape, 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('/', 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
     assert!(!session.is_help(), "Escape in the filter closes the panel");
     session.enter_help();
     session.help_byte(b'/');
@@ -2527,19 +2531,19 @@ fn picker_opens_in_search_mode_filters_arrows_and_enter() {
     assert_eq!(session.picker().selected, 0, "opens on the shown window");
 
     // Arrows move the selection without leaving the filter.
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Up, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Up, 0));
     assert_eq!(
         session.picker().selected,
         count - 1,
         "Up wraps to the bottom"
     );
     assert!(session.picker().filtering, "arrows keep the filter up");
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Down, 0));
     assert_eq!(session.picker().selected, 0);
 
     // Typing filters immediately, no `/` first.
     for c in "logs".chars() {
-        session.picker_key(&mut conn, &TermKeyEvent::char_(c, 0));
+        session.route_key(&mut conn, &TermKeyEvent::char_(c, 0));
     }
     assert_eq!(session.picker().filter, "logs");
     assert!(session.picker().filtering);
@@ -2573,7 +2577,7 @@ fn picker_opens_in_search_mode_filters_arrows_and_enter() {
     // An unbound key commits the box; j moves the committed list and
     // `q` closes it, `/` re-opening the box.
     chord(&mut session, &mut conn, b'w');
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Tab, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Tab, 0));
     assert!(
         !session.picker().filtering,
         "a non-char key commits the box"
@@ -3572,7 +3576,7 @@ fn mouse_hit_maps_drags_and_the_pointer_modals() {
 
     session.modals.current = Modal::Prompt(PromptState {
         text: String::new(),
-        target: PromptTarget::Pane,
+        target: PromptTarget::Pane(1),
     });
     assert_eq!(session.mouse_hit(&sgr(0, 10, 6, false)), Hit::Consumed);
     session.modals.current = Modal::None;
@@ -4342,7 +4346,7 @@ fn a_refused_name_flashes_in_every_naming_prompt() {
         },
     );
     for target in [
-        PromptTarget::Pane,
+        PromptTarget::Pane(1),
         PromptTarget::Window("@0".to_string()),
         PromptTarget::Workspace("+2".to_string()),
         PromptTarget::NewWindow,
@@ -4392,29 +4396,38 @@ fn text_in_the_chords_run_reaches_the_dialog() {
     assert!(sent.iter().all(|l| !l.starts_with("send-keys")), "{sent:?}");
 }
 
-/// The pickers that open on a daemon reply take the text and the keys
-/// typed before the reply, and keep the typed filter when the rows land.
+/// r6-attach-02: text and Enter typed before the rows arrive filter them
+/// and take the row; what follows waits for the landing.
 #[test]
 fn a_picker_takes_text_typed_before_its_rows_arrive() {
-    for (key, typed) in [(b'w', "logs"), (b'J', "logs"), (b'g', "beta")] {
+    for (key, typed, lands) in [
+        (b'w', "logs", "switch-client -t @1"),
+        (b'J', "logs", "list-panes -t @1"),
+        (b'g', "beta", "select-workspace -t +1"),
+    ] {
         let (rx, mut conn, mut session) = two_pane_session("picker-early", picker_roster_script());
         let mut run = vec![crate::mux::attach::C_B, key];
         run.extend_from_slice(typed.as_bytes());
-        // Enter before the rows: nothing to pick yet.
-        run.push(b'\r');
+        run.extend_from_slice(b"\rls");
         session.route_plain(&run, &mut conn);
         assert!(session.is_picker(), "{}: open at once", key as char);
-        assert_eq!(session.picker().filter, typed);
+        assert_eq!(session.picker().filter, typed, "nothing after Enter");
         settle(&mut session, &mut conn);
-        assert!(session.is_picker(), "{}: still up", key as char);
-        assert_eq!(session.picker().filter, typed, "the filter is kept");
-        assert_eq!(session.picker().refs.len(), 1, "the rows are filtered");
+        assert!(!session.is_picker(), "{}: the row is taken", key as char);
         let sent = drained(&rx);
-        assert!(
-            sent.iter().all(|l| l.starts_with("list-")),
-            "nothing picked, nothing to the pane: {sent:?}"
-        );
+        let landed = sent.iter().position(|l| l == lands);
+        let text = sent.iter().position(|l| l.starts_with("send-keys"));
+        assert!(landed.is_some() && landed < text, "{sent:?}");
+        assert!(sent[text.unwrap()].ends_with("-H 6c 73"), "{sent:?}");
     }
+
+    // No matching row: the picker stays, and what followed filters it.
+    let (rx, mut conn, mut session) = two_pane_session("picker-none", picker_roster_script());
+    session.route_plain(b"\x02wzz\rq", &mut conn);
+    settle(&mut session, &mut conn);
+    assert!(session.is_picker());
+    assert_eq!(session.picker().filter, "zzq");
+    assert!(drained(&rx).iter().all(|l| l.starts_with("list-")));
 }
 
 /// A reply for a picker that was closed or replaced changes nothing, and a
@@ -4483,18 +4496,737 @@ fn picker_paging_keys_stop_at_the_ends_and_unbound_keys_are_ignored() {
             (TermKey::PageDown, last),
             (TermKey::Home, 0),
         ] {
-            session.picker_key(&mut conn, &TermKeyEvent::functional(key, 0));
+            session.route_key(&mut conn, &TermKeyEvent::functional(key, 0));
             assert!(session.is_picker(), "{key:?} keeps the picker");
             assert_eq!(session.picker().selected, at, "{key:?}");
         }
         for key in [TermKey::Left, TermKey::Insert, TermKey::Delete] {
-            session.picker_key(&mut conn, &TermKeyEvent::functional(key, 0));
+            session.route_key(&mut conn, &TermKeyEvent::functional(key, 0));
             assert!(session.is_picker(), "{key:?} is ignored");
             assert_eq!(session.picker().filtering, filtering, "{key:?}");
         }
     }
-    session.picker_key(&mut conn, &TermKeyEvent::char_('x', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('x', 0));
     assert!(session.is_picker(), "an unbound character is ignored");
-    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
+    session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Escape, 0));
     assert!(!session.is_picker(), "Escape closes");
+}
+
+/// How a host sends one key: as the plain bytes, or as a CSI u or CSI 27
+/// sequence.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Plain,
+    CsiU,
+    Csi27,
+}
+
+/// One dialog key.
+#[derive(Clone, Copy, Debug)]
+enum DKey {
+    Ch(char),
+    Ctrl(char),
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+}
+
+fn send_key(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    key: DKey,
+    form: Form,
+) {
+    let (code, mods, plain) = match key {
+        DKey::Ch(c) => (
+            u32::from(c),
+            if c.is_uppercase() || "$?^".contains(c) {
+                2
+            } else {
+                1
+            },
+            c.to_string().into_bytes(),
+        ),
+        DKey::Ctrl(c) => (u32::from(c), 5, vec![c as u8 & 0x1f]),
+        DKey::Enter => (13, 1, vec![b'\r']),
+        DKey::Backspace => (127, 1, vec![0x7f]),
+        DKey::Tab => (9, 1, vec![b'\t']),
+        DKey::Escape => (27, 1, vec![0x1b]),
+    };
+    match form {
+        Form::Plain => {
+            session.route_plain(&plain, conn);
+        }
+        Form::CsiU => {
+            session.route_stdin_bytes(conn, format!("\x1b[{code};{mods}u").as_bytes());
+        }
+        Form::Csi27 => {
+            session.route_stdin_bytes(conn, format!("\x1b[27;{mods};{code}~").as_bytes());
+        }
+    }
+    settle(session, conn);
+}
+
+/// Every dialog and state of one, by name.
+const DIALOGS: &[&str] = &[
+    "prompt",
+    "help",
+    "help-search",
+    "picker-search",
+    "picker-list",
+    "colors",
+    "menu",
+    "layouts",
+    "layouts-save",
+    "settings",
+    "theme-editor",
+    "theme-delete",
+    "copy",
+    "copy-search",
+];
+
+/// A fresh session with `dialog` open.
+fn dialog_session(
+    dialog: &str,
+) -> (
+    crate::mux::attach::conn::AttachConn,
+    WindowSession,
+    tempfile::TempDir,
+) {
+    use DKey::*;
+    let (_rx, mut conn, mut session) = two_pane_session("forms", FakeScript::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[client]\ntheme = \"mine\"\n[themes.mine]\nbase = \"nord\"\naccent = \"#010203\"\n",
+    )
+    .expect("config");
+    session.settings_path = Some(path);
+    session.reload_config(&mut conn);
+    for i in 0..60 {
+        session
+            .renderer
+            .feed_output(1, format!("line{i} two words\r\n").as_bytes());
+    }
+    let mut keys: Vec<DKey> = Vec::new();
+    match dialog {
+        "prompt" => {
+            session.enter_prompt(PromptTarget::Window("@0".to_string()));
+            keys = vec![Ch('a'), Ch('b')];
+        }
+        "help" => session.enter_help(),
+        "help-search" => {
+            session.enter_help();
+            keys = vec![Ch('/'), Ch('a')];
+        }
+        "picker-search" => {
+            session.enter_palette();
+            keys = vec![Ch('e')];
+        }
+        "picker-list" => {
+            session.enter_palette();
+            keys = vec![Tab];
+        }
+        "colors" => {
+            session.enter_color_palette(super::modal_palette::PaletteTarget::Pane(1));
+        }
+        "menu" => session.open_menu(MenuTarget::Commands),
+        "layouts" => session.enter_layouts(),
+        "layouts-save" => {
+            session.enter_layouts();
+            keys = vec![Enter, Ch('a'), Ch('b')];
+        }
+        "settings" => session.enter_settings(),
+        "theme-editor" | "theme-delete" => {
+            session.enter_settings();
+            keys = vec![Tab];
+        }
+        "copy" => {
+            chord(&mut session, &mut conn, b'[');
+            keys = vec![Ch('k'), Ch('k'), Ch('k')];
+        }
+        "copy-search" => {
+            chord(&mut session, &mut conn, b'[');
+            keys = vec![Ch('?'), Ch('l'), Ch('i')];
+        }
+        other => panic!("unknown dialog {other}"),
+    }
+    for key in keys {
+        send_key(&mut session, &mut conn, key, Form::Plain);
+    }
+    if dialog.starts_with("theme-") {
+        // Walk to the `edit theme` row, open the editor.
+        for _ in 0..20 {
+            let selected = overlay_text(&session)
+                .into_iter()
+                .find(|row| row.contains('\u{25B8}'))
+                .unwrap_or_default();
+            if selected.contains("edit theme") {
+                break;
+            }
+            send_key(&mut session, &mut conn, Ch('j'), Form::Plain);
+        }
+        send_key(&mut session, &mut conn, Enter, Form::Plain);
+        if dialog == "theme-delete" {
+            for _ in 0..20 {
+                send_key(&mut session, &mut conn, Ch('j'), Form::Plain);
+            }
+            send_key(&mut session, &mut conn, Enter, Form::Plain);
+        }
+    }
+    (conn, session, dir)
+}
+
+fn dialog_state(session: &WindowSession) -> (String, Vec<String>, Option<String>, bool) {
+    (
+        format!("{:?}", session.modals.current),
+        if session.renderer.overlay.is_some() {
+            overlay_text(session)
+        } else {
+            Vec::new()
+        },
+        session.chrome.flash_text().map(str::to_string),
+        session.detach_requested,
+    )
+}
+
+/// r6-attach-04..07, -18: a dialog does the same for a key whatever form
+/// the host sends it in.
+#[test]
+fn every_dialog_key_works_in_csi_u_and_csi_27_form() {
+    use DKey::*;
+    let mut wrong: Vec<String> = Vec::new();
+    for &dialog in DIALOGS {
+        let keys: &[DKey] = match dialog {
+            "prompt" => &[
+                Ch('x'),
+                Ch('X'),
+                Ch('é'),
+                Backspace,
+                Ctrl('c'),
+                Enter,
+                Escape,
+            ],
+            "help" => &[Ch('/'), Ch('j'), Ch('k'), Ch('q'), Enter, Escape],
+            "help-search" => &[Ch('x'), Ch(' '), Backspace, Ctrl('c'), Enter, Escape],
+            "picker-search" => &[Ch('x'), Backspace, Tab, Ctrl('c'), Enter, Escape],
+            "picker-list" => &[Ch('/'), Ch('j'), Ch('k'), Ch('q'), Enter, Escape],
+            "colors" => &[
+                Ch('h'),
+                Ch('j'),
+                Ch('k'),
+                Ch('l'),
+                Ch(' '),
+                Ch('q'),
+                Enter,
+                Escape,
+            ],
+            "menu" => &[Ch('j'), Ch('k'), Ch('q'), Enter, Escape],
+            "layouts" => &[Ch('j'), Ch('k'), Ch('q'), Enter, Escape],
+            "layouts-save" => &[Ch('x'), Ch('X'), Backspace, Ctrl('c'), Enter, Escape],
+            "settings" => &[
+                Ch('j'),
+                Ch('k'),
+                Ch('h'),
+                Ch('l'),
+                Ch(' '),
+                Ch('q'),
+                Tab,
+                Enter,
+                Escape,
+            ],
+            "theme-editor" => &[Ch('j'), Ch('k'), Ch('q'), Ch(' '), Enter, Escape],
+            "theme-delete" => &[Ch('y'), Ch('n'), Escape],
+            "copy" => &[
+                Ch('h'),
+                Ch('j'),
+                Ch('k'),
+                Ch('l'),
+                Ch('w'),
+                Ch('b'),
+                Ch('e'),
+                Ch('0'),
+                Ch('$'),
+                Ch('^'),
+                Ch('g'),
+                Ch('G'),
+                Ch('v'),
+                Ch('V'),
+                Ch('y'),
+                Ch('/'),
+                Ch('?'),
+                Ch('n'),
+                Ch('N'),
+                Ch('m'),
+                Ch('\''),
+                Ch('H'),
+                Ch('M'),
+                Ch('L'),
+                Ch('5'),
+                Ch('q'),
+                Ctrl('d'),
+                Ctrl('u'),
+                Ctrl('f'),
+                Ctrl('v'),
+            ],
+            "copy-search" => &[Ch('x'), Ch('V'), Ch('$'), Ch(' '), Backspace, Enter, Escape],
+            other => panic!("no keys for {other}"),
+        };
+        for &key in keys {
+            let (mut conn, mut session, _dir) = dialog_session(dialog);
+            send_key(&mut session, &mut conn, key, Form::Plain);
+            let want = dialog_state(&session);
+            for (form, name) in [(Form::CsiU, "CSI u"), (Form::Csi27, "CSI 27")] {
+                // Escape in copy mode stays on the key path.
+                let (mut conn, mut session, _dir) = dialog_session(dialog);
+                send_key(&mut session, &mut conn, key, form);
+                if dialog_state(&session) != want {
+                    wrong.push(format!("{dialog}: {key:?} as {name}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ: {wrong:#?}", wrong.len());
+}
+
+/// r6-attach-04: keypad Enter commits and Ctrl+C clears the prompt.
+#[test]
+fn the_prompt_takes_keypad_enter_and_ctrl_c_in_csi_u_form() {
+    let (_rx, mut conn, mut session) = two_pane_session("prompt-csiu", FakeScript::default());
+    session.enter_prompt(PromptTarget::Window("@0".to_string()));
+    session.route_stdin_bytes(&mut conn, b"ab\x1b[99;5u");
+    assert_eq!(session.prompt().text, "", "Ctrl+C clears");
+    session.route_stdin_bytes(&mut conn, b"cd\x1b[127u");
+    assert_eq!(session.prompt().text, "c");
+    session.route_stdin_bytes(&mut conn, b"\x1b[57414u");
+    settle(&mut session, &mut conn);
+    assert!(!session.is_prompt(), "keypad Enter commits");
+}
+
+/// r6-attach-05: shifted characters and Ctrl chords in copy mode.
+#[test]
+fn copy_mode_takes_shifted_and_ctrl_keys_in_csi_forms() {
+    let (mut conn, mut session, _dir) = dialog_session("copy");
+    session.route_stdin_bytes(&mut conn, b"\x1b[118:86;2u");
+    assert_eq!(
+        session.copy_state().visual_mode,
+        copy_mode::VisualMode::Line,
+        "V selects lines"
+    );
+    session.route_stdin_bytes(&mut conn, b"\x1b[27;2;71~");
+    let bottom = session.copy_state().cursor_absolute_line;
+    assert_eq!(bottom, session.copy_state().max_line(), "G goes to the end");
+    session.route_stdin_bytes(&mut conn, b"\x1b[117;5u");
+    let up = session.copy_state().cursor_absolute_line;
+    assert!(up < bottom, "Ctrl+U moves up");
+    session.route_stdin_bytes(&mut conn, b"\x1b[100;5u");
+    assert!(
+        session.copy_state().cursor_absolute_line > up,
+        "Ctrl+D moves down"
+    );
+}
+
+/// r6-attach-07: Ctrl and Alt chords leave every filter alone.
+#[test]
+fn ctrl_and_alt_chords_do_not_type_into_filters() {
+    for dialog in ["picker-search", "help-search"] {
+        let (mut conn, mut session, _dir) = dialog_session(dialog);
+        let before = dialog_state(&session);
+        for chord in [
+            &b"\x1b[99;5u"[..],
+            b"\x1b[120;3u",
+            b"\x1b[27;5;99~",
+            b"\x1b[27;3;120~",
+            b"\x1b[49;5u",
+        ] {
+            session.route_stdin_bytes(&mut conn, chord);
+            assert_eq!(dialog_state(&session), before, "{dialog}: {chord:?}");
+        }
+    }
+}
+
+/// r6-attach-11: the pane rename prompt names the pane it was opened on,
+/// wherever the focus is by the commit, and a refusal flashes.
+#[test]
+fn pane_rename_prompt_keeps_the_pane_it_opened_on() {
+    let (rx, mut conn, mut session) = two_pane_session("panekeep", FakeScript::default());
+    chord(&mut session, &mut conn, b'$');
+    session.renderer.focus(2);
+    drained(&rx);
+    type_and_commit(&mut session, &mut conn, "build");
+    assert_eq!(
+        drained(&rx),
+        vec!["select-pane -t %1 -T 'build'".to_string()]
+    );
+
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("select-pane -t %1 -T 'gone'".to_string());
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "select-pane -t %1 -T 'gone'".to_string(),
+        "no such pane".to_string(),
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "panegone",
+        FakeScript {
+            failing,
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    chord(&mut session, &mut conn, b'$');
+    session.renderer.focus(2);
+    drained(&rx);
+    type_and_commit(&mut session, &mut conn, "gone");
+    assert_eq!(
+        drained(&rx),
+        vec!["select-pane -t %1 -T 'gone'".to_string()]
+    );
+    assert_eq!(session.chrome.flash_text(), Some("no such pane"));
+
+    // No focused pane: nothing to name, no prompt.
+    let (_rx, mut conn) = recording_conn("panenone");
+    let mut empty = WindowSession::new(80, 25);
+    chord(&mut empty, &mut conn, b'$');
+    assert!(!empty.is_prompt());
+}
+
+/// Two windows of `$0`, the view on `@0` pane 1; `@1` holds pane 5.
+fn next_window_script() -> FakeScript {
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b", "@1", "%5");
+    let mut notify = std::collections::HashMap::new();
+    notify.insert(
+        "refresh-client -t %5 -C 80x23".to_string(),
+        "%layout-change @1 0000,80x23,0,0,5 0000,80x23,0,0,5 *".to_string(),
+    );
+    FakeScript {
+        replies,
+        notify,
+        ..FakeScript::default()
+    }
+}
+
+/// The input lines sent to panes: `(pane, hex bytes)`.
+fn typed_lines(sent: &[String]) -> Vec<&str> {
+    sent.iter()
+        .filter(|l| l.starts_with("send-keys") || l.starts_with("paste"))
+        .map(String::as_str)
+        .collect()
+}
+
+/// r6-attach-13: text in the same run as a navigating chord goes to the
+/// pane the chord lands on, as bytes, keys and pastes, in order.
+#[test]
+fn text_behind_a_window_chord_goes_to_the_landing_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("q-next", next_window_script());
+    session.route_stdin_bytes(&mut conn, b"a\x02nls\x1b[200~x\x1b[201~z");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(
+        typed_lines(&sent),
+        [
+            "send-keys -t %1 -H 61",
+            "send-keys -t %5 -H 6c 73",
+            "send-keys -t %5 -H 78",
+            "send-keys -t %5 -H 7a",
+        ],
+        "{sent:?}"
+    );
+}
+
+/// r6-attach-13: a refusal releases the input where the view stays.
+#[test]
+fn a_refused_navigation_releases_the_input() {
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("split-window -t %1 -h".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-refused",
+        FakeScript {
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    session.route_stdin_bytes(&mut conn, b"\x02%ls");
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        drained(&rx),
+        ["split-window -t %1 -h", "send-keys -t %1 -H 6c 73"]
+    );
+}
+
+/// r6-attach-13: a reply that never comes holds input, Ctrl-C and detach
+/// with it, only for the interactive timeout.
+#[test]
+fn a_silent_daemon_holds_input_only_for_the_interactive_timeout() {
+    let mut delays = std::collections::HashMap::new();
+    delays.insert(
+        "split-window -t %1 -h".to_string(),
+        crate::mux::test_wait::CEILING * 4,
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-silent",
+        FakeScript {
+            delays,
+            ..FakeScript::default()
+        },
+    );
+    session.pending_cmds.limit = None;
+    let typed = std::time::Instant::now();
+    assert!(!session.route_stdin_bytes(&mut conn, b"\x02%\x03"));
+    assert!(!session.route_stdin_bytes(&mut conn, b"\x02d"));
+    assert!(session.input_held(), "held");
+    assert_eq!(session.pending_cmds.input.len(), 2);
+    while !session.release_held_input(&mut conn) {
+        assert!(
+            typed.elapsed() < crate::mux::test_wait::CEILING,
+            "never released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(typed.elapsed() >= crate::mux::attach::conn::INTERACTIVE_TIMEOUT);
+    assert_eq!(wait_recorded(&rx, "split-window"), "split-window -t %1 -h");
+}
+
+/// r6-attach-13: a status refresh, a fire-and-forget command and another
+/// client's change hold nothing.
+#[test]
+fn only_a_keyboard_navigation_holds_input() {
+    let (rx, mut conn, mut session) = two_pane_session("q-free", FakeScript::default());
+    session.seed_status_snapshot(&mut conn, Vec::new());
+    session.route_stdin_bytes(&mut conn, b"a");
+    session.route_stdin_bytes(&mut conn, b"\x02ob");
+    session.handle_event(TmuxNotification::SessionWindowChanged {
+        session_id: "$0".to_string(),
+        window_id: "@1".to_string(),
+    });
+    session.route_stdin_bytes(&mut conn, b"c");
+    assert!(session.pending_cmds.input.is_empty(), "nothing waited");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent).len(), 3, "{sent:?}");
+}
+
+/// r6-attach-16: a name typed at once after `prefix !` fills the prompt of
+/// a pane without a name, and follows a named pane to its new tab.
+#[test]
+fn a_name_typed_behind_promote_never_reaches_the_old_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("q-promote", FakeScript::default());
+    session.route_stdin_bytes(&mut conn, b"\x02!\x03logs\r");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(
+        sent.contains(&"break-pane -s %1 -n 'logs'".to_string()),
+        "{sent:?}"
+    );
+    assert!(typed_lines(&sent).is_empty(), "{sent:?}");
+
+    let mut script = next_window_script();
+    script.replies.insert(
+        "list-panes -t %1 -F '#{pane_id} #{pane_user_title}'".to_string(),
+        "%1 build".to_string(),
+    );
+    script
+        .replies
+        .insert("break-pane -s %1 -n 'build'".to_string(), "@1".to_string());
+    let (rx, mut conn, mut session) = two_pane_session("q-promoted", script);
+    session.route_stdin_bytes(&mut conn, b"\x02!\x03logs\r");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(
+        typed_lines(&sent),
+        ["send-keys -t %5 -H 03 6c 6f 67 73 0d"],
+        "{sent:?}"
+    );
+}
+
+/// r6-attach-14: a chord pressed twice in one run is computed from what
+/// the first press left.
+#[test]
+fn a_chord_pressed_twice_counts_twice() {
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b\n@2 - c", "@0", "%1");
+    let script = FakeScript {
+        replies,
+        ..FakeScript::default()
+    };
+    let (rx, mut conn, mut session) = two_pane_session("q-twice", script);
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session
+        .renderer
+        .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    drained(&rx);
+    let swaps = |rx: &std::sync::mpsc::Receiver<(String, String)>, verb: &str| {
+        drained(rx)
+            .into_iter()
+            .filter(|l| l.starts_with(verb))
+            .collect::<Vec<_>>()
+    };
+
+    session.route_plain(b"\x02>\x02>", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        swaps(&rx, "swap-window"),
+        ["swap-window -s @0 -t @1", "swap-window -s @0 -t @2"]
+    );
+
+    session.route_plain(b"\x02z\x02z", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(swaps(&rx, "resize-pane").len(), 2);
+    assert!(!session.zoomed, "zoomed and back");
+
+    // A refused swap leaves the cached order alone.
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("swap-window -s @0 -t @1".to_string());
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 * a\n@1 - b", "@0", "%1");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "q-twice-no",
+        FakeScript {
+            replies,
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    session.route_plain(b"\x02>\x02>", &mut conn);
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        swaps(&rx, "swap-window"),
+        ["swap-window -s @0 -t @1", "swap-window -s @0 -t @1"]
+    );
+}
+
+/// r6-attach-03: what follows the key that closes a dialog in the same read
+/// is routed by the state then in force.
+#[test]
+fn text_behind_a_closing_key_is_not_lost() {
+    // A prompt, closed by Escape, by CR LF, and followed by a chord.
+    for close in [&b"\x1b"[..], b"\r\n", b"\r"] {
+        let (rx, mut conn, mut session) = two_pane_session("q-close", FakeScript::default());
+        chord(&mut session, &mut conn, b'$');
+        session.prompt_mut().text.clear();
+        drained(&rx);
+        let mut run = close.to_vec();
+        run.extend_from_slice(b"ls");
+        session.route_plain(&run, &mut conn);
+        settle(&mut session, &mut conn);
+        assert_eq!(drained(&rx), ["send-keys -t %1 -H 6c 73"], "{close:?}");
+    }
+
+    // The copy-mode search line: what follows Enter drives copy mode.
+    let (rx, mut conn, mut session) = two_pane_session("q-search", FakeScript::default());
+    for i in 0..60 {
+        session
+            .renderer
+            .feed_output(1, format!("line{i}\r\n").as_bytes());
+    }
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"?line\rqls", &mut conn);
+    settle(&mut session, &mut conn);
+    assert!(!session.is_copy(), "q after the commit leaves copy mode");
+    assert_eq!(typed_lines(&drained(&rx)), ["send-keys -t %1 -H 6c 73"]);
+
+    // A paste with a CR into a prompt: the tail never reaches the pane.
+    let (rx, mut conn, mut session) = two_pane_session("q-paste", FakeScript::default());
+    chord(&mut session, &mut conn, b'$');
+    session.route_stdin_bytes(&mut conn, b"\x1b[200~name\rrm -rf x\x1b[201~");
+    settle(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(!session.is_prompt());
+    assert!(typed_lines(&sent).is_empty(), "{sent:?}");
+
+    // Detach chosen with Enter in the command palette ends the client.
+    let (_rx, mut conn, mut session) = two_pane_session("q-detach", FakeScript::default());
+    session.enter_palette();
+    assert!(session.route_stdin_bytes(&mut conn, b"detach\rls"));
+}
+
+/// r6-attach-03: the key that leaves resize mode is its whole character.
+#[test]
+fn a_non_ascii_key_leaving_resize_mode_is_consumed_whole() {
+    for (run, sent) in [
+        ("\u{e9}yz", &["send-keys -t %1 -H 79 7a"][..]),
+        ("\u{e9}", &[]),
+        ("\u{65e5}yz", &["send-keys -t %1 -H 79 7a"]),
+    ] {
+        let (rx, mut conn, mut session) = two_pane_session("resize-utf8", FakeScript::default());
+        session.enter_resize();
+        session.route_plain(run.as_bytes(), &mut conn);
+        settle(&mut session, &mut conn);
+        assert!(!session.is_resize(), "{run:?}");
+        assert_eq!(drained(&rx), sent, "{run:?}");
+    }
+}
+
+/// Run the pump's inbound steps until nothing is owed or waiting. Every
+/// pass has what the daemon sent arrive between the first drain and the
+/// replies, the order in which a push is still unread when its reply runs.
+fn pump_until_quiet(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
+    let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
+    let mut sink = RecordingSink::default();
+    session.pending_cmds.arrive_before_replies = true;
+    loop {
+        let flow = session.pump_inbound(conn, &mut sink).expect("pump");
+        assert!(flow.is_continue(), "the view ended");
+        if conn.outstanding() == 0
+            && session.pending_cmds.is_empty()
+            && session.pending_cmds.input.is_empty()
+        {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "never quiet");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// r6-attach-14: a pane swap pressed twice in one run is computed from the
+/// order the first one left.
+#[test]
+fn a_pane_swap_pressed_twice_moves_the_pane_twice() {
+    fn layout(a: u32, b: u32, c: u32) -> String {
+        format!("0000,80x23,0,0{{26x23,0,0,{a},26x23,27,0,{b},26x23,54,0,{c}}}")
+    }
+    for (tag, press) in [("swap-brace", "\x02}"), ("swap-arrow", "\x02\x1b[1;2C")] {
+        let mut notify = std::collections::HashMap::new();
+        let mut delays = std::collections::HashMap::new();
+        for (command, after) in [
+            ("swap-pane -s %1 -t %2", layout(2, 1, 3)),
+            ("swap-pane -s %1 -t %3", layout(2, 3, 1)),
+        ] {
+            notify.insert(
+                command.to_string(),
+                format!("%layout-change @0 {after} {after} *"),
+            );
+            // Long enough that the first drain of the pass cannot see it.
+            delays.insert(command.to_string(), std::time::Duration::from_millis(200));
+        }
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                notify,
+                delays,
+                ..FakeScript::default()
+            },
+        );
+        session
+            .renderer
+            .apply_layout(parse_layout(&layout(1, 2, 3)).expect("parses"));
+        session.renderer.focus(1);
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, press.repeat(2).as_bytes());
+        pump_until_quiet(&mut session, &mut conn);
+        let swaps: Vec<String> = drained(&rx)
+            .into_iter()
+            .filter(|l| l.starts_with("swap-pane"))
+            .collect();
+        assert_eq!(
+            swaps,
+            ["swap-pane -s %1 -t %2", "swap-pane -s %1 -t %3"],
+            "{tag}"
+        );
+    }
 }

@@ -568,8 +568,9 @@ struct WindowSession {
 /// paths pass the shown id).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PromptTarget {
-    /// The focused pane's sticky user title.
-    Pane,
+    /// A pane's sticky user title, by pane id: the pane focused when the
+    /// prompt opened.
+    Pane(u32),
     /// A window's name, by id (`@N`).
     Window(String),
     /// A new window's name (the daemon creates the window on commit).
@@ -772,6 +773,9 @@ struct PickerState {
     /// When set, this is the WORKSPACE picker: the queried
     /// `(id, name, active)` roster its rows compose from.
     workspaces: Option<Vec<(String, String, bool)>>,
+    /// Enter arrived before the roster: take the selected row once the
+    /// rows are in.
+    activate: bool,
     /// When set, this is the COMMAND palette: `(action index, label)`
     /// rows over [`crate::mux::attach::panels::PALETTE_ACTIONS`], filterable
     /// like any picker list.
@@ -971,18 +975,8 @@ impl WindowSession {
             //    below reads this snapshot rather than the live tty size.
             self.refresh_geometry();
 
-            // 1. Drain daemon pushes, then resolve arrived replies.
-            if self.drain_pushes(conn).is_break() {
-                return Ok(());
-            }
-            self.dispatch_replies(conn);
-            self.drain_popup(conn);
-            self.flash_stalled_daemon(conn, std::time::Instant::now());
-
-            // 2. Parked work the event handlers queued (a layout re-fit,
-            //    shared-selection follows), so this tick's input routes
-            //    against the newest layout.
-            if self.pump_pending(conn, sink)?.is_break() {
+            // 1, 2. What the daemon sent, and the input that waited on it.
+            if self.pump_inbound(conn, sink)?.is_break() {
                 return Ok(());
             }
 
@@ -1197,6 +1191,47 @@ impl WindowSession {
                 }
             }
         }
+    }
+
+    /// Pump steps 1 and 2: pushes, replies, the work they parked, then
+    /// the input that waited for it.
+    fn pump_inbound(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        sink: &mut dyn FlushSink,
+    ) -> Result<std::ops::ControlFlow<()>, String> {
+        use std::ops::ControlFlow::{Break, Continue};
+        // 1. Drain daemon pushes, then resolve arrived replies.
+        if self.drain_pushes(conn).is_break() {
+            return Ok(Break(()));
+        }
+        #[cfg(test)]
+        if self.pending_cmds.arrive_before_replies {
+            let _ = conn.send_checked_timeout("list-sessions", crate::mux::test_wait::CEILING);
+        }
+        // A push written ahead of a reply may have arrived since the drain.
+        // Input, waiting or about to be read, needs what it says.
+        if (self.dispatch_replies(conn) || !self.pending_cmds.input.is_empty())
+            && self.drain_pushes(conn).is_break()
+        {
+            return Ok(Break(()));
+        }
+        self.drain_popup(conn);
+        self.flash_stalled_daemon(conn, std::time::Instant::now());
+
+        // 2. Parked work the event handlers queued (a layout re-fit,
+        //    shared-selection follows), so this tick's input routes
+        //    against the newest layout.
+        if self.pump_pending(conn, sink)?.is_break() {
+            return Ok(Break(()));
+        }
+
+        // 2b. Input that waited for a navigation, routed against the
+        //     layout its landing left.
+        if self.release_held_input(conn) {
+            return Ok(Break(()));
+        }
+        Ok(Continue(()))
     }
 
     /// Pump steps 2 and 4: apply the parked work, then break when it
@@ -1863,64 +1898,78 @@ impl WindowSession {
                 self.host_focused = focused;
                 continue;
             }
-            // The prefix chord's keys may arrive as key sequences (CSI u,
-            // CSI 27): they are chords all the same.
-            let token = match token {
-                Token::Key(ev) => match legacy_byte(&ev) {
-                    Some(byte)
-                        if byte == self.chords.input_route.prefix
-                            || self.chords.input_route.prefix_pending =>
-                    {
-                        Token::Bytes(vec![byte])
-                    }
-                    _ => Token::Key(ev),
-                },
-                other => other,
-            };
-            // A paste already under way keeps its pane, whatever owns the
-            // input now.
-            if let Token::Paste { body, first, last } = &token {
-                if *first {
-                    self.chords.input_route.open_paste = None;
-                } else if self.continue_paste(conn, body, *last) {
-                    continue;
-                }
-            }
-            // An open popup owns every input (herdr's session-modal
-            // popup); its own router handles the prefix chords.
-            if self.modals.popup_active() {
-                match token {
-                    Token::Bytes(run) => {
-                        if self.popup_route_plain(conn, &run) {
-                            return true;
-                        }
-                    }
-                    Token::Key(ev) => self.popup_route_key(conn, &ev),
-                    Token::Paste { body, last, .. } => self.popup_route_paste(conn, &body, last),
-                    Token::Mouse(_) => {}
-                    // An overlay owns the pointer: a drop moves nothing
-                    // (the route_mouse-style consumers get nothing).
-                    Token::Drop { .. } | Token::Focus(_) => {}
-                }
+            // Behind an unresolved navigation, in the order typed.
+            if self.input_held() || !self.pending_cmds.input.is_empty() {
+                self.pending_cmds.input.push_back(token);
                 continue;
             }
+            if self.route_token(conn, token) || std::mem::take(&mut self.detach_requested) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Route one input token. Returns true to end the session.
+    fn route_token(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        token: Token,
+    ) -> bool {
+        // The prefix chord's keys may arrive as key sequences (CSI u,
+        // CSI 27): they are chords all the same.
+        let token = match token {
+            Token::Key(ev) => match legacy_byte(&ev) {
+                Some(byte)
+                    if byte == self.chords.input_route.prefix
+                        || self.chords.input_route.prefix_pending =>
+                {
+                    Token::Bytes(vec![byte])
+                }
+                _ => Token::Key(ev),
+            },
+            other => other,
+        };
+        // A paste already under way keeps its pane, whatever owns the
+        // input now.
+        if let Token::Paste { body, first, last } = &token {
+            if *first {
+                self.chords.input_route.open_paste = None;
+            } else if self.continue_paste(conn, body, *last) {
+                return false;
+            }
+        }
+        // An open popup owns every input (herdr's session-modal
+        // popup); its own router handles the prefix chords.
+        if self.modals.popup_active() {
             match token {
                 Token::Bytes(run) => {
-                    if self.route_plain(&run, conn) {
+                    if self.popup_route_plain(conn, &run) {
                         return true;
                     }
                 }
-                Token::Key(ev) => self.route_key(conn, &ev),
-                Token::Mouse(mouse) => {
-                    self.route_mouse(conn, mouse);
-                    if std::mem::take(&mut self.detach_requested) {
-                        return true;
-                    }
-                }
-                Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
-                Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
-                Token::Focus(_) => {}
+                Token::Key(ev) => self.popup_route_key(conn, &ev),
+                Token::Paste { body, last, .. } => self.popup_route_paste(conn, &body, last),
+                Token::Mouse(_) => {}
+                // An overlay owns the pointer: a drop moves nothing
+                // (the route_mouse-style consumers get nothing).
+                Token::Drop { .. } | Token::Focus(_) => {}
             }
+            return false;
+        }
+        match token {
+            Token::Bytes(run) => {
+                if self.route_plain(&run, conn) {
+                    return true;
+                }
+            }
+            Token::Key(ev) => self.route_key(conn, &ev),
+            Token::Mouse(mouse) => {
+                self.route_mouse(conn, mouse);
+            }
+            Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
+            Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
+            Token::Focus(_) => {}
         }
         false
     }

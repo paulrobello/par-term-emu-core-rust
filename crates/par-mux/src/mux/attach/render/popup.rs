@@ -134,7 +134,14 @@ pub(super) struct OpenPopup {
     pub(super) pane: Option<u32>,
     /// The pane stream, once opened.
     pub(super) link: Option<PopupLink>,
+    /// What was typed before the pane was known, at most [`HELD_MAX`].
+    pub(super) held: Vec<u8>,
+    /// Something did not fit; nothing later is held either.
+    pub(super) held_full: bool,
 }
+
+/// The input a popup keeps while it opens.
+const HELD_MAX: usize = 64 * 1024;
 
 /// What the renderer paints for a popup: the box, its title, and the
 /// mirrored pane.
@@ -383,6 +390,8 @@ impl WindowSession {
             window: None,
             pane: None,
             link: None,
+            held: Vec::new(),
+            held_full: false,
         });
         // A transient window is left out of the daemon's saved state; an
         // older daemon refuses the flag it does not know.
@@ -448,6 +457,8 @@ impl WindowSession {
                         if let Some(view) = s.renderer.popup.as_mut() {
                             view.pane = Some(pane);
                         }
+                        let held = s.modals.popup.as_mut().map(|o| std::mem::take(&mut o.held));
+                        s.popup_send(c, &held.unwrap_or_default());
                     }
                     Err(err) => s.drop_popup(c, &format!("popup failed: {err}")),
                 }
@@ -616,14 +627,14 @@ impl WindowSession {
     /// goes to the popup's pane. Returns true on detach.
     pub(super) fn popup_route_plain(&mut self, conn: &mut AttachConn, bytes: &[u8]) -> bool {
         let mut to_send = Vec::with_capacity(bytes.len());
-        for &byte in bytes {
+        for (at, &byte) in bytes.iter().enumerate() {
             if self.chords.input_route.prefix_pending {
                 self.arm_prefix(false);
                 let key = self.modals.popup.as_ref().map(|o| o.popup.key);
                 if Some(byte) == key {
                     self.popup_send(conn, &to_send);
                     self.close_popup(conn);
-                    return false;
+                    return self.route_rest(&bytes[at..], conn);
                 }
                 if byte == b'd' {
                     self.close_popup(conn);
@@ -654,11 +665,14 @@ impl WindowSession {
             self.arm_prefix(false);
             return;
         }
-        let bytes = self
-            .renderer
-            .popup_terminal()
-            .map(|term| par_term_emu_core::keyboard::encode_key(ev, term))
-            .unwrap_or_default();
+        let bytes = match self.renderer.popup_terminal() {
+            Some(term) => par_term_emu_core::keyboard::encode_key(ev, term),
+            // Still opening: the pane has asked for no mode yet.
+            None => par_term_emu_core::keyboard::encode_key(
+                ev,
+                &par_term_emu_core::terminal::Terminal::new(80, 24),
+            ),
+        };
         self.popup_send(conn, &bytes);
     }
 
@@ -670,6 +684,7 @@ impl WindowSession {
             return;
         }
         let Some(pane) = self.modals.popup.as_ref().and_then(|o| o.pane) else {
+            self.popup_send(conn, &crate::mux::attach::input::strip_paste_end(body));
             return;
         };
         let (start, end) = self
@@ -685,10 +700,17 @@ impl WindowSession {
         self.open_paste(conn, format!("%{pane}"), &start, end, body, last);
     }
 
-    /// Forward input to the popup's pane (dropped until the pane is
-    /// known — the box is still opening).
+    /// Forward input to the popup's pane, or keep it until the pane is
+    /// known (the box is still opening). It goes with a popup that closes.
     fn popup_send(&mut self, conn: &mut AttachConn, bytes: &[u8]) {
-        let Some(pane) = self.modals.popup.as_ref().and_then(|o| o.pane) else {
+        let Some(open) = self.modals.popup.as_mut() else {
+            return;
+        };
+        let Some(pane) = open.pane else {
+            open.held_full |= open.held.len() + bytes.len() > HELD_MAX;
+            if !open.held_full {
+                open.held.extend_from_slice(bytes);
+            }
             return;
         };
         if !bytes.is_empty() {
