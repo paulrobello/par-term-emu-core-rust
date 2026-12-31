@@ -366,7 +366,8 @@ impl WindowSession {
     /// the pump's parked-layout path (PendingWork). Fewer than two panes is
     /// a no-op.
     fn chord_swap(&mut self, conn: &mut crate::mux::attach::conn::AttachConn, dir: i32) {
-        let order: Vec<u32> = self.renderer.layout().iter().map(|r| r.pane).collect();
+        // The whole tree: a zoomed renderer holds one pane.
+        let order: Vec<u32> = self.tree_layout().iter().map(|r| r.pane).collect();
         if order.len() < 2 {
             return;
         }
@@ -716,7 +717,10 @@ impl WindowSession {
         }
         // This click supersedes any parked landing focus: a parked value
         // that outlived its layout install must not yank focus back later.
-        self.pending.layout_focus = None;
+        // A pane a zoom hides is parked for the unzoom's layout instead.
+        let hidden = self.tree_layout().iter().any(|r| r.pane == pane)
+            && !self.renderer.layout().iter().any(|r| r.pane == pane);
+        self.pending.layout_focus = hidden.then_some(pane);
         // The row's highlight is client-local (`renderer.focused()`):
         // move it now and rebuild the panel from the cache, so the
         // clicked row lights on this frame instead of waiting for the
@@ -734,6 +738,9 @@ impl WindowSession {
             move |s, c, reply| {
                 // A landing that completed since the click moved the view;
                 // this one must not pull it back.
+                if !reply.ok && s.pending.layout_focus == Some(pane) {
+                    s.pending.layout_focus = None;
+                }
                 if !reply.ok || !s.nav_current(gen, &expected) {
                     return;
                 }
@@ -970,7 +977,7 @@ impl WindowSession {
     /// daemon-side, then re-seed — the render-mode spelling of
     /// select-then-refresh.
     pub(super) fn cycle_pane(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let order: Vec<u32> = self.renderer.layout().iter().map(|r| r.pane).collect();
+        let order: Vec<u32> = self.tree_layout().iter().map(|r| r.pane).collect();
         if order.len() < 2 {
             return;
         }
@@ -979,9 +986,32 @@ impl WindowSession {
             .focused()
             .and_then(|f| order.iter().position(|p| *p == f))
             .unwrap_or(0);
-        let next = order[(current + 1) % order.len()];
-        self.renderer.focus(next);
-        let _ = conn.send_forget(&format!("select-pane -t %{next}"));
+        self.select_neighbor(conn, order[(current + 1) % order.len()]);
+    }
+
+    /// Focus `pane` of the shown window and select it in the daemon. A pane
+    /// a zoom hides is focused when the unzoom's layout is installed, and
+    /// input behind the chord waits for that.
+    pub(super) fn select_neighbor(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        pane: u32,
+    ) {
+        let select = format!("select-pane -t %{pane}");
+        if self.renderer.layout().iter().any(|r| r.pane == pane) {
+            self.renderer.focus(pane);
+            let _ = conn.send_forget(&select);
+            return;
+        }
+        self.pending.layout_focus = Some(pane);
+        let sent = self.send_then_settled(conn, &select, move |s, reply| {
+            if !reply.ok && s.pending.layout_focus == Some(pane) {
+                s.pending.layout_focus = None;
+            }
+        });
+        if sent.is_none() {
+            self.pending.layout_focus = None;
+        }
     }
 
     /// prefix n/p: move to the next/previous window of the shown session
@@ -1287,6 +1317,7 @@ impl WindowSession {
         let drain_installed = layout_event.is_some();
         if let Some((l, v, f)) = layout_event {
             self.zoomed = f.contains('Z');
+            self.record_tree(&l);
             if let Ok(layout) = layout::parse_layout_triple(&l, &v, &f) {
                 self.install_layout(layout, &race);
                 // A re-seed replays EVERY pane of the landed window, not

@@ -198,22 +198,26 @@ impl WindowSession {
     /// content area. Returns true when the hit consumed the event
     /// client-side and [`Self::route_mouse`] must stop — skipping its
     /// pointer update — and false otherwise.
-    fn apply_hit(
+    pub(in crate::mux::attach::render) fn apply_hit(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
         mouse: &SgrMouse,
         hit: Hit,
     ) -> bool {
-        if let Some(consumed) = self.apply_overlay_hit(conn, mouse, hit.clone()) {
-            return consumed;
+        // A click that switches the view holds the input behind it, as a
+        // chord does. The pane area stays outside: a press there focuses at
+        // once, and wheel, drags and forwarded reports never wait.
+        let mut chrome = None;
+        self.navigation(|s| {
+            chrome = s
+                .apply_overlay_hit(conn, mouse, hit.clone())
+                .or_else(|| s.apply_sidebar_hit(conn, mouse, hit.clone()))
+                .or_else(|| s.apply_strip_hit(conn, mouse, hit.clone()));
+        });
+        match chrome {
+            Some(consumed) => consumed,
+            None => self.apply_pane_hit(conn, mouse, hit).unwrap_or(false),
         }
-        if let Some(consumed) = self.apply_sidebar_hit(conn, mouse, hit.clone()) {
-            return consumed;
-        }
-        if let Some(consumed) = self.apply_strip_hit(conn, mouse, hit.clone()) {
-            return consumed;
-        }
-        self.apply_pane_hit(conn, mouse, hit).unwrap_or(false)
     }
 
     /// The overlay surfaces: the context menus, the settings and
@@ -274,7 +278,9 @@ impl WindowSession {
             Hit::SidebarSplitDrag => self.start_sidebar_split_drag(mouse.row - 1),
             Hit::SidebarWheel { area, delta } => self.scroll_sidebar(area, delta),
             Hit::SidebarThumbPress { area } => self.start_sidebar_thumb_drag(area, mouse.row - 1),
-            Hit::SidebarDrag { x, y, release } => self.sidebar_drag_event(x, y, release),
+            Hit::SidebarDrag { x, y, release } => {
+                self.unowed(|s| s.sidebar_drag_event(x, y, release))
+            }
             _ => return None,
         }
         Some(false)
@@ -300,7 +306,10 @@ impl WindowSession {
                 self.chrome.tab_strip.wheel(delta);
                 self.draw_tab_strip();
             }
-            Hit::TabDrop { rx, row, release } => self.tab_drop(conn, rx, row, release),
+            // A reorder leaves the view where it is.
+            Hit::TabDrop { rx, row, release } => {
+                self.unowed(|s| s.tab_drop(conn, rx, row, release))
+            }
             _ => return None,
         }
         Some(false)

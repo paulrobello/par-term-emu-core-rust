@@ -1,5 +1,6 @@
 //! WindowSession suites: alt-screen exit, context menus, and the command menu.
 
+use super::chords::typed_lines;
 use super::*;
 
 /// The btop-exit artifact (kanban card: stale solid-background cells
@@ -452,4 +453,73 @@ fn menu_footer_names_the_keyboard_controls() {
     assert!(MENU_FOOTER.contains("navigate arrows/j/k"), "{MENU_FOOTER}");
     assert!(MENU_FOOTER.contains("enter/click"), "{MENU_FOOTER}");
     assert!(MENU_FOOTER.contains("close esc/q"), "{MENU_FOOTER}");
+}
+
+/// r7-attach-05: text in the same run as the Enter on a menu's close goes to
+/// the pane the close lands on, or stays where a refused close leaves it.
+#[test]
+fn text_behind_a_menu_close_goes_to_where_it_lands() {
+    let cases = [
+        ("menu-tab", false, false, "%5"),
+        ("menu-ws", true, false, "%5"),
+        ("menu-ws-no", true, true, "%1"),
+    ];
+    for (tag, workspace, refused, pane) in cases {
+        let mut replies = std::collections::HashMap::new();
+        reseed_replies(&mut replies, "@1 * b", "@1", "%5");
+        replies.insert(
+            "list-sessions -t +0".to_string(),
+            "+0: main: $0: work".to_string(),
+        );
+        if workspace {
+            replies.insert("list-workspaces".to_string(), "+1: beta active".to_string());
+            replies.insert("switch-client".to_string(), "$0".to_string());
+            replies.insert(
+                "list-sessions -t +1".to_string(),
+                "+1: beta: $0: work".to_string(),
+            );
+        }
+        let mut notify = std::collections::HashMap::new();
+        notify.insert(
+            "refresh-client -t %5 -C 80x23".to_string(),
+            "%layout-change @1 0000,80x23,0,0,5 0000,80x23,0,0,5 *".to_string(),
+        );
+        let mut failing = std::collections::HashSet::new();
+        if refused {
+            failing.insert("kill-workspace -t +0".to_string());
+        }
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                replies,
+                notify,
+                failing,
+                ..FakeScript::default()
+            },
+        );
+        session.open_menu(if workspace {
+            super::super::MenuTarget::Workspace("+0".to_string())
+        } else {
+            super::super::MenuTarget::Tab("@0".to_string())
+        });
+        // The close is the menu's third row: step down to it.
+        let close = session
+            .menu()
+            .expect("menu up")
+            .actions
+            .iter()
+            .flatten()
+            .position(|a| matches!(a, MenuAction::Close))
+            .expect("a close row");
+        let mut run = vec![b'j'; close];
+        run.extend_from_slice(b"\rls");
+        session.route_stdin_bytes(&mut conn, &run);
+        settle(&mut session, &mut conn);
+        let sent = drained(&rx);
+        assert_eq!(
+            typed_lines(&sent),
+            [format!("send-keys -t {pane} -H 6c 73")],
+            "{tag}: {sent:?}"
+        );
+    }
 }

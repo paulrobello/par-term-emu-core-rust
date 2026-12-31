@@ -2355,22 +2355,138 @@ fn prefix_arrows_navigate_swap_and_aim_through_a_zoom() {
     settle(&mut session, &mut conn);
     assert_eq!(drained(&rx), vec!["swap-pane -s %2 -t %1".to_string()]);
     assert_eq!(session.chrome.flash_text(), Some("swapped %2 with %1"));
+}
 
-    // Zoomed onto pane 1: the renderer holds only the zoomed rect,
-    // the cached tree still knows pane 2 to the right.
-    session.daemon_layout = session.renderer.layout().to_vec();
-    session
-        .renderer
-        .apply_layout(parse_layout("0000,80x23,0,0,1").expect("parses"));
-    session.renderer.focus(1);
-    session.zoomed = true;
-    session.prefix_pane_arrow(&mut conn, &right);
-    settle(&mut session, &mut conn);
-    assert_eq!(
-        drained(&rx),
-        vec!["select-pane -t %2".to_string()],
-        "the arrow leaves the zoom toward the cached neighbor"
+/// The `%layout-change` of the two-pane window with `pane` zoomed.
+fn zoomed_on(pane: u32) -> String {
+    format!("%layout-change @0 {TWO_PANE_LAYOUT} 0000,80x24,0,0,{pane} *Z")
+}
+
+fn apply_zoom(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    pane: u32,
+) {
+    session.on_layout_change(TWO_PANE_LAYOUT, &format!("0000,80x24,0,0,{pane}"), "*Z");
+    pump_until_quiet(session, conn);
+    session.renderer.focus(pane);
+    assert!(session.zoomed);
+    assert_eq!(session.renderer.layout().len(), 1);
+}
+
+/// r7-attach-01: the arrows and `o` leave a zoom entered through the
+/// daemon's `%layout-change`, and the text behind them goes where they
+/// landed.
+#[test]
+fn a_chord_leaves_a_zoom_for_the_neighbor() {
+    let cases: [(&str, &str, u32, u32); 3] = [
+        ("z-left", "\x02\x1b[Dls", 2, 1),
+        ("z-right", "\x02\x1b[Cls", 1, 2),
+        ("z-cycle", "\x02ols", 1, 2),
+    ];
+    for (tag, run, from, to) in cases {
+        let unzoomed = format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *");
+        let mut notify = std::collections::HashMap::new();
+        // The daemon writes the select's reply ahead of the unzoom's push.
+        notify.insert("switch-client".to_string(), unzoomed);
+        let (rx, mut conn, mut session) = two_pane_session(
+            tag,
+            FakeScript {
+                notify,
+                ..FakeScript::default()
+            },
+        );
+        apply_zoom(&mut session, &mut conn, from);
+        drained(&rx);
+        session.route_stdin_bytes(&mut conn, run.as_bytes());
+        pump_until_quiet(&mut session, &mut conn);
+        let sent: Vec<String> = drained(&rx)
+            .into_iter()
+            .filter(|l| {
+                ["select-pane", "switch-client", "send-keys"]
+                    .iter()
+                    .any(|verb| l.starts_with(verb))
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                format!("select-pane -t %{to}"),
+                "switch-client".to_string(),
+                format!("send-keys -t %{to} -H 6c 73"),
+            ],
+            "{tag}"
+        );
+        assert_eq!(session.renderer.focused(), Some(to), "{tag}");
+    }
+}
+
+/// r7-attach-01: a shifted arrow aims through the zoom, and a refused
+/// select keeps the view and releases the input.
+#[test]
+fn a_zoomed_swap_and_a_refused_select() {
+    let mut notify = std::collections::HashMap::new();
+    notify.insert("swap-pane -s %2 -t %1".to_string(), zoomed_on(2));
+    let mut failing = std::collections::HashSet::new();
+    failing.insert("select-pane -t %1".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "z-swap",
+        FakeScript {
+            notify,
+            failing,
+            ..FakeScript::default()
+        },
     );
+    apply_zoom(&mut session, &mut conn, 2);
+    drained(&rx);
+    session.route_stdin_bytes(&mut conn, b"\x02\x1b[1;2D");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(
+        sent.contains(&"swap-pane -s %2 -t %1".to_string()),
+        "{sent:?}"
+    );
+
+    // The swap chord counts the whole tree too.
+    session.route_stdin_bytes(&mut conn, b"\x02}");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(sent.iter().any(|l| l.starts_with("swap-pane")), "{sent:?}");
+
+    session.route_stdin_bytes(&mut conn, b"\x02\x1b[Dls");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent), ["send-keys -t %2 -H 6c 73"], "{sent:?}");
+    assert_eq!(session.pending.layout_focus, None);
+}
+
+/// r7-attach-01: an agent-row click on a pane the zoom hides lands on it.
+#[test]
+fn a_row_click_leaves_a_zoom_for_its_pane() {
+    let mut notify = std::collections::HashMap::new();
+    // The unzoom is the select's push, ahead of the landing query's reply.
+    notify.insert(
+        "select-pane -t %1".to_string(),
+        format!("%layout-change @0 {TWO_PANE_LAYOUT} {TWO_PANE_LAYOUT} *"),
+    );
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("switch-client -t %1".to_string(), "@0".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "z-row",
+        FakeScript {
+            notify,
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    apply_zoom(&mut session, &mut conn, 2);
+    drained(&rx);
+    session.navigation(|s| s.focus_pane(&mut conn, 1));
+    session.route_stdin_bytes(&mut conn, b"ls");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert_eq!(typed_lines(&sent), ["send-keys -t %1 -H 6c 73"], "{sent:?}");
+    assert_eq!(session.renderer.focused(), Some(1));
 }
 
 /// Copy mode's functional keys: Up/PgUp roam back, Down/PgDn forward,
@@ -4910,7 +5026,7 @@ fn next_window_script() -> FakeScript {
 }
 
 /// The input lines sent to panes: `(pane, hex bytes)`.
-fn typed_lines(sent: &[String]) -> Vec<&str> {
+pub(super) fn typed_lines(sent: &[String]) -> Vec<&str> {
     sent.iter()
         .filter(|l| l.starts_with("send-keys") || l.starts_with("paste"))
         .map(String::as_str)
@@ -5165,7 +5281,10 @@ fn a_non_ascii_key_leaving_resize_mode_is_consumed_whole() {
 /// Run the pump's inbound steps until nothing is owed or waiting. Every
 /// pass has what the daemon sent arrive between the first drain and the
 /// replies, the order in which a push is still unread when its reply runs.
-fn pump_until_quiet(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
+pub(super) fn pump_until_quiet(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+) {
     let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut sink = RecordingSink::default();
     session.pending_cmds.arrive_before_replies = true;
@@ -5229,4 +5348,71 @@ fn a_pane_swap_pressed_twice_moves_the_pane_twice() {
             "{tag}"
         );
     }
+}
+
+/// r7-attach-06: text in the same run as a click on a tab, a workspace row or
+/// an agent row goes to the pane the click lands on. A wheel holds nothing.
+#[test]
+fn text_behind_a_click_goes_to_the_clicked_pane() {
+    for (tag, hit) in [
+        ("c-tab", Hit::TabPress(0)),
+        (
+            "c-ws",
+            Hit::SidebarWorkspace {
+                id: "+1".to_string(),
+                menu: false,
+            },
+        ),
+        ("c-agent", Hit::SidebarPane { pane: 5 }),
+    ] {
+        let mut script = next_window_script();
+        script
+            .replies
+            .insert("list-sessions".to_string(), "$0: work".to_string());
+        script.replies.insert(
+            "list-windows -t $0".to_string(),
+            "@0 * a\n@1 - b".to_string(),
+        );
+        script.replies.insert(
+            "list-sessions -t +1".to_string(),
+            "+1: beta: $0: work".to_string(),
+        );
+        script
+            .replies
+            .insert("switch-client".to_string(), "$0".to_string());
+        script
+            .replies
+            .insert("switch-client -t %5".to_string(), "@1".to_string());
+        if tag == "c-ws" {
+            script.replies.insert(
+                "list-windows -t $0".to_string(),
+                "@0 - a\n@1 * b".to_string(),
+            );
+        }
+        let (rx, mut conn, mut session) = two_pane_session(tag, script);
+        session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+        session.draw_tab_strip();
+        drained(&rx);
+        let hit = match hit {
+            Hit::TabPress(_) => Hit::TabPress(
+                (0..80)
+                    .find(|&x| session.chrome.tab_strip.hit_test(x) == Some(1))
+                    .expect("a second tab"),
+            ),
+            other => other,
+        };
+        session.apply_hit(&mut conn, &sgr(0, 13, 1, false), hit);
+        session.route_stdin_bytes(&mut conn, b"ls");
+        settle(&mut session, &mut conn);
+        let sent = drained(&rx);
+        assert_eq!(
+            typed_lines(&sent),
+            ["send-keys -t %5 -H 6c 73"],
+            "{tag}: {sent:?}"
+        );
+    }
+
+    let (_rx, mut conn, mut session) = two_pane_session("c-wheel", FakeScript::default());
+    session.route_mouse(&mut conn, sgr(64, 10, 6, false));
+    assert!(!session.input_held(), "a wheel holds nothing");
 }

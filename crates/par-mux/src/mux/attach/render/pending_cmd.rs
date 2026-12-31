@@ -6,8 +6,8 @@
 //! first reply was awaited. What this buys is on the client: the pump keeps
 //! reading stdin and painting while replies are owed.
 //!
-//! Input typed behind a keyboard navigation (a chord, a picker or prompt
-//! commit) belongs to where that navigation lands, so it waits here until
+//! Input typed behind a navigation (a chord, a picker, prompt or menu
+//! commit, a layout load, a click outside the panes) belongs to where that navigation lands, so it waits here until
 //! the last reply of the navigation has run. A reply is *owed* when its
 //! command was written from such a navigation or from the continuation of
 //! an owed reply. Nothing else holds input.
@@ -112,6 +112,25 @@ impl WindowSession {
         }
     }
 
+    /// [`send_then`](Self::send_then) for a command whose `%layout-change`
+    /// the input behind it needs. The daemon writes a reply ahead of the
+    /// pushes its command causes, so an accepted command is followed by a
+    /// second query: its reply has the layout in front of it, and the pump
+    /// applies that before it releases the input. `None` on a write failure.
+    pub(super) fn send_then_settled(
+        &mut self,
+        conn: &mut AttachConn,
+        command: &str,
+        then: impl FnOnce(&mut Self, Reply) + 'static,
+    ) -> Option<u64> {
+        self.send_then_tracking(conn, command, move |s, c, reply| {
+            if reply.ok {
+                s.send_then(c, "switch-client", |_, _, _| {});
+            }
+            then(s, reply);
+        })
+    }
+
     /// Pump step 1b: run the continuation of every reply that has arrived,
     /// in arrival order. A continuation may park further ones; those run on
     /// a later call. Returns whether a reply had arrived.
@@ -137,7 +156,7 @@ impl WindowSession {
         self.pending_cmds.owing = before;
     }
 
-    /// Run a keyboard navigation: input behind it waits for its replies.
+    /// Run a navigation: input behind it waits for its replies.
     pub(super) fn navigation(&mut self, run: impl FnOnce(&mut Self)) {
         self.with_owing(true, run);
     }
