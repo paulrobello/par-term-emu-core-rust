@@ -224,3 +224,22 @@ fn ed3_reports_cleared_history_only_on_the_primary_screen() {
         t.process(b"\x1b[?1049l");
     }
 }
+
+/// r7-graphics-01: ED 2 keeps the history lines, so it keeps their images.
+#[test]
+fn ed2_keeps_the_images_in_the_history() {
+    const SIXEL: &[u8] = b"\x1bPq#1;2;100;0;0#1~~~~~~\x1b\\";
+    for seq in [b"\x1b[2J".as_slice(), b"\x1b[?2J"] {
+        let what = seq.escape_ascii().to_string();
+        let mut t = Terminal::with_scrollback(20, 5, 100);
+        t.process(SIXEL);
+        t.process(&b"line\r\n".repeat(8));
+        t.process(SIXEL);
+        let counts = |t: &Terminal| (t.graphics_count(), t.all_scrollback_graphics().len());
+        assert_eq!(counts(&t), (1, 1), "{what}");
+        t.process(seq);
+        assert_eq!(counts(&t), (0, 1), "{what}");
+        t.process(b"\x1b[3J");
+        assert_eq!(counts(&t), (0, 0), "{what}");
+    }
+}

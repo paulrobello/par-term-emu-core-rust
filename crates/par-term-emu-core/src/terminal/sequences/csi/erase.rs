@@ -132,14 +132,11 @@ fn erase_graphics_in_range(
     });
 }
 
-/// The images a whole-screen erase removes: those of the screen in use,
-/// and from the primary screen those in its scrollback too.
+/// The images a whole-screen erase removes: those of the screen in use. The
+/// scrollback keeps its lines, so it keeps their images.
 fn erase_screen_graphics(graphics_store: &mut GraphicsStore) {
     let screen = graphics_store.active_buffer();
     graphics_store.clear_buffer(screen);
-    if screen == PlacementBuffer::Primary {
-        graphics_store.clear_scrollback_graphics();
-    }
 }
 
 /// DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`): the ED and EL ranges
