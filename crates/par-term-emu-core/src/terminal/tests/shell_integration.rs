@@ -122,6 +122,7 @@ fn a_resize_and_a_path_announce_the_badge() {
     term.resize(100, 24);
     assert_eq!(badge_events(&mut term), [Some("100 ".to_string())]);
 
+    term.set_accept_osc7(true);
     term.process(b"\x1b]1337;CurrentDir=/tmp\x07");
     assert_eq!(badge_events(&mut term), [Some("100 /tmp".to_string())]);
 }
