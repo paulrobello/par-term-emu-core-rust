@@ -15,7 +15,7 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
-use super::paint::{map_flags, pane_bg, pane_fg};
+use super::paint::{map_flags, pane_bg, pane_fg, set_pane_symbol};
 use super::underline::Underline;
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
@@ -301,11 +301,7 @@ impl PaneRenderer {
                     continue;
                 }
                 let cell = self.frames.chrome_cell(x, y);
-                let mut symbol = String::from(core.c());
-                for comb in core.combining() {
-                    symbol.push(*comb);
-                }
-                cell.set_symbol(&symbol);
+                set_pane_symbol(cell, core);
                 let term = emulator.terminal();
                 cell.set_fg(pane_fg(core.fg(), term, self.text));
                 // The box fill under it already carries the theme.

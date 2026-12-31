@@ -4,7 +4,7 @@
 use super::super::popup::PopupView;
 use super::*;
 use crate::mux::popup::CellRect;
-use ratatui::buffer::CellDiffOption;
+use ratatui::buffer::{CellDiffOption, CellWidth};
 use ratatui::style::Color as RtColor;
 
 const TEXT: RtColor = RtColor::Rgb(200, 200, 200);
@@ -425,5 +425,66 @@ fn chrome_over_wide_pane_text_is_drawn_whole() {
             assert_eq!(buffer[(x, 1)].symbol(), "字", "lead {lead:?} column {x}");
             assert_eq!(buffer[(x + 1, 1)].diff_option, CellDiffOption::Skip);
         }
+    }
+}
+
+/// Clusters the core and ratatui measure differently: keycaps, skin tones,
+/// joined emoji with and without U+FE0F, halfwidth sound marks.
+const CLUSTERS: [&str; 11] = [
+    "1\u{fe0f}\u{20e3}",
+    "#\u{fe0f}\u{20e3}",
+    "1\u{1f3fd}",
+    "\u{a9}\u{1f3fd}",
+    "\u{2764}\u{fe0f}",
+    "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+    "\u{2764}\u{200d}\u{1f525}",
+    "\u{1f9d4}\u{200d}\u{2642}",
+    "\u{1f3f3}\u{200d}\u{1f308}",
+    "\u{26d3}\u{200d}\u{1f4a5}",
+    "\u{ff76}\u{ff9e}",
+];
+
+/// One 20x6 pane filling the frame, so its last cell is the buffer's last.
+fn full_frame(cols: u16) -> PaneRenderer {
+    let mut renderer = PaneRenderer::new(cols, 6, Glyphs::Unicode);
+    renderer.set_background(Some(BG));
+    renderer.apply_layout(vec![PaneRect {
+        pane: 1,
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 6,
+    }]);
+    renderer
+}
+
+/// The text of `term`'s row `row`, without trailing blanks.
+fn row_of(term: &par_term_emu_core::terminal::Terminal, row: usize) -> String {
+    let mut text = String::new();
+    for cell in term.active_grid().row(row).expect("row") {
+        if !cell.flags().wide_char_spacer() {
+            cell.push_grapheme(&mut text);
+        }
+    }
+    text.trim_end().to_string()
+}
+
+/// r7-attach-08: a cluster in the last cell, then cleared, ends no client.
+#[test]
+fn a_cluster_in_the_last_cell_can_be_replaced() {
+    for cluster in CLUSTERS {
+        let mut renderer = full_frame(20);
+        renderer.feed_output(1, format!("\x1b[6;20H{cluster}").as_bytes());
+        renderer.render_frame();
+        renderer.feed_output(1, b"\x1b[2J");
+        renderer.render_frame();
+
+        let mut popup = popup_with(format!("\x1b[2;8H{cluster}").as_bytes());
+        popup.set_background(Some(BG));
+        popup.render_frame();
+        let cell = &popup.frames.buffer[(10, 3)];
+        assert_eq!(cell.cell_width(), 1, "popup {cluster:?}");
+        popup.set_popup(None);
+        popup.render_frame();
     }
 }
