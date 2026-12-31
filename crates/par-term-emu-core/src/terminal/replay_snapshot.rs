@@ -515,7 +515,10 @@ impl Terminal {
         if let Some(saved) = snap.alternate_saved.as_mut() {
             saved.flags.hyperlink_id = link(saved.flags.hyperlink_id);
         }
-        self.hyperlink_state.current_hyperlink_id = link(NonZeroU32::new(snap.open_hyperlink_id));
+        // The filter drops the closing OSC 8, so no link may stay open under it.
+        let open = link(NonZeroU32::new(snap.open_hyperlink_id));
+        self.hyperlink_state.current_hyperlink_id =
+            open.filter(|_| !self.security_state.disable_insecure_sequences);
         let border_id = remap.get(snap.border_id as usize).copied().unwrap_or(0);
         let saved_border_id = remap
             .get(snap.saved_border_id as usize)
