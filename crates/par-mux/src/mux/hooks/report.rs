@@ -92,8 +92,13 @@ pub(super) fn handle_state_report(
     // `report-state` is the user's override; only a hook can be a nested
     // agent's.
     let hook = state_source == "hook";
+    let reported = |field: &str| params.get(field).and_then(serde_json::Value::as_str);
+    let session = (
+        reported("agent_session_id"),
+        reported("agent_session_path"),
+    );
     let table = table_for(tree, header.pane_id, snapshot, |claim| {
-        hook && claim.agent != header.agent
+        hook && (claim.agent != header.agent || names_another_session(claim, session))
     });
 
     let notification = {
@@ -130,7 +135,7 @@ pub(super) fn handle_state_report(
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
         }
-        if hook && from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+        if hook && from_a_nested_agent(pane, &header.agent, session, None, table.as_ref()) {
             return (ok_reply(id), None);
         }
 
@@ -311,7 +316,7 @@ pub(super) fn handle_session_report(
     let table = match reported_pid {
         Some(_) => snapshot(),
         None => table_for(tree, header.pane_id, snapshot, |claim| {
-            claim.agent != header.agent || (fresh_start && claim.agent_pid.is_some())
+            claim.agent != header.agent || names_another_session(claim, (session_id, session_path))
         }),
     };
     let needs_classify;
@@ -345,7 +350,13 @@ pub(super) fn handle_session_report(
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
         }
-        if from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+        if from_a_nested_agent(
+            pane,
+            &header.agent,
+            (session_id, session_path),
+            reported_pid,
+            table.as_ref(),
+        ) {
             return (ok_reply(id), None);
         }
 
@@ -529,15 +540,49 @@ fn table_for(
     wanted.then(snapshot).flatten()
 }
 
+/// Whether a hook report's session id and path name another conversation
+/// than the claim's: the id decides, and the path only for a claim without one.
+fn names_another_session(claim: &AgentClaim, (id, path): (Option<&str>, Option<&str>)) -> bool {
+    match &claim.session_id {
+        Some(held) => id.is_some_and(|id| id != held),
+        None => claim
+            .session_path
+            .as_deref()
+            .is_some_and(|held| path.is_some_and(|path| path != held)),
+    }
+}
+
 /// Whether a hook report naming `agent` comes from an agent that the pane's
 /// claimed agent runs: such a child inherits the pane id and must not take
-/// its parent's claim.
-fn from_a_nested_agent(pane: &MuxPane, agent: &str, table: Option<&ProcessTable>) -> bool {
+/// its parent's claim. A child of the claimed agent's own kind shows only
+/// when its report names another conversation; `reporter` is the pid it
+/// stamped, if any.
+fn from_a_nested_agent(
+    pane: &MuxPane,
+    agent: &str,
+    session: (Option<&str>, Option<&str>),
+    reporter: Option<i32>,
+    table: Option<&ProcessTable>,
+) -> bool {
     let (Some(claim), Some(table), Some(child)) = (pane.agent_claim(), table, pane.child_pid())
     else {
         return false;
     };
-    claim.agent != agent && table.runs_below_agent(child, &claim.agent, claim.agent_pid, agent)
+    if claim.agent == agent {
+        if !names_another_session(&claim, session) {
+            return false;
+        }
+        // A stamped pid below the claim's stamp is a child even when its
+        // arguments repeat the parent's.
+        if let (Some(stamp), Some(reporter)) = (claim.agent_pid, reporter) {
+            if reporter != stamp && table.pid_in_tree(stamp as u32, reporter) == Some(true) {
+                return true;
+            }
+        }
+    }
+    table
+        .agent_process(child, &claim.agent, claim.agent_pid)
+        .is_some_and(|parent| table.runs_nested(parent, agent))
 }
 
 /// What of a claim decides what a restart resumes.

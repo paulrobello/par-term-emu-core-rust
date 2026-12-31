@@ -286,28 +286,40 @@ impl ProcessTable {
         self.find_agent(root, label).0
     }
 
-    /// Whether a process matching `label` runs below the process of the
-    /// agent `claimed` in `root`'s tree: `claimed_pid` while it is still in
-    /// the tree, else the first process matching `claimed`. That process
-    /// itself does not count.
-    pub(crate) fn runs_below_agent(
-        &self,
-        root: u32,
-        claimed: &str,
-        claimed_pid: Option<i32>,
-        label: &str,
-    ) -> bool {
-        let parent = claimed_pid
-            .filter(|pid| self.pid_in_tree(root, *pid) == Some(true))
-            .or_else(|| self.agent_pid(root, claimed));
-        parent.is_some_and(|parent| {
-            self.descendants(parent as u32)
-                .into_iter()
-                .flatten()
-                .filter(|pid| *pid != parent)
-                .filter_map(|pid| self.argv_of(pid))
-                .any(|argv| argv_matches_excluding_shell_payloads(&argv, label))
+    /// The process of the agent `claimed` in `root`'s tree: `known` while
+    /// it is still in the tree, else the topmost process that runs it.
+    pub(crate) fn agent_process(&self, root: u32, claimed: &str, known: Option<i32>) -> Option<i32> {
+        if let Some(pid) = known.filter(|pid| self.pid_in_tree(root, *pid) == Some(true)) {
+            return Some(pid);
+        }
+        // `descendants` lists a parent ahead of its children.
+        self.descendants(root)?.into_iter().find(|pid| {
+            self.argv_of(*pid)
+                .is_some_and(|argv| runs_agent(&argv, claimed, self.leads_with_exec_path()))
         })
+    }
+
+    /// Whether another run of the agent `label` sits below `parent`. A
+    /// launcher's binary and a shell's forked copy of itself repeat their
+    /// parent's arguments, and are the same run.
+    pub(crate) fn runs_nested(&self, parent: i32, label: &str) -> bool {
+        let exec_path = self.leads_with_exec_path();
+        let run_args = |pid: i32| {
+            let argv = self.argv_of(pid)?;
+            runs_agent(&argv, label, exec_path)
+                .then(|| invocation(&argv, exec_path).rest.to_vec())
+        };
+        let parents: std::collections::HashMap<i32, i32> =
+            self.metas.iter().map(|m| (m.pid, m.ppid)).collect();
+        self.descendants(parent as u32)
+            .into_iter()
+            .flatten()
+            .filter(|pid| *pid != parent)
+            .any(|pid| {
+                run_args(pid).is_some_and(|args| {
+                    parents.get(&pid).and_then(|above| run_args(*above)) != Some(args)
+                })
+            })
     }
 
     /// The [`Self::agent_alive`] walk, returning the first matching pid

@@ -2634,7 +2634,8 @@ fn table_below(child: i32, below: &[(i32, i32, &str)]) -> impl Fn() -> Option<Pr
     let mut entries = vec![(child, 1, Some(vec!["-bash".to_string()]))];
     entries.extend(
         below.iter().map(|(pid, parent, argv0)| {
-            (child + pid, child + parent, Some(vec![argv0.to_string()]))
+            let argv = argv0.split_whitespace().map(str::to_string).collect();
+            (child + pid, child + parent, Some(argv))
         }),
     );
     move || Some(ProcessTable::with_fixed_argv(&entries))
@@ -2892,4 +2893,83 @@ fn a_cwd_keyed_report_skips_a_dead_pane() {
         meta(&tree, live, "agent_session_id").as_deref(),
         Some("m-2")
     );
+}
+
+fn agent_report(pane: PaneId, method: &str, agent: &str, id: &str, start: &str, seq: u64) -> String {
+    let start = match start {
+        "" => String::new(),
+        start => format!(r#","session_start_source":"{start}""#),
+    };
+    format!(
+        r#"{{"id":"a-{seq}","method":"{method}","params":{{"pane_id":"{pane}","agent":"{agent}","seq":{seq},"source":"par-mux:{agent}","state":"working","agent_session_id":"{id}"{start}}}}}"#
+    )
+}
+
+/// A pane whose one `agent` process holds session AAAA, with the flags and
+/// the resume argv of that run.
+fn agent_claimed_pane(agent: &str) -> (Arc<Mutex<MuxTree>>, PaneId, i32) {
+    let (tree, pane_id) = tree_with_pane();
+    let child = child_of(&tree, pane_id);
+    handle_report_with(
+        &agent_report(pane_id, "pane.report_agent_session", agent, "AAAA", "startup", 1),
+        &tree,
+        &table_below(child, &[(10, 0, agent)]),
+    );
+    {
+        let mut guard = tree.lock();
+        let pane = guard.pane_mut(pane_id).expect("pane exists");
+        pane.set_metadata("agent_launch_argv", r#"["x","--flag"]"#);
+        pane.set_metadata("agent_resume_argv", r#"["x","--resume","AAAA"]"#);
+    }
+    (tree, pane_id, child)
+}
+
+#[test]
+fn an_agent_run_by_its_own_kind_does_not_take_the_claim() {
+    for (method, start) in [
+        ("pane.report_agent_session", "startup"),
+        ("pane.report_agent_session", ""),
+        ("pane.report_agent_session", "resume"),
+        ("pane.report_agent", ""),
+    ] {
+        let (tree, pane_id, child) = agent_claimed_pane("agy");
+        // The hook's own forked shell repeats the arguments of the child.
+        let nested = table_below(
+            child,
+            &[(10, 0, "agy"), (11, 10, "agy -p review"), (12, 11, "agy -p review")],
+        );
+        let before = tree.lock().pane(pane_id).expect("pane").metadata().clone();
+        let (reply, notification) = handle_report_with(
+            &agent_report(pane_id, method, "agy", "CHILD", start, 2),
+            &tree,
+            &nested,
+        );
+        assert!(reply.contains(r#""result":"ok""#), "{method}: {reply}");
+        assert!(notification.is_none(), "{method} {start}");
+        let guard = tree.lock();
+        assert_eq!(guard.pane(pane_id).expect("pane").metadata(), &before);
+    }
+}
+
+#[test]
+fn one_agent_process_or_its_launcher_pair_may_rekey_the_claim() {
+    for below in [
+        &[(10, 0, "agy")][..],
+        &[(10, 0, "node /x/agy/cli.js -y"), (11, 10, "/x/agy-linux -y")][..],
+        &[(10, 0, "bash /x/agy"), (11, 10, "bash /x/agy")][..],
+    ] {
+        for method in ["pane.report_agent_session", "pane.report_agent"] {
+            let (tree, pane_id, child) = agent_claimed_pane("agy");
+            handle_report_with(
+                &agent_report(pane_id, method, "agy", "BBBB", "", 2),
+                &tree,
+                &table_below(child, below),
+            );
+            assert_eq!(
+                meta(&tree, pane_id, "agent_session_id").as_deref(),
+                Some("BBBB"),
+                "{method} {below:?}"
+            );
+        }
+    }
 }
