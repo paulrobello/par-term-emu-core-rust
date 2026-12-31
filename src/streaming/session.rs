@@ -1719,14 +1719,40 @@ impl StreamSessionState {
         self.lag_resync_frames_locked(&self.terminal.read())
     }
 
+    /// One `set` for each named progress bar `terminal` holds.
+    fn progress_bar_messages(terminal: &Terminal) -> impl Iterator<Item = ServerMessage> + '_ {
+        terminal.named_progress_bars().values().map(|bar| {
+            ServerMessage::progress_bar_changed(
+                crate::terminal::ProgressBarAction::Set,
+                bar.id.clone(),
+                Some(bar.state),
+                Some(bar.percent),
+                bar.label.clone(),
+            )
+        })
+    }
+
+    /// Whether the session tells its viewers of state changes, so also of a
+    /// bar's removal.
+    fn announces_changes(&self) -> bool {
+        self.graphics_panes.read().is_some() || self.announces_state.load(Ordering::Relaxed)
+    }
+
+    /// The held progress bars, for a viewer that joins.
+    pub(crate) fn held_progress_bar_messages(&self) -> Vec<ServerMessage> {
+        if !self.announces_changes() {
+            return Vec::new();
+        }
+        Self::progress_bar_messages(&self.terminal.read()).collect()
+    }
+
     fn lag_resync_frames_locked(&self, terminal: &Terminal) -> Vec<ServerMessage> {
         let mut frames = vec![Self::screen_resync_locked(terminal)];
         // The reset dropped the viewer's images too.
         let graphics = self.graphics_replay(terminal, MAX_CONNECT_REPLAY_BYTES);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
         // The lost frames may have changed these; no restore names them.
-        let mirrored = self.graphics_panes.read().is_some();
-        if mirrored || self.announces_state.load(Ordering::Relaxed) {
+        if self.announces_changes() {
             frames.push(ServerMessage::title(terminal.title().to_string()));
             frames.push(ServerMessage::badge_changed(terminal.evaluate_badge()));
             frames.push(ServerMessage::pointer_shape_changed(
@@ -1741,15 +1767,7 @@ impl StreamSessionState {
                 None,
                 None,
             ));
-            for bar in terminal.named_progress_bars().values() {
-                frames.push(ServerMessage::progress_bar_changed(
-                    ProgressBarAction::Set,
-                    bar.id.clone(),
-                    Some(bar.state),
-                    Some(bar.percent),
-                    bar.label.clone(),
-                ));
-            }
+            frames.extend(Self::progress_bar_messages(terminal));
             let (cwd, hostname, is_local) = self.directory_locked(terminal);
             if let Some(new_cwd) = cwd {
                 frames.push(ServerMessage::CwdChanged {
@@ -3453,6 +3471,41 @@ mod tests {
 
     /// A lag resync replaces the viewer's progress bars with the ones held,
     /// so a removal among the lost frames is made good.
+    /// r7-new-code-11: a joining viewer is sent the bars held, and only by a
+    /// session that would announce their removal.
+    #[test]
+    fn a_joining_viewer_is_sent_the_held_progress_bars() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(b"\x1b]934;set;one;percent=10\x07");
+        assert!(
+            session.held_progress_bar_messages().is_empty(),
+            "no producer"
+        );
+        let producer = session.output_producer();
+        producer.queue_events(&mut terminal.write());
+        terminal.write().process(b"\x1b]934;set;two;percent=20\x07");
+        let mut bars: Vec<_> = session
+            .held_progress_bar_messages()
+            .into_iter()
+            .map(|frame| match frame {
+                ServerMessage::ProgressBarChanged {
+                    action,
+                    id,
+                    percent,
+                    ..
+                } => (action, id, percent),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        bars.sort();
+        let set = |id: &str, percent| ("set".to_string(), id.to_string(), Some(percent));
+        assert_eq!(bars, [set("one", 10), set("two", 20)]);
+        terminal
+            .write()
+            .process(b"\x1b]934;remove;one\x07\x1b]934;remove;two\x07");
+        assert!(session.held_progress_bar_messages().is_empty());
+    }
+
     #[test]
     fn a_lag_resync_replaces_the_progress_bars() {
         let (session, terminal) = producing_session();

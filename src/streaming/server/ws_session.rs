@@ -258,6 +258,10 @@ impl StreamingServer {
         if !title.is_empty() {
             client.send(ServerMessage::title(title)).await?;
         }
+        // Nor are the named progress bars.
+        for bar in session.held_progress_bar_messages() {
+            client.send(bar).await?;
+        }
 
         // SEC-001: the durable per-connection record naming the peer.
         log::info!(
@@ -1117,6 +1121,51 @@ mod tests {
         .await;
         task.abort();
         assert_eq!(title.ok().flatten().as_deref(), Some("hello"));
+    }
+
+    /// r7-new-code-11: a joining viewer is told the progress bars held.
+    #[tokio::test]
+    async fn a_late_viewer_is_told_the_held_progress_bars() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let session = server.resolve_session(&params).expect("default session");
+        let producer = session.output_producer();
+        terminal
+            .write()
+            .process(b"\x1b]934;set;build;percent=40\x07");
+        producer.queue_events(&mut terminal.write());
+
+        let (viewer_io, connection_io) = tokio::io::duplex(65536);
+        let mut viewer =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(viewer_io, Role::Client, None)
+                .await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
+
+        let bar = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            while let Some(Ok(Message::Binary(bytes))) = viewer.next().await {
+                if let Ok(ServerMessage::ProgressBarChanged { id, percent, .. }) =
+                    crate::streaming::proto::decode_server_message(&bytes)
+                {
+                    return Some((id, percent));
+                }
+            }
+            None
+        })
+        .await;
+        task.abort();
+        assert_eq!(bar.ok().flatten(), Some(("build".to_string(), Some(40))));
     }
 
     /// ST-008 (adversarial round 2): a session-end broadcast (mux pane
