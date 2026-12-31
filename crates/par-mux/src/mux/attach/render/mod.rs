@@ -1695,7 +1695,7 @@ impl WindowSession {
                 self.on_layout_change(&window_layout, &window_visible_layout, &window_raw_flags);
                 EventOutcome::Continue
             }
-            TmuxNotification::Exit => {
+            TmuxNotification::Exit { .. } => {
                 self.end_reason = Some(EndReason::DaemonExited);
                 EventOutcome::End
             }
