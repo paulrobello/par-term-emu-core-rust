@@ -114,9 +114,15 @@ pub(super) fn map_flags(flags: &CellFlags) -> RtStyle {
 
 /// Put a pane cell's character into the frame `cell` and give it the core's
 /// width: the frame diff indexes past its buffer on a symbol it measures
-/// wider than the columns there are.
-pub(super) fn set_pane_symbol(cell: &mut RtCell, core: &Cell) {
+/// wider than the columns there are. `right_fits` says whether the right
+/// half of a wide character has a column; without one the cell is blank.
+pub(super) fn set_pane_symbol(cell: &mut RtCell, core: &Cell, right_fits: bool) {
     let width = if core.width() == 2 { 2 } else { 1 };
+    if width == 2 && !right_fits {
+        cell.set_symbol(" ");
+        force_width(cell, 1);
+        return;
+    }
     if core.has_combining_chars() {
         let cluster = core.get_grapheme();
         // A wide cluster the core had no room to widen: the host would
@@ -216,7 +222,8 @@ impl PaneRenderer {
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);
                 }
-                set_pane_symbol(cell, core_cell);
+                let right_fits = col + 1 < max_cols;
+                set_pane_symbol(cell, core_cell, right_fits);
                 cell.set_fg(pane_fg(core_cell.fg(), emulator.terminal(), self.text));
                 // Blank-cell background semantics: the core grid marks
                 // unwritten cells bg-black. A blank carries the program's
@@ -256,7 +263,7 @@ impl PaneRenderer {
                 }
                 // A double-width base marks its right-hand spacer skip so
                 // the diff's flush never draws into it.
-                if core_cell.width() == 2 && col + 1 < view_w && x + 1 < self.frames.width {
+                if core_cell.width() == 2 && right_fits {
                     self.frames.buffer[(x + 1, y)].set_diff_option(CellDiffOption::Skip);
                 }
             }

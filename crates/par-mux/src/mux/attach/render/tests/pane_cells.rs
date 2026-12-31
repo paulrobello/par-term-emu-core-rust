@@ -488,3 +488,15 @@ fn a_cluster_in_the_last_cell_can_be_replaced() {
         popup.render_frame();
     }
 }
+
+/// r7-attach-07: a wide character the frame cuts is painted blank.
+#[test]
+fn a_wide_character_cut_at_the_edge_is_blank() {
+    let mut renderer = full_frame(19);
+    renderer.feed_output(1, "\x1b[6;19H\x1b[41m字".as_bytes());
+    renderer.render_frame();
+    let cell = &renderer.frames.buffer[(18, 5)];
+    assert_eq!((cell.symbol(), cell.bg), (" ", RtColor::Indexed(1)));
+    renderer.feed_output(1, b"\x1b[2J");
+    renderer.render_frame();
+}

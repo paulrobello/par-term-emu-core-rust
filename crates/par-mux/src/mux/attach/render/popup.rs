@@ -301,7 +301,8 @@ impl PaneRenderer {
                     continue;
                 }
                 let cell = self.frames.chrome_cell(x, y);
-                set_pane_symbol(cell, core);
+                let right_fits = col + 1 < cols && x + 1 < width;
+                set_pane_symbol(cell, core, right_fits);
                 let term = emulator.terminal();
                 cell.set_fg(pane_fg(core.fg(), term, self.text));
                 // The box fill under it already carries the theme.
@@ -326,7 +327,7 @@ impl PaneRenderer {
                 if let (Some(pane), Some(id)) = (popup_pane, core.flags().hyperlink_id) {
                     self.frames.set_link(x, y, LinkRef { pane, id: id.get() });
                 }
-                if core.width() == 2 && col + 1 < cols && x + 1 < width {
+                if core.width() == 2 && right_fits {
                     self.frames.buffer[(x + 1, y)].set_diff_option(CellDiffOption::Skip);
                 }
             }
