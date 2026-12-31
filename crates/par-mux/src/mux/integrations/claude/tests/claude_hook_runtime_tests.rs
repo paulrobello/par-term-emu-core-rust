@@ -430,8 +430,14 @@ fn only_a_claude_program_counts_as_a_claude_ancestor() {
     let hook = at("par-mux-claude-session-hook.sh");
     fs::write(&hook, claude_hook_asset()).expect("hook asset");
     write_claude_wrappers(root.path());
-    write_script(&root.path().join("claude-wrapper"), "#!/bin/sh\n\"$@\"\n:\n");
-    write_script(&root.path().join("serve.js"), "\"$1\" sh \"$2\" \"$3\"\n:\n");
+    write_script(
+        &root.path().join("claude-wrapper"),
+        "#!/bin/sh\n\"$@\"\n:\n",
+    );
+    write_script(
+        &root.path().join("serve.js"),
+        "\"$1\" sh \"$2\" \"$3\"\n:\n",
+    );
     let (listener, sock) = bind_bench_socket(root.path());
 
     let claude = at("outer/claude");
@@ -458,9 +464,18 @@ fn only_a_claude_program_counts_as_a_claude_ancestor() {
 
     let through = r#""$0" sh "$1" "$2"; :"#;
     let reporting: [(&str, Vec<&str>); 6] = [
-        ("fish-c", vec!["fish", "-c", through, &claude, &hook, "session"]),
-        ("login-sh-c", vec!["-sh", "-c", through, &claude, &hook, "session"]),
-        ("dash-ic", vec!["dash", "-ic", through, &claude, &hook, "session"]),
+        (
+            "fish-c",
+            vec!["fish", "-c", through, &claude, &hook, "session"],
+        ),
+        (
+            "login-sh-c",
+            vec!["-sh", "-c", through, &claude, &hook, "session"],
+        ),
+        (
+            "dash-ic",
+            vec!["dash", "-ic", through, &claude, &hook, "session"],
+        ),
         (
             "bash-compound",
             vec![
