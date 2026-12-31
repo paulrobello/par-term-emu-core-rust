@@ -387,6 +387,14 @@ impl WindowSession {
         last: bool,
     ) {
         self.arm_prefix(false);
+        // The search line is a text line. Its ASCII controls are dropped, so
+        // a line end in the paste neither commits nor cancels.
+        if self.modals.copy_search_line_up() {
+            for &byte in body.iter().filter(|byte| !byte.is_ascii_control()) {
+                self.copy_search_byte(byte);
+            }
+            return;
+        }
         if body.is_empty()
             || self.feed_modal_run(body, conn).is_some()
             || matches!(self.modals.current, Modal::Copy(_))

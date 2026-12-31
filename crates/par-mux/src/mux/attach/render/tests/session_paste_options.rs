@@ -532,3 +532,25 @@ fn a_focus_change_mid_paste_keeps_the_pane_and_the_end_marker() {
         "the paste is closed"
     );
 }
+
+/// r7-attach-02: a paste into the copy-mode search line is its text, without
+/// the line end that would commit it.
+#[test]
+fn a_paste_fills_the_copy_search_line() {
+    let (rx, mut conn, mut session) = paste_session("paste-search");
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"/", &mut conn);
+    drained(&rx);
+    session.route_stdin_bytes(&mut conn, "\x1b[200~caf\u{e9}\r\n au\x1b[201~".as_bytes());
+    settle(&mut session, &mut conn);
+    assert!(session.copy_state().is_searching, "the line stays up");
+    assert_eq!(session.copy_state().search_query, "caf\u{e9} au");
+    assert!(drained(&rx).is_empty(), "nothing reaches the pane");
+
+    // Without a search line the paste stays consumed.
+    session.route_plain(b"\x1b", &mut conn);
+    session.route_stdin_bytes(&mut conn, b"\x1b[200~x\x1b[201~");
+    settle(&mut session, &mut conn);
+    assert!(session.is_copy());
+    assert!(drained(&rx).is_empty());
+}
