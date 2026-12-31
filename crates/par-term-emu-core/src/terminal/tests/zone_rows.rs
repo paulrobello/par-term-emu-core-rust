@@ -532,3 +532,56 @@ fn the_open_zone_ends_at_the_primary_cursor_until_its_close() {
     t.process(b"\x1b[?1049l\x1b]133;D;0\x07");
     assert_eq!(t.open_zone(), None);
 }
+
+/// The output zone's rows, and the row the `D` mark's event reported.
+fn finished_output(bytes: &[u8]) -> ((usize, usize), Option<usize>) {
+    let mut t = Terminal::with_scrollback(20, 6, 100);
+    t.process(bytes);
+    let closed = t.poll_events().iter().rev().find_map(|e| match e {
+        TerminalEvent::ZoneClosed {
+            zone_type: crate::zone::ZoneType::Output,
+            abs_row_end,
+            ..
+        } => Some(*abs_row_end),
+        _ => None,
+    });
+    let zone = t.get_zones().last().unwrap();
+    ((zone.abs_row_start, zone.abs_row_end), closed)
+}
+
+/// r7-core-02: at column 0 the cursor's row is the next prompt's.
+#[test]
+fn an_output_zone_ends_above_the_next_prompt() {
+    let run = b"\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((1, 2), Some(2)));
+
+    let mut t = Terminal::with_scrollback(20, 6, 100);
+    t.process(run);
+    t.process(b"\x1b]133;A\x07user@host$ \x1b]133;B\x07typed");
+    assert_eq!(t.get_zone_text(1).as_deref(), Some("one\ntwo"));
+    assert_eq!(t.get_zone_text(3).as_deref(), Some("user@host$ typed"));
+}
+
+#[test]
+fn output_without_a_last_newline_keeps_its_row() {
+    let run = b"\x1b]133;C\x07one\r\ntwo\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((0, 1), Some(1)));
+}
+
+/// A zone never ends before it starts, so this one shares the prompt's row.
+#[test]
+fn an_empty_output_zone_stays_on_its_row() {
+    let run = b"$ true\r\n\x1b]133;C\x07\x1b]133;D;0\x07";
+    assert_eq!(finished_output(run), ((1, 1), Some(1)));
+}
+
+#[test]
+fn the_open_output_zone_ends_above_a_cursor_at_column_0() {
+    let mut t = Terminal::new(20, 6);
+    t.process(b"$ run\r\n\x1b]133;C\x07");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(1), "empty");
+    t.process(b"one\r\ntwo\r\n");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(2));
+    t.process(b"th");
+    assert_eq!(t.open_zone().map(|z| z.abs_row_end), Some(3));
+}

@@ -3,6 +3,7 @@
 use super::iterm::CwdCapability;
 use crate::grid::Grid;
 use crate::shell_integration::ShellIntegrationMarker;
+use crate::terminal::zone_api::close_row;
 use crate::terminal::{CommandHistoryState, EventBroker, ShellState, Terminal};
 use crate::zone::{Zone, ZoneType};
 use percent_encoding::percent_decode_str;
@@ -15,6 +16,7 @@ pub(super) struct ShellCtx<'a> {
     active_scrollback_len: usize,
     primary_screen_top: usize,
     cursor_row: usize,
+    cursor_col: usize,
     accept_osc7: bool,
 }
 
@@ -33,6 +35,7 @@ pub(super) fn shell_ctx(term: &mut Terminal) -> ShellCtx<'_> {
         alt_screen_active: term.alt_screen_active,
         active_scrollback_len,
         cursor_row: term.cursor.row,
+        cursor_col: term.cursor.col,
         accept_osc7: term.security_state.accept_osc7,
     }
 }
@@ -60,7 +63,7 @@ pub(super) fn handle_osc_shell(mut ctx: ShellCtx<'_>, command: &str, params: &[&
                     ctx.cwd.events,
                     ctx.cwd.history,
                     ctx.alt_screen_active,
-                    (cursor_line, abs_line),
+                    (cursor_line, abs_line, ctx.cursor_col),
                     params,
                 );
             }
@@ -282,14 +285,15 @@ fn printable_command(command: &str) -> Option<String> {
 /// Capability boundary (ARC-002): takes the shell state, primary grid, event
 /// broker, and command history explicitly rather than `&mut Terminal`.
 /// `cursor_line` is the cursor's line in the active grid's buffer (scrollback
-/// length plus cursor row); `abs_line` is its absolute row on the primary grid.
+/// length plus cursor row); `abs_line` is its absolute row on the primary grid,
+/// and `col` its column.
 fn handle_osc133(
     shell_state: &mut ShellState,
     grid: &mut Grid,
     events: &mut EventBroker,
     command_history: &mut CommandHistoryState,
     alt_screen_active: bool,
-    (cursor_line, abs_line): (usize, usize),
+    (cursor_line, abs_line, col): (usize, usize, usize),
     params: &[&[u8]],
 ) {
     if let Ok(marker) = std::str::from_utf8(params[1]) {
@@ -463,23 +467,25 @@ fn handle_osc133(
                     cursor_line: Some(cursor_line),
                 });
                 if !alt_screen_active {
-                    let closed_info = grid
-                        .zones()
-                        .last()
-                        .map(|z| (z.id, z.zone_type, z.abs_row_start));
+                    let closed_info = grid.zones().last().map(|z| {
+                        let end = close_row(z, abs_line, col);
+                        (z.id, z.zone_type, z.abs_row_start, end)
+                    });
                     shell_state.closed_zone_id = closed_info.map(|(id, ..)| id);
-                    grid.close_current_zone(abs_line);
+                    if let Some((.., end)) = closed_info {
+                        grid.close_current_zone(end);
+                    }
                     if let Some(zone) = grid.last_zone_mut() {
                         if zone.zone_type == crate::zone::ZoneType::Output {
                             zone.exit_code = parsed_code;
                         }
                     }
-                    if let Some((id, zt, start)) = closed_info {
+                    if let Some((id, zt, start, end)) = closed_info {
                         events.push(crate::terminal::TerminalEvent::ZoneClosed {
                             zone_id: id,
                             zone_type: zt,
                             abs_row_start: start,
-                            abs_row_end: abs_line,
+                            abs_row_end: end,
                             exit_code: parsed_code,
                         });
                     }
