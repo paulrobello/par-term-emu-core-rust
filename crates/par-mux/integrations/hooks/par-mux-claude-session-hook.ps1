@@ -55,7 +55,7 @@ function Test-ClaudeCommand([string]$Line) {
                 return ($script -replace "\.ps1$", "") -eq "claude"
             }
             # -Command and -EncodedCommand, in any abbreviation.
-            if ($rest[$i] -match "^[-/](c|e)") { return $false }
+            if ($rest[$i] -match "^[-/](c(o(m(m(a(nd?)?)?)?)?)?|e|ec|en(c[a-z]*)?)$") { return $false }
         }
         return $false
     }

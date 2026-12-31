@@ -329,12 +329,7 @@ fn is_leftover(repo: &Path, checkout: &Path) -> bool {
 /// is finished by removing the leftover directory directly. Only for a
 /// checkout [`owns`] answered yes for (`owned`): anything else at the path,
 /// another clone included, is never deleted, `--force` or not.
-pub(crate) fn remove(
-    repo: &Path,
-    checkout: &Path,
-    force: bool,
-    owned: bool,
-) -> Result<(), String> {
+pub(crate) fn remove(repo: &Path, checkout: &Path, force: bool, owned: bool) -> Result<(), String> {
     if !checkout.exists() {
         return run_str(repo, &["worktree", "prune"]).map(|_| ());
     }
