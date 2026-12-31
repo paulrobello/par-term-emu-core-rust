@@ -1,5 +1,6 @@
 //! WindowSession suites: the layouts modal and layout chords.
 
+use super::chords::{pump_until_quiet, typed_lines};
 use super::*;
 
 /// Test-side reads of the layouts dialog's state.

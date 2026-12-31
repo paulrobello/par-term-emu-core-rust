@@ -977,7 +977,7 @@ impl WindowSession {
     /// daemon-side, then re-seed — the render-mode spelling of
     /// select-then-refresh.
     pub(super) fn cycle_pane(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let order: Vec<u32> = self.renderer.layout().iter().map(|r| r.pane).collect();
+        let order: Vec<u32> = self.tree_layout().iter().map(|r| r.pane).collect();
         if order.len() < 2 {
             return;
         }

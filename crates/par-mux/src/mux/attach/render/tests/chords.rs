@@ -2447,6 +2447,12 @@ fn a_zoomed_swap_and_a_refused_select() {
         "{sent:?}"
     );
 
+    // The swap chord counts the whole tree too.
+    session.route_stdin_bytes(&mut conn, b"\x02}");
+    pump_until_quiet(&mut session, &mut conn);
+    let sent = drained(&rx);
+    assert!(sent.iter().any(|l| l.starts_with("swap-pane")), "{sent:?}");
+
     session.route_stdin_bytes(&mut conn, b"\x02\x1b[Dls");
     pump_until_quiet(&mut session, &mut conn);
     let sent = drained(&rx);
@@ -5020,7 +5026,7 @@ fn next_window_script() -> FakeScript {
 }
 
 /// The input lines sent to panes: `(pane, hex bytes)`.
-fn typed_lines(sent: &[String]) -> Vec<&str> {
+pub(super) fn typed_lines(sent: &[String]) -> Vec<&str> {
     sent.iter()
         .filter(|l| l.starts_with("send-keys") || l.starts_with("paste"))
         .map(String::as_str)
@@ -5275,7 +5281,10 @@ fn a_non_ascii_key_leaving_resize_mode_is_consumed_whole() {
 /// Run the pump's inbound steps until nothing is owed or waiting. Every
 /// pass has what the daemon sent arrive between the first drain and the
 /// replies, the order in which a push is still unread when its reply runs.
-fn pump_until_quiet(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
+pub(super) fn pump_until_quiet(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+) {
     let deadline = std::time::Instant::now() + crate::mux::test_wait::CEILING;
     let mut sink = RecordingSink::default();
     session.pending_cmds.arrive_before_replies = true;

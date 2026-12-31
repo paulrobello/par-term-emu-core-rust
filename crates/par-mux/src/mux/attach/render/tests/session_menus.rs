@@ -1,5 +1,6 @@
 //! WindowSession suites: alt-screen exit, context menus, and the command menu.
 
+use super::chords::typed_lines;
 use super::*;
 
 /// The btop-exit artifact (kanban card: stale solid-background cells
