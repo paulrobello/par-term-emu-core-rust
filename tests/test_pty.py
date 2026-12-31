@@ -1395,3 +1395,33 @@ def test_upload_answer_before_a_spawn_raises_like_write():
         with pytest.raises(type(write_error.value), match=str(write_error.value)):
             call()
     assert not term.has_pending_responses()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.resize(20, 6),
+        lambda t: t.resize_pixels(20, 6, 200, 120),
+        lambda t: t.clear_graphics(),
+    ],
+    ids=["resize", "resize_pixels", "clear_graphics"],
+)
+def test_host_content_changes_advance_the_update_generation(change):
+    term = PtyTerminal(40, 6)
+    term.spawn(
+        "/bin/sh",
+        args=[
+            "-c",
+            "trap '' WINCH; printf '\\033Pq#0;2;99;0;0#0~~~~\\033\\\\READY'; exec sleep 30",
+        ],
+    )
+    try:
+        assert term.wait_for_text("READY", timeout=WAIT)
+        wait_for(lambda: not term.has_updates_since(_settled(term)))
+        before = term.update_generation()
+        change(term)
+        assert term.has_updates_since(before)
+        assert term.wait_for_update(before, timeout=WAIT) is not None
+    finally:
+        term.kill()

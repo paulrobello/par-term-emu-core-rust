@@ -920,8 +920,9 @@ macro_rules! impl_terminal_sixel_graphics {
 
             /// Clear all graphics
             fn clear_graphics(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.clear_graphics();
+                // A statement of its own: the terminal is unlocked after it.
+                self.term_mut().clear_graphics();
+                self.content_changed();
                 Ok(())
             }
 

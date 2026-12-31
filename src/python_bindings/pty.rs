@@ -305,8 +305,12 @@ impl crate::python_bindings::common::PixelResize for PyPtyTerminal {
         let height = to_u16("pixel_height", pixel_height)?;
         let inner = &slf.get().inner;
         // The resize locks the terminal, so no GIL.
-        slf.py()
-            .detach(move || inner.lock().resize_with_pixels(cols, rows, width, height))?;
+        slf.py().detach(move || {
+            let mut session = inner.lock();
+            session.resize_with_pixels(cols, rows, width, height)?;
+            session.mark_content_changed();
+            Ok::<_, crate::pty_error::PtyError>(())
+        })?;
         // The PTY session dispatches its own observers.
         Ok(None)
     }
@@ -503,7 +507,12 @@ impl PyPtyTerminal {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
         let (cols, rows) = (to_u16("cols", cols)?, to_u16("rows", rows)?);
         // The resize locks the terminal, so no GIL.
-        py.detach(|| self.inner.lock().resize(cols, rows))?;
+        py.detach(|| {
+            let mut session = self.inner.lock();
+            session.resize(cols, rows)?;
+            session.mark_content_changed();
+            Ok::<_, crate::pty_error::PtyError>(())
+        })?;
         Ok(())
     }
 
@@ -683,6 +692,11 @@ impl PyPtyTerminal {
     ///
     /// This number is incremented every time the terminal content changes.
     /// Useful for detecting when to redraw in event loops.
+    ///
+    /// It rises when output of the child is applied and when resize(),
+    /// resize_pixels(), clear_graphics() or a flush of held synchronized
+    /// output changes the content. Colour setters and other host settings do
+    /// not raise it: redraw after those yourself.
     ///
     /// Returns:
     ///     The current generation number
