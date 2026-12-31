@@ -424,11 +424,19 @@ fn agent_start_is_confirmed_by_a_scrape_rule() {
     });
 }
 
-/// The stand-in for droid/copilot/cursor: an `sh` whose argv carries the
-/// agent's name (`$0`) and which stays alive (the trailing `:` keeps sh
-/// from exec'ing `sleep`), drawing nothing a pattern rule matches.
-fn idle_fallback_start(kind: &str, timeout_ms: u64) -> String {
-    format!("agent-start -t %0 -T {timeout_ms} -x sh {kind} -c 'sleep 30; :' {kind}")
+/// The stand-in for droid/copilot/cursor: an `sh` running a script named
+/// after the agent, which stays alive (the trailing `:` keeps sh from
+/// exec'ing `sleep`) and draws nothing a pattern rule matches. The script
+/// lives as long as the returned directory.
+fn idle_fallback_start(kind: &str, timeout_ms: u64) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let script = dir.path().join(kind);
+    std::fs::write(&script, "sleep 30\n:\n").expect("script");
+    let command = format!(
+        "agent-start -t %0 -T {timeout_ms} -x sh {kind} {}",
+        script.display()
+    );
+    (dir, command)
 }
 
 /// droid, copilot, and cursor draw no idle marker: their start is
@@ -443,7 +451,8 @@ fn agent_start_confirms_droid_copilot_and_cursor_by_the_idle_fallback() {
         std::thread::scope(|scope| {
             scope.spawn(|| f.scrape_live_until(&stop));
             let started = Instant::now();
-            let reply = f.run(&idle_fallback_start(kind, DRIVEN_MS));
+            let (_script, command) = idle_fallback_start(kind, DRIVEN_MS);
+            let reply = f.run(&command);
             stop.store(true, Ordering::Relaxed);
             let (lines, ok) = body(&reply);
             assert!(ok, "{kind}: {reply}");
@@ -491,7 +500,8 @@ fn agent_start_timeout_inside_the_settle_names_it() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| f.scrape_live_until(&stop));
-        let reply = f.run(&idle_fallback_start("droid", 2000));
+        let (_script, command) = idle_fallback_start("droid", 2000);
+        let reply = f.run(&command);
         stop.store(true, Ordering::Relaxed);
         let (lines, ok) = body(&reply);
         assert!(!ok);

@@ -92,8 +92,13 @@ pub(super) fn handle_state_report(
     // `report-state` is the user's override; only a hook can be a nested
     // agent's.
     let hook = state_source == "hook";
-    let table = table_for(tree, header.pane_id, snapshot, |claim| {
-        hook && claim.agent != header.agent
+    let reported = |field: &str| params.get(field).and_then(serde_json::Value::as_str);
+    let session = (reported("agent_session_id"), reported("agent_session_path"));
+    let table = table_for(tree, header.pane_id, snapshot, |claim, process| {
+        hook && (process.is_none()
+            || claim.is_none_or(|claim| {
+                claim.agent != header.agent || names_another_session(claim, session)
+            }))
     });
 
     let notification = {
@@ -130,7 +135,7 @@ pub(super) fn handle_state_report(
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
         }
-        if hook && from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+        if hook && from_a_nested_agent(pane, &header.agent, session, None, table.as_ref()) {
             return (ok_reply(id), None);
         }
 
@@ -142,6 +147,9 @@ pub(super) fn handle_state_report(
         let mut claim = pane.agent_claim().unwrap_or_default();
         let prior_resume = resume_key(&claim);
         let state = super::derive_state(claim.state.as_deref(), state, in_view);
+        if claim.agent != header.agent {
+            pane.claimed_process = None;
+        }
         claim.agent = header.agent.clone();
         claim.state = Some(state.to_string());
         // The state report makes this pane authoritative under the report's
@@ -209,6 +217,7 @@ pub(super) fn handle_state_report(
             .map(|message| crate::mux::strip_controls(&message).into_owned())
             .filter(|message| !message.is_empty());
         pane.set_agent_claim(&claim);
+        remember_claimed_process(pane, &claim, table.as_ref());
         record_seq(pane, header.source.as_deref(), header.seq);
         // The report path is the `last_report_at` half of the roster's
         // activity signal: an accepted report IS the agent's liveness.
@@ -308,12 +317,8 @@ pub(super) fn handle_session_report(
     // classification here, a resumed agent stays invisible until its first
     // state event, which a quiet session may not fire for hours.
     let fresh_start = matches!(start_source, Some("startup") | Some("new"));
-    let table = match reported_pid {
-        Some(_) => snapshot(),
-        None => table_for(tree, header.pane_id, snapshot, |claim| {
-            claim.agent != header.agent || (fresh_start && claim.agent_pid.is_some())
-        }),
-    };
+    // Read for every session report: it also finds the claimed process.
+    let table = snapshot();
     let needs_classify;
     let notification = {
         let mut guard = tree.lock();
@@ -330,13 +335,28 @@ pub(super) fn handle_session_report(
                 None,
             );
         };
+        // As for a state report: an ended program's late report would claim
+        // the held pane and supersede the claim of the pane that runs the
+        // conversation now.
+        if pane.dead() {
+            return (
+                error_reply(id, &format!("pane {} has exited", header.pane_id)),
+                None,
+            );
+        }
         if is_stale(pane, header.source.as_deref(), header.seq) {
             return (stale_reply(id), None);
         }
         if let Err(message) = check_source_room(pane, header.source.as_deref()) {
             return (error_reply(id, message), None);
         }
-        if from_a_nested_agent(pane, &header.agent, table.as_ref()) {
+        if from_a_nested_agent(
+            pane,
+            &header.agent,
+            (session_id, session_path),
+            reported_pid,
+            table.as_ref(),
+        ) {
             return (ok_reply(id), None);
         }
 
@@ -347,16 +367,15 @@ pub(super) fn handle_session_report(
         let mut prior_session_id = claim.session_id.clone();
         let mut prior_session_path = claim.session_path.clone();
 
-        // A FRESH session report that would REPLACE a live identity under
-        // the same agent label is a nested agent's report: a pane runs one
-        // foreground agent, so a second claude starting inside it — the
-        // `claude -p` a sub-agent shells out to — must not re-key the pane's
-        // claim to the child's session, or a daemon restart would resume
-        // the child (and the parent's transcript ref would point at the
-        // child's). Silent ok no-op like the stale rule. Everything else
-        // passes: a claim-less pane, a same-id re-report, and the
-        // resume/fork/compact/clear start sources, which legitimately
-        // re-key identity (`claude --resume <id>` after a hard kill).
+        // A FRESH session report (`startup`, `new`) that would REPLACE a
+        // live identity under the same agent label: a nested agent's was
+        // dropped above, so with the claimed process still running this is
+        // that process's next conversation (grok's `/new`), and with it
+        // gone the next agent in the pane. Where neither can be shown (no
+        // process table, or no process of the agent in it) a `startup` may
+        // still be a nested agent's and is dropped. A claim-less pane, a
+        // same-id re-report, and the resume/fork/compact/clear start
+        // sources never come here.
         let identity_change = match (session_id, session_path) {
             (Some(id), _) => prior_session_id.as_deref() != Some(id),
             (None, Some(path)) => prior_session_path.as_deref() != Some(path),
@@ -369,20 +388,30 @@ pub(super) fn handle_session_report(
         {
             // Unless the claimed process is provably gone: then this is the
             // next agent in the pane, and nothing of the dead claim is its.
-            let gone = match (claim.agent_pid, pane.child_pid(), &table) {
+            let known = claim.agent_pid.or(pane.claimed_process);
+            let gone = match (known, pane.child_pid(), &table) {
                 (Some(pid), Some(child), Some(table)) => {
                     table.pid_in_tree(child, pid) == Some(false)
                 }
                 _ => false,
             };
-            if !gone {
-                return (ok_reply(id), None);
+            if gone {
+                super::clear_agent_claim(pane);
+                claim = AgentClaim::default();
+                prior_resume = resume_key(&claim);
+                prior_session_id = None;
+                prior_session_path = None;
+            } else {
+                let running = match (pane.child_pid(), &table) {
+                    (Some(child), Some(table)) => {
+                        table.agent_process(child, &claim.agent, known).is_some()
+                    }
+                    _ => false,
+                };
+                if !running && start_source != Some("new") {
+                    return (ok_reply(id), None);
+                }
             }
-            super::clear_agent_claim(pane);
-            claim = AgentClaim::default();
-            prior_resume = resume_key(&claim);
-            prior_session_id = None;
-            prior_session_path = None;
         }
 
         // A report that moves the pane to a DIFFERENT agent ends the
@@ -393,6 +422,7 @@ pub(super) fn handle_session_report(
         // A fresh claim for a new agent is not displaced by anything, so
         // the duplicate marker clears with the rest of the old claim.
         if claim.agent != header.agent {
+            pane.claimed_process = None;
             claim.state = None;
             claim.state_source = None;
             claim.message = None;
@@ -464,6 +494,7 @@ pub(super) fn handle_session_report(
             claim.superseded = false;
         }
         pane.set_agent_claim(&claim);
+        remember_claimed_process(pane, &claim, table.as_ref());
         record_seq(pane, header.source.as_deref(), header.seq);
         // Same activity stamp as a state report: identity refreshes are
         // liveness too.
@@ -510,25 +541,76 @@ fn table_for(
     tree: &Arc<Mutex<MuxTree>>,
     pane_id: crate::mux::ids::PaneId,
     snapshot: &Snapshot,
-    needed: impl Fn(&AgentClaim) -> bool,
+    needed: impl Fn(Option<&AgentClaim>, Option<i32>) -> bool,
 ) -> Option<ProcessTable> {
     let wanted = crate::mux::tree::with_tree(tree, |t| {
         t.pane(pane_id)
-            .and_then(MuxPane::agent_claim)
-            .is_some_and(|claim| needed(&claim))
+            .is_some_and(|pane| needed(pane.agent_claim().as_ref(), pane.claimed_process))
     });
     wanted.then(snapshot).flatten()
 }
 
+/// Keep the claimed agent's process, so a later report can tell whether it
+/// has ended. Without a table the last finding stands.
+fn remember_claimed_process(pane: &mut MuxPane, claim: &AgentClaim, table: Option<&ProcessTable>) {
+    if let (Some(table), Some(child)) = (table, pane.child_pid()) {
+        let known = claim.agent_pid.or(pane.claimed_process);
+        pane.claimed_process = table.agent_process(child, &claim.agent, known);
+    }
+}
+
+/// Whether a hook report's session id and path name another conversation
+/// than the claim's: the id decides, and the path only for a claim without one.
+fn names_another_session(claim: &AgentClaim, (id, path): (Option<&str>, Option<&str>)) -> bool {
+    match &claim.session_id {
+        Some(held) => id.is_some_and(|id| id != held),
+        None => claim
+            .session_path
+            .as_deref()
+            .is_some_and(|held| path.is_some_and(|path| path != held)),
+    }
+}
+
 /// Whether a hook report naming `agent` comes from an agent that the pane's
 /// claimed agent runs: such a child inherits the pane id and must not take
-/// its parent's claim.
-fn from_a_nested_agent(pane: &MuxPane, agent: &str, table: Option<&ProcessTable>) -> bool {
+/// its parent's claim. A child of the claimed agent's own kind shows only
+/// when its report names another conversation; `reporter` is the pid it
+/// stamped, if any.
+fn from_a_nested_agent(
+    pane: &MuxPane,
+    agent: &str,
+    session: (Option<&str>, Option<&str>),
+    reporter: Option<i32>,
+    table: Option<&ProcessTable>,
+) -> bool {
     let (Some(claim), Some(table), Some(child)) = (pane.agent_claim(), table, pane.child_pid())
     else {
         return false;
     };
-    claim.agent != agent && table.runs_below_agent(child, &claim.agent, claim.agent_pid, agent)
+    if claim.agent == agent {
+        if !names_another_session(&claim, session) {
+            return false;
+        }
+        if let (Some(stamp), Some(reporter)) = (claim.agent_pid, reporter) {
+            // The claimed process itself, whatever runs below it (an MCP
+            // server in a directory named after the agent).
+            if reporter == stamp {
+                return false;
+            }
+            // A stamped pid below the claim's stamp is a child even when its
+            // arguments repeat the parent's.
+            if table.pid_in_tree(stamp as u32, reporter) == Some(true) {
+                return true;
+            }
+        }
+    }
+    table
+        .agent_process(
+            child,
+            &claim.agent,
+            claim.agent_pid.or(pane.claimed_process),
+        )
+        .is_some_and(|parent| table.runs_nested(parent, agent, claim.agent == agent))
 }
 
 /// What of a claim decides what a restart resumes.
@@ -645,17 +727,11 @@ fn parse_resume_argv(params: &serde_json::Value) -> Result<Option<Vec<String>>, 
 /// and broadcast semantics by construction.
 ///
 /// Resolution is deliberately conservative (a wrong pane must never
-/// receive a claim): local panes only (a remote OSC 7 cwd never matches),
-/// and three tiers in order —
-/// 1. a pane already claimed by this agent (re-report/refresh),
-/// 2. an unclaimed pane whose spawn command names the agent as a word
-///    (`muse`, `muse-code`, but not `mymuse`),
-/// 3. an unclaimed pane in that directory — the "typed `muse` inside a
-///    shell pane" host; even a mis-pick is harmless because `muse resume`
-///    is workspace-scoped.
+/// receive a claim): live local panes only (a remote OSC 7 cwd never
+/// matches), in the order of [`resolve_pane_for_cwd`].
 ///
-/// Ties resolve to the lowest pane id. No match is an error reply, which
-/// is what daemons without a match return and the reporter ignores.
+/// No match is an error reply, which is what daemons without a match return
+/// and the reporter ignores.
 pub(super) fn handle_session_report_cwd(
     id: ReplyId,
     params: &serde_json::Value,
@@ -697,8 +773,24 @@ pub(super) fn handle_session_report_cwd(
         );
     }
 
-    let Some(pane_id) = resolve_pane_for_cwd(tree, agent, cwd, check_dirs) else {
-        return (error_reply(id, &format!("no pane running in {cwd}")), None);
+    let reported = |field: &str| {
+        params
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let session = (reported("agent_session_id"), reported("agent_session_path"));
+    let resolved = resolve_pane_for_cwd(tree, agent, cwd, session, snapshot, check_dirs);
+    let pane_id = match resolved {
+        Ok(Some(pane_id)) => pane_id,
+        Ok(None) => return (error_reply(id, &format!("no pane running in {cwd}")), None),
+        Err(Ambiguous) => {
+            return (
+                error_reply(id, &format!("several {agent} panes in {cwd}")),
+                None,
+            )
+        }
     };
 
     // The pane-addressed path re-locks and re-validates; injecting the
@@ -708,21 +800,38 @@ pub(super) fn handle_session_report_cwd(
     handle_session_report(id, &injected, tree, snapshot)
 }
 
-/// The pane a cwd-keyed report belongs to, or `None`. Three tiers in
-/// order — claimed by this agent, then an unclaimed pane whose spawn
-/// command names the agent, then any unclaimed pane in the directory —
-/// each resolved to the lowest pane id so the pick is deterministic.
+/// Several panes are claimed by the agent and none holds the reported
+/// conversation: any pick could move another pane's claim.
+#[derive(Debug, PartialEq, Eq)]
+struct Ambiguous;
+
+/// The pane a cwd-keyed report belongs to. Among the live panes in the
+/// directory:
+/// 1. the pane whose claim already holds the reported conversation,
+/// 2. a pane whose process tree runs the agent and which holds no
+///    conversation (unclaimed, or labelled with no session), those whose
+///    spawn command names it first,
+/// 3. the pane claimed by the agent, when there is exactly one; several are
+///    [`Ambiguous`],
+/// 4. an unclaimed pane whose spawn command names the agent as a word
+///    (`muse`, `muse-code`, but not `mymuse`), then any unclaimed pane.
 ///
-/// `check` asks the file system about every distinct directory once, with
-/// the tree lock free: one on a mount that does not answer must not stop
-/// the daemon. The tiers are decided under a second lock, from the panes
-/// and claims as they are then.
+/// Each resolves to the lowest pane id so the pick is deterministic. Without
+/// a process table (Windows) tiers 1 and 2 do not apply and tier 3 takes the
+/// lowest claimed pane. A pane claimed by another agent is never chosen.
+///
+/// `check` asks the file system about every distinct directory once, and
+/// `snapshot` reads the process table, both with the tree lock free: a mount
+/// that does not answer must not stop the daemon. The tiers are decided under
+/// a second lock, from the panes and claims as they are then.
 fn resolve_pane_for_cwd(
     tree: &Arc<Mutex<MuxTree>>,
     agent: &str,
     cwd: &str,
+    session: (Option<&str>, Option<&str>),
+    snapshot: &Snapshot,
     check: impl FnOnce(HashSet<PathBuf>) -> HashMap<PathBuf, DirState>,
-) -> Option<crate::mux::ids::PaneId> {
+) -> Result<Option<crate::mux::ids::PaneId>, Ambiguous> {
     let payload = PathBuf::from(cwd);
     // Tree-wide pane walk: every session's every window, mirroring
     // roster_rows' iteration shape.
@@ -755,6 +864,11 @@ fn resolve_pane_for_cwd(
         Some(DirState::Usable { canonical }) => Some(canonical),
         _ => None,
     };
+    let table = snapshot();
+    let mut holding: Option<(bool, crate::mux::ids::PaneId)> = None;
+    let mut running_named: Option<crate::mux::ids::PaneId> = None;
+    let mut running: Option<crate::mux::ids::PaneId> = None;
+    let mut claimed_count = 0;
     let mut claimed: Option<crate::mux::ids::PaneId> = None;
     let mut agent_named: Option<crate::mux::ids::PaneId> = None;
     let mut unclaimed: Option<crate::mux::ids::PaneId> = None;
@@ -769,26 +883,65 @@ fn resolve_pane_for_cwd(
         if *dir != payload && Some(resolved) != canonical(&payload) {
             continue;
         }
-        let Some(pane) = guard.pane(id) else {
+        let Some(pane) = guard.pane(id).filter(|pane| !pane.dead()) else {
             continue;
         };
+        let named = || {
+            pane.spawn_command()
+                .is_some_and(|command| names_agent(command, agent))
+        };
+        let runs_here = || {
+            table
+                .as_ref()
+                .zip(pane.child_pid())
+                .is_some_and(|(table, child)| table.agent_runs(child, agent))
+        };
         match pane.agent_claim() {
-            Some(claim) if claim.agent == agent => take_lowest(&mut claimed, id),
+            Some(claim) if claim.agent == agent => {
+                claimed_count += 1;
+                take_lowest(&mut claimed, id);
+                let (session_id, session_path) = session;
+                let holds = session_id.is_some() && claim.session_id.as_deref() == session_id
+                    || session_path.is_some() && claim.session_path.as_deref() == session_path;
+                // A displaced duplicate of the conversation yields to its owner.
+                if holds && holding.is_none_or(|best| (claim.superseded, id) < best) {
+                    holding = Some((claim.superseded, id));
+                }
+                // A label the scrape tick gave holds no conversation yet:
+                // such a pane is as good as unclaimed.
+                if claim.session_id.is_none() && claim.session_path.is_none() && runs_here() {
+                    take_lowest(&mut running, id);
+                    if named() {
+                        take_lowest(&mut running_named, id);
+                    }
+                }
+            }
             None => {
-                if pane
-                    .spawn_command()
-                    .is_some_and(|command| names_agent(command, agent))
-                {
+                if named() {
                     take_lowest(&mut agent_named, id);
                 }
                 take_lowest(&mut unclaimed, id);
+                if runs_here() {
+                    take_lowest(&mut running, id);
+                    if named() {
+                        take_lowest(&mut running_named, id);
+                    }
+                }
             }
             // A pane claimed by a different agent is never a candidate: no
             // claim stealing, in any tier.
             Some(_) => {}
         }
     }
-    claimed.or(agent_named).or(unclaimed)
+    if table.is_some() {
+        if let Some(id) = holding.map(|(_, id)| id).or(running_named).or(running) {
+            return Ok(Some(id));
+        }
+        if claimed_count > 1 {
+            return Err(Ambiguous);
+        }
+    }
+    Ok(claimed.or(agent_named).or(unclaimed))
 }
 
 /// Lowest-id tracking for the resolution tiers: iteration order must not
@@ -820,18 +973,34 @@ mod cwd_resolution_tests {
             .expect("the shell has a cwd");
         let tree = Arc::new(Mutex::new(tree));
 
-        let resolved = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
-            assert!(tree.try_lock().is_some(), "checked under the tree lock");
-            check_dirs(dirs)
-        });
-        assert_eq!(resolved, Some(pane_id));
+        let cwd = dir.to_str().expect("utf-8");
+        let session = (Some("m-1"), None);
+        let resolved = resolve_pane_for_cwd(
+            &tree,
+            "muse",
+            cwd,
+            session,
+            &ProcessTable::snapshot,
+            |dirs| {
+                assert!(tree.try_lock().is_some(), "checked under the tree lock");
+                check_dirs(dirs)
+            },
+        );
+        assert_eq!(resolved, Ok(Some(pane_id)));
 
         // A pane removed during the check is not chosen.
-        let gone = resolve_pane_for_cwd(&tree, "muse", dir.to_str().expect("utf-8"), |dirs| {
-            tree.lock().kill_pane(pane_id).expect("the pane dies");
-            check_dirs(dirs)
-        });
-        assert_eq!(gone, None);
+        let gone = resolve_pane_for_cwd(
+            &tree,
+            "muse",
+            cwd,
+            session,
+            &ProcessTable::snapshot,
+            |dirs| {
+                tree.lock().kill_pane(pane_id).expect("the pane dies");
+                check_dirs(dirs)
+            },
+        );
+        assert_eq!(gone, Ok(None));
     }
 }
 

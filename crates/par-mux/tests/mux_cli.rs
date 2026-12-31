@@ -3684,10 +3684,17 @@ fn agent_start_confirms_droid_by_the_idle_fallback_through_the_cli() {
         socket,
         &format!("wait-output -t {pane} -r '^DROID-READY$' -T {DRIVEN_MS}"),
     );
+    // A script named after the agent: what the idle fallback looks for.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let script = dir.path().join("droid");
+    std::fs::write(&script, "sleep 60\n:\n").expect("script");
     let started = Instant::now();
     let run = cmd(
         socket,
-        &format!("agent-start -t {pane} -T {DRIVEN_MS} -x sh droid -c 'sleep 60; :' droid"),
+        &format!(
+            "agent-start -t {pane} -T {DRIVEN_MS} -x sh droid {}",
+            script.display()
+        ),
     );
     assert_eq!(
         run.code,
