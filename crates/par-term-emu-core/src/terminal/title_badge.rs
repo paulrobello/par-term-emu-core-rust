@@ -19,9 +19,18 @@ impl Terminal {
 
     /// Set the title
     pub fn set_title(&mut self, title: String) {
-        // Also update session variables for badge evaluation
-        self.badge_state.session_variables.title = Some(title.clone());
         self.title_state.title = title;
+        self.sync_title_variable();
+    }
+
+    /// Copy the title into the `title` session variable, which badges read.
+    /// OSC 0/2, the title pops and a restore write the title only.
+    pub(crate) fn sync_title_variable(&mut self) {
+        let title = Some(self.title_state.title.as_str()).filter(|title| !title.is_empty());
+        if self.badge_state.session_variables.title.as_deref() != title {
+            self.badge_state.session_variables.title = title.map(str::to_owned);
+            self.badge_state.changed = true;
+        }
     }
 
     // === Badge Format Support ===

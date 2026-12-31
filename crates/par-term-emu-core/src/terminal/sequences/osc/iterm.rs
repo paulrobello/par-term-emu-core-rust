@@ -83,6 +83,7 @@ impl Terminal {
             }
 
             if let Some(encoded) = data.strip_prefix("SetBadgeFormat=") {
+                self.sync_title_variable();
                 handle_set_badge_format(&mut self.badge_state, &mut self.events, encoded);
             } else if let Some(payload) = data.strip_prefix("SetUserVar=") {
                 handle_set_user_var(&mut self.badge_state, &mut self.events, payload);

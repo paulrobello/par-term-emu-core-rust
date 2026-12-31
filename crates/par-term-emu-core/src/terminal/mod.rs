@@ -1623,6 +1623,7 @@ impl Terminal {
     /// zones as `ZoneScrolledOut`, deliver pending events to observers
     /// inline, then cap the event queue.
     pub(crate) fn finish_applied_actions(&mut self) {
+        self.sync_title_variable();
         self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         self.dispatch_events();
@@ -1668,6 +1669,7 @@ impl Terminal {
     /// [`Terminal::finish_applied_actions`], handing the observer delivery to
     /// the caller.
     fn finish_applied_actions_deferred(&mut self) -> ObserverDispatchBatch {
+        self.sync_title_variable();
         self.badge_state.announce_change(&mut self.events);
         self.flush_evicted_zones();
         let batch = self.take_observer_dispatch_batch();

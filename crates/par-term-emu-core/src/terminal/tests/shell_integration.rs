@@ -151,3 +151,40 @@ fn what_the_host_sets_does_not_announce_the_badge() {
     term.process(b"\x07");
     assert!(badge_events(&mut term).is_empty());
 }
+
+#[test]
+fn a_program_title_reaches_the_badge() {
+    for set in ["\x1b]0;vim\x07", "\x1b]2;vim\x07"] {
+        let mut term = badged(r"[\(title)]");
+        term.process(set.as_bytes());
+        assert_eq!(badge_events(&mut term), [Some("[vim]".to_string())]);
+        assert_eq!(term.evaluate_badge().as_deref(), Some("[vim]"));
+        assert_eq!(
+            term.session_variables().get("title").as_deref(),
+            Some("vim")
+        );
+    }
+}
+
+#[test]
+fn a_title_push_pop_and_full_reset_reach_the_badge() {
+    let mut term = badged(r"[\(title)]");
+    term.process(b"\x1b]2;one\x07\x1b[22t\x1b]2;two\x07");
+    assert_eq!(badge_events(&mut term), [Some("[two]".to_string())]);
+
+    term.process(b"\x1b[23t");
+    assert_eq!(badge_events(&mut term), [Some("[one]".to_string())]);
+
+    term.process(b"\x1bc");
+    assert_eq!(badge_events(&mut term), [Some("[]".to_string())]);
+    assert_eq!(term.session_variables().title, None);
+}
+
+#[test]
+fn a_title_and_a_format_in_one_chunk_show_the_title() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut term = Terminal::new(80, 24);
+    let format = STANDARD.encode(r"[\(title)]");
+    term.process(format!("\x1b]2;vim\x07\x1b]1337;SetBadgeFormat={format}\x07").as_bytes());
+    assert_eq!(badge_events(&mut term), [Some("[vim]".to_string())]);
+}
