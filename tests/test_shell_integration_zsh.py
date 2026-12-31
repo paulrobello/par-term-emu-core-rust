@@ -165,10 +165,11 @@ def test_encoding_leaves_an_unset_locale_alone(variable: str, tmp_path: Path) ->
 
 
 # Stand-in that wraps PS1 the way WezTerm's and iTerm2's zsh scripts do: a
-# precmd hook wraps it, a preexec hook puts the saved one back if unchanged.
+# precmd hook wraps it, a preexec hook puts the saved one back if unchanged. Its
+# marks end with ST, not BEL: PROMPT_END must be the integration's own mark only.
 _WRAPPER = r"""
 w_run=
-w_pre() { if [[ "$w_run" != 0 ]]; then w_save="$PS1"; PS1=$'%{\e]133;P;k=i\a%}'$PS1$'%{\e]133;B\a%}'; w_check="$PS1"; fi; w_run=0 }
+w_pre() { if [[ "$w_run" != 0 ]]; then w_save="$PS1"; PS1=$'%{\e]133;P;k=i\e\\%}'$PS1$'%{\e]133;B\e\\%}'; w_check="$PS1"; fi; w_run=0 }
 w_exec() { if [[ -n "${w_save+1}" && "${w_check-}" == "$PS1" ]]; then PS1="$w_save"; unset w_save; fi; w_run=1 }
 precmd_functions+=(w_pre)
 preexec_functions+=(w_exec)
@@ -187,9 +188,12 @@ def test_prompt_keeps_its_size_beside_another_marking_script(
     after = other if where == "after" else ""
     results = _session(tmp_path, rc, lines, after=after)
 
+    # One result per prompt, the first one included
+    assert [r.count(PROMPT_END) for r in results] == [1] * (len(lines) + 1), results
     stream = b"".join(results)
     drawn = re.findall(rb"\x1b\]7;file://[^\x07]*\x07(.*?)\n", stream, re.DOTALL)
     sizes = [len(p) for p in drawn]
-    assert len(sizes) >= len(lines) - 1, stream
+    # The last prompt has no input line yet
+    assert len(sizes) == len(lines), stream
     assert len(set(sizes[2:4])) == 1, sizes
     assert len(set(sizes[5:8])) == 1, sizes

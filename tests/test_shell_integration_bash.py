@@ -84,7 +84,8 @@ def _session(
             },
         )
     try:
-        _read_prompt(fd)
+        first = _read_prompt(fd)
+        assert first.count(PROMPT_END) == 1, first
         results = []
         for line in lines:
             os.write(fd, line.encode() + b"\n")
@@ -421,12 +422,13 @@ def test_encoding_leaves_an_unset_locale_alone(
     assert b"warning" not in seen, seen
 
 
-# Stand-ins that wrap PS1 the way the real terminal scripts do.
+# Stand-ins that wrap PS1 the way the real terminal scripts do. Their marks end
+# with ST, not BEL: PROMPT_END must be the integration's own mark only.
 # WezTerm: a precmd hook wraps PS1, a preexec hook puts the saved one back if
 # PS1 is still the wrapped one.
 _WEZTERM = r"""
 w_run=
-w_pre() { if [ "$w_run" != 0 ]; then w_save="$PS1"; PS1="\[\e]133;P;k=i\a\]$PS1\[\e]133;B\a\]"; w_check="$PS1"; fi; w_run=0; }
+w_pre() { if [ "$w_run" != 0 ]; then w_save="$PS1"; PS1="\[\e]133;P;k=i\e\\\\\]$PS1\[\e]133;B\e\\\\\]"; w_check="$PS1"; fi; w_run=0; }
 w_exec() { if [ -n "${w_save+1}" ] && [ "${w_check-}" = "$PS1" ]; then PS1="$w_save"; unset w_save; fi; w_run=1; }
 precmd_functions+=(w_pre)
 preexec_functions+=(w_exec)
@@ -435,7 +437,7 @@ preexec_functions+=(w_exec)
 # No preexec runs for an empty line.
 _ITERM2 = r"""
 i_restore() { if [ -n "${i_orig+1}" ] && [ "$PS1" = "$i_prev" ]; then PS1="$i_orig"; fi; }
-i_pre() { i_restore; [ "$PS1" = "${i_prev-}" ] || i_orig="$PS1"; PS1="\[\e]133;A\a\]$i_orig\[\e]133;B\a\]"; i_prev="$PS1"; }
+i_pre() { i_restore; [ "$PS1" = "${i_prev-}" ] || i_orig="$PS1"; PS1="\[\e]133;A\e\\\\\]$i_orig\[\e]133;B\e\\\\\]"; i_prev="$PS1"; }
 precmd_functions+=(i_pre)
 preexec_functions+=(i_restore)
 """
@@ -451,12 +453,13 @@ def test_prompt_keeps_its_size_beside_another_marking_script(
     lines = ["true"] * 4 + [""] * 4 + ["true", "", "echo SIZE-DONE"]
     results = _session(bash, tmp_path, before, lines, after=after)
 
-    # A read can end at the first of two end marks, so measure each prompt in
-    # the whole stream: from the directory report to the end of the input line.
+    # A prompt runs from the directory report to the end of the input line
+    assert [r.count(PROMPT_END) for r in results] == [1] * len(lines), results
     stream = b"".join(results)
     drawn = re.findall(rb"\x1b\]7;file://[^\x07]*\x07(.*?)\n", stream, re.DOTALL)
     sizes = [len(p) for p in drawn]
-    assert len(sizes) >= len(lines) - 1, stream
+    # _session read the first prompt, and the last one has no input line yet
+    assert len(sizes) == len(lines) - 1, stream
     # sizes[n] is the prompt at which lines[n + 1] was typed
     commands, empty = sizes[1:3], sizes[4:7]
     assert len(set(commands)) == 1, sizes
