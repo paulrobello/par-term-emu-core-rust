@@ -8,7 +8,7 @@ use crate::mux::attach::input::InputParser;
 use crate::mux::attach::text_input::{fold_fullwidth_ascii, Utf8Assembler, Utf8Step};
 use crate::mux::attach::ManagementKey;
 use crate::mux::config::{ChordKey, Chords};
-use par_term_emu_core::keyboard::TermKeyEvent;
+use par_term_emu_core::keyboard::{modifiers, TermKey, TermKeyEvent};
 
 /// Input routing's live state: the prefix chord machinery and the stdin
 /// tokenizer. Session-level (not per pump call) because a paste or escape
@@ -94,6 +94,29 @@ pub(in crate::mux::attach::render) enum PrefixChord {
     Literal,
     /// Anything else: consumed.
     Unbound,
+}
+
+/// The bytes a key sends without any keyboard protocol, for the keys a
+/// dialog takes as bytes. An empty run is a key a dialog consumes (an Alt
+/// chord, a Ctrl chord with no control byte); `None` is a functional key
+/// that keeps its key handler.
+fn plain_key_bytes(ev: &TermKeyEvent) -> Option<Vec<u8>> {
+    let plain = matches!(ev.modifiers, 0 | modifiers::SHIFT);
+    Some(match ev.key() {
+        TermKey::Char => match super::super::legacy_byte(ev) {
+            Some(byte) => vec![byte],
+            None => char::from_u32(ev.codepoint)
+                .filter(|ch| plain && !ch.is_ascii())
+                .map(|ch| ch.to_string().into_bytes())
+                .unwrap_or_default(),
+        },
+        TermKey::Escape => vec![0x1b],
+        TermKey::Backspace => vec![0x7f],
+        TermKey::Enter if plain => vec![b'\r'],
+        TermKey::Tab if ev.modifiers == 0 => vec![b'\t'],
+        TermKey::Enter | TermKey::Tab => Vec::new(),
+        _ => return None,
+    })
 }
 
 impl WindowSession {
@@ -440,8 +463,9 @@ impl WindowSession {
     /// precedence differs from `route_plain`'s: a pending prefix comes
     /// first (the arrows navigate panes directionally, shift+arrows swap
     /// with the neighbor; anything else is unbound — consumed either
-    /// way), then the scroll viewport, prompt, menu, help, picker, and
-    /// resize mode; otherwise the key is re-encoded against the focused
+    /// way). Under a dialog a key with a plain spelling takes the byte
+    /// path ([`plain_key_bytes`]) and a functional key the dialog's key
+    /// handler; otherwise the key is re-encoded against the focused
     /// pane's input modes and forwarded.
     pub(in crate::mux::attach::render) fn route_key(
         &mut self,
@@ -473,15 +497,29 @@ impl WindowSession {
             self.prefix_pane_arrow(conn, ev);
             return;
         }
+        // A dialog has one table per key, the byte handlers': a key a host
+        // sends in CSI u or CSI 27 form takes the plain key's path. Resize
+        // mode leaves on any key, and copy mode knows Escape as a key.
+        if !matches!(self.modals.current, Modal::None | Modal::Resize)
+            && !(matches!(self.modals.current, Modal::Copy(_)) && ev.key() == TermKey::Escape)
+        {
+            if let Some(bytes) = plain_key_bytes(ev) {
+                // Never the prefix (`route_stdin_bytes` took that), so
+                // there is no detach to hand on.
+                self.route_plain(&bytes, conn);
+                return;
+            }
+        }
         match &self.modals.current {
             Modal::Copy(_) => return self.copy_mode_input(conn, ev),
-            Modal::Prompt(_) => return self.prompt_key(conn, ev),
-            Modal::Menu(_) => return self.menu_key(conn, ev),
+            // Every key the prompt knows has a plain spelling.
+            Modal::Prompt(_) => return,
+            Modal::Menu(_) => return self.menu_key(ev),
             Modal::Help(_) => return self.help_key(ev),
             Modal::Settings(_) => return self.settings_key(ev, conn),
-            Modal::Layouts(_) => return self.layouts_key(conn, ev),
-            Modal::Palette(_) => return self.palette_key(conn, ev),
-            Modal::Picker(_) => return self.picker_key(conn, ev),
+            Modal::Layouts(_) => return self.layouts_key(ev),
+            Modal::Palette(_) => return self.palette_key(ev),
+            Modal::Picker(_) => return self.picker_key(ev),
             Modal::Resize => return self.resize_key(conn, ev),
             Modal::None => {}
         }

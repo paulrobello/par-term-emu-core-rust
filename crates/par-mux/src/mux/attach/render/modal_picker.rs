@@ -498,72 +498,23 @@ impl WindowSession {
             visible,
         );
     }
-    /// One key while the picker is up: the same modal-key shape the help
-    /// panel runs, plus the selection cursor. Every key is consumed —
-    /// nothing leaks into the pane.
-    pub(super) fn picker_key(
-        &mut self,
-        conn: &mut crate::mux::attach::conn::AttachConn,
-        ev: &TermKeyEvent,
-    ) {
+    /// One functional key while the picker is up: the arrows, paging keys,
+    /// Home and End move the selection. Every picker's filter is live from
+    /// the open, so the arrows never leave it. Every other key arrives at
+    /// [`Self::picker_byte`].
+    pub(super) fn picker_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
-        if ev.modifiers == 0 {
-            match ev.key() {
-                TermKey::Enter => return self.picker_activate(conn),
-                TermKey::Backspace => {
-                    self.picker_byte(conn, 0x7f);
-                    return;
-                }
-                TermKey::PageUp => return self.picker_page(-10),
-                TermKey::PageDown => return self.picker_page(10),
-                TermKey::Home => return self.picker_page(isize::MIN),
-                TermKey::End => return self.picker_page(isize::MAX),
-                _ => {}
-            }
-        }
-        // Every picker's filter is live from the open: arrows move the
-        // selection without leaving the filter (typing owns every other
-        // printable key).
-        if let Modal::Picker(picker) = &self.modals.current {
-            if picker.filtering {
-                match ev.key() {
-                    TermKey::Up => return self.picker_move(-1),
-                    TermKey::Down => return self.picker_move(1),
-                    _ => {}
-                }
-            }
-        }
-        let Modal::Picker(picker) = &mut self.modals.current else {
+        let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
-        if picker.filtering {
-            match ev.key() {
-                TermKey::Char => {
-                    if let Some(ch) = char::from_u32(ev.codepoint) {
-                        picker.filter.push(ch);
-                    }
-                }
-                TermKey::Escape => {
-                    self.leave_picker();
-                    return;
-                }
-                TermKey::Tab => picker.filtering = false,
-                _ => return,
-            }
-            self.refresh_picker();
-            return;
-        }
+        let filtering = picker.filtering;
         match (ev.key(), ev.modifiers) {
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'/') => {
-                picker.filtering = true;
-                self.refresh_picker();
-            }
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'j') => self.picker_move(1),
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'k') => self.picker_move(-1),
-            (TermKey::Up, 0) => self.picker_move(-1),
-            (TermKey::Down, 0) => self.picker_move(1),
-            (TermKey::Char, 0) if ev.codepoint == u32::from(b'q') => self.leave_picker(),
-            (TermKey::Escape, _) => self.leave_picker(),
+            (TermKey::PageUp, 0) => self.picker_page(-10),
+            (TermKey::PageDown, 0) => self.picker_page(10),
+            (TermKey::Home, 0) => self.picker_page(isize::MIN),
+            (TermKey::End, 0) => self.picker_page(isize::MAX),
+            (TermKey::Up, m) if filtering || m == 0 => self.picker_move(-1),
+            (TermKey::Down, m) if filtering || m == 0 => self.picker_move(1),
             _ => {}
         }
     }
