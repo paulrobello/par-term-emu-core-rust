@@ -2632,12 +2632,10 @@ fn child_of(tree: &Arc<Mutex<MuxTree>>, pane_id: PaneId) -> i32 {
 /// offset 0 is the shell.
 fn table_below(child: i32, below: &[(i32, i32, &str)]) -> impl Fn() -> Option<ProcessTable> {
     let mut entries = vec![(child, 1, Some(vec!["-bash".to_string()]))];
-    entries.extend(
-        below.iter().map(|(pid, parent, argv0)| {
-            let argv = argv0.split_whitespace().map(str::to_string).collect();
-            (child + pid, child + parent, Some(argv))
-        }),
-    );
+    entries.extend(below.iter().map(|(pid, parent, argv0)| {
+        let argv = argv0.split_whitespace().map(str::to_string).collect();
+        (child + pid, child + parent, Some(argv))
+    }));
     move || Some(ProcessTable::with_fixed_argv(&entries))
 }
 
@@ -2861,7 +2859,12 @@ fn a_session_report_for_a_dead_pane_is_refused_and_supersedes_nothing() {
     let (tree, live) = tree_with_pane();
     let held = tree
         .lock()
-        .split_pane(live, crate::mux::layout::SplitDirection::Vertical, 0.5, None)
+        .split_pane(
+            live,
+            crate::mux::layout::SplitDirection::Vertical,
+            0.5,
+            None,
+        )
         .expect("split spawns");
     handle_report(&claude_session(live, "AAAA", "startup", None, 1), &tree);
     tree.lock().pane_mut(held).expect("pane").mark_dead();
@@ -2869,7 +2872,10 @@ fn a_session_report_for_a_dead_pane_is_refused_and_supersedes_nothing() {
     let (reply, notification) =
         handle_report(&claude_session(held, "AAAA", "resume", None, 2), &tree);
 
-    assert!(reply.contains(&format!("pane {held} has exited")), "{reply}");
+    assert!(
+        reply.contains(&format!("pane {held} has exited")),
+        "{reply}"
+    );
     assert!(notification.is_none());
     assert_eq!(meta(&tree, held, "agent"), None);
     let claim = tree.lock().pane(live).expect("pane").agent_claim();
@@ -2895,7 +2901,14 @@ fn a_cwd_keyed_report_skips_a_dead_pane() {
     );
 }
 
-fn agent_report(pane: PaneId, method: &str, agent: &str, id: &str, start: &str, seq: u64) -> String {
+fn agent_report(
+    pane: PaneId,
+    method: &str,
+    agent: &str,
+    id: &str,
+    start: &str,
+    seq: u64,
+) -> String {
     let start = match start {
         "" => String::new(),
         start => format!(r#","session_start_source":"{start}""#),
@@ -2911,7 +2924,14 @@ fn agent_claimed_pane(agent: &str) -> (Arc<Mutex<MuxTree>>, PaneId, i32) {
     let (tree, pane_id) = tree_with_pane();
     let child = child_of(&tree, pane_id);
     handle_report_with(
-        &agent_report(pane_id, "pane.report_agent_session", agent, "AAAA", "startup", 1),
+        &agent_report(
+            pane_id,
+            "pane.report_agent_session",
+            agent,
+            "AAAA",
+            "startup",
+            1,
+        ),
         &tree,
         &table_below(child, &[(10, 0, agent)]),
     );
@@ -2936,7 +2956,11 @@ fn an_agent_run_by_its_own_kind_does_not_take_the_claim() {
         // The hook's own forked shell repeats the arguments of the child.
         let nested = table_below(
             child,
-            &[(10, 0, "agy"), (11, 10, "agy -p review"), (12, 11, "agy -p review")],
+            &[
+                (10, 0, "agy"),
+                (11, 10, "agy -p review"),
+                (12, 11, "agy -p review"),
+            ],
         );
         let before = tree.lock().pane(pane_id).expect("pane").metadata().clone();
         let (reply, notification) = handle_report_with(
@@ -2955,7 +2979,10 @@ fn an_agent_run_by_its_own_kind_does_not_take_the_claim() {
 fn one_agent_process_or_its_launcher_pair_may_rekey_the_claim() {
     for below in [
         &[(10, 0, "agy")][..],
-        &[(10, 0, "node /x/agy/cli.js -y"), (11, 10, "/x/agy-linux -y")][..],
+        &[
+            (10, 0, "node /x/agy/cli.js -y"),
+            (11, 10, "/x/agy-linux -y"),
+        ][..],
         &[(10, 0, "bash /x/agy"), (11, 10, "bash /x/agy")][..],
     ] {
         for method in ["pane.report_agent_session", "pane.report_agent"] {
@@ -2979,7 +3006,14 @@ fn one_agent_process_or_its_launcher_pair_may_rekey_the_claim() {
 fn a_fresh_start_after_the_claimed_process_ended_drops_its_launch_flags() {
     let (tree, pane_id, child) = agent_claimed_pane("droid");
     handle_report_with(
-        &agent_report(pane_id, "pane.report_agent_session", "droid", "BBBB", "startup", 2),
+        &agent_report(
+            pane_id,
+            "pane.report_agent_session",
+            "droid",
+            "BBBB",
+            "startup",
+            2,
+        ),
         &tree,
         &table_below(child, &[(20, 0, "droid")]),
     );
@@ -2996,7 +3030,14 @@ fn a_new_conversation_of_the_claimed_process_keeps_its_launch_flags() {
     for start in ["new", "startup"] {
         let (tree, pane_id, child) = agent_claimed_pane("grok");
         handle_report_with(
-            &agent_report(pane_id, "pane.report_agent_session", "grok", "BBBB", start, 2),
+            &agent_report(
+                pane_id,
+                "pane.report_agent_session",
+                "grok",
+                "BBBB",
+                start,
+                2,
+            ),
             &tree,
             &table_below(child, &[(10, 0, "grok")]),
         );
@@ -3014,7 +3055,14 @@ fn a_new_conversation_of_the_claimed_process_keeps_its_launch_flags() {
 fn a_new_from_a_grok_below_the_claimed_grok_is_dropped() {
     let (tree, pane_id, child) = agent_claimed_pane("grok");
     handle_report_with(
-        &agent_report(pane_id, "pane.report_agent_session", "grok", "CHILD", "new", 2),
+        &agent_report(
+            pane_id,
+            "pane.report_agent_session",
+            "grok",
+            "CHILD",
+            "new",
+            2,
+        ),
         &tree,
         &table_below(child, &[(10, 0, "grok"), (11, 10, "grok -p x")]),
     );
@@ -3030,7 +3078,14 @@ fn without_a_process_table_only_new_replaces_a_live_identity() {
     for (start, held) in [("startup", "AAAA"), ("new", "BBBB")] {
         let (tree, pane_id, _) = agent_claimed_pane("grok");
         handle_report_with(
-            &agent_report(pane_id, "pane.report_agent_session", "grok", "BBBB", start, 2),
+            &agent_report(
+                pane_id,
+                "pane.report_agent_session",
+                "grok",
+                "BBBB",
+                start,
+                2,
+            ),
             &tree,
             &|| None,
         );
@@ -3040,4 +3095,152 @@ fn without_a_process_table_only_new_replaces_a_live_identity() {
             "{start}"
         );
     }
+}
+
+/// Each pane's shell, the panes named in `muse` also running a muse.
+#[cfg(unix)]
+fn shells_running_muse(
+    tree: &Arc<Mutex<MuxTree>>,
+    panes: &[PaneId],
+    muse: &[PaneId],
+) -> impl Fn() -> Option<ProcessTable> {
+    let mut entries = Vec::new();
+    for pane in panes {
+        let child = child_of(tree, *pane);
+        entries.push((child, 1, Some(vec!["-bash".to_string()])));
+        if muse.contains(pane) {
+            entries.push((child + 10_000_000, child, Some(vec!["muse".to_string()])));
+        }
+    }
+    move || Some(ProcessTable::with_fixed_argv(&entries))
+}
+
+/// Two muse-claimed panes in one directory, holding m-1 and m-2.
+#[cfg(unix)]
+fn two_muse_panes(dir: &std::path::Path) -> (Arc<Mutex<MuxTree>>, PaneId, PaneId) {
+    let (tree, first) = tree_with_pane_in_cwd(dir);
+    let second = split_in_cwd(&tree, first, None, dir);
+    for (pane, id) in [(first, "m-1"), (second, "m-2")] {
+        handle_report(
+            &agent_report(pane, "pane.report_agent_session", "muse", id, "", 1),
+            &tree,
+        );
+    }
+    (tree, first, second)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_keyed_report_goes_to_the_pane_holding_its_conversation() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (tree, first, second) = two_muse_panes(dir.path());
+    let table = shells_running_muse(&tree, &[first, second], &[first, second]);
+
+    let (reply, _) = handle_report_with(&cwd_report(dir.path(), "muse", "m-2", 7), &tree, &table);
+
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    assert_eq!(
+        meta(&tree, first, "agent_session_id").as_deref(),
+        Some("m-1")
+    );
+    assert_eq!(meta(&tree, second, "agent_seq").as_deref(), Some("7"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_keyed_report_goes_to_the_unclaimed_pane_running_the_agent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (tree, first) = tree_with_pane_in_cwd(dir.path());
+    handle_report(&cwd_report(dir.path(), "muse", "m-1", 1), &tree);
+    let shell = split_in_cwd(&tree, first, None, dir.path());
+    let second = split_in_cwd(&tree, first, None, dir.path());
+    let table = shells_running_muse(&tree, &[first, shell, second], &[first, second]);
+
+    handle_report_with(&cwd_report(dir.path(), "muse", "m-2", 2), &tree, &table);
+
+    assert_eq!(
+        meta(&tree, first, "agent_session_id").as_deref(),
+        Some("m-1")
+    );
+    assert_eq!(meta(&tree, shell, "agent"), None);
+    assert_eq!(
+        meta(&tree, second, "agent_session_id").as_deref(),
+        Some("m-2")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cwd_keyed_report_changes_nothing_among_several_claimed_panes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (tree, first, second) = two_muse_panes(dir.path());
+    let table = shells_running_muse(&tree, &[first, second], &[first, second]);
+
+    let (reply, _) = handle_report_with(&cwd_report(dir.path(), "muse", "m-3", 9), &tree, &table);
+
+    assert!(reply.contains("several muse panes"), "{reply}");
+    assert_eq!(
+        meta(&tree, first, "agent_session_id").as_deref(),
+        Some("m-1")
+    );
+    assert_eq!(
+        meta(&tree, second, "agent_session_id").as_deref(),
+        Some("m-2")
+    );
+
+    // Without a process table the lowest claimed pane still takes it.
+    handle_report_with(&cwd_report(dir.path(), "muse", "m-3", 10), &tree, &|| None);
+    assert_eq!(
+        meta(&tree, first, "agent_session_id").as_deref(),
+        Some("m-3")
+    );
+}
+
+/// An MCP server from a directory named after the agent runs below it.
+#[test]
+fn a_report_from_the_stamped_process_itself_is_never_nested() {
+    let (tree, pane_id) = tree_with_pane();
+    let child = child_of(&tree, pane_id);
+    let below = table_below(
+        child,
+        &[(10, 0, "claude"), (11, 10, "node /x/claude-mem/server.js")],
+    );
+    for (id, start, seq) in [("AAAA", "startup", 1), ("BBBB", "compact", 2)] {
+        handle_report_with(
+            &claude_session(pane_id, id, start, Some(child + 10), seq),
+            &tree,
+            &below,
+        );
+        assert_eq!(
+            meta(&tree, pane_id, "agent_session_id").as_deref(),
+            Some(id)
+        );
+    }
+}
+
+/// The scrape tick can label the second muse's pane before its hook reports.
+#[cfg(unix)]
+#[test]
+fn a_cwd_keyed_report_takes_a_running_pane_that_is_only_labelled() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (tree, first) = tree_with_pane_in_cwd(dir.path());
+    handle_report(&cwd_report(dir.path(), "muse", "m-1", 1), &tree);
+    let second = split_in_cwd(&tree, first, None, dir.path());
+    tree.lock()
+        .pane_mut(second)
+        .expect("pane exists")
+        .set_metadata("agent", "muse");
+    let table = shells_running_muse(&tree, &[first, second], &[first, second]);
+
+    let (reply, _) = handle_report_with(&cwd_report(dir.path(), "muse", "m-2", 2), &tree, &table);
+
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    assert_eq!(
+        meta(&tree, first, "agent_session_id").as_deref(),
+        Some("m-1")
+    );
+    assert_eq!(
+        meta(&tree, second, "agent_session_id").as_deref(),
+        Some("m-2")
+    );
 }

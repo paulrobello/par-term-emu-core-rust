@@ -288,7 +288,12 @@ impl ProcessTable {
 
     /// The process of the agent `claimed` in `root`'s tree: `known` while
     /// it is still in the tree, else the topmost process that runs it.
-    pub(crate) fn agent_process(&self, root: u32, claimed: &str, known: Option<i32>) -> Option<i32> {
+    pub(crate) fn agent_process(
+        &self,
+        root: u32,
+        claimed: &str,
+        known: Option<i32>,
+    ) -> Option<i32> {
         if let Some(pid) = known.filter(|pid| self.pid_in_tree(root, *pid) == Some(true)) {
             return Some(pid);
         }
@@ -306,8 +311,7 @@ impl ProcessTable {
         let exec_path = self.leads_with_exec_path();
         let run_args = |pid: i32| {
             let argv = self.argv_of(pid)?;
-            runs_agent(&argv, label, exec_path)
-                .then(|| invocation(&argv, exec_path).rest.to_vec())
+            runs_agent(&argv, label, exec_path).then(|| invocation(&argv, exec_path).rest.to_vec())
         };
         let parents: std::collections::HashMap<i32, i32> =
             self.metas.iter().map(|m| (m.pid, m.ppid)).collect();
