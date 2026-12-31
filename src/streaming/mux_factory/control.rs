@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How often a blocked input write looks at whether it is still wanted.
-const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(200);
+pub(super) const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Which daemon is at the other end of a connection. Pane numbers start over
 /// with a new daemon, so a connection to another one must not be used for the
@@ -125,22 +125,29 @@ impl InputConn {
     /// send given up has written nothing of it. Waits as long as `abandoned`
     /// says no.
     pub(super) fn send(&mut self, line: &[u8], abandoned: impl Fn() -> bool) -> io::Result<()> {
-        {
-            let mut state = self.replies.state.lock();
-            while state.answered < state.sent {
-                if state.closed {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                let waited = self
-                    .replies
-                    .changed
-                    .wait_for(&mut state, INPUT_SEND_TIMEOUT);
-                if waited.timed_out() && abandoned() {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-            }
+        if !self.wait_answered(&abandoned) {
+            return Err(io::ErrorKind::BrokenPipe.into());
         }
         self.queue(line, abandoned)
+    }
+
+    /// Wait until every command sent has its reply, as long as `abandoned`
+    /// says no; `false` when none is to be had.
+    pub(super) fn wait_answered(&self, abandoned: impl Fn() -> bool) -> bool {
+        let mut state = self.replies.state.lock();
+        while state.answered < state.sent {
+            if state.closed {
+                return false;
+            }
+            let waited = self
+                .replies
+                .changed
+                .wait_for(&mut state, INPUT_SEND_TIMEOUT);
+            if waited.timed_out() && abandoned() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Write one command line, all of `line`, behind whatever is unanswered.

@@ -132,6 +132,11 @@ pub(super) fn encode_frames(messages: impl IntoIterator<Item = ServerMessage>) -
         .collect()
 }
 
+/// Why a commit that waited that long aborted its upload.
+const UPLOAD_INPUT_NOT_READ: &str =
+    "upload failed: the program has not read the input sent before \
+                                     the upload; the upload was aborted";
+
 impl StreamingServer {
     /// Build the refresh reply from the session's current visible terminal
     /// state: the `Refresh` frame, and — for a connection that draws cell
@@ -597,6 +602,9 @@ impl StreamingServer {
     /// Only the daemon's own message is matched: the text before it quotes
     /// the command line, which carries the viewer's file name.
     fn client_facing_upload_error(raw: &str) -> String {
+        if raw == UPLOAD_INPUT_NOT_READ {
+            return raw.to_string();
+        }
         const BAD_NAME: &str = "upload file name refused: it must be a plain name of \
                                 1 to 200 bytes with no line breaks";
         // A commit's command line holds no file name, but the path in its
@@ -817,7 +825,15 @@ impl StreamingServer {
         }
         let session_for_op = Arc::clone(session);
         Self::upload_op_off_runtime(move || {
-            let result = pipe.commit(drop_cell);
+            // The path goes behind the input accepted so far, and ahead of
+            // any accepted while it is written.
+            let result = match session_for_op.hold_input(session_for_op.upload_input_wait()) {
+                Some(_hold) => pipe.commit(drop_cell),
+                None => {
+                    let _ = pipe.abort();
+                    Err(std::io::Error::other(UPLOAD_INPUT_NOT_READ))
+                }
+            };
             session_for_op.release_upload(client_id);
             match result {
                 Ok(path) => vec![ServerMessage::UploadFinished {

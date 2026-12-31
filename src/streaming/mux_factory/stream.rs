@@ -2,7 +2,7 @@
 //! applies `%output` and layout changes to the mirror and forwards them,
 //! and the `send-keys -H` input path back to the pane.
 
-use super::control::{block_number, closing_flag, InputConn, MuxLines};
+use super::control::{block_number, closing_flag, InputConn, MuxLines, INPUT_SEND_TIMEOUT};
 use super::mirror::{
     adopt_redialed, apply_polled_row, apply_resize_seed, apply_user_title, cwd_changed_message,
     follow_active_workspace, publish_process_state, query_viewer_status, record_cwd, redial,
@@ -13,13 +13,12 @@ use crate::cell_borders::CellBorderFeatures;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{terminal_event_to_server_message, ServerMessage};
 use crate::streaming::server::StreamingServer;
-use crate::streaming::session::take_complete_utf8;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
 use crate::streaming::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
-use std::collections::hash_map::Entry;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -91,11 +90,39 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
     line
 }
 
-/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on
-/// its own daemon connections, one for each pane, opened by the first input.
-/// Hex bypasses the command grammar's quoting entirely. The pane is read at
-/// write time so a `workspace-active` mirror's input follows its retarget; one
-/// write() call stays on one pane even across a mid-paste switch.
+/// One pane's input connection, opened by the first input. Its lock is held
+/// for a whole write or flush, so that no other writer's input gets into it.
+pub(super) type InputEntry = Arc<Mutex<Option<InputConn>>>;
+
+/// The input connections of a factory, one for each pane, shared by its
+/// sessions: the daemon reads two connections to one pane side by side.
+pub(super) type InputConns = Arc<Mutex<HashMap<u32, InputEntry>>>;
+
+/// Drop the connections no writer holds and nothing waits for. One with an
+/// unanswered line stays, so that later input goes behind it.
+pub(super) fn drop_idle_inputs(conns: &InputConns) {
+    let mut unused = Vec::new();
+    conns.lock().retain(|_, entry| {
+        // Only a clone made under the map lock can raise the count.
+        let spent = Arc::strong_count(entry) == 1
+            && entry.try_lock().is_some_and(|slot| {
+                slot.as_ref()
+                    .is_none_or(|conn| conn.is_broken() || conn.is_idle())
+            });
+        if spent {
+            unused.push(Arc::clone(entry));
+        }
+        !spent
+    });
+    // Closing writes to the daemon: not under the map lock.
+    drop(unused);
+}
+
+/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on the
+/// pane's input connection. Hex bypasses the command grammar's quoting
+/// entirely. The pane is read at write time so a `workspace-active` mirror's
+/// input follows its retarget; one write() call stays on one pane even across
+/// a mid-paste switch.
 ///
 /// A send to a program that does not read blocks the daemon's side of its
 /// connection, which must not delay another pane: a send still waiting at the
@@ -104,7 +131,31 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
     pub(super) socket: PathBuf,
-    pub(super) conns: HashMap<u32, InputConn>,
+    pub(super) conns: InputConns,
+    /// The entry written last, which `flush` waits on.
+    pub(super) held: Option<(u32, InputEntry)>,
+}
+
+impl Drop for SendKeysWriter {
+    fn drop(&mut self) {
+        self.held = None;
+        drop_idle_inputs(&self.conns);
+    }
+}
+
+/// Wait for `entry` as long as `abandoned` says no.
+fn lock_input<'a>(
+    entry: &'a InputEntry,
+    abandoned: &impl Fn() -> bool,
+) -> Option<MutexGuard<'a, Option<InputConn>>> {
+    loop {
+        if let Some(slot) = entry.try_lock_for(INPUT_SEND_TIMEOUT) {
+            return Some(slot);
+        }
+        if abandoned() {
+            return None;
+        }
+    }
 }
 
 /// Whether `sent` ends inside a bracketed paste.
@@ -123,16 +174,27 @@ impl Write for SendKeysWriter {
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        self.conns
-            .retain(|&to, conn| !conn.is_broken() && (to == pane || !conn.is_idle()));
-        let conn = match self.conns.entry(pane) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
+        let entry = Arc::clone(self.conns.lock().entry(pane).or_default());
+        self.held = Some((pane, Arc::clone(&entry)));
+        drop_idle_inputs(&self.conns);
+        let mut slot = lock_input(&entry, &gone).ok_or(io::ErrorKind::BrokenPipe)?;
+        if gone() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if slot
+            .as_ref()
+            .is_some_and(|conn| conn.is_broken() || conn.daemon != link.daemon)
+        {
+            *slot = None;
+        }
+        let conn = match &mut *slot {
+            Some(conn) => conn,
+            empty => {
                 let conn = InputConn::open(&self.socket)?;
                 if conn.daemon != link.daemon {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                entry.insert(conn)
+                empty.insert(conn)
             }
         };
         let line_for = |bytes: &[u8]| {
@@ -148,7 +210,7 @@ impl Write for SendKeysWriter {
                     let _ = conn.queue(line_for(PASTE_END).as_bytes(), || true);
                 }
                 if conn.is_broken() {
-                    self.conns.remove(&pane);
+                    *slot = None;
                 }
                 return Err(err);
             }
@@ -156,7 +218,20 @@ impl Write for SendKeysWriter {
         Ok(buf.len())
     }
 
+    /// Wait until the daemon has answered every line sent, giving up as
+    /// `write` does: an upload's path goes out behind this.
     fn flush(&mut self) -> io::Result<()> {
+        let Some((pane, entry)) = &self.held else {
+            return Ok(());
+        };
+        let link = &self.link;
+        let gone = || link.refuses_input() || link.pane() != *pane;
+        if let Some(conn) = lock_input(entry, &gone)
+            .as_ref()
+            .and_then(|slot| slot.as_ref())
+        {
+            conn.wait_answered(gone);
+        }
         Ok(())
     }
 }
@@ -198,6 +273,7 @@ pub(super) fn spawn_drain(
         hold: Hold::default(),
         pane_closed: false,
         follow_due: false,
+        query_due: false,
         backoff: BACKOFF_INITIAL,
         connected_at: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
@@ -390,6 +466,8 @@ struct Drain {
     /// `workspace-active` mirror resolves again once the batch is handled, so
     /// a burst costs one connection.
     follow_due: bool,
+    /// A layout changed while a `pane-info` query was unanswered.
+    query_due: bool,
     /// The wait before the next reconnect, and when the connection in use
     /// was opened.
     backoff: Duration,
@@ -518,6 +596,7 @@ impl Drain {
         self.hold = Hold::default();
         self.reseed = Reseed::default();
         self.reported_borders = None;
+        self.query_due = false;
         self.next_status = Instant::now();
         let (reader, open) = adopt_redialed(&self.link, &self.session_id, &self.server, redialed);
         self.reader = reader;
@@ -578,9 +657,11 @@ impl Drain {
         // daemon handles the report, it must not retain the old one.
         if self.reported_borders.is_some_and(|(old, _)| old != pane) || desired.is_none() {
             writeln!(writer, "set-client-cell-borders -c")?;
+            self.link.commands.wrote();
         }
         if let Some((pane, features)) = desired {
             writeln!(writer, "set-client-cell-borders -t %{pane} -f {features}")?;
+            self.link.commands.wrote();
         }
         writer.flush()?;
         self.reported_borders = desired;
@@ -616,6 +697,7 @@ impl Drain {
         let mut guard = self.link.writer.lock();
         let writer = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writeln!(writer, "refresh-client -t %{pane} -G{}", self.link.history)?;
+        self.link.commands.wrote();
         writer.flush()?;
         self.reseed.due = None;
         self.reseed.at_once = false;
@@ -699,6 +781,10 @@ impl Drain {
             pane_prefix,
             line,
         ) else {
+            // Ahead of the check below, which then awaits this query's size.
+            if self.reply_scan.open.is_none() {
+                self.send_due_query();
+            }
             let size = self.reply_scan.size.take();
             let resized = size.is_some_and(|metrics| self.resize_mirror(metrics));
             // A new size is the one awaited. A reply that keeps the size is,
@@ -864,22 +950,9 @@ impl Drain {
         let _ = query_viewer_status(&self.link);
         // A resize written for the pane left behind was refused. Claimed
         // ahead of the replay, which then has the size.
-        self.claim_viewer_size();
+        self.link.claim_viewer_size();
         let stamped = self.link.output_fence.lock().is_some();
         self.reseed.replaced(Instant::now(), stamped);
-    }
-
-    /// Claim the size a viewer last asked for on the pane shown now. Size and
-    /// pane are read under the writer lock, as the resize task reads the pane,
-    /// so the last claim written is the newest size.
-    fn claim_viewer_size(&self) {
-        let mut guard = self.link.writer.lock();
-        let size = *self.link.viewer_size.lock();
-        if let (Some(writer), Some((cols, rows))) = (guard.as_mut(), size) {
-            let pane = self.link.pane();
-            // A failed write shows at the next poll.
-            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
-        }
     }
 
     /// Apply one `%output` to the mirror terminal and forward it, with its
@@ -921,6 +994,13 @@ impl Drain {
         let (dispatch_batch, events, chunk, images, left_alt) = {
             let mut term = self.link.terminal.write();
             let was_alt = term.is_alt_screen_active();
+            // What viewers have, of a badge that shows the user's title.
+            let labelled_badge = self
+                .link
+                .label
+                .lock()
+                .is_some()
+                .then(|| term.evaluate_badge());
             // The program's output acts on its own title, not the user's.
             if let Some(user) = self.link.label.lock().as_ref() {
                 term.set_title(user.program.clone());
@@ -949,6 +1029,15 @@ impl Drain {
                 user.program = term.title().to_string();
                 term.set_title(user.label.clone());
                 events.retain(|event| !matches!(event, TerminalEvent::TitleChanged(_)));
+                // Evaluated with the program's title in place: say it again
+                // with the label back.
+                if let Some(before) = labelled_badge {
+                    events.retain(|event| !matches!(event, TerminalEvent::BadgeChanged(_)));
+                    let badge = term.evaluate_badge();
+                    if badge != before {
+                        events.push(TerminalEvent::BadgeChanged(badge));
+                    }
+                }
             }
             (batch, events, chunk, images, left_alt)
         };
@@ -978,9 +1067,24 @@ impl Drain {
             self.follow_or_end();
             return;
         }
-        if query_viewer_status(&self.link).is_ok() {
+        // One query at a time: a burst of layouts would leave one each. The
+        // reply to the one out asks for the last layout.
+        if !self.link.cwd_polls.lock().is_answered(self.link.pane()) {
+            // The poll stays due: a reply that never counts does not stop it.
+            self.query_due = true;
+        } else if query_viewer_status(&self.link).is_ok() {
             self.next_status = Instant::now() + Duration::from_secs(1);
-            self.hold.until = Some(Instant::now() + RESIZE_HOLD);
+        } else {
+            return;
+        }
+        self.hold.until = Some(Instant::now() + RESIZE_HOLD);
+    }
+
+    /// Send the query a layout change is owed, once none is unanswered.
+    fn send_due_query(&mut self) {
+        if self.query_due && self.link.cwd_polls.lock().is_answered(self.link.pane()) {
+            // A failed write ends the drain at its next poll.
+            self.query_due = query_viewer_status(&self.link).is_err();
         }
     }
 
@@ -989,6 +1093,7 @@ impl Drain {
     fn resize_mirror(&mut self, ((cols, rows), cell): PaneMetrics) -> bool {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
+        let mut events = Vec::new();
         let dispatch_batch = {
             let mut term = self.link.terminal.write();
             if term.cell_dimensions() != cell {
@@ -1010,7 +1115,10 @@ impl Drain {
                 self.link
                     .output_applied
                     .fetch_add(RESIZE_UNIT, Ordering::Release);
-                term.resize_deferred(cols, rows)
+                let batch = term.resize_deferred(cols, rows);
+                // A badge can show the size.
+                events = term.poll_events();
+                batch
             })
         };
         let resized = dispatch_batch.is_some();
@@ -1024,6 +1132,7 @@ impl Drain {
             // the mirror applied them.
             send_chunk(&self.link, OutputChunk::resize(cols as u16, rows as u16));
         }
+        forward_pane_events(&self.link, &self.server, &self.session_id, events);
         resized
     }
 
@@ -1035,9 +1144,8 @@ impl Drain {
     /// reach the viewer. Then mark the link dead and close the session.
     fn finish(self) {
         let link = &self.link;
-        let tail = std::mem::take(&mut *link.pending_utf8.lock());
-        if !tail.is_empty() {
-            let text = String::from_utf8_lossy(&tail).into_owned();
+        let text = link.decoder.lock().take_tail();
+        if !text.is_empty() {
             link.output_applied
                 .fetch_add(text.len() as u64, Ordering::Release);
             send_chunk(link, OutputChunk::plain(text));
@@ -1113,6 +1221,7 @@ impl ReplyScan {
         };
         if block_number(&line, "%end") == Some(open) {
             self.open = None;
+            link.commands.ended();
             if closing_flag(&line, "gen").is_some() {
                 self.seed = Some((std::mem::take(&mut self.body), line));
             } else if self.body.len() == 1 {
@@ -1120,6 +1229,7 @@ impl ReplyScan {
             }
         } else if block_number(&line, "%error") == Some(open) {
             self.open = None;
+            link.commands.ended();
             self.failed = true;
             crate::debug_error!(
                 "STREAMING",
@@ -1261,15 +1371,7 @@ pub(super) fn chunk_for(
     data: &[u8],
     damage: Option<(u64, Vec<(u32, u32)>)>,
 ) -> OutputChunk {
-    let text = {
-        let mut pending = link.pending_utf8.lock();
-        if pending.is_empty() && std::str::from_utf8(data).is_ok() {
-            String::from_utf8_lossy(data).into_owned()
-        } else {
-            pending.extend_from_slice(data);
-            take_complete_utf8(&mut pending)
-        }
-    };
+    let text = link.decoder.lock().decode(data);
     link.output_applied
         .fetch_add(text.len() as u64, Ordering::Release);
     match damage {
@@ -1390,9 +1492,10 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            commands: Default::default(),
             daemon: Default::default(),
             viewer_size: Default::default(),
-            pending_utf8: Mutex::new(Vec::new()),
+            decoder: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             closed_at: Default::default(),
@@ -1495,6 +1598,65 @@ pub(super) mod tests {
         assert!(checks >= 1_000, "the reader made real progress: {checks}");
     }
 
+    /// The badge texts and resizes buffered for the viewers, in order.
+    fn buffered_badges(link: &MirrorLink) -> Vec<String> {
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        chunks
+            .iter()
+            .filter_map(|chunk| {
+                if let Some((cols, rows)) = chunk.resize {
+                    return Some(format!("{cols}x{rows}"));
+                }
+                match chunk.event.as_deref()? {
+                    ServerMessage::BadgeChanged { badge } => badge.clone(),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// r7-mirror-05: a badge that shows the size follows the resize.
+    #[test]
+    fn a_resize_tells_viewers_the_badge_it_changed() {
+        let mut harness = DrainHarness::start();
+        harness
+            .link
+            .terminal
+            .write()
+            .process(b"\x1b]1337;SetBadgeFormat=XChjb2x1bW5zKQ==\x07");
+        harness.link.terminal.write().poll_events();
+        harness.resize_pane(100, 30);
+        harness.run(&[]);
+        assert_eq!(buffered_badges(&harness.link), ["100x30", "100"]);
+    }
+
+    /// r7-mirror-06: under a user title the badge shows that title, whatever
+    /// the program calls itself.
+    #[test]
+    fn a_badge_under_a_user_title_shows_the_user_title() {
+        let link = buffering_link();
+        link.terminal
+            .write()
+            .process(b"\x1b]1337;SetBadgeFormat=XCh0aXRsZSk=\x07");
+        link.terminal.write().poll_events();
+        apply_user_title(
+            &link,
+            "mine".to_string(),
+            std::path::Path::new("unused"),
+            Duration::from_secs(1),
+        );
+        assert_eq!(buffered_badges(&link), ["mine"]);
+
+        let mut harness = DrainHarness::start_with(link, None);
+        harness.run(&[
+            "%output %1 \\033]0;program\\007",
+            "%output %1 \\033]0;other\\007x",
+        ]);
+        assert_eq!(buffered_badges(&harness.link), ["mine"]);
+    }
+
     /// r4-mirror-12: what a pane's output raises reaches the viewers as the
     /// same messages a shell session sends.
     #[test]
@@ -1583,7 +1745,7 @@ pub(super) mod tests {
         // The reader-loop exit takes the held bytes and sends their lossy
         // form directly — a re-feed through `forward` would re-stash an
         // incomplete lead sequence and the tail would never surface.
-        let tail = std::mem::take(&mut *link.pending_utf8.lock());
+        let tail = link.decoder.lock().take_tail().into_bytes();
         send_chunk(
             &link,
             OutputChunk::plain(String::from_utf8_lossy(&tail).into_owned()),
@@ -1617,13 +1779,14 @@ pub(super) mod tests {
             history: String::new(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
+            commands: Default::default(),
             daemon: Default::default(),
             viewer_size: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             closed_at: Default::default(),
             sink: Mutex::new(Sink::Closed),
-            pending_utf8: Mutex::new(Vec::new()),
+            decoder: Default::default(),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),
@@ -2331,6 +2494,7 @@ pub(super) mod tests {
             hold: Hold::default(),
             pane_closed: false,
             follow_due: false,
+            query_due: false,
             backoff: BACKOFF_INITIAL,
             connected_at: Instant::now(),
             pane_guard_buf: String::new(),

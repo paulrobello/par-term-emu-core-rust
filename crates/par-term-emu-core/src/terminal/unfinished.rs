@@ -35,6 +35,68 @@ pub(crate) struct Unfinished {
     cut_short: bool,
 }
 
+/// Follows raw output as the pre-filter and the parser read it, to find the
+/// 8-bit ST bytes that end a string.
+#[derive(Default)]
+struct EightBitSt {
+    filter: ApcFilterState,
+    /// The pre-filter's buffers; what is in them is not used.
+    payload: Vec<u8>,
+    passthrough: Vec<u8>,
+    parser: Unfinished,
+}
+
+impl EightBitSt {
+    fn follow(&mut self, data: &[u8]) {
+        if self.filter == ApcFilterState::Outside && memchr::memchr(0x1b, data).is_none() {
+            self.parser.follow_plain(data);
+            return;
+        }
+        self.passthrough.clear();
+        super::apc_filter::feed(
+            &mut self.filter,
+            &mut self.payload,
+            data,
+            &mut self.passthrough,
+            |_, _| {},
+        );
+        self.payload.clear();
+        self.parser.follow_escaped(&self.passthrough);
+    }
+
+    /// Whether a 0x9C read now ends a DCS or a Kitty APC.
+    fn in_string(&self) -> bool {
+        use ApcFilterState::*;
+        match self.filter {
+            InKittyApc | KittyApcOverflow | KittyApcOverflowSawEsc => true,
+            Outside => self.parser.state == State::DcsPassthrough,
+            _ => false,
+        }
+    }
+
+    /// `data` with each such byte as `ESC \\`, `None` when it has none.
+    fn rewrite(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let mut out: Option<Vec<u8>> = None;
+        let (mut followed, mut copied) = (0, 0);
+        for at in memchr::memchr_iter(0x9c, data) {
+            self.follow(&data[followed..at]);
+            followed = at;
+            if self.in_string() {
+                let out = out.get_or_insert_with(Vec::new);
+                out.extend_from_slice(&data[copied..at]);
+                out.extend_from_slice(b"\x1b\\");
+                self.follow(b"\x1b\\");
+                (followed, copied) = (at + 1, at + 1);
+            }
+        }
+        self.follow(&data[followed..]);
+        if let Some(out) = &mut out {
+            out.extend_from_slice(&data[copied..]);
+        }
+        out
+    }
+}
+
 impl Unfinished {
     /// Whether the parser is between sequences.
     pub(crate) fn is_ground(&self) -> bool {
@@ -114,8 +176,9 @@ impl Unfinished {
             (Osc, 0x07) | (DcsPassthrough, 0x9c) => Ground,
             (Osc | DcsPassthrough | DcsIgnore | SosPmApc, _) => self.state,
             // Controls inside ESC and CSI run at once, so the screen already
-            // shows them; DCS headers ignore them. Neither is replayed.
-            (_, 0x00..=0x1f) => return,
+            // shows them; DCS headers ignore them. DEL and high bytes are
+            // ignored in all of these. None is replayed.
+            (_, 0x00..=0x1f | 0x7f..=0xff) => return,
             (Escape | EscapeIntermediate, 0x20..=0x2f) => EscapeIntermediate,
             (Escape, b'P') => DcsEntry,
             (Escape, b'[') => Csi,
@@ -204,6 +267,17 @@ fn holds_open_kitty(bytes: &[u8]) -> bool {
 }
 
 impl Terminal {
+    /// For output passed on to another terminal as text: a function, fed all
+    /// of it in order, that writes each 8-bit ST (0x9C) ending a DCS or a
+    /// Kitty APC as `ESC \\`, also inside a UTF-8 character. It returns `None`
+    /// for data it leaves as it is. A text decoder would drop the byte and
+    /// leave the other terminal inside the string.
+    #[allow(clippy::type_complexity)]
+    pub fn eight_bit_st_rewriter() -> Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync> {
+        let mut st = EightBitSt::default();
+        Box::new(move |data| st.rewrite(data))
+    }
+
     /// Drop the input this terminal has in progress and take up `input`, a
     /// snapshot's [`Self::unfinished_sequence`] and
     /// [`Self::unfinished_character`]. The bytes come from a file, so
@@ -329,6 +403,19 @@ mod tests {
         "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07X",
     ];
 
+    /// DEL and high bytes behind ESC, CSI and DCS openers.
+    const BYTE_SEQUENCES: &[&[u8]] = &[
+        b"\x1b\xc3\xa9Xhidden\x1b\\X",
+        b"\x1b\xe9^hidden\x1b\\X",
+        b"\x1b\x7f_hidden\x1b\\X",
+        b"\x1b[\xc3\xa931mX",
+        b"\x1b[\xe931mX",
+        b"\x1b[\x7f31mX",
+        b"\x1bP\xc3\xa9$qm\x1b\\X",
+        b"\x1bP\xe9$qm\x1b\\X",
+        b"\x1bP\x7f$qm\x1b\\X",
+    ];
+
     fn replayed(source: &Terminal) -> Terminal {
         let (cols, rows) = source.size();
         let mut replica = Terminal::new(cols, rows);
@@ -347,8 +434,9 @@ mod tests {
 
     #[test]
     fn a_replay_completes_a_sequence_split_anywhere() {
-        for sequence in SEQUENCES {
-            let bytes = sequence.as_bytes();
+        let text = SEQUENCES.iter().map(|sequence| sequence.as_bytes());
+        for bytes in text.chain(BYTE_SEQUENCES.iter().copied()) {
+            let sequence = String::from_utf8_lossy(bytes);
             for at in 0..=bytes.len() {
                 let mut source = Terminal::new(20, 5);
                 source.process(b"a");
@@ -366,10 +454,12 @@ mod tests {
         }
     }
 
-    /// An `é` prints only with the parser in its ground state.
+    /// A `ü`, which `BYTES` cannot form, prints only with the parser in its
+    /// ground state.
     #[test]
     fn the_sequence_is_empty_exactly_in_the_ground_state() {
-        const BYTES: &[u8] = b"\x1b\x1b\x1b\x1b[]PX^_Gc\\;:?013mhlq $!<=a\x07\x18\x1a\n\x7f";
+        const BYTES: &[u8] =
+            b"\x1b\x1b\x1b\x1b[]PX^_Gc\\;:?013mhlq $!<=a\x07\x18\x1a\n\x7f\x80\xa9\xc3\xe9";
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = |n: usize| {
             seed ^= seed << 13;
@@ -385,11 +475,11 @@ mod tests {
             terminal.process(&stream[..at]);
             terminal.process(&stream[at..]);
             let empty = terminal.unfinished_sequence().is_empty();
-            terminal.process("é".as_bytes());
+            terminal.process("ü".as_bytes());
             let grid = terminal.active_grid();
             let printed = (0..grid.rows())
                 .filter_map(|row| grid.row(row))
-                .any(|cells| cells.iter().any(|cell| cell.c() == 'é'));
+                .any(|cells| cells.iter().any(|cell| cell.c() == 'ü'));
             assert_eq!(empty, printed, "{:?}", String::from_utf8_lossy(&stream));
         }
     }
@@ -457,6 +547,39 @@ mod tests {
         }
     }
 
+    /// r7-mirror-02: a viewer fed the rewritten output as text ends each
+    /// string where the source does.
+    #[test]
+    fn a_rewritten_8_bit_st_keeps_a_viewer_in_step_at_every_split() {
+        const STREAMS: &[&[u8]] = &[
+            b"\x1bPq#0;2;0;0;0~~\x9cafter",
+            b"\x1bP$qm\x9cafter",
+            b"\x1b_Ga=q,i=1,s=1,v=1;AAAA\x9cafter",
+            b"\x1bP$qm\xc3\x9cafter",
+            b"\x1b]0;a\xc3\x9cb\x07after",
+            b"\xc3\x9c plain \x9cafter",
+            b"\x1b_Y\xc3\x9chidden\x1b\\after",
+        ];
+        for stream in STREAMS {
+            for at in 0..=stream.len() {
+                let mut source = Terminal::new(20, 5);
+                source.process(stream);
+                let mut rewrite = Terminal::eight_bit_st_rewriter();
+                let mut sent = Vec::new();
+                for part in [&stream[..at], &stream[at..]] {
+                    sent.extend(rewrite(part).unwrap_or_else(|| part.to_vec()));
+                }
+                // The text a viewer gets drops a stray C1 byte.
+                let text: String = sent.utf8_chunks().map(|chunk| chunk.valid()).collect();
+                let mut viewer = Terminal::new(20, 5);
+                viewer.process(text.as_bytes());
+                let what = format!("{:?} at {at}", String::from_utf8_lossy(stream));
+                assert_eq!(viewer.title(), source.title(), "{what}");
+                assert_eq!(viewer.content(), source.content(), "{what}");
+            }
+        }
+    }
+
     /// r5-core-01: a snapshot taken at any byte, also between the ESC and the
     /// backslash of a terminator, loses nothing.
     #[test]
@@ -467,8 +590,12 @@ mod tests {
             "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07text",
             "\x1b[3\x1b_Ga=q,i=1;AAAA\x1b\\1mred",
         ];
-        for sequence in SEQUENCES.iter().chain(MORE) {
-            let bytes = sequence.as_bytes();
+        let text = SEQUENCES
+            .iter()
+            .chain(MORE)
+            .map(|sequence| sequence.as_bytes());
+        for bytes in text.chain(BYTE_SEQUENCES.iter().copied()) {
+            let sequence = String::from_utf8_lossy(bytes);
             for at in 0..=bytes.len() {
                 let mut source = Terminal::new(20, 5);
                 source.process(b"a");

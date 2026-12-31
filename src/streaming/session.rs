@@ -447,8 +447,7 @@ pub struct OutputProducer {
 #[derive(Debug)]
 struct ProducerState {
     queue: VecDeque<OutputChunk>,
-    /// The trailing bytes of a UTF-8 sequence the last read cut in two.
-    pending_utf8: Vec<u8>,
+    decoder: OutputDecoder,
     size: (usize, usize),
 }
 
@@ -457,8 +456,7 @@ impl OutputProducer {
     pub fn applied(&self, data: &[u8], size: (usize, usize)) {
         let mut state = self.state.lock();
         if !data.is_empty() {
-            state.pending_utf8.extend_from_slice(data);
-            let text = take_complete_utf8(&mut state.pending_utf8);
+            let text = state.decoder.decode(data);
             self.push_text(&mut state, text);
         }
         if state.size != size {
@@ -471,8 +469,7 @@ impl OutputProducer {
     #[cfg(any(feature = "python", feature = "python-test"))]
     pub(crate) fn discard(&self, data: &[u8]) {
         let mut state = self.state.lock();
-        state.pending_utf8.extend_from_slice(data);
-        take_complete_utf8(&mut state.pending_utf8);
+        state.decoder.decode(data);
     }
 
     /// Queue text the terminal never sees, without waiting. It counts like
@@ -538,7 +535,7 @@ impl OutputProducer {
     /// The output ended: a character it cut off is dropped, as the terminal
     /// drops it for the next program.
     pub fn finish(&self) {
-        self.state.lock().pending_utf8.clear();
+        self.state.lock().decoder.reset(&[]);
     }
 
     fn push_resize(&self, state: &mut ProducerState, size: (usize, usize)) {
@@ -571,6 +568,67 @@ impl OutputProducer {
     }
 }
 
+/// What [`Terminal::eight_bit_st_rewriter`] returns.
+type StRewriter = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync>;
+
+/// Turns a pane's output into the text a viewer's parser reads the same way,
+/// holding the character the last read cut in two.
+pub(crate) struct OutputDecoder {
+    pending: Vec<u8>,
+    /// [`Terminal::eight_bit_st_rewriter`].
+    rewrite: StRewriter,
+}
+
+impl Default for OutputDecoder {
+    fn default() -> Self {
+        Self {
+            pending: Vec::new(),
+            rewrite: Terminal::eight_bit_st_rewriter(),
+        }
+    }
+}
+
+impl std::fmt::Debug for OutputDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputDecoder")
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutputDecoder {
+    pub(crate) fn decode(&mut self, data: &[u8]) -> String {
+        let rewritten = (self.rewrite)(data);
+        let data = rewritten.as_deref().unwrap_or(data);
+        if self.pending.is_empty() {
+            if let Ok(text) = std::str::from_utf8(data) {
+                return text.to_owned();
+            }
+        }
+        self.pending.extend_from_slice(data);
+        take_complete_utf8(&mut self.pending)
+    }
+
+    /// Drop what is held and start behind `unfinished`, the
+    /// [`Terminal::unfinished_sequence`] of the screen the viewers now have.
+    pub(crate) fn reset(&mut self, unfinished: &[u8]) {
+        *self = Self::default();
+        (self.rewrite)(unfinished);
+    }
+
+    /// Whether no character is held.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// The character held at the end of the output, as replacement text.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
+    pub(crate) fn take_tail(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
+    }
+}
+
 /// Decode all of `pending` except an unfinished sequence at its end.
 pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
     let mut end = 0;
@@ -592,8 +650,9 @@ pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
 
 /// Decode terminal bytes as the parser reads them, which is not lossy UTF-8
 /// decoding: a stray byte in 0x80-0x9F is a C1 control it ignores, and every
-/// other invalid sequence is one U+FFFD. A viewer fed anything else puts the
-/// rest of the line in other columns.
+/// other invalid sequence is one U+FFFD. The exception, 0x9C ending a string,
+/// is rewritten before the bytes get here ([`OutputDecoder`]). A viewer fed
+/// anything else puts the rest of the line in other columns.
 pub(crate) fn decode_as_parsed(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
@@ -612,6 +671,9 @@ fn pending_input(terminal: &Terminal) -> String {
     if terminal.synchronized_updates() {
         bytes.splice(..0, *b"\x1b[?2026h");
         bytes.extend_from_slice(terminal.synchronized_update_buffer());
+    }
+    if let Some(rewritten) = Terminal::eight_bit_st_rewriter()(&bytes) {
+        bytes = rewritten;
     }
     // An unfinished character is the producer's: it arrives with the rest.
     if let Err(error) = std::str::from_utf8(&bytes) {
@@ -636,7 +698,28 @@ pub(crate) struct QueuedInput {
     /// names the pane it shows now.
     pane: Option<u32>,
     shown: Option<Arc<Mutex<u32>>>,
+    /// Set for an entry that writes nothing and holds the queue for the
+    /// holder of an [`InputHold`].
+    hold: Option<QueuedHold>,
 }
+
+/// The drain's end of an [`InputHold`].
+struct QueuedHold {
+    /// Taken by a waiting holder alone: one that gave up is skipped.
+    turn: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+/// The turn in the session's input queue: the input accepted before it has
+/// been written, and what comes later waits until this is dropped or the
+/// shown pane changes.
+pub(crate) struct InputHold(#[allow(dead_code)] Option<std::sync::mpsc::Sender<()>>);
+
+/// How long `upload_commit` waits for the input sent before it to be written.
+pub(crate) const UPLOAD_INPUT_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a held input queue looks whether the shown pane changed.
+const HOLD_PANE_CHECK: Duration = Duration::from_millis(100);
 
 /// What opens a full-screen push to a client that may stand inside an
 /// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
@@ -802,6 +885,12 @@ pub struct StreamSessionState {
     /// of the queued chunks, so a client feeding a child that never reads
     /// stdin drops input instead of growing session memory without limit.
     pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<QueuedInput>>>,
+    /// How long `upload_commit` waits for its turn in the input queue.
+    #[cfg(test)]
+    pub(crate) upload_input_wait: parking_lot::Mutex<Duration>,
+    /// Holds queued so far, for a test to wait on.
+    #[cfg(test)]
+    pub(crate) queued_input_holds: std::sync::atomic::AtomicUsize,
     /// Bytes currently sitting in the PTY input queue (QA-131), plus
     /// [`INPUT_CHUNK_OVERHEAD`] per chunk. Counted up by
     /// [`Self::enqueue_pty_input`], down by the drain task as it takes
@@ -984,6 +1073,10 @@ impl StreamSessionState {
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
             pty_writer: RwLock::new(None),
             pty_input_tx: RwLock::new(None),
+            #[cfg(test)]
+            queued_input_holds: Default::default(),
+            #[cfg(test)]
+            upload_input_wait: parking_lot::Mutex::new(UPLOAD_INPUT_WAIT),
             queued_input_bytes: AtomicUsize::new(0),
             last_input_drop_log_ms: AtomicU64::new(0),
             shut_down: AtomicBool::new(false),
@@ -1696,14 +1789,40 @@ impl StreamSessionState {
         self.lag_resync_frames_locked(&self.terminal.read())
     }
 
+    /// One `set` for each named progress bar `terminal` holds.
+    fn progress_bar_messages(terminal: &Terminal) -> impl Iterator<Item = ServerMessage> + '_ {
+        terminal.named_progress_bars().values().map(|bar| {
+            ServerMessage::progress_bar_changed(
+                crate::terminal::ProgressBarAction::Set,
+                bar.id.clone(),
+                Some(bar.state),
+                Some(bar.percent),
+                bar.label.clone(),
+            )
+        })
+    }
+
+    /// Whether the session tells its viewers of state changes, so also of a
+    /// bar's removal.
+    fn announces_changes(&self) -> bool {
+        self.graphics_panes.read().is_some() || self.announces_state.load(Ordering::Relaxed)
+    }
+
+    /// The held progress bars, for a viewer that joins.
+    pub(crate) fn held_progress_bar_messages(&self) -> Vec<ServerMessage> {
+        if !self.announces_changes() {
+            return Vec::new();
+        }
+        Self::progress_bar_messages(&self.terminal.read()).collect()
+    }
+
     fn lag_resync_frames_locked(&self, terminal: &Terminal) -> Vec<ServerMessage> {
         let mut frames = vec![Self::screen_resync_locked(terminal)];
         // The reset dropped the viewer's images too.
         let graphics = self.graphics_replay(terminal, MAX_CONNECT_REPLAY_BYTES);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
         // The lost frames may have changed these; no restore names them.
-        let mirrored = self.graphics_panes.read().is_some();
-        if mirrored || self.announces_state.load(Ordering::Relaxed) {
+        if self.announces_changes() {
             frames.push(ServerMessage::title(terminal.title().to_string()));
             frames.push(ServerMessage::badge_changed(terminal.evaluate_badge()));
             frames.push(ServerMessage::pointer_shape_changed(
@@ -1718,15 +1837,7 @@ impl StreamSessionState {
                 None,
                 None,
             ));
-            for bar in terminal.named_progress_bars().values() {
-                frames.push(ServerMessage::progress_bar_changed(
-                    ProgressBarAction::Set,
-                    bar.id.clone(),
-                    Some(bar.state),
-                    Some(bar.percent),
-                    bar.label.clone(),
-                ));
-            }
+            frames.extend(Self::progress_bar_messages(terminal));
             let (cwd, hostname, is_local) = self.directory_locked(terminal);
             if let Some(new_cwd) = cwd {
                 frames.push(ServerMessage::CwdChanged {
@@ -1896,15 +2007,22 @@ impl StreamSessionState {
     ///
     /// Returns whether the input was queued.
     pub(crate) fn enqueue_pty_input(self: &Arc<Self>, bytes: Vec<u8>) -> bool {
-        // Fast path: the drain task is up, hand it the bytes.
-        if let Some(tx) = self.pty_input_tx.read().as_ref().cloned() {
-            return self.try_enqueue_pty_input(&tx, bytes);
+        let Some(tx) = self.input_queue() else {
+            self.note_dropped_input(bytes.len(), "no drain thread");
+            return false;
+        };
+        self.try_enqueue_pty_input(&tx, bytes)
+    }
+
+    /// The sender of the input queue, its drain thread started on first use.
+    fn input_queue(self: &Arc<Self>) -> Option<std::sync::mpsc::Sender<QueuedInput>> {
+        // Fast path: the drain task is up.
+        if let Some(tx) = self.pty_input_tx.read().as_ref() {
+            return Some(tx.clone());
         }
 
         // First input after attach: create the channel and start the drain
-        // thread. The write lock makes create-once race-safe; the send runs
-        // under it so no input is lost between the empty check and the
-        // store.
+        // thread. The write lock makes create-once race-safe.
         //
         // std channel, not tokio: a parked tokio `blocking_recv` can miss a
         // send's wakeup for as long as nothing else stirs the runtime;
@@ -1936,11 +2054,44 @@ impl StreamSessionState {
                 }
             }
         }
-        let Some(tx) = guard.as_ref() else {
-            self.note_dropped_input(bytes.len(), "no drain thread");
-            return false;
+        guard.clone()
+    }
+
+    /// [`UPLOAD_INPUT_WAIT`], which a test can change.
+    pub(crate) fn upload_input_wait(&self) -> Duration {
+        #[cfg(test)]
+        return *self.upload_input_wait.lock();
+        #[cfg(not(test))]
+        UPLOAD_INPUT_WAIT
+    }
+
+    /// Wait up to `limit` for a turn in the input queue, behind all input
+    /// accepted so far. `None` when that input is still not written. Blocks.
+    pub(crate) fn hold_input(self: &Arc<Self>, limit: Duration) -> Option<InputHold> {
+        let Some(tx) = self.input_queue() else {
+            return Some(InputHold(None));
         };
-        self.try_enqueue_pty_input(tx, bytes)
+        // A rendezvous: the drain's send fails once this side has given up.
+        let (turn, turn_rx) = std::sync::mpsc::sync_channel(0);
+        let (release_tx, release) = std::sync::mpsc::channel();
+        let shown = self.connected_pane.read().clone();
+        let queued = QueuedInput {
+            bytes: Vec::new(),
+            writer: None,
+            pane: shown.as_ref().map(|shown| *shown.lock()),
+            shown,
+            hold: Some(QueuedHold { turn, release }),
+        };
+        if tx.send(queued).is_err() {
+            return Some(InputHold(None));
+        }
+        #[cfg(test)]
+        self.queued_input_holds.fetch_add(1, Ordering::SeqCst);
+        match turn_rx.recv_timeout(limit) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            // Disconnected: the drain is gone and writes nothing more.
+            _ => Some(InputHold(Some(release_tx))),
+        }
     }
 
     /// Body of the per-session drain thread: write each queued chunk to its
@@ -1957,8 +2108,19 @@ impl StreamSessionState {
             writer,
             pane,
             shown,
+            hold,
         }) = rx.recv()
         {
+            if let Some(QueuedHold { turn, release }) = hold {
+                // Every chunk before this one was flushed.
+                if turn.send(()).is_ok() {
+                    while release.recv_timeout(HOLD_PANE_CHECK)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        && pane == shown.as_ref().map(|shown| *shown.lock())
+                    {}
+                }
+                continue;
+            }
             // Off the queue: release the budget whether this chunk is
             // written or not.
             let writer = match weak.upgrade() {
@@ -2058,6 +2220,7 @@ impl StreamSessionState {
             writer: self.pty_writer.read().as_ref().cloned(),
             pane: shown.as_ref().map(|shown| *shown.lock()),
             shown,
+            hold: None,
         };
         if tx.send(queued).is_err() {
             self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);
@@ -2105,6 +2268,8 @@ impl StreamSessionState {
     pub fn output_producer(&self) -> Arc<OutputProducer> {
         let applied = Arc::new(AtomicU64::new(0));
         *self.output_applied.write() = Some(Arc::clone(&applied));
+        let mut decoder = OutputDecoder::default();
+        decoder.reset(&self.terminal.read().unfinished_sequence());
         Arc::new(OutputProducer {
             sender: self.output_tx.clone(),
             images_hidden: Arc::clone(&self.images_hidden),
@@ -2112,7 +2277,7 @@ impl StreamSessionState {
             applied,
             state: Mutex::new(ProducerState {
                 queue: VecDeque::new(),
-                pending_utf8: Vec::new(),
+                decoder,
                 size: self.terminal.read().size(),
             }),
             pump: Mutex::new(()),
@@ -3380,6 +3545,65 @@ mod tests {
             f,
             ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
         )));
+    }
+
+    /// r7-new-code-11: a joining viewer is sent the bars held, and only by a
+    /// session that would announce their removal.
+    #[test]
+    fn a_joining_viewer_is_sent_the_held_progress_bars() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(b"\x1b]934;set;one;percent=10\x07");
+        assert!(
+            session.held_progress_bar_messages().is_empty(),
+            "no producer"
+        );
+        let producer = session.output_producer();
+        producer.queue_events(&mut terminal.write());
+        terminal.write().process(b"\x1b]934;set;two;percent=20\x07");
+        let mut bars: Vec<_> = session
+            .held_progress_bar_messages()
+            .into_iter()
+            .map(|frame| match frame {
+                ServerMessage::ProgressBarChanged {
+                    action,
+                    id,
+                    percent,
+                    ..
+                } => (action, id, percent),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        bars.sort();
+        let set = |id: &str, percent| ("set".to_string(), id.to_string(), Some(percent));
+        assert_eq!(bars, [set("one", 10), set("two", 20)]);
+        terminal
+            .write()
+            .process(b"\x1b]934;remove;one\x07\x1b]934;remove;two\x07");
+        assert!(session.held_progress_bar_messages().is_empty());
+    }
+
+    /// r7-mirror-02: a string the pane ends with an 8-bit ST ends for the
+    /// viewers too, also one that was open when the producer started.
+    #[test]
+    fn an_8_bit_st_reaches_a_viewer_as_a_terminator() {
+        for string in [&b"\x1bPq~"[..], b"\x1bP$qm", b"\x1b_Ga=q,i=1;AAAA"] {
+            let whole = [string, b"\x9cafter"].concat();
+            for at in 0..=whole.len() {
+                let mut decoder = OutputDecoder::default();
+                let text = decoder.decode(&whole[..at]) + &decoder.decode(&whole[at..]);
+                assert_eq!(
+                    text.as_bytes(),
+                    [string, b"\x1b\\after"].concat(),
+                    "at {at}"
+                );
+            }
+            let mut joined = OutputDecoder::default();
+            joined.reset(string);
+            assert_eq!(joined.decode(b"\x9cafter"), "\x1b\\after");
+        }
+        let mut decoder = OutputDecoder::default();
+        let plain = "\x1b]0;\u{dc}\x07 \u{dc}";
+        assert_eq!(decoder.decode(plain.as_bytes()), plain);
     }
 
     /// A lag resync replaces the viewer's progress bars with the ones held,

@@ -3348,7 +3348,7 @@ fn a_remote_osc7_report_arrives_marked_remote() {
             .expect("respawn-pane");
         wait("the pane to respawn as cat", || {
             match control
-                .send(&format!("pane-info -t {pane} -M"))
+                .send(&format!("pane-info -t {pane}"))
                 .expect("pane-info")
                 .join("")
                 .split_whitespace()
@@ -5681,6 +5681,136 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
     assert!(got[fill..].iter().all(|&byte| byte == b'm'));
 }
 
+/// Upload a small file as `phone` up to the commit.
+#[cfg(unix)]
+fn upload_up_to_commit(
+    rt: &tokio::runtime::Runtime,
+    phone: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+) {
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadBegin {
+            filename: "after-paste.txt".into(),
+            total_bytes: 4,
+        },
+    );
+    rt.block_on(next_wire_message(phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    }));
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadChunk {
+            data: b"xxxx".to_vec(),
+        },
+    );
+    phone_send(
+        rt,
+        phone,
+        PhoneMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+    );
+}
+
+/// r7-streamer-01: the path of an upload goes behind the input sent before it
+/// and ahead of the input sent after it.
+#[cfg(unix)]
+#[test]
+fn an_uploads_path_follows_the_paste_sent_before_it() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    let file = dir.path().join("got");
+    let go = dir.path().join("go");
+    let (reader, _shell) = two_windows(
+        &mut control,
+        &pane,
+        &format!(
+            "stty raw -echo; echo READY; while [ ! -e \"{}\" ]; do sleep 0.05; done; cat > \"{}\"",
+            go.display(),
+            file.display()
+        ),
+    );
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &reader[1..]));
+    wait_pane(&mut control, &reader, "READY");
+    // The paste takes some 200 round trips: a busy machine may need more
+    // than the product's limit.
+    *session.upload_input_wait.lock() = CEILING;
+    let mut phone = attach_phone(&rt, &server, &session);
+
+    let paste = 200_000;
+    session.send_input(vec![b'k'; paste]);
+    upload_up_to_commit(&rt, &mut phone);
+    wait("the commit to queue", || {
+        (session.queued_input_holds.load(Ordering::SeqCst) == 0).then(String::new)
+    });
+    session.send_input(b"AFTER".to_vec());
+    std::fs::write(&go, "").expect("let the program read");
+    let path = match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            path: Some(path), ..
+        } => path,
+        other => panic!("commit failed: {other:?}"),
+    };
+
+    wait("the input", || {
+        let got = std::fs::read(&file).unwrap_or_default();
+        (!got.ends_with(b"AFTER")).then(|| format!("{} bytes", got.len()))
+    });
+    let got = std::fs::read(&file).expect("the pane's input");
+    let at = got.windows(path.len()).position(|w| w == path.as_bytes());
+    assert_eq!(at, Some(paste), "the path is not behind the paste");
+}
+
+/// r7-streamer-01: a commit behind input nobody reads fails, and frees the
+/// session's upload.
+#[cfg(unix)]
+#[test]
+fn a_commit_behind_unread_input_fails_and_frees_the_upload() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let (deaf, _shell) = two_windows(
+        &mut control,
+        &pane,
+        "stty raw -echo; echo READY; exec sleep 120",
+    );
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror_session(&server, &format!("pane-{}", &deaf[1..]));
+    wait_pane(&mut control, &deaf, "READY");
+    let mut phone = attach_phone(&rt, &server, &session);
+
+    session.send_input(vec![b'k'; 200_000]);
+    upload_up_to_commit(&rt, &mut phone);
+    match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert!(reason.contains("has not read the input"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    phone_send(
+        &rt,
+        &mut phone,
+        PhoneMessage::UploadBegin {
+            filename: "next.txt".into(),
+            total_bytes: 4,
+        },
+    );
+    rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    }));
+    control.send(&format!("kill-pane -t {deaf}")).ok();
+}
+
 /// r5-new-code-01: a new mirror of a pane on the alternate screen has the
 /// main screen's keyboard flags.
 #[cfg(unix)]
@@ -5738,6 +5868,48 @@ fn a_resize_refused_for_a_closing_pane_is_claimed_for_the_next_one() {
     wait("the size claimed for the pane shown now", || {
         (count(&log, "refresh-client -t %2 -C 70x20") == 0).then(|| log.lock().join("\n"))
     });
+}
+
+/// r7-mirror-03: a burst of sizes leaves one claim unanswered, and the last
+/// size follows its reply.
+#[test]
+fn a_burst_of_resizes_sends_only_the_newest_behind_the_unanswered_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        let claim = line.contains(" -C ");
+        let first = claim && !seen.lock().iter().any(|l| l.contains(" -C "));
+        seen.lock().push(line.to_string());
+        let deadline = Instant::now() + CEILING;
+        while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        answer_for(line)
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+
+    session.resize_tx.send((40, 10)).expect("resize");
+    wait("the first claim", || {
+        (count(&log, "refresh-client -t %1 -C 40x10") == 0).then(String::new)
+    });
+    for cols in 100..1100 {
+        session.resize_tx.send((cols, 30)).expect("resize");
+    }
+    read.store(true, Ordering::SeqCst);
+    wait("the last size", || {
+        (count(&log, "refresh-client -t %1 -C 1099x30") == 0).then(|| log.lock().join("\n"))
+    });
+    let claims: Vec<String> = log
+        .lock()
+        .iter()
+        .filter(|line| line.contains(" -C "))
+        .cloned()
+        .collect();
+    assert_eq!(claims.len(), 2, "{claims:?}");
 }
 
 /// r6-mirror-01: a mirror whose viewers asked for no size claims none when it
@@ -5914,6 +6086,60 @@ fn a_paste_cut_by_a_switch_is_closed_ahead_of_later_input() {
         .filter(|(_, line)| line.starts_with("send-keys -t %1 "))
         .map(|(id, _)| *id)
         .collect();
+    assert_eq!(connections.len(), 1, "one connection for one pane");
+}
+
+/// r7-mirror-01: two sessions on one pane send on one connection, so what the
+/// second types stays behind the whole of the first one's paste.
+#[test]
+fn a_second_sessions_input_stays_behind_the_first_ones_paste() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            let first = seen.lock().is_empty();
+            seen.lock()
+                .push((std::thread::current().id(), line.to_string()));
+            // The program does not read yet.
+            let deadline = Instant::now() + CEILING;
+            while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        answer_for(line)
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let pasting = mirror_session(&server, "pane-1");
+    let typing = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let first = pasting.pty_writer.read().clone().expect("a writer");
+    let second = typing.pty_writer.read().clone().expect("a writer");
+    let paste = [&b"\x1b[200~"[..], &[b'a'; 4096], b"\x1b[201~"].concat();
+    std::thread::scope(|scope| {
+        let pasted = scope.spawn(|| first.lock().write_all(&paste));
+        wait("the first line of the paste", || {
+            log.lock().is_empty().then(String::new)
+        });
+        let typed = scope.spawn(|| second.lock().write_all(b"c"));
+        // The second writer holds the pane's entry beside the first (the
+        // map, and two each), or got its line out on its own connection.
+        wait("the second writer", || {
+            let users = factory.inputs.lock().get(&1).map_or(0, Arc::strong_count);
+            (users < 5 && log.lock().len() < 2).then(|| format!("{users} users"))
+        });
+        read.store(true, Ordering::SeqCst);
+        pasted.join().expect("paste").expect("paste written");
+        typed.join().expect("typing").expect("typing written");
+    });
+    wait("every line", || {
+        let lines = log.lock().len();
+        (lines < 6).then(|| format!("{lines} lines"))
+    });
+    let log = log.lock();
+    assert_eq!(log[5].1, "send-keys -t %1 -H 63", "{log:?}");
+    let connections: HashSet<_> = log.iter().map(|(id, _)| *id).collect();
     assert_eq!(connections.len(), 1, "one connection for one pane");
 }
 
