@@ -903,7 +903,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `progress_bar_changed` | `action: string`, `id: string`, `state?: string`, `percent?: uint32`, `label?: string` | Named progress bar changed (OSC 934) |
 | `badge_changed` | `badge?: string` | Badge text changed (OSC 1337 SetBadgeFormat) |
 | `selection_changed` | `start_col?: uint32`, `start_row?: uint32`, `end_col?: uint32`, `end_row?: uint32`, `text?: string`, `mode: string`, `cleared: bool` | Selection state changed |
-| `clipboard_sync` | `operation: string`, `content: string`, `target?: string` | Clipboard content sync (OSC 52) |
+| `clipboard_sync` | `operation: string`, `content: string`, `target?: string` | Clipboard content sync (OSC 52). Sent to the session when a viewer sets the clipboard (`operation` `set`) and to the asking viewer as the reply to a get (`get_response`). A program's OSC 52 is not reported by it but stays in the output |
 | `shell_integration_event` | `event_type: string`, `command?: string`, `exit_code?: int32`, `timestamp?: uint64`, `cursor_line?: uint64` | Shell integration marker (FinalTerm OSC 133) |
 | `system_stats` | `cpu?, memory?, disks[], networks[], load_average?, hostname?, os_name?, os_version?, kernel_version?, uptime_secs?, timestamp?` | System resource statistics (requires `--enable-system-stats`) |
 | `zone_opened` | `zone_id: uint64`, `zone_type: string`, `abs_row_start: uint64` | Zone opened (prompt, command, or output block started) |
@@ -1668,6 +1668,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 | Client over its `--input-rate-limit` budget | That message is dropped |
 | Session input queue over its byte budget (`MAX_QUEUED_INPUT_BYTES`, in `src/streaming/session.rs`; each queued message also costs 64 bytes), because the child is not reading stdin | That message is dropped, and the client that sent it gets an `error` with code `input_dropped`, at most one per second. The connection stays open |
 | Session has no PTY writer | That message is dropped; the connection stays open (see below) |
+| Mux session torn down (its last viewer left) and its program does not read the input accepted before that | What is still unwritten 2 s after the teardown is dropped |
 
 Cap values are in the [SECURITY.md Resource Limits Reference](SECURITY.md#resource-limits-reference).
 
@@ -1858,7 +1859,7 @@ The session id selects the pane: `pane-N` mirrors pane `%N`; `workspace-active` 
 | Terminal queries | The daemon's pane answers them; the mirror's own replies are discarded so nothing is answered twice. |
 | Size | The mirror starts at the pane's current size (`pane-info`), never the viewer's, so opening a viewer never resizes the pane. A viewer's `Resize` message becomes `refresh-client -t %N -C WxH`, the streaming session connection's sizing contribution under the daemon's smallest-attached-client rule. Viewers sharing one session share that contribution. The mirror follows the pane's layout changes and sends viewers a `resize`. |
 | Several viewers | Each streaming session has its own daemon connection; two viewers of one pane both stay live. When the last websocket viewing a session disconnects, the mirror connection closes and withdraws its size contribution immediately, without waiting for the idle timeout. Remaining daemon viewers determine the pane's size. Reconnecting creates a fresh mirror at that size. |
-| Workspace follows | A `workspace-active` mirror re-resolves the daemon's active workspace's active pane on every change of the active pane, window, session or workspace and re-seeds the attached viewers in place — reset + fresh screen replay on the SAME streaming session, no reconnect; input and size contributions follow the new pane. Input the streamer had not yet sent at the switch is dropped; input already sent to the daemon stays addressed to the old pane and reaches it if its program reads. `pane-N` and fixed-pane sessions never follow. The new pane is read over a second connection and replayed once more on the mirror's own, which applies the keyboard state, badge and pointer shape changed in between. A color set in that gap is learnt, but a color reset in it is not; a title a program changes in the gap is not learnt until it is set again, and a badge or pointer shape removed in it stays until the next change. |
+| Workspace follows | A `workspace-active` mirror re-resolves the daemon's active workspace's active pane on every change of the active pane, window, session or workspace and re-seeds the attached viewers in place — reset + fresh screen replay on the SAME streaming session, no reconnect; input and size contributions follow the new pane. Input the streamer had not yet sent at the switch is dropped, and a bracketed paste cut there is closed with its end marker; input already sent to the daemon stays addressed to the old pane and reaches it if its program reads. `pane-N` and fixed-pane sessions never follow. The new pane is read over a second connection and replayed once more on the mirror's own, which applies the keyboard state, badge and pointer shape changed in between. A color set in that gap is learnt, but a color reset in it is not; a title a program changes in the gap is not learnt until it is set again, and a badge or pointer shape removed in it stays until the next change. |
 | Events | Viewers get `user_var_changed`, `hyperlink_added`, `progress_bar_changed`, `screen_cleared`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `sub_shell_detected`, `remote_host_transition` and `environment_changed` (not for the key `cwd`) for output after the seed. Zone rows count in the mirror's own scrollback. File transfer, upload request, size and trigger events are not sent from the pane's terminal. Zone ids and rows start again after a re-seed, and an open zone is closed then (`zone_closed` with no exit code). A resize keeps named progress bars; a pane switch, respawn or reconnect sends `progress_bar_changed` with `remove_all`, and a bar still in use after a reconnect returns with its next update. |
 | Title | A `select-pane -T` title is shown and stays over the program's titles until it is cleared. |
 | Join state | A new viewer also gets the colors set before the mirror was created, the pane's user variables (those the badge names first, 64 KiB in total), Sixel display mode, the DECSACE extent, the Kitty keyboard flag stack and relative Kitty placements. An older daemon does not send them. |
@@ -2269,12 +2270,21 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 - Ensure correct protocol (ws:// for HTTP, wss:// for HTTPS)
 - Verify URL matches server address
 
-**Problem:** The socket opens and closes at once, with no close frame (code 1006)
+**Problem:** The socket opens and closes at once with close code 1013
+
+A refused connection gets an `error` message with code `session_refused` followed by close code 1013. When `--max-clients` is reached it gets close code 1013 with reason `server full` and no `error` message. A close with code 1006 is a lost connection or a viewer dropped as stalled, not a refusal.
 
 **Solutions:**
-- Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)), so this is a refused connection, not a transport failure. The reason is in the server log.
-- `Session not found: <id>`: the id names no pane the mux factory can mirror, or a dial found its session gone or not yet registered and no mirror could be kept for 2 s. A dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused.
-- `Maximum number of sessions reached` or `Maximum number of clients reached`: raise `--max-sessions` or `--max-clients`, or close viewers.
+- Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)). The `error` message names the reason class, and the raw refusal is in the server log.
+- `mux pane does not exist`: the daemon has no pane with the number of a `pane-N` id. A `workspace-active` or first-pane dial reads the same if the pane it picked kept closing for 2 s.
+- `session unavailable`: a `workspace-active` dial found no active workspace session, or a dial that takes the daemon's first pane found no panes. It is also the answer when a dial found its session gone or not yet registered and no mirror could be kept for 2 s; a dial that meets the last viewer leaving, or another dial to the same new pane, is retried within that time and not refused. Any other failure without a text of its own reads the same.
+- `session is full`: the session has `max_clients_per_session` viewers; close one or raise the cap.
+- `session limit reached`: raise `--max-sessions`, or close viewers of another session.
+- `mux daemon unreachable` or `mux daemon unresponsive`: check that the par-mux daemon is running and answering on `--mux-socket`.
+- `invalid session id`: a `pane-` or `workspace-` id longer than 64 characters, or with a character other than ASCII letters, digits, `-` and `_`.
+- `session id is not valid or out of range`: a malformed `pane-` or `workspace-` id, or a pane number above 4294967295.
+- `session is closing, retry`: the id's previous session is still being torn down; connect again.
+- `the session's command could not be started` or `unknown preset '<name>'`: a shell session's command or `preset` is wrong.
 
 **Problem:** Client connects but no output
 

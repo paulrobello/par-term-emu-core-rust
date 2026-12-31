@@ -8,7 +8,7 @@ use super::control::{
 };
 use super::mirror::{
     history_flag, ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
-    MirrorLink, MirrorTarget, Sink, UserTitle,
+    MirrorLink, MirrorTarget, Seed, Sink, UserTitle, RESOLVE_PAUSE, RESOLVE_WINDOW,
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
@@ -33,6 +33,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// What the handshake read of a pane: its number, `pane-info` reply, window,
+/// terminal, title and replay.
+type SeededPane = (u32, Vec<String>, String, Terminal, String, Seed);
 
 impl MuxSessionFactory {
     /// A factory mirroring panes of the daemon on `socket`.
@@ -80,6 +84,55 @@ impl MuxSessionFactory {
         self.sessions.read().len()
     }
 
+    /// Pick the pane to mirror and read it into a new terminal. An error
+    /// names the step that failed.
+    fn seed_pane(
+        &self,
+        session_id: &str,
+        writer: &mut LocalStream,
+        reader: &MuxLines,
+        advertises: &dyn Fn(&str, &str) -> bool,
+        timeout: &dyn Fn() -> Duration,
+    ) -> Result<SeededPane, (&'static str, io::Error)> {
+        let pane = self
+            .pane_for(session_id, writer, reader, timeout())
+            .map_err(|e| ("cannot select a pane", e))?;
+        let info = command(
+            writer,
+            reader,
+            &format!("pane-info -t %{pane} -M"),
+            timeout(),
+        )
+        .map_err(|e| ("pane-info", e))?;
+        let (window, cols, rows) =
+            info.first()
+                .and_then(|l| parse_pane_info(l))
+                .ok_or_else(|| {
+                    let err = io::Error::other(format!("bad reply {info:?}"));
+                    ("pane-info", err)
+                })?;
+
+        let mut terminal = Terminal::with_scrollback(cols, rows, self.scrollback);
+        terminal.set_cell_borders(true);
+        // Images in the output and the seed take the pane's rows.
+        let (cell_w, cell_h) = parse_cell_token(info.first().map_or("", String::as_str));
+        terminal.set_cell_dimensions(cell_w, cell_h);
+        // ENH-045 lockstep: when the daemon's pane terminal reflows
+        // resizes (pane-info's reflow=1), the mirror must run the same
+        // mode — pane truth and the mirrored grid would otherwise diverge
+        // on every resize. Absent token (older daemon, default mode)
+        // keeps the default: no reflow.
+        if info.first().is_some_and(|l| parse_reflow_token(l)) {
+            terminal.set_xterm_resize(true);
+        }
+        // Asked before the seed: output that races a later query is lost.
+        let title = pane_title(writer, reader, pane, timeout()).map_err(|e| ("pane-title", e))?;
+        let history = history_flag(&terminal, advertises("refresh-client", "history"));
+        let seed = seed_reply(writer, reader, pane, &history, timeout())
+            .map_err(|e| ("refresh-client -t", e))?;
+        Ok((pane, info, window, terminal, title, seed))
+    }
+
     fn pane_for(
         &self,
         session_id: &str,
@@ -94,11 +147,14 @@ impl MuxSessionFactory {
                 // through would mirror, and type into, the daemon's first
                 // pane under the requested label (ST-005).
                 let invalid = || {
-                    io::Error::other(format!(
-                        "session id '{session_id}' is not valid or its pane number \
-                         is out of range: pane numbers are 0..=4294967295 and the \
-                         only workspace- id is {ACTIVE_WORKSPACE_SESSION_ID}"
-                    ))
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "session id '{session_id}' is not valid or its pane number \
+                             is out of range: pane numbers are 0..=4294967295 and the \
+                             only workspace- id is {ACTIVE_WORKSPACE_SESSION_ID}"
+                        ),
+                    )
                 };
                 match pane_number_from_session_id(session_id) {
                     Ok(Some(n)) => return Ok(n),
@@ -116,7 +172,9 @@ impl MuxSessionFactory {
                 let body = command(writer, reader, "list-panes", timeout)?;
                 body.iter()
                     .find_map(|l| l.trim().strip_prefix('%').and_then(|n| n.parse().ok()))
-                    .ok_or_else(|| io::Error::other("the daemon has no panes"))
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "the daemon has no panes")
+                    })
             }
         }
     }
@@ -340,44 +398,34 @@ impl SessionFactory for MuxSessionFactory {
             })
         };
 
-        // Any %output these queries race is superseded by the seed below. A
-        // change the daemon reports between two of them is not in their
-        // replies: the drain applies it.
-        reader.pushed.replace(Some(Vec::new()));
-        let pane = self
-            .pane_for(session_id, &mut writer, &reader, timeout())
-            .map_err(|e| fail("cannot select a pane", e))?;
-        let info = command(
-            &mut writer,
-            &reader,
-            &format!("pane-info -t %{pane} -M"),
-            timeout(),
-        )
-        .map_err(|e| fail("pane-info", e))?;
-        let (window, cols, rows) = info
-            .first()
-            .and_then(|l| parse_pane_info(l))
-            .ok_or_else(|| fail("pane-info", io::Error::other(format!("bad reply {info:?}"))))?;
-
-        let mut terminal = Terminal::with_scrollback(cols, rows, self.scrollback);
-        terminal.set_cell_borders(true);
-        // Images in the output and the seed take the pane's rows.
-        let (cell_w, cell_h) = parse_cell_token(info.first().map_or("", String::as_str));
-        terminal.set_cell_dimensions(cell_w, cell_h);
-        // ENH-045 lockstep: when the daemon's pane terminal reflows
-        // resizes (pane-info's reflow=1), the mirror must run the same
-        // mode — pane truth and the mirrored grid would otherwise diverge
-        // on every resize. Absent token (older daemon, default mode)
-        // keeps the default: no reflow.
-        if info.first().is_some_and(|l| parse_reflow_token(l)) {
-            terminal.set_xterm_resize(true);
-        }
-        // Asked before the seed: output that races a later query is lost.
-        let title =
-            pane_title(&mut writer, &reader, pane, timeout()).map_err(|e| fail("pane-title", e))?;
+        // A `workspace-active` dial, or one that takes the first pane, shows
+        // another pane when the one picked closes under it. A dial that names
+        // its pane does not.
+        let picks_pane = matches!(self.selector, MuxPaneSelector::FromSessionId)
+            && matches!(pane_number_from_session_id(session_id), Ok(None));
+        // Opened by the first refusal: a slow first attempt is still retried.
+        let mut retry_until = None;
+        let (pane, info, window, mut terminal, title, seed) = loop {
+            // What an abandoned attempt was told is about its pane.
+            reader.pushed.replace(Some(Vec::new()));
+            match self.seed_pane(session_id, &mut writer, &reader, &advertises, &timeout) {
+                Ok(seeded) => break seeded,
+                Err((what, err)) => {
+                    // `Other` is the daemon's `%error` or a listing with no
+                    // active pane.
+                    if !picks_pane || err.kind() != io::ErrorKind::Other {
+                        return Err(fail(what, err));
+                    }
+                    let until = *retry_until
+                        .get_or_insert_with(|| (Instant::now() + RESOLVE_WINDOW).min(deadline));
+                    if Instant::now() + RESOLVE_PAUSE >= until {
+                        return Err(fail(what, err));
+                    }
+                    std::thread::sleep(RESOLVE_PAUSE);
+                }
+            }
+        };
         let history = history_flag(&terminal, advertises("refresh-client", "history"));
-        let seed = seed_reply(&mut writer, &reader, pane, &history, timeout())
-            .map_err(|e| fail("refresh-client -t", e))?;
         terminal.process(seed.screen.as_bytes());
         terminal.process(seed.pushed_state().as_bytes());
         if let Some((stack, flags)) = &seed.hidden {
@@ -445,6 +493,7 @@ impl SessionFactory for MuxSessionFactory {
             viewer_size: Mutex::new(None),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
             pending_utf8: Mutex::new(Vec::new()),
             sent_images: Mutex::new(HashSet::new()),
@@ -482,7 +531,7 @@ impl SessionFactory for MuxSessionFactory {
         let input: Box<dyn Write + Send> = Box::new(SendKeysWriter {
             link: Arc::clone(&link),
             socket: self.socket.clone(),
-            conn: None,
+            conns: HashMap::new(),
         });
         Ok(SessionFactoryResult {
             terminal,
@@ -562,11 +611,12 @@ impl SessionFactory for MuxSessionFactory {
                 // The writer mutex is shared with the input path and the
                 // socket write can block on the daemon: both stay off the
                 // runtime worker.
-                let pane = link_for_resize.pane();
-                let writer = Arc::clone(&link_for_resize.writer);
+                let link = Arc::clone(&link_for_resize);
                 // A failed write is the drain's to notice.
                 let _ = tokio::task::spawn_blocking(move || {
-                    let mut guard = writer.lock();
+                    let mut guard = link.writer.lock();
+                    // Read under the lock: see the drain's claim after a move.
+                    let pane = link.pane();
                     let stream = guard
                         .as_mut()
                         .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
@@ -583,6 +633,9 @@ impl SessionFactory for MuxSessionFactory {
         // The daemon owns the pane: teardown only detaches this mirror.
         self.pipes.write().remove(session_id);
         if let Some(link) = self.sessions.write().remove(session_id) {
+            if link.alive.load(Ordering::Relaxed) {
+                let _ = link.closed_at.set(Instant::now());
+            }
             link.closed.store(true, Ordering::SeqCst);
             *link.sink.lock() = Sink::Closed;
             // The drain drops the connection (and the mirror's whole

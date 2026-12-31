@@ -8,6 +8,7 @@ use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::SessionFactory;
 use crate::streaming::session::StreamSessionState;
 use crate::terminal::Terminal;
+use std::collections::HashSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -5657,13 +5658,12 @@ fn input_sent_to_a_reading_pane_arrives_after_a_switch() {
     control
         .send(&format!("send-keys -t {reader} -l {}", "k".repeat(fill)))
         .expect("fill the tty");
-    // No write here blocks: all 80 lines together are under 4 kB, against a
-    // socket that holds 8 kB at the least (macOS). Most are unread at the
-    // switch: behind the full tty the daemon queues 16 chunks and blocks on
-    // the next.
+    // No write here blocks: behind the full tty the daemon queues and answers
+    // 16 chunks and blocks on the next, which is then unanswered at the
+    // switch.
     let chunk = [b'm'; 8];
     let mut tail = 0;
-    for _ in 0..80 {
+    for _ in 0..17 {
         writer.lock().write_all(&chunk).expect("input write");
         tail += chunk.len();
     }
@@ -5705,4 +5705,311 @@ fn a_new_mirror_on_the_alternate_screen_has_the_main_screens_keyboard_state() {
 
     let term = session.terminal.read();
     assert_eq!(term.hidden_keyboard_state(), Some((&[0][..], 5)));
+}
+
+/// r6-mirror-01: a resize written for a pane that is gone is claimed for the
+/// pane the mirror moves to.
+#[test]
+fn a_resize_refused_for_a_closing_pane_is_claimed_for_the_next_one() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let gone = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (closed, seen) = (Arc::clone(&gone), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("refresh-client -t %1 -C") {
+            closed.store(true, Ordering::SeqCst);
+            format!(
+                "{}%workspaces-changed\n",
+                crate::mux::emit_block(7, "can't find pane %1", false)
+            )
+        } else if line.starts_with("list-panes") && closed.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    session.resize_tx.send((70, 20)).expect("resize");
+
+    wait("the size claimed for the pane shown now", || {
+        (count(&log, "refresh-client -t %2 -C 70x20") == 0).then(|| log.lock().join("\n"))
+    });
+}
+
+/// r6-mirror-01: a mirror whose viewers asked for no size claims none when it
+/// moves.
+#[test]
+fn a_followed_pane_gets_no_size_claim_when_no_viewer_asked() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let switched = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (switch, seen) = (Arc::clone(&switched), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with("pane-info") && switch.load(Ordering::SeqCst) {
+            format!("%workspaces-changed\n{}", answer_for(line))
+        } else if line.starts_with("list-panes") && switch.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (_factory, server) = scripted_factory(&socket);
+    let _session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+
+    switched.store(true, Ordering::SeqCst);
+
+    // The second replay is asked for after the point where a size would go.
+    wait("the second replay", || {
+        (count(&log, "refresh-client -t %2 -G") < 2).then(|| log.lock().join("\n"))
+    });
+    let log = log.lock();
+    assert!(!log.iter().any(|line| line.contains(" -C ")), "{log:?}");
+}
+
+/// A daemon whose pane `%1` closes as `first_refused` asks for it, leaving
+/// `%2` active. Returns every command it was sent.
+fn closes_pane_1_at(
+    first_refused: &'static str,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Arc<parking_lot::Mutex<Vec<String>>>,
+) {
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let gone = AtomicBool::new(false);
+    let (dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        if line.starts_with(first_refused) && !gone.swap(true, Ordering::SeqCst) {
+            crate::mux::emit_block(7, "can't find pane %1", false)
+        } else if line.starts_with("list-panes") && gone.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    (dir, socket, log)
+}
+
+/// r6-mirror-04: a pane that closes while a workspace-active viewer connects
+/// gives way to the next one.
+#[test]
+fn a_pane_closing_during_the_dial_gives_the_next_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    for refused in ["pane-info -t %1 ", "refresh-client -t %1 "] {
+        let (_dir, socket, _log) = closes_pane_1_at(refused);
+        let (factory, _server) = scripted_factory(&socket);
+        dial(&factory, ACTIVE_WORKSPACE_SESSION_ID).expect(refused);
+        let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+        assert_eq!(link.pane(), 2, "{refused}");
+    }
+}
+
+#[test]
+fn a_dial_that_names_its_pane_is_refused_without_a_retry() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, log) = closes_pane_1_at("pane-info -t %1 ");
+    let (factory, _server) = scripted_factory(&socket);
+    let err = dial(&factory, "pane-1").expect_err("the pane is gone");
+    assert!(err.contains("can't find pane"), "{err}");
+    assert_eq!(count(&log, "pane-info -t %1 -M"), 1);
+}
+
+#[test]
+fn a_dial_with_no_pane_left_is_refused_at_once() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    for (id, asked, text) in [
+        (
+            ACTIVE_WORKSPACE_SESSION_ID,
+            "switch-client",
+            "no active workspace session",
+        ),
+        ("main", "list-panes", "the daemon has no panes"),
+    ] {
+        // Only the first answer is empty, so a dial that asked again would
+        // be admitted.
+        let answered = AtomicBool::new(false);
+        let (_dir, socket) = scripted(move |line| {
+            if line == asked && !answered.swap(true, Ordering::SeqCst) {
+                reply("")
+            } else {
+                answer_for(line)
+            }
+        });
+        let (factory, _server) = scripted_factory(&socket);
+        let err = dial(&factory, id).expect_err("nothing to show");
+        assert!(err.contains(text), "{err}");
+    }
+}
+
+/// r6-streamer-02: a paste cut by a switch is closed on its own connection,
+/// and what is typed after the way back goes behind it.
+#[test]
+fn a_paste_cut_by_a_switch_is_closed_ahead_of_later_input() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let read = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (reads, seen) = (Arc::clone(&read), Arc::clone(&log));
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            let first = seen.lock().is_empty();
+            seen.lock()
+                .push((std::thread::current().id(), line.to_string()));
+            // The first pane's program does not read yet.
+            let deadline = Instant::now() + CEILING;
+            while first && !reads.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        answer_for(line)
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let link = factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].clone();
+    let writer = session.pty_writer.read().clone().expect("a writer");
+    let show = |pane| {
+        let mut target = link.target.lock();
+        target.pane = pane;
+    };
+    let paste = [&b"\x1b[200~"[..], &[b'a'; 200 * 1024], b"\x1b[201~"].concat();
+    std::thread::scope(|scope| {
+        let pasting = scope.spawn(|| writer.lock().write_all(&paste));
+        wait("the first line of the paste", || {
+            log.lock().is_empty().then(String::new)
+        });
+        show(2);
+        assert!(pasting.join().expect("paste").is_err(), "not given up");
+        writer.lock().write_all(b"b").expect("the new pane");
+        show(1);
+        let typing = scope.spawn(|| writer.lock().write_all(b"c"));
+        read.store(true, Ordering::SeqCst);
+        typing.join().expect("typing").expect("write");
+    });
+    wait("every line", || {
+        let lines = log.lock().len();
+        (lines < 4).then(|| format!("{lines} lines"))
+    });
+    let log = log.lock();
+    let first: Vec<&str> = log
+        .iter()
+        .filter(|(_, line)| line.starts_with("send-keys -t %1 "))
+        .map(|(_, line)| line.as_str())
+        .collect();
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert!(first[0].starts_with("send-keys -t %1 -H 1b 5b 32 30 30 7e 61"));
+    assert_eq!(first[1], "send-keys -t %1 -H 1b 5b 32 30 31 7e");
+    assert_eq!(first[2], "send-keys -t %1 -H 63");
+    let connections: HashSet<_> = log
+        .iter()
+        .filter(|(_, line)| line.starts_with("send-keys -t %1 "))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(connections.len(), 1, "one connection for one pane");
+}
+
+/// r6-streamer-04: input queued before the last viewer left is still written
+/// after the teardown, for a bounded time.
+#[test]
+fn a_torn_down_mirror_still_writes_queued_input_for_a_while() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let log = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (_dir, socket) = scripted(move |line| {
+        seen.lock().push(line.to_string());
+        answer_for(line)
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let link = factory.sessions.read()["pane-1"].clone();
+    let writer = session.pty_writer.read().clone().expect("a writer");
+    // Teardown keeps a time already set: the window cannot run out on a busy
+    // machine before the write below.
+    link.closed_at
+        .set(Instant::now() + CEILING)
+        .expect("not torn down yet");
+
+    factory.teardown_session("pane-1");
+    wait("the drain to end", || {
+        link.alive
+            .load(Ordering::Relaxed)
+            .then(|| "alive".to_string())
+    });
+    writer
+        .lock()
+        .write_all(b"c")
+        .expect("queued before the end");
+    wait("the line", || {
+        (count(&log, "send-keys -t %1 -H 63") == 0).then(String::new)
+    });
+}
+
+/// r6-streamer-04: a torn-down mirror gives up input that its program does
+/// not take.
+#[test]
+fn a_torn_down_mirror_gives_up_input_that_is_never_taken() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&asked);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("send-keys") {
+            // Never answered.
+            seen.store(true, Ordering::SeqCst);
+            String::new()
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, server) = scripted_factory(&socket);
+    let session = mirror_session(&server, "pane-1");
+    let writer = session.pty_writer.read().clone().expect("a writer");
+    writer.lock().write_all(b"a").expect("the first line");
+    wait("the first line", || {
+        (!asked.load(Ordering::SeqCst)).then(String::new)
+    });
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(writer.lock().write_all(b"b")));
+    factory.teardown_session("pane-1");
+    let result = result.recv_timeout(CEILING).expect("the write never ended");
+    assert_eq!(
+        result.expect_err("nothing took it").kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+}
+
+/// r6-mirror-04: the retry window opens at the first refusal, so a slow first
+/// attempt is still retried.
+#[test]
+fn a_pane_refused_late_in_the_dial_is_still_retried() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let gone = AtomicBool::new(false);
+    let (_dir, socket) = scripted(move |line| {
+        if line.starts_with("pane-info -t %1 ") && !gone.swap(true, Ordering::SeqCst) {
+            // The daemon takes the whole window to answer.
+            std::thread::sleep(super::mirror::RESOLVE_WINDOW);
+            crate::mux::emit_block(7, "can't find pane %1", false)
+        } else if line.starts_with("list-panes") && gone.load(Ordering::SeqCst) {
+            reply("%2 0 *")
+        } else {
+            answer_for(line)
+        }
+    });
+    let (factory, _server) = scripted_factory(&socket);
+    dial(&factory, ACTIVE_WORKSPACE_SESSION_ID).expect("the next pane");
+    assert_eq!(
+        factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].pane(),
+        2
+    );
 }

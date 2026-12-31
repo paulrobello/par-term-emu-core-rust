@@ -19,7 +19,8 @@ use crate::streaming::session::RESIZE_UNIT;
 use crate::streaming::watcher_common::{next_backoff, BACKOFF_INITIAL, BACKOFF_STABLE};
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
-use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 #[cfg(test)]
@@ -91,50 +92,64 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
 }
 
 /// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on
-/// its own daemon connection, opened by the first input. Hex bypasses the
-/// command grammar's quoting entirely. The pane is read at write time so a
-/// `workspace-active` mirror's input follows its retarget; one write() call
-/// stays on one pane even across a mid-paste switch.
+/// its own daemon connections, one for each pane, opened by the first input.
+/// Hex bypasses the command grammar's quoting entirely. The pane is read at
+/// write time so a `workspace-active` mirror's input follows its retarget; one
+/// write() call stays on one pane even across a mid-paste switch.
 ///
-/// Each pane has a connection of its own: a send to a program that does not
-/// read blocks the daemon's side of it, which must not delay the next pane. A
-/// send still blocked at the switch is given up.
+/// A send to a program that does not read blocks the daemon's side of its
+/// connection, which must not delay another pane: a send still waiting at the
+/// switch is given up. The connection is kept until it is answered, so that a
+/// pane shown again gets later input behind what was already sent.
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
     pub(super) socket: PathBuf,
-    /// The connection and the pane it has been sending to.
-    pub(super) conn: Option<(u32, InputConn)>,
+    pub(super) conns: HashMap<u32, InputConn>,
 }
+
+/// Whether `sent` ends inside a bracketed paste.
+fn paste_is_open(sent: &[u8]) -> bool {
+    let last = |marker: &[u8]| sent.windows(marker.len()).rposition(|w| w == marker);
+    last(b"\x1b[200~") > last(PASTE_END)
+}
+
+const PASTE_END: &[u8] = b"\x1b[201~";
 
 impl Write for SendKeysWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let link = &self.link;
         let pane = link.pane();
-        let gone = || {
-            link.closed.load(Ordering::Relaxed)
-                || !link.alive.load(Ordering::Relaxed)
-                || link.pane() != pane
-        };
+        let gone = || link.refuses_input() || link.pane() != pane;
         if gone() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        self.conn.take_if(|(sends_to, _)| *sends_to != pane);
-        let conn = match &mut self.conn {
-            Some((_, conn)) => conn,
-            none => {
+        self.conns
+            .retain(|&to, conn| !conn.is_broken() && (to == pane || !conn.is_idle()));
+        let conn = match self.conns.entry(pane) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
                 let conn = InputConn::open(&self.socket)?;
                 if conn.daemon != link.daemon {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                &mut none.insert((pane, conn)).1
+                entry.insert(conn)
             }
         };
-        for chunk in buf.chunks(INPUT_CHUNK) {
-            let mut line = send_keys_line(pane, chunk);
+        let line_for = |bytes: &[u8]| {
+            let mut line = send_keys_line(pane, bytes);
             line.push('\n');
-            if let Err(err) = conn.send(line.as_bytes(), gone) {
-                // Part of a line may be out: the connection is done for.
-                self.conn = None;
+            line
+        };
+        for (index, chunk) in buf.chunks(INPUT_CHUNK).enumerate() {
+            if let Err(err) = conn.send(line_for(chunk).as_bytes(), gone) {
+                // A program left inside a paste takes what is typed later for
+                // pasted text. The marker goes behind what was sent.
+                if !conn.is_broken() && paste_is_open(&buf[..index * INPUT_CHUNK]) {
+                    let _ = conn.queue(line_for(PASTE_END).as_bytes(), || true);
+                }
+                if conn.is_broken() {
+                    self.conns.remove(&pane);
+                }
                 return Err(err);
             }
         }
@@ -847,8 +862,24 @@ impl Drain {
         // the replay below, which then covers what came in between. A failed
         // write ends the drain at its next poll.
         let _ = query_viewer_status(&self.link);
+        // A resize written for the pane left behind was refused. Claimed
+        // ahead of the replay, which then has the size.
+        self.claim_viewer_size();
         let stamped = self.link.output_fence.lock().is_some();
         self.reseed.replaced(Instant::now(), stamped);
+    }
+
+    /// Claim the size a viewer last asked for on the pane shown now. Size and
+    /// pane are read under the writer lock, as the resize task reads the pane,
+    /// so the last claim written is the newest size.
+    fn claim_viewer_size(&self) {
+        let mut guard = self.link.writer.lock();
+        let size = *self.link.viewer_size.lock();
+        if let (Some(writer), Some((cols, rows))) = (guard.as_mut(), size) {
+            let pane = self.link.pane();
+            // A failed write shows at the next poll.
+            let _ = writeln!(writer, "refresh-client -t %{pane} -C {cols}x{rows}");
+        }
     }
 
     /// Apply one `%output` to the mirror terminal and forward it, with its
@@ -1011,7 +1042,8 @@ impl Drain {
                 .fetch_add(text.len() as u64, Ordering::Release);
             send_chunk(link, OutputChunk::plain(text));
         }
-        link.alive.store(false, Ordering::Relaxed);
+        // Pairs with the load in `MirrorLink::refuses_input`.
+        link.alive.store(false, Ordering::Release);
         link.writer.lock().take();
         if !link.closed.load(Ordering::Relaxed) {
             if let Some(server) = self.server.as_ref().and_then(std::sync::Weak::upgrade) {
@@ -1363,6 +1395,7 @@ pub(super) mod tests {
             pending_utf8: Mutex::new(Vec::new()),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Buffering(Vec::new())),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
@@ -1588,6 +1621,7 @@ pub(super) mod tests {
             viewer_size: Default::default(),
             alive: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            closed_at: Default::default(),
             sink: Mutex::new(Sink::Closed),
             pending_utf8: Mutex::new(Vec::new()),
             sent_images: Mutex::new(HashSet::new()),
