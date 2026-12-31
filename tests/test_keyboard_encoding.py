@@ -148,3 +148,12 @@ def test_kitty_unknown_key_encodes_to_nothing(term):
     term.set_keyboard_flags(1)
     assert term.encode_key(0, 0) == b""
     assert term.encode_key(57437, CTRL) == b""
+
+
+def test_undrained_host_query_answers_are_bounded():
+    term = Terminal(80, 24)
+    for _ in range(20_000):
+        term.query_default_fg()
+    replies = term.drain_responses()
+    assert 0 < len(replies) <= 64 * 1024
+    assert replies.endswith(b"\x1b\\")

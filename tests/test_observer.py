@@ -316,3 +316,25 @@ def test_callback_exit_propagates_from_an_explicit_flush() -> None:
     term.process(b"\x07")
     with pytest.raises(SystemExit):
         term.flush_synchronized_updates()
+
+
+def test_process_is_not_refused_while_an_async_observer_is_added(monkeypatch):
+    """asyncio calls can switch threads; the terminal must not be borrowed then."""
+    term = Terminal(80, 24)
+    real_queue = asyncio.Queue
+    real_loop = asyncio.get_running_loop
+
+    def queue():
+        term.process(b"one ")
+        return real_queue()
+
+    def running_loop():
+        term.process(b"two")
+        return real_loop()
+
+    monkeypatch.setattr(asyncio, "Queue", queue)
+    monkeypatch.setattr(asyncio, "get_running_loop", running_loop)
+    observer_id, _queue = term.add_async_observer()
+
+    assert "one two" in term.content()
+    assert term.remove_observer(observer_id)

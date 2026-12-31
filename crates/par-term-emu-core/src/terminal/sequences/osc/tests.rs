@@ -18,8 +18,28 @@ fn test_parse_color_spec_rgb_format() {
         Some((18, 52, 86))
     );
 
-    // Single hex digit (should be padded)
-    assert_eq!(Terminal::parse_color_spec("rgb:F/0/A"), Some((240, 0, 160)));
+    // One digit is scaled, as in X11: f is full intensity.
+    assert_eq!(Terminal::parse_color_spec("rgb:F/0/A"), Some((255, 0, 170)));
+    // Two to four digits give their first two.
+    assert_eq!(
+        Terminal::parse_color_spec("rgb:12f/1200/abcd"),
+        Some((18, 18, 171))
+    );
+    for bad in [
+        "rgb:12345/00/00",
+        "rgb://00",
+        "rgb:00//00",
+        "rgb:00/00/",
+        "rgb:+f/00/00",
+        "rgb:-0/00/00",
+        "rgb:00/+1/00",
+        "rgb:1g/00/00",
+        "#+f0000",
+        "#00+f00",
+        "#0000-0",
+    ] {
+        assert_eq!(Terminal::parse_color_spec(bad), None, "{bad}");
+    }
 }
 
 #[test]

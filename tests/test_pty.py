@@ -13,7 +13,14 @@ import time
 
 import pytest
 from conftest import WAIT, wait_for
-from par_term_emu_core_rust import PtyTerminal
+from par_term_emu_core_rust import (
+    CursorStyle,
+    MouseEncoding,
+    PtyTerminal,
+    Terminal,
+    pty_encode_key,
+    pty_mouse_encoding,
+)
 
 
 def test_import_pty_terminal():
@@ -1202,3 +1209,233 @@ sys.exit(code)
 """,
         WAIT + 20,
     )
+
+
+# A child that writes the first half of something, waits for a file, writes the
+# second half, and saves everything typed into it.
+SPLIT_CHILD = """
+import os, select, sys, time, tty
+tty.setraw(0)
+first, second, go, out = sys.argv[1:]
+typed = b""
+
+def read(seconds):
+    global typed
+    if select.select([0], [], [], seconds)[0]:
+        typed += os.read(0, 4096)
+
+os.write(1, b"READY" + bytes.fromhex(first))
+while not os.path.exists(go):
+    read(0.02)
+os.write(1, bytes.fromhex(second))
+# The test types this marker after the call under test.
+while b"END" not in typed:
+    read(0.02)
+open(out, "wb").write(typed)
+os.write(1, b"\\r\\nDONE")
+"""
+
+SPLITS = {
+    "title": (b"\x1b]0;my ti", b"tle\x07end"),
+    "colour": (b"\x1b[38;2;1;2", b";3mred"),
+    "character": (b"\xe2\x82", b"\xacuro"),
+}
+
+
+def _split_output(tmp_path, split, act):
+    """Run `act` while the child has written half of `split`."""
+    first, second = SPLITS[split]
+    script, go, out = tmp_path / "split.py", tmp_path / "go", tmp_path / "out"
+    script.write_text(SPLIT_CHILD)
+    term = PtyTerminal(60, 6)
+    term.spawn(
+        sys.executable, args=[str(script), first.hex(), second.hex(), str(go), str(out)]
+    )
+    try:
+        assert term.wait_for_text("READY", timeout=WAIT)
+        # READY and the half are one write, applied under one terminal lock.
+        act(term)
+        go.touch()
+        term.write(b"END")
+        assert term.wait_for_text("DONE", timeout=WAIT)
+        return (
+            term.content().split("\n")[0].rstrip(),
+            term.title(),
+            out.read_bytes(),
+            term.drain_responses(),
+        )
+    finally:
+        term.kill()
+
+
+HOST_CALLS = {
+    "set_cursor_style": lambda t: t.set_cursor_style(CursorStyle.SteadyBar),
+    "set_keyboard_flags": lambda t: t.set_keyboard_flags(0),
+    "report_keyboard_flags": lambda t: t.set_keyboard_flags(0, 3),
+    "query_keyboard_flags": lambda t: t.query_keyboard_flags(),
+    "push_keyboard_flags": lambda t: t.push_keyboard_flags(0),
+    "pop_keyboard_flags": lambda t: t.pop_keyboard_flags(),
+    "query_default_fg": lambda t: t.query_default_fg(),
+    "query_default_bg": lambda t: t.query_default_bg(),
+    "query_cursor_color": lambda t: t.query_cursor_color(),
+}
+
+HOST_REPLIES = {
+    "report_keyboard_flags": b"\x1b[?0u",
+    "query_keyboard_flags": b"\x1b[?0u",
+    "query_default_fg": b"\x1b]10;rgb:",
+    "query_default_bg": b"\x1b]11;rgb:",
+    "query_cursor_color": b"\x1b]12;rgb:",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+@pytest.mark.parametrize("split", sorted(SPLITS))
+@pytest.mark.parametrize("call", sorted(HOST_CALLS))
+def test_host_calls_do_not_enter_the_childs_output(tmp_path, split, call):
+    screen, title, typed, replies = _split_output(tmp_path, split, HOST_CALLS[call])
+
+    want = {
+        "title": ("READYend", "my title"),
+        "colour": ("READYred", ""),
+        "character": ("READY\u20acuro", ""),
+    }[split]
+    assert (screen, title) == want
+    assert typed == b"END", "an answer to the host was typed into the child"
+    reply = HOST_REPLIES.get(call)
+    if reply is None:
+        assert replies == b""
+    else:
+        assert replies.startswith(reply)
+
+
+def test_host_answers_are_drained_once_and_bounded():
+    term = PtyTerminal(80, 24)
+    assert not term.has_pending_responses()
+    term.query_keyboard_flags()
+    assert term.has_pending_responses()
+    assert term.drain_responses() == b"\x1b[?0u"
+    assert not term.has_pending_responses()
+    for _ in range(20_000):
+        term.query_default_fg()
+    assert 0 < len(term.drain_responses()) <= 64 * 1024
+
+
+def test_host_keyboard_stack_calls():
+    term = PtyTerminal(80, 24)
+    term.set_keyboard_flags(1)
+    term.push_keyboard_flags(2)
+    term.set_keyboard_flags(4, 2)
+    assert term.keyboard_flags() == 6
+    term.pop_keyboard_flags(0)
+    assert term.keyboard_flags() == 1
+    term.pop_keyboard_flags(2**62)
+    assert term.keyboard_flags() == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_a_query_of_the_child_is_answered_to_the_child():
+    term = PtyTerminal(80, 24)
+    term.spawn(
+        "/bin/sh",
+        args=[
+            "-c",
+            "stty raw -echo; printf '\\033[?u'; dd bs=1 count=5 2>/dev/null | od -c; sleep 30",
+        ],
+    )
+    try:
+        assert term.wait_for_text("?   0   u", timeout=WAIT)
+        assert term.drain_responses() == b""
+    finally:
+        term.kill()
+
+
+# The child asks for an upload and reads the answer without output of its own.
+UPLOAD_CHILD = """
+import os, select, sys, tty
+tty.setraw(0)
+os.write(1, b"ASKING\\x1b]1337;RequestUpload=format=tgz\\x07")
+answer = b""
+while not (answer.endswith(b"\\n\\n") or b"\\x03" in answer):
+    if select.select([0], [], [], 0.05)[0]:
+        answer += os.read(0, 4096)
+os.write(1, b"\\r\\nGOT " + repr(answer).encode())
+import time
+time.sleep(30)
+"""
+
+
+def _upload(answer, expected):
+    term = PtyTerminal(80, 24)
+    term.spawn(sys.executable, args=["-c", UPLOAD_CHILD])
+    try:
+        assert term.wait_for_text("ASKING", timeout=WAIT)
+        answer(term)
+        assert term.wait_for_text(f"GOT {expected!r}", timeout=WAIT), term.content()
+        assert not term.has_pending_responses()
+    finally:
+        term.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_send_upload_data_reaches_a_waiting_child():
+    _upload(lambda t: t.send_upload_data(b"hi"), b"ok\naGk=\n\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_cancel_upload_reaches_a_waiting_child():
+    _upload(lambda t: t.cancel_upload(), b"\x03")
+
+
+def test_upload_answer_before_a_spawn_raises_like_write():
+    term = PtyTerminal(80, 24)
+    with pytest.raises(RuntimeError) as write_error:
+        term.write(b"x")
+    for call in (lambda: term.send_upload_data(b"hi"), term.cancel_upload):
+        with pytest.raises(type(write_error.value), match=str(write_error.value)):
+            call()
+    assert not term.has_pending_responses()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.resize(20, 6),
+        lambda t: t.resize_pixels(20, 6, 200, 120),
+        lambda t: t.clear_graphics(),
+    ],
+    ids=["resize", "resize_pixels", "clear_graphics"],
+)
+def test_host_content_changes_advance_the_update_generation(change):
+    # No child, so only the call under test can raise the counter.
+    term = PtyTerminal(40, 6)
+    before = term.update_generation()
+    change(term)
+    assert term.has_updates_since(before)
+    assert term.wait_for_update(before, timeout=WAIT) is not None
+
+
+def test_pty_encode_key_follows_the_childs_modes():
+    term = PtyTerminal(80, 24)
+    assert pty_encode_key(term, 57430, 0) == b"\x1b[A"
+    assert pty_encode_key(term, 1, 4, ord("c")) == b"\x03"
+    assert pty_encode_key(term, 1, 2, ord("f")) == b"\x1bf"
+    assert pty_encode_key(term, 1, 2, ord("f"), left_option=0) == b"f"
+    assert pty_mouse_encoding(term) == MouseEncoding.Default
+    with pytest.raises(TypeError):
+        pty_encode_key(Terminal(80, 24), 57430, 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_pty_key_and_mouse_encoding_read_the_childs_terminal():
+    term = PtyTerminal(80, 24)
+    term.spawn(
+        "/bin/sh", args=["-c", "printf '\\033[?1h\\033[?1006hREADY'; exec sleep 30"]
+    )
+    try:
+        assert term.wait_for_text("READY", timeout=WAIT)
+        assert pty_encode_key(term, 57430, 0) == b"\x1bOA"
+        assert pty_mouse_encoding(term) == MouseEncoding.Sgr
+        assert not term.has_pending_responses()
+    finally:
+        term.kill()

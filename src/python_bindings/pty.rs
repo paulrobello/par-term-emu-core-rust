@@ -56,7 +56,13 @@ pub struct PyPtyTerminal {
     spawner_pid: AtomicU32,
     /// Terminal writes that do not wait for `inner`.
     writer: pty_session::TerminalWriter,
+    /// Answers to the host's own queries. The terminal's response buffer is
+    /// not used: the reader types it into the child.
+    host_replies: parking_lot::Mutex<Vec<u8>>,
 }
+
+/// cap: Answers to a PtyTerminal host's own queries kept until drain_responses()
+const HOST_REPLIES_MAX: usize = 64 * 1024;
 
 impl PyPtyTerminal {
     /// Lock the session, releasing the GIL while another thread holds it:
@@ -119,6 +125,36 @@ impl PyPtyTerminal {
             }
             Python::attach(|py| py.detach(|| std::thread::sleep(wait)));
         }
+    }
+
+    // The per-type halves of the shared macros; `PyTerminal` differs.
+
+    /// An answer that does not fit whole is dropped.
+    fn push_host_reply(&self, reply: &[u8]) {
+        let mut replies = self.host_replies.lock();
+        if replies.len() + reply.len() <= HOST_REPLIES_MAX {
+            replies.extend_from_slice(reply);
+        }
+    }
+
+    /// The host's answers, then what the terminal holds.
+    fn take_responses(&self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut *self.host_replies.lock());
+        out.extend(self.term_mut().drain_responses());
+        out
+    }
+
+    fn responses_pending(&self) -> bool {
+        !self.host_replies.lock().is_empty() || self.terminal.read().has_pending_responses()
+    }
+
+    fn answer_upload(&self, py: pyo3::Python<'_>, answer: &[u8]) -> PyResult<()> {
+        let input = self.session().input_handle();
+        write_pty(py, input, &[answer])
+    }
+
+    fn content_changed(&self) {
+        self.session().mark_content_changed();
     }
 }
 
@@ -269,8 +305,12 @@ impl crate::python_bindings::common::PixelResize for PyPtyTerminal {
         let height = to_u16("pixel_height", pixel_height)?;
         let inner = &slf.get().inner;
         // The resize locks the terminal, so no GIL.
-        slf.py()
-            .detach(move || inner.lock().resize_with_pixels(cols, rows, width, height))?;
+        slf.py().detach(move || {
+            let mut session = inner.lock();
+            session.resize_with_pixels(cols, rows, width, height)?;
+            session.mark_content_changed();
+            Ok::<_, crate::pty_error::PtyError>(())
+        })?;
         // The PTY session dispatches its own observers.
         Ok(None)
     }
@@ -321,6 +361,7 @@ impl PyPtyTerminal {
             writer: inner.terminal_writer(),
             inner: parking_lot::Mutex::new(inner),
             spawner_pid: AtomicU32::new(0),
+            host_replies: parking_lot::Mutex::new(Vec::new()),
         })
     }
 
@@ -466,7 +507,12 @@ impl PyPtyTerminal {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
         let (cols, rows) = (to_u16("cols", cols)?, to_u16("rows", rows)?);
         // The resize locks the terminal, so no GIL.
-        py.detach(|| self.inner.lock().resize(cols, rows))?;
+        py.detach(|| {
+            let mut session = self.inner.lock();
+            session.resize(cols, rows)?;
+            session.mark_content_changed();
+            Ok::<_, crate::pty_error::PtyError>(())
+        })?;
         Ok(())
     }
 
@@ -646,6 +692,12 @@ impl PyPtyTerminal {
     ///
     /// This number is incremented every time the terminal content changes.
     /// Useful for detecting when to redraw in event loops.
+    ///
+    /// It rises when output of the child is applied and when resize(),
+    /// resize_pixels(), clear_graphics() or a flush of held synchronized
+    /// output changes the content. It also rises once when the child's output
+    /// ends, so a poller sees the exit. Colour setters and other host settings
+    /// do not raise it: redraw after those yourself.
     ///
     /// Returns:
     ///     The current generation number
@@ -986,10 +1038,10 @@ impl PyPtyTerminal {
 
     // pop_keyboard_flags: provided by impl_terminal_exports! (ARC-007)
 
-    /// Force set keyboard protocol flags directly (bypasses protocol sequences)
+    /// Force set keyboard protocol flags directly
     ///
-    /// Unlike set_keyboard_flags() which sends CSI sequences to the application,
-    /// this method directly modifies the terminal's internal keyboard_flags state.
+    /// Sets the flags on the terminal, with the same effect as
+    /// set_keyboard_flags(flags).
     /// Useful for resetting stuck keyboard protocol when applications fail to
     /// properly disable it on exit.
     ///
@@ -1995,6 +2047,53 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Encode a key event for the program a `PtyTerminal` runs: the bytes of
+/// `Terminal.encode_key` under this terminal's negotiated input modes.
+///
+/// Nothing is written to the PTY; pass the result to `write()`.
+///
+/// Args:
+///     terminal: The terminal whose modes apply.
+///     key: TERM_KEY_* value, as for `Terminal.encode_key`.
+///     modifiers: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64.
+///     codepoint: The typed or base character for character keys.
+///     left_option: 0 normal, 1 meta, 2 esc.
+///     right_option: 0 normal, 1 meta, 2 esc.
+///
+/// Returns:
+///     bytes: Empty when the key has no encoding.
+#[pyfunction]
+#[pyo3(signature = (terminal, key, modifiers, codepoint = 0, left_option = 2, right_option = 2))]
+pub fn pty_encode_key(
+    terminal: &PyPtyTerminal,
+    key: u16,
+    modifiers: u8,
+    codepoint: u32,
+    left_option: u8,
+    right_option: u8,
+) -> Vec<u8> {
+    crate::python_bindings::terminal::input_api::encode_key_for(
+        &terminal.terminal.read(),
+        key,
+        modifiers,
+        codepoint,
+        left_option,
+        right_option,
+    )
+}
+
+/// The mouse report encoding the program of a `PtyTerminal` selected.
+///
+/// Args:
+///     terminal: The terminal to read.
+///
+/// Returns:
+///     MouseEncoding: Default, Utf8, Sgr or Urxvt.
+#[pyfunction]
+pub fn pty_mouse_encoding(terminal: &PyPtyTerminal) -> super::enums::PyMouseEncoding {
+    terminal.terminal.read().mouse_encoding().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2016,6 +2115,7 @@ mod tests {
             writer: inner.terminal_writer(),
             inner: parking_lot::Mutex::new(inner),
             spawner_pid: AtomicU32::new(0),
+            host_replies: parking_lot::Mutex::new(Vec::new()),
         };
         term.term_mut().process(b"\x1b[5;10H");
         assert_eq!(term.inner.lock().cursor_position(), (9, 4));

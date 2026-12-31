@@ -167,7 +167,7 @@ impl PyTerminal {
     ///     80
     #[pyo3(signature = (scope="visible", max_commands=10))]
     fn get_semantic_snapshot(
-        &self,
+        slf: &Bound<'_, Self>,
         scope: &str,
         max_commands: usize,
     ) -> PyResult<pyo3::Py<pyo3::types::PyDict>> {
@@ -184,7 +184,12 @@ impl PyTerminal {
             }
         };
 
-        let snapshot = self.inner.get_semantic_snapshot(snapshot_scope);
+        // The borrow ends here: `json.loads` can switch threads, and
+        // `process()` in another one would be refused.
+        let snapshot = slf
+            .try_borrow()?
+            .inner
+            .get_semantic_snapshot(snapshot_scope);
         let json = serde_json::to_string(&snapshot)
             .map_err(|e| PyRuntimeError::new_err(format!("Serialization failed: {}", e)))?;
 

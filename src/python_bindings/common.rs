@@ -665,7 +665,7 @@ macro_rules! impl_terminal_state_setters {
 
             /// Set cursor style (DECSCUSR)
             ///
-            /// This is equivalent to sending CSI <n> SP q escape sequence.
+            /// Has the effect of the CSI <n> SP q escape sequence.
             ///
             /// Args:
             ///     style: CursorStyle enum value (e.g., CursorStyle.BlinkingBlock)
@@ -673,20 +673,16 @@ macro_rules! impl_terminal_state_setters {
                 & $($m)? self,
                 style: $crate::python_bindings::enums::PyCursorStyle,
             ) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                // Send DECSCUSR escape sequence (CSI <n> SP q)
-                let sequence = format!(
-                    "\x1b[{} q",
-                    match style {
-                        $crate::python_bindings::enums::PyCursorStyle::BlinkingBlock => 1,
-                        $crate::python_bindings::enums::PyCursorStyle::SteadyBlock => 2,
-                        $crate::python_bindings::enums::PyCursorStyle::BlinkingUnderline => 3,
-                        $crate::python_bindings::enums::PyCursorStyle::SteadyUnderline => 4,
-                        $crate::python_bindings::enums::PyCursorStyle::BlinkingBar => 5,
-                        $crate::python_bindings::enums::PyCursorStyle::SteadyBar => 6,
-                    }
-                );
-                t.process(sequence.as_bytes());
+                // Set directly: bytes fed to the parser would land inside a
+                // sequence the program has half written.
+                self.term_mut().set_cursor_style(match style {
+                        $crate::python_bindings::enums::PyCursorStyle::BlinkingBlock => crate::cursor::CursorStyle::BlinkingBlock,
+                        $crate::python_bindings::enums::PyCursorStyle::SteadyBlock => crate::cursor::CursorStyle::SteadyBlock,
+                        $crate::python_bindings::enums::PyCursorStyle::BlinkingUnderline => crate::cursor::CursorStyle::BlinkingUnderline,
+                        $crate::python_bindings::enums::PyCursorStyle::SteadyUnderline => crate::cursor::CursorStyle::SteadyUnderline,
+                        $crate::python_bindings::enums::PyCursorStyle::BlinkingBar => crate::cursor::CursorStyle::BlinkingBar,
+                        $crate::python_bindings::enums::PyCursorStyle::SteadyBar => crate::cursor::CursorStyle::SteadyBar,
+                });
                 Ok(())
             }
 
@@ -924,8 +920,9 @@ macro_rules! impl_terminal_sixel_graphics {
 
             /// Clear all graphics
             fn clear_graphics(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.clear_graphics();
+                // A statement of its own: the terminal is unlocked after it.
+                self.term_mut().clear_graphics();
+                self.content_changed();
                 Ok(())
             }
 
@@ -1244,8 +1241,7 @@ macro_rules! impl_terminal_progress_notifications {
             /// Returns:
             ///     Bytes containing all pending responses
             fn drain_responses(& $($m)? self) -> pyo3::PyResult<Vec<u8>> {
-                let mut t = self.term_mut();
-                Ok(t.drain_responses())
+                Ok(self.take_responses())
             }
 
             /// Check if there are pending device query responses
@@ -1253,8 +1249,7 @@ macro_rules! impl_terminal_progress_notifications {
             /// Returns:
             ///     True if there are responses waiting to be retrieved
             fn has_pending_responses(&self) -> pyo3::PyResult<bool> {
-                let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
-                Ok(t.has_pending_responses())
+                Ok(self.responses_pending())
             }
 
             /// Check if there are pending notifications
@@ -2227,21 +2222,25 @@ macro_rules! impl_terminal_file_transfer {
 
             /// Send upload data in response to an UploadRequested event
             ///
+            /// A PtyTerminal writes the answer to the child, as write() does,
+            /// and raises like it before a spawn. A Terminal puts it in
+            /// drain_responses().
+            ///
             /// Args:
             ///     data: Raw file data bytes to upload
             #[pyo3(text_signature = "($self, data)")]
-            fn send_upload_data(& $($m)? self, data: &[u8]) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.send_upload_data(data);
-                Ok(())
+            fn send_upload_data(
+                & $($m)? self,
+                py: pyo3::Python<'_>,
+                data: &[u8],
+            ) -> pyo3::PyResult<()> {
+                self.answer_upload(py, &crate::terminal::file_transfer::upload_response(data))
             }
 
             /// Cancel an upload request
             #[pyo3(text_signature = "($self)")]
-            fn cancel_upload(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.cancel_upload();
-                Ok(())
+            fn cancel_upload(& $($m)? self, py: pyo3::Python<'_>) -> pyo3::PyResult<()> {
+                self.answer_upload(py, &[crate::terminal::file_transfer::UPLOAD_CANCEL])
             }
 
             /// Set the maximum allowed file transfer size in bytes
@@ -2579,22 +2578,38 @@ macro_rules! impl_terminal_exports {
             ///         them without changing; any other value replaces (default: 1).
             ///         Pass flags=0 to disable.
             ///
-            /// Sends: CSI = flags ; mode u
+            /// Has the effect of CSI = flags ; mode u. The report of mode 3 is
+            /// returned by drain_responses().
             #[pyo3(signature = (flags, mode=1))]
             fn set_keyboard_flags(& $($m)? self, flags: u16, mode: u8) -> pyo3::PyResult<()> {
-                let sequence = format!("\x1b[={};{}u", flags, mode);
-                let mut t = self.term_mut();
-                t.process(sequence.as_bytes());
+                let report = {
+                    let mut t = self.term_mut();
+                    match mode {
+                        3 => Some(t.keyboard_flags_reply()),
+                        2 => {
+                            let added = t.keyboard_flags() | flags;
+                            t.set_keyboard_flags(added);
+                            None
+                        }
+                        _ => {
+                            t.set_keyboard_flags(flags);
+                            None
+                        }
+                    }
+                };
+                if let Some(report) = report {
+                    self.push_host_reply(report.as_bytes());
+                }
                 Ok(())
             }
 
             /// Query current keyboard flags (Kitty keyboard protocol)
             ///
             /// Returns:
-            ///     Query sequence sent to terminal (response will be in drain_responses())
+            ///     None. The answer (CSI ? flags u) is returned by drain_responses()
             fn query_keyboard_flags(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.process(b"\x1b[?u");
+                let reply = self.term_mut().keyboard_flags_reply();
+                self.push_host_reply(reply.as_bytes());
                 Ok(())
             }
 
@@ -2603,11 +2618,9 @@ macro_rules! impl_terminal_exports {
             /// Args:
             ///     flags: New flags to set
             ///
-            /// Sends: CSI > flags u
+            /// Has the effect of CSI > flags u.
             fn push_keyboard_flags(& $($m)? self, flags: u16) -> pyo3::PyResult<()> {
-                let sequence = format!("\x1b[>{}u", flags);
-                let mut t = self.term_mut();
-                t.process(sequence.as_bytes());
+                self.term_mut().push_keyboard_flags(flags);
                 Ok(())
             }
 
@@ -2616,42 +2629,50 @@ macro_rules! impl_terminal_exports {
             /// Args:
             ///     count: Number of flags to pop from stack (default: 1)
             ///
-            /// Sends: CSI < count u
+            /// Has the effect of CSI < count u: 0 pops one entry, and a pop
+            /// that finds no entry resets the flags.
             #[pyo3(signature = (count=1))]
             fn pop_keyboard_flags(& $($m)? self, count: usize) -> pyo3::PyResult<()> {
-                let sequence = format!("\x1b[<{}u", count);
                 let mut t = self.term_mut();
-                t.process(sequence.as_bytes());
+                // One past the stack already resets the flags.
+                let count = count.clamp(1, t.keyboard_stack().len() + 1);
+                t.pop_keyboard_flags(count);
                 Ok(())
             }
 
             /// Query default foreground color (OSC 10)
             ///
-            /// Sends OSC 10 ; ? ST query and returns response in drain_responses().
+            /// Answers as an OSC 10 ; ? ST query would, in drain_responses().
             /// Response format: ESC ] 10 ; rgb:rrrr/gggg/bbbb ESC \
             fn query_default_fg(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.process(b"\x1b]10;?\x1b\\");
+                let reply = self.term_mut().dynamic_color_reply("10");
+                if let Some(reply) = reply {
+                    self.push_host_reply(reply.as_bytes());
+                }
                 Ok(())
             }
 
             /// Query default background color (OSC 11)
             ///
-            /// Sends OSC 11 ; ? ST query and returns response in drain_responses().
+            /// Answers as an OSC 11 ; ? ST query would, in drain_responses().
             /// Response format: ESC ] 11 ; rgb:rrrr/gggg/bbbb ESC \
             fn query_default_bg(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.process(b"\x1b]11;?\x1b\\");
+                let reply = self.term_mut().dynamic_color_reply("11");
+                if let Some(reply) = reply {
+                    self.push_host_reply(reply.as_bytes());
+                }
                 Ok(())
             }
 
             /// Query cursor color (OSC 12)
             ///
-            /// Sends OSC 12 ; ? ST query and returns response in drain_responses().
+            /// Answers as an OSC 12 ; ? ST query would, in drain_responses().
             /// Response format: ESC ] 12 ; rgb:rrrr/gggg/bbbb ESC \
             fn query_cursor_color(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.process(b"\x1b]12;?\x1b\\");
+                let reply = self.term_mut().dynamic_color_reply("12");
+                if let Some(reply) = reply {
+                    self.push_host_reply(reply.as_bytes());
+                }
                 Ok(())
             }
 
@@ -2743,8 +2764,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     System emoji/CJK fonts are automatically used as fallback when available.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -2890,8 +2911,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     System emoji/CJK fonts are automatically used as fallback when available.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -2989,8 +3010,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     scrollback_offset: Lines to scroll back from current position.
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized
@@ -3013,8 +3034,8 @@ macro_rules! impl_terminal_screenshot_methods {
             /// Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
             ///
             /// Raises:
-            ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///     ValueError: If a setting is out of range (font_size 1-512,
+            ///         padding up to 4096, 100 million
             ///         pixels for raster formats and for SVG with include_scrollback,
             ///         and 65,535 pixels per side for JPEG) or a name is not
             ///         recognized

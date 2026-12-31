@@ -269,3 +269,16 @@ class TestCancelTransfer:
         found = [t for t in completed if t["filename"] == "listed.txt"]
         assert len(found) == 1
         assert found[0]["status"] == "completed"
+
+
+def test_send_upload_data_from_an_upload_requested_observer():
+    term = Terminal(80, 24)
+
+    def observer(event):
+        if event["type"] == "upload_requested":
+            term.send_upload_data(b"hi")
+
+    term.add_observer(observer)
+    term.process(b"\x1b]1337;RequestUpload=format=tgz\x07")
+
+    assert term.drain_responses() == b"ok\naGk=\n\n"

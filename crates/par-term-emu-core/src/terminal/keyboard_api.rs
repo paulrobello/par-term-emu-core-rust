@@ -56,6 +56,12 @@ impl Terminal {
         self.keyboard_state.keyboard_flags = flags;
     }
 
+    /// What the program is answered when it queries the keyboard flags
+    /// (`CSI ? u`), for a host that asks without feeding the parser.
+    pub fn keyboard_flags_reply(&self) -> String {
+        flags_reply(self.keyboard_state.keyboard_flags)
+    }
+
     /// Get modifyOtherKeys mode (XTerm extension)
     /// 0 = disabled, 1 = report modifiers for special keys, 2 = report modifiers for all keys
     pub fn modify_other_keys_mode(&self) -> u8 {
@@ -67,6 +73,11 @@ impl Terminal {
         // Clamp to valid range (0-2)
         self.keyboard_state.modify_other_keys_mode = mode.min(2);
     }
+}
+
+/// The Kitty keyboard flags report, `CSI ? flags u`.
+pub(crate) fn flags_reply(flags: u16) -> String {
+    format!("\x1b[?{flags}u")
 }
 
 /// The sequences that rebuild a keyboard flag stack and the current flags on a
