@@ -265,7 +265,7 @@ impl WindowSession {
                 let command = format!("load-layout {name} -f");
                 let done = format!("layout loaded: {name}");
                 self.navigation(|s| {
-                    s.send_then_settled(conn, &command, move |s, reply| {
+                    let _ = s.send_then_settled(conn, &command, move |s, reply| {
                         s.flash_layout_outcome(&reply, done);
                     });
                 });

@@ -116,19 +116,19 @@ impl WindowSession {
     /// the input behind it needs. The daemon writes a reply ahead of the
     /// pushes its command causes, so an accepted command is followed by a
     /// second query: its reply has the layout in front of it, and the pump
-    /// applies that before it releases the input.
+    /// applies that before it releases the input. `None` on a write failure.
     pub(super) fn send_then_settled(
         &mut self,
         conn: &mut AttachConn,
         command: &str,
         then: impl FnOnce(&mut Self, Reply) + 'static,
-    ) {
-        self.send_then(conn, command, move |s, c, reply| {
+    ) -> Option<u64> {
+        self.send_then_tracking(conn, command, move |s, c, reply| {
             if reply.ok {
                 s.send_then(c, "switch-client", |_, _, _| {});
             }
             then(s, reply);
-        });
+        })
     }
 
     /// Pump step 1b: run the continuation of every reply that has arrived,

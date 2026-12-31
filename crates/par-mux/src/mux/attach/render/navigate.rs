@@ -1004,11 +1004,14 @@ impl WindowSession {
             return;
         }
         self.pending.layout_focus = Some(pane);
-        self.send_then_settled(conn, &select, move |s, reply| {
+        let sent = self.send_then_settled(conn, &select, move |s, reply| {
             if !reply.ok && s.pending.layout_focus == Some(pane) {
                 s.pending.layout_focus = None;
             }
         });
+        if sent.is_none() {
+            self.pending.layout_focus = None;
+        }
     }
 
     /// prefix n/p: move to the next/previous window of the shown session
