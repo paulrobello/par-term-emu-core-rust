@@ -6108,7 +6108,7 @@ fn a_second_sessions_input_stays_behind_the_first_ones_paste() {
         }
         answer_for(line)
     });
-    let (_factory, server) = scripted_factory(&socket);
+    let (factory, server) = scripted_factory(&socket);
     let pasting = mirror_session(&server, "pane-1");
     let typing = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
     let first = pasting.pty_writer.read().clone().expect("a writer");
@@ -6120,8 +6120,12 @@ fn a_second_sessions_input_stays_behind_the_first_ones_paste() {
             log.lock().is_empty().then(String::new)
         });
         let typed = scope.spawn(|| second.lock().write_all(b"c"));
-        // A writer on its own connection gets its line out at once.
-        std::thread::sleep(Duration::from_millis(300));
+        // The second writer holds the pane's entry beside the first (the
+        // map, and two each), or got its line out on its own connection.
+        wait("the second writer", || {
+            let users = factory.inputs.lock().get(&1).map_or(0, Arc::strong_count);
+            (users < 5 && log.lock().len() < 2).then(|| format!("{users} users"))
+        });
         read.store(true, Ordering::SeqCst);
         pasted.join().expect("paste").expect("paste written");
         typed.join().expect("typing").expect("typing written");
