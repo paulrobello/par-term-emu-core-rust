@@ -191,17 +191,20 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     if (!has(params, 1049) && (alternate || (!has(params, 47) && !has(params, 1047)))) return false;
     keepMargins(() => input.setModePrivate(raw(params)));
     end();
-    if (alternate) clearScreen();
+    if (term.buffer.active.type === 'alternate') clearScreen();
     return true;
   });
-  // A second DECSET 1049 clears the alternate screen for the server, with the
-  // default background rather than the pen's.
+  // The server's alternate screen is blank with the default background when it
+  // is entered, and again at a second DECSET 1049. xterm.js uses the pen's.
   const clearScreen = (): void => {
     const pen = input._curAttrData;
     if (!pen) return;
     const bg = pen.bg;
+    // Erasing limits the row to the region under origin mode.
+    const y = service.buffer.y;
     pen.bg = 0;
     input.eraseInDisplay({ params: [2], length: 1 }, false);
     pen.bg = bg;
+    service.buffer.y = y;
   };
 }

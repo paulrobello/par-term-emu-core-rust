@@ -253,3 +253,21 @@ describe('the margins belong to the screen, not the buffer', () => {
   });
 });
 
+
+describe('the alternate screen is entered with the default background', () => {
+  it.each([47, 1047, 1049])('mode %i', async (mode) => {
+    const enter = `\x1b[44m\x1b[?${mode}h`;
+    expect(backgrounds(await sized(enter))).toEqual(Array(8).fill('-'));
+    expect(backgrounds(await sized(`${enter}text`))[0]).toBe(4);
+    const back = await sized(`\x1b[41m\x1b[?${mode}h\x1b[42m\x1b[?${mode}l\x1b[Htext`);
+    // 1049 restores the pen it saved; the others keep the one in force.
+    expect(backgrounds(back)[0]).toBe(mode === 1049 ? 1 : 2);
+  });
+
+  it('keeps the row under origin mode', async () => {
+    // Above the region, where clearing the screen would pull it down.
+    const data = '\x1b[3;6r\x1b[?6h\x1b[?47h\x1b[?6l\x1b[1;4H\x1b[?47l\x1b7\x1b[?6h\x1b[?47h';
+    expect(cursor(await sized(data))[0]).toBe(2);
+  });
+});
+
