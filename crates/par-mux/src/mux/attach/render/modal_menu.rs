@@ -312,7 +312,8 @@ impl WindowSession {
             return;
         };
         let row = state.selected;
-        self.menu_click(conn, row);
+        // A close lands elsewhere: input behind the Enter waits for it.
+        self.navigation(|s| s.menu_click(conn, row));
     }
     /// One press click while the menu is up, at overlay row `row` (the
     /// `overlay_row_at` mapping): an action row dispatches, the header
