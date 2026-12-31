@@ -1045,6 +1045,60 @@ pub unsafe extern "C" fn ptec_terminal_scrollback_row_wrapped(
     })
 }
 
+/// Answer an upload request (`TERM_EVENT_UPLOAD_REQUESTED`) with the file the
+/// user agreed to send: queues `ok\n`, the base64 of `len` bytes of `data` and
+/// a blank line for `ptec_terminal_drain_responses`. `len` 0 sends an empty
+/// file. Returns `false` and queues nothing for a NULL `term`, or a NULL
+/// `data` with `len` above 0. Call it after `ptec_terminal_feed` returns, not
+/// inside the callback.
+///
+/// # Safety
+/// `data` must be valid for reads of `len` bytes, or NULL with `len` 0.
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_send_upload(
+    term: *mut Terminal,
+    data: *const u8,
+    len: u32,
+) -> bool {
+    if term.is_null() || (data.is_null() && len > 0) {
+        return false;
+    }
+    ffi_guard(|| {
+        let bytes = if len == 0 {
+            &[][..]
+        } else {
+            // SAFETY: `data` is non-null (checked above) and the caller
+            // guarantees it is valid for `len` byte reads.
+            unsafe { std::slice::from_raw_parts(data, len as usize) }
+        };
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.send_upload_data(bytes);
+        true
+    })
+}
+
+/// Refuse an upload request: queues Ctrl-C (0x03) for
+/// `ptec_terminal_drain_responses`. NULL `term` is a no-op. Call it after
+/// `ptec_terminal_feed` returns, not inside the callback.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_cancel_upload(term: *mut Terminal) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.cancel_upload();
+    });
+}
+
 /// Take the replies the terminal owes the program (device attributes, cursor
 /// position, colour queries, …). A host writes them to the PTY after each
 /// `ptec_terminal_feed` or `ptec_terminal_resize`.
@@ -1053,7 +1107,8 @@ pub unsafe extern "C" fn ptec_terminal_scrollback_row_wrapped(
 /// removed only when all of them fit in `cap`; otherwise nothing is written
 /// or lost, so call again with a buffer of the returned size. `out` may be
 /// NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
-/// 65536 bytes of replies are retained between drains.
+/// 65536 bytes of replies to program output are retained between drains; an
+/// upload the host queued with `ptec_terminal_send_upload` stays whole.
 ///
 /// # Safety
 /// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
@@ -4496,6 +4551,49 @@ mod host_state_tests {
         unsafe {
             assert!(!ptec_terminal_row_wrapped(std::ptr::null(), 2));
             assert!(!ptec_terminal_scrollback_row_wrapped(std::ptr::null(), 2));
+        }
+    }
+
+    #[test]
+    fn an_upload_request_is_answered_or_cancelled() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        feed(term, b"\x1b]1337;RequestUpload=format=tgz\x07");
+        assert!(drain(term).is_empty());
+        let send = |data: *const u8, len| {
+            // SAFETY: `term` is live; `data` is NULL or valid for `len` bytes.
+            unsafe { ptec_terminal_send_upload(term, data, len) }
+        };
+
+        assert!(send(b"abc".as_ptr(), 3));
+        assert_eq!(drain(term), b"ok\nYWJj\n\n");
+        assert!(send(std::ptr::null(), 0), "an empty file");
+        assert_eq!(drain(term), b"ok\n\n\n");
+
+        // Longer than the 65536 byte limit for replies, with output after it,
+        // which must not shorten the answer.
+        let file = vec![0u8; 90_000];
+        assert!(send(file.as_ptr(), file.len() as u32));
+        feed(term, b"\x1b[c");
+        let answer = drain(term);
+        assert!(answer.starts_with(b"ok\nAAAA"));
+        assert_eq!(answer.len(), 3 + 120_000 + 2, "the whole answer is kept");
+        assert!(answer.ends_with(b"\n\n"));
+
+        // SAFETY: `term` is live.
+        unsafe { ptec_terminal_cancel_upload(term) };
+        assert_eq!(drain(term), b"\x03");
+
+        assert!(!send(std::ptr::null(), 3));
+        assert!(drain(term).is_empty());
+        // SAFETY: NULL `term` is refused or ignored.
+        unsafe {
+            assert!(!ptec_terminal_send_upload(
+                std::ptr::null_mut(),
+                b"a".as_ptr(),
+                1
+            ));
+            ptec_terminal_cancel_upload(std::ptr::null_mut());
         }
     }
 }

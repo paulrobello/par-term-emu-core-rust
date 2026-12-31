@@ -542,6 +542,30 @@ bool ptec_terminal_row_wrapped(const Terminal *term, uint32_t row);
 bool ptec_terminal_scrollback_row_wrapped(const Terminal *term, uint32_t line);
 
 /**
+ * Answer an upload request (`TERM_EVENT_UPLOAD_REQUESTED`) with the file the
+ * user agreed to send: queues `ok\n`, the base64 of `len` bytes of `data` and
+ * a blank line for `ptec_terminal_drain_responses`. `len` 0 sends an empty
+ * file. Returns `false` and queues nothing for a NULL `term`, or a NULL
+ * `data` with `len` above 0. Call it after `ptec_terminal_feed` returns, not
+ * inside the callback.
+ *
+ * # Safety
+ * `data` must be valid for reads of `len` bytes, or NULL with `len` 0.
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+bool ptec_terminal_send_upload(Terminal *term, const uint8_t *data, uint32_t len);
+
+/**
+ * Refuse an upload request: queues Ctrl-C (0x03) for
+ * `ptec_terminal_drain_responses`. NULL `term` is a no-op. Call it after
+ * `ptec_terminal_feed` returns, not inside the callback.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+void ptec_terminal_cancel_upload(Terminal *term);
+
+/**
  * Take the replies the terminal owes the program (device attributes, cursor
  * position, colour queries, …). A host writes them to the PTY after each
  * `ptec_terminal_feed` or `ptec_terminal_resize`.
@@ -550,7 +574,8 @@ bool ptec_terminal_scrollback_row_wrapped(const Terminal *term, uint32_t line);
  * removed only when all of them fit in `cap`; otherwise nothing is written
  * or lost, so call again with a buffer of the returned size. `out` may be
  * NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
- * 65536 bytes of replies are retained between drains.
+ * 65536 bytes of replies to program output are retained between drains; an
+ * upload the host queued with `ptec_terminal_send_upload` stays whole.
  *
  * # Safety
  * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
