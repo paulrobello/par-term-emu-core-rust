@@ -454,7 +454,8 @@ mod tests {
         }
     }
 
-    /// An `é` prints only with the parser in its ground state.
+    /// A `ü`, which `BYTES` cannot form, prints only with the parser in its
+    /// ground state.
     #[test]
     fn the_sequence_is_empty_exactly_in_the_ground_state() {
         const BYTES: &[u8] =
@@ -474,11 +475,11 @@ mod tests {
             terminal.process(&stream[..at]);
             terminal.process(&stream[at..]);
             let empty = terminal.unfinished_sequence().is_empty();
-            terminal.process("é".as_bytes());
+            terminal.process("ü".as_bytes());
             let grid = terminal.active_grid();
             let printed = (0..grid.rows())
                 .filter_map(|row| grid.row(row))
-                .any(|cells| cells.iter().any(|cell| cell.c() == 'é'));
+                .any(|cells| cells.iter().any(|cell| cell.c() == 'ü'));
             assert_eq!(empty, printed, "{:?}", String::from_utf8_lossy(&stream));
         }
     }
