@@ -568,12 +568,15 @@ impl OutputProducer {
     }
 }
 
+/// What [`Terminal::eight_bit_st_rewriter`] returns.
+type StRewriter = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync>;
+
 /// Turns a pane's output into the text a viewer's parser reads the same way,
 /// holding the character the last read cut in two.
 pub(crate) struct OutputDecoder {
     pending: Vec<u8>,
     /// [`Terminal::eight_bit_st_rewriter`].
-    rewrite: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send + Sync>,
+    rewrite: StRewriter,
 }
 
 impl Default for OutputDecoder {
