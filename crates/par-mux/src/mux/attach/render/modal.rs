@@ -198,17 +198,24 @@ impl WindowSession {
     }
 
     /// A replay rewrapped the pane's history: copy mode's positions follow
-    /// their text. The selection, marks and matches are dropped when the
-    /// replayed history is another one.
+    /// their text. When the replayed history is another one, the matches in
+    /// the lost history are dropped; those on the frozen screen stay.
     pub(super) fn remap_copy_state(&mut self, pane: u32, reflow: &Reflow) {
         if self.modals.copy_pane() != Some(pane) {
             return;
         }
-        let kept = self.modals.with_copy_state(|s| s.remap(reflow)) == Some(true);
+        // Read before the remap renumbers the first frozen line.
+        let base = self.modals.with_copy_state(|s| s.scrollback_len);
+        let lost = if reflow.same_history() {
+            0
+        } else {
+            base.unwrap_or(0)
+        };
+        self.modals.with_copy_state(|s| s.remap(reflow));
         let current = self.modals.scroll_match_ix;
         let (mut ix, mut gone) = (0, 0);
         self.modals.scroll_matches.retain_mut(|at| {
-            let new = reflow.position(at.0, at.1).filter(|_| kept);
+            let new = reflow.position(at.0, at.1).filter(|_| at.0 >= lost);
             match new {
                 Some(new) => *at = new,
                 None if ix < current => gone += 1,
@@ -348,9 +355,23 @@ impl WindowSession {
     }
 
     /// A count belongs to the command typed after it: once that command has
-    /// run, whether or not it takes one, the count is gone.
+    /// run, whether or not it takes one, the count is gone. So is a `g`, `m`
+    /// or `'` still waiting for its second key: any key that does not reach
+    /// [`Self::copy_mode_run`] ends the sequence.
     fn end_copy_count(&mut self) {
-        self.modals.with_copy_state(|s| s.count = None);
+        self.modals.with_copy_state(|s| {
+            s.count = None;
+            s.pending_g = false;
+            s.pending_mark_set = false;
+            s.pending_mark_goto = false;
+        });
+    }
+
+    /// Whether `m` or `'` waits for its mark name.
+    fn mark_pending(&mut self) -> bool {
+        self.modals
+            .with_copy_state(|s| s.pending_mark_set || s.pending_mark_goto)
+            == Some(true)
     }
 
     /// The search line's keys: Escape cancels, and every other key that
@@ -379,7 +400,8 @@ impl WindowSession {
                 return;
             }
             match byte {
-                b'q' => self.leave_copy_mode(),
+                // After `m` or `'`, `q` is the mark's name.
+                b'q' if !self.mark_pending() => self.leave_copy_mode(),
                 // Ctrl+B/D/F/U/V as a host without the kitty keyboard
                 // protocol sends them.
                 0x02 => self.copy_motion(CopyModeState::page_up),

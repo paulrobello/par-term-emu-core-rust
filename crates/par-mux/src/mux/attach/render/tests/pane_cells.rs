@@ -4,7 +4,7 @@
 use super::super::popup::PopupView;
 use super::*;
 use crate::mux::popup::CellRect;
-use ratatui::buffer::CellDiffOption;
+use ratatui::buffer::{CellDiffOption, CellWidth};
 use ratatui::style::Color as RtColor;
 
 const TEXT: RtColor = RtColor::Rgb(200, 200, 200);
@@ -424,6 +424,147 @@ fn chrome_over_wide_pane_text_is_drawn_whole() {
         for x in [5, 7] {
             assert_eq!(buffer[(x, 1)].symbol(), "字", "lead {lead:?} column {x}");
             assert_eq!(buffer[(x + 1, 1)].diff_option, CellDiffOption::Skip);
+        }
+    }
+}
+
+/// Clusters the core and ratatui measure differently: keycaps, skin tones,
+/// joined emoji with and without U+FE0F, halfwidth sound marks.
+const CLUSTERS: [&str; 11] = [
+    "1\u{fe0f}\u{20e3}",
+    "#\u{fe0f}\u{20e3}",
+    "1\u{1f3fd}",
+    "\u{a9}\u{1f3fd}",
+    "\u{2764}\u{fe0f}",
+    "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+    "\u{2764}\u{200d}\u{1f525}",
+    "\u{1f9d4}\u{200d}\u{2642}",
+    "\u{1f3f3}\u{200d}\u{1f308}",
+    "\u{26d3}\u{200d}\u{1f4a5}",
+    "\u{ff76}\u{ff9e}",
+];
+
+/// One 20x6 pane filling the frame, so its last cell is the buffer's last.
+fn full_frame(cols: u16) -> PaneRenderer {
+    let mut renderer = PaneRenderer::new(cols, 6, Glyphs::Unicode);
+    renderer.set_background(Some(BG));
+    renderer.apply_layout(vec![PaneRect {
+        pane: 1,
+        x: 0,
+        y: 0,
+        width: 20,
+        height: 6,
+    }]);
+    renderer
+}
+
+/// The text of `term`'s row `row`, without trailing blanks.
+fn row_of(term: &par_term_emu_core::terminal::Terminal, row: usize) -> String {
+    let mut text = String::new();
+    for cell in term.active_grid().row(row).expect("row") {
+        if !cell.flags().wide_char_spacer() {
+            cell.push_grapheme(&mut text);
+        }
+    }
+    text.trim_end().to_string()
+}
+
+/// r7-attach-08: a cluster in the last cell, then cleared, ends no client.
+#[test]
+fn a_cluster_in_the_last_cell_can_be_replaced() {
+    for cluster in CLUSTERS {
+        let mut renderer = full_frame(20);
+        renderer.feed_output(1, format!("\x1b[6;20H{cluster}").as_bytes());
+        renderer.render_frame();
+        renderer.feed_output(1, b"\x1b[2J");
+        renderer.render_frame();
+
+        let mut popup = popup_with(format!("\x1b[2;8H{cluster}").as_bytes());
+        popup.set_background(Some(BG));
+        popup.render_frame();
+        let cell = &popup.frames.buffer[(10, 3)];
+        assert_eq!(cell.cell_width(), 1, "popup {cluster:?}");
+        popup.set_popup(None);
+        popup.render_frame();
+    }
+}
+
+/// r7-attach-07: a wide character the frame cuts is painted blank.
+#[test]
+fn a_wide_character_cut_at_the_edge_is_blank() {
+    let mut renderer = full_frame(19);
+    renderer.feed_output(1, "\x1b[6;19H\x1b[41m字".as_bytes());
+    renderer.render_frame();
+    let cell = &renderer.frames.buffer[(18, 5)];
+    assert_eq!((cell.symbol(), cell.bg), (" ", RtColor::Indexed(1)));
+    renderer.feed_output(1, b"\x1b[2J");
+    renderer.render_frame();
+}
+
+/// r7-attach-10: the text behind a cluster reaches the host in its column.
+#[test]
+fn the_text_after_a_cluster_is_written() {
+    for cluster in CLUSTERS {
+        let mut renderer = one_pane();
+        let text = format!("A{cluster}BCDEF");
+        renderer.feed_output(1, text.as_bytes());
+        let mut popup = popup_with(text.as_bytes());
+        for (renderer, x, y) in [(&mut renderer, 0, 0), (&mut popup, 3, 2)] {
+            let mut host = par_term_emu_core::terminal::Terminal::new(20, 8);
+            host.process(encoded(renderer).as_bytes());
+            let mut want = par_term_emu_core::terminal::Terminal::new(20, 8);
+            want.process(text.as_bytes());
+            let shown: String = row_of(&host, y).chars().skip(x).collect();
+            assert!(
+                shown.starts_with(&row_of(&want, 0)),
+                "{cluster:?} at {x}: {shown:?}"
+            );
+        }
+    }
+}
+
+/// r7-attach-10: the same in a tab name.
+#[test]
+fn a_tab_name_keeps_the_text_after_a_cluster() {
+    for cluster in CLUSTERS {
+        let name = format!("{cluster}BCDEF");
+        let mut strip = crate::mux::attach::tabs::TabStrip::new(30);
+        strip.paint(&[("@0".to_string(), name.clone())], Some("@0"), None);
+        let out = super::super::cell_borders::encode_underlined_frame(&strip.diff(), &[], &[], &[]);
+        let mut host = par_term_emu_core::terminal::Terminal::new(30, 2);
+        host.process(out.as_bytes());
+        assert!(row_of(&host, 0).contains("BCDEF"), "{cluster:?}");
+    }
+}
+
+/// r7-attach-10: chrome over either half of a cluster blanks its left half.
+#[test]
+fn chrome_over_a_cluster_is_drawn_whole() {
+    for cluster in CLUSTERS {
+        for lead in ["", "x"] {
+            let mut renderer = one_pane();
+            let row = format!("{lead}{}", cluster.repeat(6));
+            renderer.feed_output(1, [row.as_str(); 6].join("\r\n").as_bytes());
+            renderer.set_popup(Some(PopupView {
+                outer: CellRect {
+                    x: 2,
+                    y: 1,
+                    width: 10,
+                    height: 4,
+                },
+                title: "p".to_string(),
+                emulator: None,
+                pane: None,
+            }));
+            renderer.render_frame();
+            for y in 1..5 {
+                let left = &renderer.frames.buffer[(1, y)];
+                assert!(left.cell_width() <= 1, "{cluster:?} {lead:?} row {y}");
+                assert_ne!(
+                    renderer.frames.buffer[(2, y)].diff_option,
+                    CellDiffOption::Skip
+                );
+            }
         }
     }
 }

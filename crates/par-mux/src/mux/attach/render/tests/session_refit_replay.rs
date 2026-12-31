@@ -620,3 +620,60 @@ fn another_history_drops_the_selection_marks_and_matches() {
     assert!(session.modals.scroll_matches.is_empty());
     assert_eq!(session.modals.scroll_match_ix, 0);
 }
+
+/// r7-attach-09: a history cleared along with a width change costs what was
+/// in it, and nothing on the frozen screen.
+#[test]
+fn a_cleared_history_and_a_new_width_keep_the_screen_positions() {
+    for anchor_saved in [false, true] {
+        let mut daemon = Terminal::new(40, 24);
+        daemon.process(&wrapped_history());
+        daemon.process(b"\x1b[3J");
+        daemon.resize(20, 24);
+        let (mut conn, mut session) = replaying("cm-cleared-width", &daemon);
+        chord(&mut session, &mut conn, b'[');
+        session.modals.copy_mode_auto_exit = false;
+        // Mark `a` in the saved lines, `b` and a match on the screen.
+        session.route_plain(b"ggmaGkmb", &mut conn);
+        if anchor_saved {
+            session.route_plain(b"ggVG", &mut conn);
+        } else {
+            session.route_plain(b"V", &mut conn);
+        }
+        let before = session.copy_state();
+        let entry = before.scrollback_len;
+        let row = before.cursor_absolute_line - entry;
+        let marked = before.marks[&'b'].absolute_line - entry;
+        let word = before.live_rows[marked]
+            .text()
+            .split_whitespace()
+            .next()
+            .expect("a word on the marked row")
+            .to_string();
+        session.route_plain(format!("/{word}\r").as_bytes(), &mut conn);
+        let saved = session
+            .modals
+            .scroll_matches
+            .iter()
+            .filter(|at| at.0 < entry)
+            .count();
+        let screen = session.modals.scroll_matches.len() - saved;
+        assert!(screen > 0, "a match on the screen");
+
+        rewidth(&mut session, &mut conn, 20);
+
+        let state = session.copy_state();
+        assert_eq!(state.scrollback_len, 0, "{anchor_saved}");
+        assert!(!state.marks.contains_key(&'a'));
+        assert_eq!(state.marks[&'b'].absolute_line, marked);
+        assert_eq!(state.selection_anchor.is_none(), anchor_saved);
+        assert_eq!(
+            state.visual_mode == super::copy_mode::VisualMode::None,
+            anchor_saved
+        );
+        if !anchor_saved {
+            assert_eq!(state.selection_anchor.map(|at| at.0), Some(row));
+        }
+        assert_eq!(session.modals.scroll_matches.len(), screen);
+    }
+}

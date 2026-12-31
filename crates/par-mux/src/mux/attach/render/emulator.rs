@@ -110,13 +110,19 @@ impl Reflow {
             (Some(&(row, _)), Some(last)) => new.at[last].0 + old.boundary.saturating_sub(row),
             _ => grid.scrollback_len().min(old.boundary),
         };
-        Self {
+        let mut reflow = Self {
             dropped: old.text.chars.len() - kept,
             old,
             new,
             boundary,
             cols: grid.cols(),
+        };
+        // Another history: the old one is gone, as after a clear that
+        // arrives alone, and the frozen screen counts from line 0.
+        if !reflow.same_history() {
+            reflow.boundary = 0;
         }
+        reflow
     }
 
     /// Where `(line, col)` is now; `None` when its line is gone. `line` is

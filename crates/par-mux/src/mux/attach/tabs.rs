@@ -28,9 +28,10 @@
 //! click highlights is exactly what painted there.
 
 use super::text_input::{cluster_width, display_width, truncate_to_width};
-use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption};
+use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption, CellWidth};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
+use std::num::NonZeroU16;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The theme accent: the same indexed color the pane borders and the
@@ -477,6 +478,18 @@ fn plus_after(
     Some(base.min((cols - 3) as u16))
 }
 
+/// Make the frame diff take `cell` as `width` columns wide, where it would
+/// measure the symbol differently (some joined emoji, halfwidth sound
+/// marks). A width it measures right leaves the diff option clear.
+pub(crate) fn force_width(cell: &mut RtCell, width: u16) {
+    cell.set_diff_option(CellDiffOption::None);
+    if cell.cell_width() != width {
+        if let Some(width) = NonZeroU16::new(width) {
+            cell.set_diff_option(CellDiffOption::ForcedWidth(width));
+        }
+    }
+}
+
 impl TabStrip {
     /// A strip `cols` wide, initially blank (the first diff paints all
     /// of it).
@@ -651,6 +664,7 @@ impl TabStrip {
                 }
                 let buffer_cell = &mut self.buffer[(x, 0)];
                 buffer_cell.set_symbol(cluster);
+                force_width(buffer_cell, width);
                 buffer_cell.set_style(style);
                 // The diff would otherwise emit the second column of a
                 // U+FE0F emoji and blank its right half.
