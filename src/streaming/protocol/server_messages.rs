@@ -35,13 +35,6 @@ pub enum ServerMessage {
         data: String,
         /// Optional timestamp (Unix epoch in milliseconds)
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         timestamp: Option<u64>,
         /// Viewport rows the accompanying `data` changed relative to the
         /// pane's previous state (ascending, in-bounds). Empty means
@@ -62,13 +55,6 @@ pub enum ServerMessage {
         /// distinguishes "no change" (present, `damage` empty) from "no
         /// damage info" (both absent = full scan).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         damage_generation: Option<u64>,
     },
 
@@ -141,74 +127,25 @@ pub enum ServerMessage {
         theme: Option<ThemeInfo>,
         /// Current badge text (from OSC 1337)
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         badge: Option<String>,
         /// Faint text alpha for SGR 2 dim text (0.0-1.0)
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         faint_text_alpha: Option<f32>,
         /// Current working directory
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         cwd: Option<String>,
         /// modifyOtherKeys mode (0=disabled, 1=special keys, 2=all keys)
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         modify_other_keys: Option<u32>,
         /// Unique client identifier for this connection
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         client_id: Option<String>,
         /// Whether this connection is read-only
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         readonly: Option<bool>,
         /// Pointer shape requested via OSC 22 (`ew-resize`, `text`, …);
         /// absent = the client's own pointer applies
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         pointer_shape: Option<String>,
         /// Frames already on screen, replayed so a late joiner sees the
         /// graphics too
@@ -227,13 +164,6 @@ pub enum ServerMessage {
         /// tell "new server, disabled" from "old server" (field absent).
         /// `None` (absent on the wire) for hand-built defaults.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         pane_create_allowed: Option<bool>,
         /// The OSC 7 hostname accompanying the `cwd` when the cwd came
         /// from an OSC 7 report; `None` when the cwd has no OSC
@@ -241,38 +171,17 @@ pub enum ServerMessage {
         /// construction). Pairs with `cwd_is_local` so a client can both
         /// display the host and decide locality without guessing.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         cwd_hostname: Option<String>,
         /// Server-computed locality of `cwd` (SEC-128 rule): `true` when
         /// the path lives on the streaming host. `None` = field absent on
         /// the wire (pre-feature server).
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         cwd_is_local: Option<bool>,
         /// ENH-045: the session terminal reflows resizes xterm-style —
         /// the resize mode a mirroring client must run to keep its grid
         /// in lockstep. `Some(false)` = default visible-screen-only
         /// reflow; `None` = field absent (pre-0.84 server).
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         pane_resize_reflow: Option<bool>,
         /// The cell borders of `initial_screen`: the border table and every
         /// bordered screen and scrollback row, taken with the screen under
@@ -289,13 +198,6 @@ pub enum ServerMessage {
         /// An `upload_commit`'s drop cell on this connection reaches a pane
         /// that asked for drop reports. `None` = field absent, unsupported.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(
-            all(
-                any(feature = "python", feature = "python-test"),
-                feature = "streaming"
-            ),
-            pydict(encode_skip)
-        )]
         drop_cell_supported: Option<bool>,
     },
 
