@@ -106,7 +106,7 @@ const MAX_CONNECT_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 /// What the screen, images and borders of one server frame may add up to:
 /// under the decoder's limit, with room for the rest of the message and for
 /// output batched into the same frame.
-const FRAME_BUDGET: usize = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 512 * 1024;
+pub(crate) const FRAME_BUDGET: usize = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 512 * 1024;
 
 /// Where the history lines of a screen restore `sequence` stop when the
 /// oldest are dropped until it is `limit` bytes. The sequence opens with
@@ -242,8 +242,6 @@ impl ImageStore {
     }
 }
 
-/// How often an idle input drain thread wakes to notice a dropped session.
-const DRAIN_IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How long the input drain waits for the PTY writer mutex before logging
 /// that input is waiting; it keeps waiting after the log.
 const WRITER_LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -628,8 +626,17 @@ fn pending_input(terminal: &Terminal) -> String {
 /// number of queued resizes above the text bytes so one atomic read sees both.
 pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
 
-/// One queued input chunk: the pane shown when it was accepted, and its bytes.
-pub(crate) type QueuedInput = (Option<u32>, Vec<u8>);
+/// One accepted input chunk, with what writing it takes once the session is
+/// torn down.
+pub(crate) struct QueuedInput {
+    bytes: Vec<u8>,
+    /// The writer attached when the chunk was accepted.
+    writer: Option<PtyWriterHandle>,
+    /// The pane a workspace-following mirror showed then, and the handle that
+    /// names the pane it shows now.
+    pane: Option<u32>,
+    shown: Option<Arc<Mutex<u32>>>,
+}
 
 /// What opens a full-screen push to a client that may stand inside an
 /// unfinished sequence: ESC \ ends a Kitty APC, which would read ESC c as
@@ -804,6 +811,9 @@ pub struct StreamSessionState {
     /// drops are logged at most once per second so a sustained overflow
     /// cannot flood the log.
     last_input_drop_log_ms: AtomicU64,
+    /// [`Self::shutdown`] has run: a write that fails from here on is input
+    /// that the teardown dropped.
+    shut_down: AtomicBool,
     /// Channel for sending resize requests
     pub(crate) resize_tx: mpsc::UnboundedSender<(u16, u16)>,
     /// Receiver for resize requests
@@ -887,6 +897,8 @@ pub struct StreamSessionState {
     /// feed bytes into, or seal, another viewer's staged file. `None`
     /// between uploads.
     upload_owner: parking_lot::Mutex<Option<UploadClaim>>,
+    /// One permit: the session's turn at building a whole-history reply.
+    pub(crate) snapshot_turn: Arc<tokio::sync::Semaphore>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
 }
@@ -923,6 +935,18 @@ pub(crate) enum UploadClaimed {
     Free,
     /// It replaced an expired claim, whose upload the pipe may still hold.
     TakenOver,
+}
+
+/// The theme made of the colours configured on `terminal`, if any are.
+fn terminal_theme(terminal: &Terminal) -> Option<ThemeInfo> {
+    let (foreground, background, palette) = terminal.configured_colors()?;
+    Some(ThemeInfo {
+        name: "terminal".to_string(),
+        background,
+        foreground,
+        normal: std::array::from_fn(|i| palette[i]),
+        bright: std::array::from_fn(|i| palette[i + 8]),
+    })
 }
 
 /// Puts default tab stops back after a reset: our terminal keeps custom ones
@@ -962,6 +986,7 @@ impl StreamSessionState {
             pty_input_tx: RwLock::new(None),
             queued_input_bytes: AtomicUsize::new(0),
             last_input_drop_log_ms: AtomicU64::new(0),
+            shut_down: AtomicBool::new(false),
             resize_tx,
             resize_rx: Arc::new(tokio::sync::Mutex::new(resize_rx)),
             client_count: AtomicUsize::new(0),
@@ -990,6 +1015,7 @@ impl StreamSessionState {
             sent_shutdown: Mutex::new(None),
             output_batch: Mutex::default(),
             upload_owner: parking_lot::Mutex::new(None),
+            snapshot_turn: Arc::new(tokio::sync::Semaphore::new(1)),
             metrics: SessionMetrics::new(),
         }
     }
@@ -1434,7 +1460,14 @@ impl StreamSessionState {
 
         let message = ServerMessage::connected_builder(cols as u16, rows as u16, handshake_id)
             .initial_screen(initial_screen)
-            .theme(self.theme.read().clone())
+            // Without one of its own the session takes the colours its
+            // host configured on the terminal.
+            .theme(
+                self.theme
+                    .read()
+                    .clone()
+                    .or_else(|| terminal_theme(&terminal)),
+            )
             .badge(badge)
             .faint_text_alpha(faint_alpha)
             .cwd(cwd)
@@ -1676,6 +1709,24 @@ impl StreamSessionState {
             frames.push(ServerMessage::pointer_shape_changed(
                 terminal.pointer_shape().map(str::to_string),
             ));
+            // All of them again: which removals were lost is unknown.
+            use crate::terminal::ProgressBarAction;
+            frames.push(ServerMessage::progress_bar_changed(
+                ProgressBarAction::RemoveAll,
+                String::new(),
+                None,
+                None,
+                None,
+            ));
+            for bar in terminal.named_progress_bars().values() {
+                frames.push(ServerMessage::progress_bar_changed(
+                    ProgressBarAction::Set,
+                    bar.id.clone(),
+                    Some(bar.state),
+                    Some(bar.percent),
+                    bar.label.clone(),
+                ));
+            }
             let (cwd, hostname, is_local) = self.directory_locked(terminal);
             if let Some(new_cwd) = cwd {
                 frames.push(ServerMessage::CwdChanged {
@@ -1831,8 +1882,9 @@ impl StreamSessionState {
     ///
     /// The drain task holds only a [`Weak`](std::sync::Weak) reference to
     /// this state: when the session is dropped its sender drops too, the
-    /// channel closes, and the task exits instead of leaking a blocking
-    /// thread per session.
+    /// channel closes, and the task exits once it has written what was
+    /// already queued. Each chunk carries the writer it was accepted for, so
+    /// a shutdown does not lose it.
     ///
     /// Bounded (QA-131): the queued chunks total at most
     /// [`MAX_QUEUED_INPUT_BYTES`]. A child that never reads stdin
@@ -1861,12 +1913,13 @@ impl StreamSessionState {
         if guard.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<QueuedInput>();
             let weak = Arc::downgrade(self);
+            let id = self.id.clone();
             // A detached std thread: it owns one blocking job for the
-            // session's lifetime and exits when the channel closes (the
-            // sender dies with the session) or the session is dropped.
+            // session's lifetime and exits once the channel is empty and
+            // closed (the sender dies with the session).
             let spawned = std::thread::Builder::new()
                 .name("pty-input-drain".to_string())
-                .spawn(move || Self::drain_pty_input(&weak, &rx));
+                .spawn(move || Self::drain_pty_input(&weak, &id, &rx));
             match spawned {
                 Ok(_joined) => *guard = Some(tx),
                 Err(spawn_err) => {
@@ -1890,45 +1943,45 @@ impl StreamSessionState {
         self.try_enqueue_pty_input(tx, bytes)
     }
 
-    /// Body of the per-session drain thread: write each queued chunk to the
-    /// session's PTY writer, in queue order, until the channel closes or the
-    /// session is dropped.
-    fn drain_pty_input(weak: &std::sync::Weak<Self>, rx: &std::sync::mpsc::Receiver<QueuedInput>) {
+    /// Body of the per-session drain thread: write each queued chunk to its
+    /// PTY writer, in queue order, until the channel closes. It holds no
+    /// strong reference to the session while it waits.
+    fn drain_pty_input(
+        weak: &std::sync::Weak<Self>,
+        id: &str,
+        rx: &std::sync::mpsc::Receiver<QueuedInput>,
+    ) {
         use std::io::Write;
-        use std::sync::mpsc::RecvTimeoutError;
-        loop {
-            let (pane, bytes) = match rx.recv_timeout(DRAIN_IDLE_WAKE) {
-                Ok(queued) => queued,
-                // An idle wake only checks for a dropped session; the
-                // strong count avoids keeping the session alive to check.
-                Err(RecvTimeoutError::Timeout) => {
-                    if weak.strong_count() == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            let Some(session) = weak.upgrade() else {
-                break;
-            };
+        while let Ok(QueuedInput {
+            bytes,
+            writer,
+            pane,
+            shown,
+        }) = rx.recv()
+        {
             // Off the queue: release the budget whether this chunk is
             // written or not.
-            session
-                .queued_input_bytes
-                .fetch_sub(bytes.len() + INPUT_CHUNK_OVERHEAD, Ordering::Relaxed);
-            let writer = session.pty_writer.read().as_ref().cloned();
-            let Some(writer) = writer else {
-                session
-                    .metrics
-                    .dropped_messages
-                    .fetch_add(1, Ordering::Relaxed);
-                crate::debug_error!(
+            let writer = match weak.upgrade() {
+                Some(session) => {
+                    session
+                        .queued_input_bytes
+                        .fetch_sub(bytes.len() + INPUT_CHUNK_OVERHEAD, Ordering::Relaxed);
+                    writer.or_else(|| session.pty_writer.read().as_ref().cloned())
+                }
+                None => writer,
+            };
+            let dropped = |why: &str| match weak.upgrade() {
+                Some(session) => session.note_dropped_input(bytes.len(), why),
+                None => crate::debug_error!(
                     "STREAMING",
-                    "PTY input dropped (no PTY writer) for session {}: {} bytes",
-                    session.id,
+                    "PTY input for session {} dropped ({}): {} bytes",
+                    id,
+                    why,
                     bytes.len()
-                );
+                ),
+            };
+            let Some(writer) = writer else {
+                dropped("no PTY writer");
                 continue;
             };
             // Bounded lock wait: a writer held elsewhere must not strand
@@ -1944,25 +1997,30 @@ impl StreamSessionState {
                     crate::debug_error!(
                         "STREAMING",
                         "PTY writer for session {} held > {:?}; input waiting",
-                        session.id,
+                        id,
                         WRITER_LOCK_WAIT
                     );
                 }
             };
             // Read after the lock wait, which a pane switch can end: what
             // was typed at the old pane's program is not for the new one.
-            if pane != session.shown_pane() {
-                session.note_dropped_input(bytes.len(), "the shown pane changed");
+            if pane != shown.as_ref().map(|shown| *shown.lock()) {
+                dropped("the shown pane changed");
                 continue;
             }
             if let Err(e) = w.write_all(&bytes).and_then(|_| w.flush()) {
-                crate::debug_error!(
-                    "STREAMING",
-                    "PTY input write error for session {}: {}",
-                    session.id,
-                    e
-                );
-                session.metrics.errors.fetch_add(1, Ordering::Relaxed);
+                match weak.upgrade() {
+                    Some(session) if !session.shut_down.load(Ordering::Acquire) => {
+                        crate::debug_error!(
+                            "STREAMING",
+                            "PTY input write error for session {}: {}",
+                            id,
+                            e
+                        );
+                        session.metrics.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => dropped("the writer gave up after teardown"),
+                }
             }
         }
     }
@@ -1994,7 +2052,14 @@ impl StreamSessionState {
             self.note_dropped_input(len, "over the byte budget");
             return false;
         }
-        if tx.send((self.shown_pane(), bytes)).is_err() {
+        let shown = self.connected_pane.read().clone();
+        let queued = QueuedInput {
+            bytes,
+            writer: self.pty_writer.read().as_ref().cloned(),
+            pane: shown.as_ref().map(|shown| *shown.lock()),
+            shown,
+        };
+        if tx.send(queued).is_err() {
             self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);
             // The drain task is gone (session dropped): the write side
             // closing is an error condition, not backpressure.
@@ -2008,12 +2073,6 @@ impl StreamSessionState {
             return false;
         }
         true
-    }
-
-    /// The pane a workspace-following mirror shows; `None` for every other
-    /// session.
-    fn shown_pane(&self) -> Option<u32> {
-        self.connected_pane.read().as_ref().map(|pane| *pane.lock())
     }
 
     /// Count a dropped input chunk in metrics and log it, at most once per
@@ -2356,6 +2415,7 @@ impl StreamSessionState {
             .as_ref()
             .map(|applied| applied.load(Ordering::Acquire));
         *self.pending_shutdown.lock() = Some((reason, applied));
+        self.shut_down.store(true, Ordering::Release);
         // Detach the PTY writer so input arriving after shutdown hits the
         // server's writer-detached guard (dropped, logged, counted) instead
         // of queueing bytes for a process that is gone.
@@ -3320,6 +3380,86 @@ mod tests {
             f,
             ServerMessage::PointerShapeChanged { shape: Some(shape) } if shape == "pointer"
         )));
+    }
+
+    /// A lag resync replaces the viewer's progress bars with the ones held,
+    /// so a removal among the lost frames is made good.
+    #[test]
+    fn a_lag_resync_replaces_the_progress_bars() {
+        let (session, terminal) = producing_session();
+        terminal.write().process(
+            b"\x1b]934;set;kept;percent=10;label=K\x07\x1b]934;set;gone;percent=20\x07\x1b]934;remove;gone\x07",
+        );
+        let bars = |session: &StreamSessionState| -> Vec<(String, String, Option<u8>)> {
+            session
+                .lag_resync_frames()
+                .into_iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::ProgressBarChanged {
+                        action,
+                        id,
+                        percent,
+                        ..
+                    } => Some((action, id, percent)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(bars(&session).is_empty(), "no producer");
+
+        session
+            .output_producer()
+            .queue_events(&mut terminal.write());
+        let remove_all = ("remove_all".to_string(), String::new(), None);
+        assert_eq!(
+            bars(&session),
+            [
+                remove_all.clone(),
+                ("set".to_string(), "kept".to_string(), Some(10))
+            ]
+        );
+        terminal.write().process(b"\x1b]934;remove;kept\x07");
+        assert_eq!(bars(&session), [remove_all]);
+    }
+
+    /// A viewer's theme is the host's: `set_theme`'s, else the colours
+    /// configured on the terminal, never a program's.
+    #[test]
+    fn the_connect_theme_is_the_hosts_colors() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = StreamSessionState::new("s".into(), Arc::clone(&terminal), None, true);
+        let theme =
+            |session: &StreamSessionState| match session.build_connect_message("v", false, false) {
+                ServerMessage::Connected { theme, .. } => theme,
+                other => panic!("not connected: {other:?}"),
+            };
+        terminal
+            .write()
+            .process(b"\x1b]11;#010203\x07\x1b]4;1;#040506\x07");
+        assert!(theme(&session).is_none(), "a program's colours");
+
+        {
+            let mut term = terminal.write();
+            term.set_default_bg(crate::color::Color::Rgb(7, 8, 9));
+            term.set_ansi_palette_color(2, crate::color::Color::Rgb(10, 11, 12))
+                .expect("index");
+            term.process(b"\x1b]11;#010203\x07");
+        }
+        let held = theme(&session).expect("configured colours");
+        assert_eq!(held.name, "terminal");
+        assert_eq!(held.background, (7, 8, 9));
+        assert_eq!(
+            held.foreground,
+            crate::color::Color::Named(crate::color::NamedColor::White).to_rgb()
+        );
+        assert_eq!(held.normal[2], (10, 11, 12));
+        assert_eq!(held.normal[1], (0xB4, 0x3C, 0x2A), "OSC 4 is the program's");
+
+        *session.theme.write() = Some(ThemeInfo {
+            name: "set".into(),
+            ..held
+        });
+        assert_eq!(theme(&session).expect("set").name, "set");
     }
 
     /// A lag resync repeats a mirror's working directory as the handshake
@@ -4534,11 +4674,9 @@ mod tests {
         assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
     }
 
-    /// An idle drain parks on its channel across several idle wakes, then
-    /// still writes the next chunk promptly: the timeout path loops back to
-    /// the channel instead of exiting or erroring.
+    /// A drain that has emptied its queue goes on writing.
     #[test]
-    fn drain_idles_without_polling() {
+    fn a_drain_that_emptied_its_queue_goes_on_writing() {
         let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
         let session = Arc::new(StreamSessionState::new(
             "idle".to_string(),
@@ -4549,21 +4687,12 @@ mod tests {
         let sink = SharedSink::default();
         session.set_pty_writer(Arc::new(Mutex::new(Box::new(sink.clone()))));
 
-        // Start the drain, then leave it idle past two DRAIN_IDLE_WAKEs.
         session.send_input(b"a".to_vec());
         wait_for_bytes(&sink, b"a");
-        std::thread::sleep(DRAIN_IDLE_WAKE * 2 + Duration::from_millis(100));
-        assert_eq!(session.metrics.errors.load(Ordering::Relaxed), 0);
-
-        let sent = std::time::Instant::now();
         session.send_input(b"b".to_vec());
         wait_for_bytes(&sink, b"ab");
-        assert!(
-            // timing: a drain that stopped while idle never writes.
-            sent.elapsed() < Duration::from_secs(30),
-            "an idle drain took {:?} to write",
-            sent.elapsed()
-        );
+        assert_eq!(session.metrics.errors.load(Ordering::Relaxed), 0);
+        assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
     }
 
     /// A writer held elsewhere delays input but never drops or reorders it:
@@ -4647,6 +4776,84 @@ mod tests {
 
         wait_for_bytes(&sink, &want);
         assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
+    }
+
+    /// Input accepted before teardown is written although the session is
+    /// shut down and dropped first, and the drain does not keep it alive.
+    #[test]
+    fn input_queued_before_teardown_is_written_after_the_session_is_gone() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "gone".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let sink = SharedSink::default();
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(sink.clone())));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        session.send_input(b"1".to_vec());
+        session.send_input(b"2".to_vec());
+        session.shutdown("pane closed".to_string());
+        let weak = Arc::downgrade(&session);
+        drop(session);
+        // The drain may hold the session for an instant while it takes a
+        // chunk, never while it waits for the writer.
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while weak.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the drain keeps the session alive"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(held);
+
+        wait_for_bytes(&sink, b"12");
+    }
+
+    /// A chunk the writer gives up on after shutdown is dropped input, not a
+    /// session error; input that arrives after shutdown is refused.
+    #[test]
+    fn input_the_writer_gives_up_after_teardown_is_counted_as_dropped() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "gave-up".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(Closed)));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        session.send_input(b"queued".to_vec());
+        session.shutdown("pane closed".to_string());
+        session.send_input(b"late".to_vec());
+        drop(held);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while session.metrics.dropped_messages.load(Ordering::Relaxed) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dropped {} errors {}",
+                session.metrics.dropped_messages.load(Ordering::Relaxed),
+                session.metrics.errors.load(Ordering::Relaxed)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.metrics.errors.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

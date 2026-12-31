@@ -1059,8 +1059,9 @@ pub(super) fn is_document(path: &str, resolved: &ResolvedWebFile) -> bool {
 /// any file the server could read to unauthenticated clients. Here every
 /// candidate path resolves through `canonicalize` and must stay under the
 /// canonical root — a symlink out, or a symlinked index, answers 404. The
-/// handled surface is the exported frontend's: whole-file GETs of `/*` with
-/// `index.html` for directory paths; no range requests.
+/// handled surface is the exported frontend's: whole-file GET and HEAD of `/*`
+/// with `index.html` for directory paths; no range requests. The content of a
+/// HEAD answer is taken off by the router's outermost layer.
 #[cfg(feature = "streaming")]
 pub(super) async fn serve_web_root_file(
     server: Arc<StreamingServer>,
@@ -1070,8 +1071,9 @@ pub(super) async fn serve_web_root_file(
     use axum::response::IntoResponse;
 
     let not_found = || (StatusCode::NOT_FOUND, "Not Found").into_response();
-    if req.method() != axum::http::Method::GET {
-        return (StatusCode::METHOD_NOT_ALLOWED, "GET only").into_response();
+    use axum::http::Method;
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return (StatusCode::METHOD_NOT_ALLOWED, "GET and HEAD only").into_response();
     }
     // The page-auth layer resolves first, so the file it judged is the file
     // served.

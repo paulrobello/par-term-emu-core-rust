@@ -129,6 +129,19 @@ async fn a_page_cookie_opens_the_websocket_without_authorization() {
     assert_eq!(status(&head), "101", "{head}");
 }
 
+/// HEAD needs the same login as GET and gets no session cookie.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_of_a_page_needs_the_login_and_sets_no_cookie() {
+    let running = start(|_| {});
+    let head_of = |extra| get("/", running.port, extra).replacen("GET", "HEAD", 1);
+    let refused = plain(&running, head_of("")).await;
+    assert_eq!(status(&refused), "401", "{refused}");
+    reset_throttle(&running);
+    let head = plain(&running, head_of(BASIC)).await;
+    assert_eq!(status(&head), "200", "{head}");
+    assert!(set_cookie(&head).is_none(), "{head}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cookie_carries_its_attributes() {
     let running = start(|_| {});

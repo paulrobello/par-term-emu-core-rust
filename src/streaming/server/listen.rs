@@ -198,6 +198,8 @@ impl StreamingServer {
                             let document = is_document(path, &resolved);
                             req.extensions_mut().insert(resolved);
                             if document {
+                                // Only a page load starts a session.
+                                let loads = req.method() == axum::http::Method::GET;
                                 let authority = super::page_session::request_authority(
                                     req.headers(),
                                     req.uri(),
@@ -213,7 +215,7 @@ impl StreamingServer {
                                     .get::<super::page_session::BasicAuthPassed>()
                                     .is_some();
                                 if let Some(cookie) = authority
-                                    .filter(|_| served && passed)
+                                    .filter(|_| loads && served && passed)
                                     .and_then(|a| server.page_sessions.set_cookie(&a, tls))
                                     .and_then(|c| axum::http::HeaderValue::from_str(&c).ok())
                                 {

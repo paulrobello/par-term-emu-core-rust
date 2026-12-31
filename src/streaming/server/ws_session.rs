@@ -225,12 +225,27 @@ impl StreamingServer {
         // Send initial connection message. The pane-create signal mirrors
         // the `handle_pane_create` refusal ladder's first two rungs: the
         // allow flag AND the writable requirement (read-only forces false).
-        let (connect_msg, mut output_rx, mut output_cut) = session.join_output(
-            &client_id.to_string(),
-            read_only,
-            self.config.allow_pane_create,
-        );
-        client.send(connect_msg).await?;
+        // It exports the whole history, so it is built and encoded off the
+        // runtime. It subscribes there too, once the turn is held, so a
+        // queued join collects no backlog.
+        let slot = snapshot_slot(&session).await;
+        let joining = Arc::clone(&session);
+        let allow_pane_create = self.config.allow_pane_create;
+        let built = off_runtime(slot, move || {
+            let (connect, rx, cut) =
+                joining.join_output(&client_id.to_string(), read_only, allow_pane_create);
+            (encode_frames([connect]), rx, cut)
+        });
+        let Some((frames, mut output_rx, mut output_cut)) =
+            built.await.filter(|(frames, ..)| !frames.is_empty())
+        else {
+            return Err(StreamingError::ServerError(
+                "the connected message could not be built".to_string(),
+            ));
+        };
+        for frame in frames {
+            client.send_encoded(frame).await?;
+        }
 
         // Sync terminal mode state for existing sessions
         for mode_msg in session.build_mode_sync_messages() {
@@ -369,7 +384,7 @@ impl StreamingServer {
                                 ClientMessage::RequestRefresh => {
                                     // The turn first, then the position: it
                                     // must be current when the screen is read.
-                                    let slot = snapshot_slot().await;
+                                    let slot = snapshot_slot(&session).await;
                                     let at = session.output_position(&output_rx);
                                     let borders = session.viewer_declares_cell_borders(client_id);
                                     let shown = Arc::clone(&session);
@@ -393,7 +408,7 @@ impl StreamingServer {
                                     max_commands,
                                 } => {
                                     let terminal = Arc::clone(&session.terminal);
-                                    let built = off_runtime(snapshot_slot().await, move || {
+                                    let built = off_runtime(snapshot_slot(&session).await, move || {
                                         encode_frames([Self::build_snapshot_message(
                                             &terminal,
                                             &scope,
@@ -488,7 +503,7 @@ impl StreamingServer {
                             // transition.
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
-                            let slot = snapshot_slot().await;
+                            let slot = snapshot_slot(&session).await;
                             // Read before the snapshot: output ahead of a
                             // shutdown recorded by now is in the screen, and a
                             // later one is still to arrive on `output_rx`.
@@ -1023,6 +1038,23 @@ mod close_and_refusal_tests {
 mod tests {
     use super::*;
 
+    /// A resync's progress bars go only to a viewer that takes them.
+    #[test]
+    fn a_resync_progress_bar_keeps_to_the_viewers_subscription() {
+        use crate::streaming::protocol::EventType;
+        let bar = ServerMessage::progress_bar_changed(
+            crate::terminal::ProgressBarAction::RemoveAll,
+            String::new(),
+            None,
+            None,
+            None,
+        );
+        let only = |event| Some(std::collections::HashSet::from([event]));
+        assert!(!resync_frame_wanted(&bar, &only(EventType::Output)));
+        assert!(resync_frame_wanted(&bar, &only(EventType::ProgressBar)));
+        assert!(resync_frame_wanted(&bar, &None));
+    }
+
     /// The state frames of a lag resync follow the viewer's subscription.
     #[test]
     fn a_lag_resync_keeps_to_the_viewers_subscription() {
@@ -1509,6 +1541,7 @@ fn resync_frame_wanted(
             | ServerMessage::Title { .. }
             | ServerMessage::BadgeChanged { .. }
             | ServerMessage::PointerShapeChanged { .. }
+            | ServerMessage::ProgressBarChanged { .. }
             | ServerMessage::CwdChanged { .. }
     ) || should_send(msg, subscriptions)
 }

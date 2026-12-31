@@ -1021,3 +1021,20 @@ def test_server_start_in_a_forked_child_is_refused(pty_terminal, streaming_port)
     server.start()
     assert wait_for(lambda: port_open(streaming_port))
     server.shutdown("test shutdown")
+
+
+@pytest.mark.asyncio
+async def test_viewer_gets_the_colors_set_on_the_terminal(
+    pty_terminal, streaming_server
+):
+    """Colors configured after the server exists reach a viewer as its theme."""
+    _server, port = streaming_server
+    pty_terminal.set_default_bg(1, 2, 3)
+    pty_terminal.set_default_fg(4, 5, 6)
+    pty_terminal.set_ansi_palette_color(1, 7, 8, 9)
+    async with connect(f"ws://127.0.0.1:{port}") as websocket:
+        theme = (await read_greeting(websocket))["theme"]
+    assert theme["name"] == "terminal"
+    assert tuple(theme["background"]) == (1, 2, 3)
+    assert tuple(theme["foreground"]) == (4, 5, 6)
+    assert tuple(theme["normal"][1]) == (7, 8, 9)

@@ -120,3 +120,64 @@ async fn a_snapshot_is_built_off_the_runtime() {
 async fn a_lag_resync_is_built_off_the_runtime() {
     runtime_stays_free_during(None, |msg| matches!(msg, ServerMessage::Output { .. })).await;
 }
+
+#[tokio::test]
+async fn a_join_is_built_off_the_runtime() {
+    let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+    let server = Arc::new(StreamingServer::with_config(
+        Arc::clone(&terminal),
+        "127.0.0.1:0".to_string(),
+        crate::streaming::StreamingConfig {
+            keepalive_interval: 0,
+            ..Default::default()
+        },
+    ));
+    let session = server.sessions.get("default").expect("default session");
+
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held) = std::sync::mpsc::channel::<()>();
+    let gave_up = Arc::new(AtomicBool::new(false));
+    let holder = {
+        let terminal = Arc::clone(&terminal);
+        let gave_up = Arc::clone(&gave_up);
+        std::thread::spawn(move || {
+            let guard = terminal.write();
+            held_tx.send(()).expect("test waits");
+            gave_up.store(released.recv_timeout(CEILING).is_err(), Ordering::SeqCst);
+            drop(guard);
+        })
+    };
+    held.recv_timeout(CEILING).expect("terminal held");
+
+    let (phone_io, connection_io) = tokio::io::duplex(1 << 20);
+    let mut phone = WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await;
+    let connection = WebSocketStream::from_raw_socket(connection_io, Role::Server, None).await;
+    let serving = Arc::clone(&server);
+    let params = ConnectionParams::from_uri_query(Some("session=default"));
+    let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
+    // The join follows the viewer's registration without yielding unless it
+    // is built elsewhere.
+    tokio::time::timeout(CEILING, async {
+        while !matches!(
+            session.viewer_presence(),
+            ServerMessage::ViewerPresence { viewers, .. } if !viewers.is_empty()
+        ) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the connection never registered its viewer");
+    let _ = release.send(());
+    holder.join().expect("holder");
+    assert!(
+        !gave_up.load(Ordering::SeqCst),
+        "the join was built on the runtime thread"
+    );
+
+    assert!(matches!(
+        next_message(&mut phone).await,
+        ServerMessage::Connected { .. }
+    ));
+    drop(phone);
+    let _ = tokio::time::timeout(CEILING, task).await.expect("ends");
+}
