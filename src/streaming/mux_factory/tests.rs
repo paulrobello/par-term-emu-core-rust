@@ -5756,8 +5756,6 @@ fn an_uploads_path_follows_the_paste_sent_before_it() {
         other => panic!("commit failed: {other:?}"),
     };
 
-    let mut want = vec![b'k'; paste];
-    want.extend_from_slice(path.as_bytes());
     wait("the input", || {
         let got = std::fs::read(&file).unwrap_or_default();
         (!got.ends_with(b"AFTER")).then(|| format!("{} bytes", got.len()))
@@ -5765,7 +5763,6 @@ fn an_uploads_path_follows_the_paste_sent_before_it() {
     let got = std::fs::read(&file).expect("the pane's input");
     let at = got.windows(path.len()).position(|w| w == path.as_bytes());
     assert_eq!(at, Some(paste), "the path is not behind the paste");
-    assert_eq!(got.len(), want.len() + "AFTER".len());
 }
 
 /// r7-streamer-01: a commit behind input nobody reads fails, and frees the

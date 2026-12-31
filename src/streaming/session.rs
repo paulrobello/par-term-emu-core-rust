@@ -2011,9 +2011,7 @@ impl StreamSessionState {
         }
 
         // First input after attach: create the channel and start the drain
-        // thread. The write lock makes create-once race-safe; the send runs
-        // under it so no input is lost between the empty check and the
-        // store.
+        // thread. The write lock makes create-once race-safe.
         //
         // std channel, not tokio: a parked tokio `blocking_recv` can miss a
         // send's wakeup for as long as nothing else stirs the runtime;
