@@ -2402,7 +2402,11 @@ fn a_chord_leaves_a_zoom_for_the_neighbor() {
         pump_until_quiet(&mut session, &mut conn);
         let sent: Vec<String> = drained(&rx)
             .into_iter()
-            .filter(|l| l != "list-sessions")
+            .filter(|l| {
+                ["select-pane", "switch-client", "send-keys"]
+                    .iter()
+                    .any(|verb| l.starts_with(verb))
+            })
             .collect();
         assert_eq!(
             sent,

@@ -508,7 +508,7 @@ fn text_behind_a_menu_close_goes_to_where_it_lands() {
             .actions
             .iter()
             .flatten()
-            .position(|a| format!("{a:?}").starts_with("Close"))
+            .position(|a| matches!(a, MenuAction::Close))
             .expect("a close row");
         let mut run = vec![b'j'; close];
         run.extend_from_slice(b"\rls");
