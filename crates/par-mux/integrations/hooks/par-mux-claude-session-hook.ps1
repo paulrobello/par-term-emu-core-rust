@@ -43,8 +43,11 @@ function Test-ClaudeCommand([string]$Line) {
     # Windows quotes a word that holds spaces (C:\Program Files\...).
     $words = @([regex]::Matches($Line, '"[^"]*"|\S+') | ForEach-Object { $_.Value.Trim('"') })
     if ($words.Count -eq 0) { return $false }
-    $program = (($words[0] -split "[\\/]")[-1]).TrimStart("-")
+    $path = @($words[0] -split "[\\/]")
+    $program = $path[-1].TrimStart("-")
     if (Test-ClaudeName $program) { return $true }
+    # The native install runs as ...\claude\versions\<version>[.exe].
+    if ($path.Count -ge 3 -and $path[-3] -eq "claude" -and $path[-2] -eq "versions") { return $true }
     $program = $program -replace "\.exe$", ""
     $rest = @($words | Select-Object -Skip 1)
     if ($program -eq "cmd") { return $false }

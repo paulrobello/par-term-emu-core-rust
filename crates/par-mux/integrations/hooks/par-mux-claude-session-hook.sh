@@ -78,8 +78,10 @@ def is_claude_command(command):
     words = command.split()
     if not words:
         return False
-    program = words[0].rsplit("/", 1)[-1].lstrip("-")
-    if claude_name(program):
+    path = words[0].split("/")
+    program = path[-1].lstrip("-")
+    # The native install runs as .../claude/versions/<version>.
+    if claude_name(program) or path[-3:-1] == ["claude", "versions"]:
         return True
     if program in SHELLS:
         for word in words[1:]:

@@ -84,7 +84,7 @@ with open(payload_path, "rb") as stdin_file:
         with open(mode) as spec_file:
             spec = json.load(spec_file)
         cmd, exe = spec["argv"], spec["exe"]
-    proc = subprocess.run(cmd, executable=exe, stdin=stdin_file, env=env, capture_output=True, timeout=30)
+    proc = subprocess.run(cmd, executable=exe, stdin=stdin_file, env=env, capture_output=True, timeout=float(sys.argv[7]))
 tmp_path = result_path + ".part"
 with open(tmp_path, "w") as out:
     out.write(json.dumps({"code": proc.returncode, "err": proc.stderr.decode()}))
@@ -134,6 +134,7 @@ fn run_hook_mode(
         .arg(sock)
         .arg(mode)
         .arg(&result_path)
+        .arg(crate::mux::test_wait::CEILING.as_secs().to_string())
         .spawn()
         .expect("launcher spawns")
         // The launcher's top process exits as soon as it forks; the hook
@@ -259,8 +260,8 @@ fn the_hook_speaks_at_top_level_and_stays_silent_for_a_nested_claude() {
     // hook's ancestry (launchd above it), so the v5 stamp's ancestry walk
     // finds no claude parent and the hook correctly sends none — the
     // daemon falls back to label liveness, the documented degradation.
-    // Runtime-pinning the stamp needs a single-fork launcher mode with a
-    // claude-named parent (card 01a1a7d2 notes the harness gap).
+    // The stamp itself is pinned by
+    // `only_a_claude_program_counts_as_a_claude_ancestor`.
     assert!(
         request["params"].get("agent_pid").is_none(),
         "a severed ancestry sends no stamp: {request}"
@@ -428,7 +429,13 @@ fn only_a_claude_program_counts_as_a_claude_ancestor() {
     let root = temp_root();
     let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
     let hook = at("par-mux-claude-session-hook.sh");
-    fs::write(&hook, claude_hook_asset()).expect("hook asset");
+    // The shipped hook gives ps 2 s and reads a timeout as no ancestry, which
+    // a loaded machine reaches: every case here asserts on the ancestry, so
+    // this copy waits for ps as long as the test waits for anything.
+    let asset = claude_hook_asset();
+    assert_eq!(asset.matches("timeout=2,").count(), 1, "the ps limit moved");
+    let limit = format!("timeout={},", crate::mux::test_wait::CEILING.as_secs());
+    fs::write(&hook, asset.replace("timeout=2,", &limit)).expect("hook asset");
     write_claude_wrappers(root.path());
     write_script(
         &root.path().join("claude-wrapper"),
@@ -554,4 +561,47 @@ fn only_a_claude_program_counts_as_a_claude_ancestor() {
         let requests = collect_requests(&listener, 0, Duration::from_millis(800));
         assert!(requests.is_empty(), "{tag}: nested: {requests:?}");
     }
+
+    // claude's native install: the resolved program path ends
+    // `claude/versions/<version>`, so its base name names no claude. ps shows
+    // that path only as the program word, so it is the argv[0] of the /bin/sh
+    // that runs the chain.
+    let native = at("claude/versions/2.1.358");
+    let pid_file = at("native.pid");
+    let native_alone = format!(r#"echo $$ > "{pid_file}"; sh "$1" "$2"; :"#);
+    run(
+        "native-install",
+        vec![&native, "-c", &native_alone, "sh", &hook, "session"],
+    );
+    let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
+    assert_eq!(
+        requests.len(),
+        1,
+        "native-install: the hook reports: {requests:?}"
+    );
+    let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
+    let pid: u64 = fs::read_to_string(&pid_file)
+        .expect("native pid")
+        .trim()
+        .parse()
+        .expect("pid");
+    assert_eq!(
+        request["params"]["agent_pid"], pid,
+        "native-install: {request}"
+    );
+
+    run(
+        "native-below-claude",
+        vec![
+            "sh",
+            "-c",
+            r#""$0" bash -c 'exec -a "$0" /bin/sh -c "sh \"\$1\" \"\$2\"; :" sh "$1" "$2"' "$1" "$2" "$3"; :"#,
+            &claude,
+            &native,
+            &hook,
+            "session",
+        ],
+    );
+    let requests = collect_requests(&listener, 0, Duration::from_millis(800));
+    assert!(requests.is_empty(), "native-below-claude: {requests:?}");
 }
