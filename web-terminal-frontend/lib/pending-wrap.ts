@@ -255,4 +255,6 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       modes?.decPrivateModes.origin ? relative(run, params) : false,
     );
   }
+  // VPR: the server moves as CUD does, which stops at the bottom margin.
+  term.parser.registerCsiHandler({ final: 'e' }, (params) => relative((p) => input.cursorDown(p), params));
 }

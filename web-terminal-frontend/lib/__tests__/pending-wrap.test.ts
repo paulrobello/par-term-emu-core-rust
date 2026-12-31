@@ -285,12 +285,24 @@ describe('a relative move under origin mode', () => {
     ['CNL', '\x1b[E', [4, 0]],
     ['CPL', '\x1b[F', [2, 0]],
     ['CHA', '\x1b[7G', [3, 6]],
+    ['VPR', '\x1b[e', [4, 2]],
     ['HPR', '\x1b[2a', [3, 4]],
     ['HPA', '\x1b[7`', [3, 6]],
   ])('%s', async (_name, move, where) => {
     const term = await sized(start + move);
     expect(cursor(term)).toEqual(where);
     expect(term.modes.originMode).toBe(true);
+  });
+});
+
+
+describe('VPR stops at the bottom margin', () => {
+  it.each([
+    ['from the margin', '\x1b[4;1H\x1b[e', 3],
+    ['with a count', '\x1b[2;1H\x1b[9e', 3],
+    ['from below the region', '\x1b[6;1H\x1b[9e', 7],
+  ])('%s', async (_name, data, row) => {
+    expect(cursor(await sized(`\x1b[2;4r${data}`))[0]).toBe(row);
   });
 });
 
