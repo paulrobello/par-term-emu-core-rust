@@ -2990,3 +2990,54 @@ fn a_fresh_start_after_the_claimed_process_ended_drops_its_launch_flags() {
     assert_eq!(meta(&tree, pane_id, "agent_launch_argv"), None);
     assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
 }
+
+#[test]
+fn a_new_conversation_of_the_claimed_process_keeps_its_launch_flags() {
+    for start in ["new", "startup"] {
+        let (tree, pane_id, child) = agent_claimed_pane("grok");
+        handle_report_with(
+            &agent_report(pane_id, "pane.report_agent_session", "grok", "BBBB", start, 2),
+            &tree,
+            &table_below(child, &[(10, 0, "grok")]),
+        );
+        assert_eq!(
+            meta(&tree, pane_id, "agent_session_id").as_deref(),
+            Some("BBBB"),
+            "{start}"
+        );
+        assert!(meta(&tree, pane_id, "agent_launch_argv").is_some());
+        assert_eq!(meta(&tree, pane_id, "agent_resume_argv"), None);
+    }
+}
+
+#[test]
+fn a_new_from_a_grok_below_the_claimed_grok_is_dropped() {
+    let (tree, pane_id, child) = agent_claimed_pane("grok");
+    handle_report_with(
+        &agent_report(pane_id, "pane.report_agent_session", "grok", "CHILD", "new", 2),
+        &tree,
+        &table_below(child, &[(10, 0, "grok"), (11, 10, "grok -p x")]),
+    );
+    assert_eq!(
+        meta(&tree, pane_id, "agent_session_id").as_deref(),
+        Some("AAAA")
+    );
+}
+
+/// Without a process table (Windows) a `startup` stays dropped.
+#[test]
+fn without_a_process_table_only_new_replaces_a_live_identity() {
+    for (start, held) in [("startup", "AAAA"), ("new", "BBBB")] {
+        let (tree, pane_id, _) = agent_claimed_pane("grok");
+        handle_report_with(
+            &agent_report(pane_id, "pane.report_agent_session", "grok", "BBBB", start, 2),
+            &tree,
+            &|| None,
+        );
+        assert_eq!(
+            meta(&tree, pane_id, "agent_session_id").as_deref(),
+            Some(held),
+            "{start}"
+        );
+    }
+}

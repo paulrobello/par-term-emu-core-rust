@@ -370,16 +370,15 @@ pub(super) fn handle_session_report(
         let mut prior_session_id = claim.session_id.clone();
         let mut prior_session_path = claim.session_path.clone();
 
-        // A FRESH session report that would REPLACE a live identity under
-        // the same agent label is a nested agent's report: a pane runs one
-        // foreground agent, so a second claude starting inside it — the
-        // `claude -p` a sub-agent shells out to — must not re-key the pane's
-        // claim to the child's session, or a daemon restart would resume
-        // the child (and the parent's transcript ref would point at the
-        // child's). Silent ok no-op like the stale rule. Everything else
-        // passes: a claim-less pane, a same-id re-report, and the
-        // resume/fork/compact/clear start sources, which legitimately
-        // re-key identity (`claude --resume <id>` after a hard kill).
+        // A FRESH session report (`startup`, `new`) that would REPLACE a
+        // live identity under the same agent label: a nested agent's was
+        // dropped above, so with the claimed process still running this is
+        // that process's next conversation (grok's `/new`), and with it
+        // gone the next agent in the pane. Where neither can be shown (no
+        // process table, or no process of the agent in it) a `startup` may
+        // still be a nested agent's and is dropped. A claim-less pane, a
+        // same-id re-report, and the resume/fork/compact/clear start
+        // sources never come here.
         let identity_change = match (session_id, session_path) {
             (Some(id), _) => prior_session_id.as_deref() != Some(id),
             (None, Some(path)) => prior_session_path.as_deref() != Some(path),
@@ -399,14 +398,23 @@ pub(super) fn handle_session_report(
                 }
                 _ => false,
             };
-            if !gone {
-                return (ok_reply(id), None);
+            if gone {
+                super::clear_agent_claim(pane);
+                claim = AgentClaim::default();
+                prior_resume = resume_key(&claim);
+                prior_session_id = None;
+                prior_session_path = None;
+            } else {
+                let running = match (pane.child_pid(), &table) {
+                    (Some(child), Some(table)) => table
+                        .agent_process(child, &claim.agent, known)
+                        .is_some(),
+                    _ => false,
+                };
+                if !running && start_source != Some("new") {
+                    return (ok_reply(id), None);
+                }
             }
-            super::clear_agent_claim(pane);
-            claim = AgentClaim::default();
-            prior_resume = resume_key(&claim);
-            prior_session_id = None;
-            prior_session_path = None;
         }
 
         // A report that moves the pane to a DIFFERENT agent ends the
