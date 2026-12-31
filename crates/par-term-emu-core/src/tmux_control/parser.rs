@@ -200,6 +200,8 @@ impl TmuxControlParser {
         }
         if control.is_some() {
             self.control_mode = true;
+            // A new session owes nothing to a line the last one never ended.
+            self.skipping = false;
         }
         control
     }
