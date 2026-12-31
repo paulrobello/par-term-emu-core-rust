@@ -342,13 +342,6 @@ impl WindowSession {
             (TermKey::Home, 0) => self.copy_motion(CopyModeState::move_to_line_start),
             (TermKey::End, 0) => self.copy_motion(CopyModeState::move_to_line_end),
             (TermKey::Escape, _) => self.copy_escape(),
-            // The router sends characters as bytes; one test calls this arm.
-            (TermKey::Char, 0) => {
-                if let Some(ch) = char::from_u32(ev.codepoint) {
-                    self.copy_mode_char(ch);
-                }
-                return;
-            }
             _ => {}
         }
         self.end_copy_count();

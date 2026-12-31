@@ -4018,11 +4018,11 @@ class StreamingServer:
     def create_theme_info(
         name: Any, background: Any, foreground: Any, normal: Any, bright: Any
     ) -> dict:
-        """Set the theme to be sent to clients on connection
+        """Build a theme dict for `encode_server_message("connected", theme=...)`.
 
-        Note: This method is not available after the server is wrapped in Arc.
-        Set the theme before starting the server by creating a new server instance
-        or use the CLI --theme flag instead.
+        The server's viewers get the colors configured on the terminal
+        (`set_default_fg`, `set_default_bg`, `set_ansi_palette_color`); this
+        dict does not set them.
 
         Args:
             name: Theme name (e.g., "iterm2-dark")
@@ -6700,6 +6700,9 @@ class Terminal:
         """
     def get_trigger_highlights(self) -> list[tuple]:
         """Get active trigger highlights (filters expired ones)
+
+        Only the highlights of the screen shown are returned, and a highlight
+        ends when its text is erased or replaced.
 
         Returns:
             list[tuple]: List of (row, col_start, col_end, fg, bg) tuples

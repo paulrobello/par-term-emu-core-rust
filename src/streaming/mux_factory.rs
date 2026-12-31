@@ -86,6 +86,7 @@ pub struct MuxSessionFactory {
     selector: MuxPaneSelector,
     scrollback: usize,
     reply_timeout: Duration,
+    connect_timeout: Duration,
     sessions: RwLock<HashMap<String, Arc<MirrorLink>>>,
     /// One lock per session id being created (ARC-003): two simultaneous
     /// connects to one new id must not build two mirror links for it. Held

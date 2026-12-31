@@ -364,8 +364,12 @@ fn an_image_spans_the_daemons_cells() {
             .cursor()
             .row;
         let geom = session.renderer.kitty_placements()[0].geom;
-        assert_eq!(geom.rows, 5, "100 px in 20 px rows: {own:?}");
-        assert!(rows >= 4, "the text goes below the image: {rows}");
+        assert_eq!(
+            (geom.cols, geom.rows),
+            (5, 6),
+            "40x100 px at X=4,Y=8 in 10x20 cells: {own:?}"
+        );
+        assert!(rows >= 5, "the text goes below the image: {rows}");
         assert_eq!((geom.x_off, geom.y_off), (4 * own.0 / 10, 8 * own.1 / 20));
     }
 }

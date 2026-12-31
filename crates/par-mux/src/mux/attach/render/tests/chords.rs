@@ -2402,7 +2402,7 @@ fn copy_mode_keys_move_the_cursor_and_exit() {
     assert_eq!(session.copy_state().cursor_col, 0, "Home is line start");
     session.copy_mode_input(&mut conn, &TermKeyEvent::functional(TermKey::End, 0));
     assert!(session.copy_state().cursor_col > 0, "End is line end");
-    session.copy_mode_input(&mut conn, &TermKeyEvent::char_('q', 0));
+    session.route_key(&mut conn, &TermKeyEvent::char_('q', 0));
     assert!(!session.is_copy(), "q leaves too");
     assert_eq!(session.renderer.scroll_offset_of(1), 0, "back at live");
 }
