@@ -821,7 +821,7 @@ impl Drain {
                 );
                 self.replaced();
             }
-            TmuxNotification::Exit => self.end(),
+            TmuxNotification::Exit { .. } => self.end(),
             _ => {}
         }
     }
