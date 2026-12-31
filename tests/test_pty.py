@@ -1348,3 +1348,50 @@ def test_a_query_of_the_child_is_answered_to_the_child():
         assert term.drain_responses() == b""
     finally:
         term.kill()
+
+
+# The child asks for an upload and reads the answer without output of its own.
+UPLOAD_CHILD = """
+import os, select, sys, tty
+tty.setraw(0)
+os.write(1, b"ASKING\\x1b]1337;RequestUpload=format=tgz\\x07")
+answer = b""
+while not (answer.endswith(b"\\n\\n") or b"\\x03" in answer):
+    if select.select([0], [], [], 0.05)[0]:
+        answer += os.read(0, 4096)
+os.write(1, b"\\r\\nGOT " + repr(answer).encode())
+import time
+time.sleep(30)
+"""
+
+
+def _upload(answer, expected):
+    term = PtyTerminal(80, 24)
+    term.spawn(sys.executable, args=["-c", UPLOAD_CHILD])
+    try:
+        assert term.wait_for_text("ASKING", timeout=WAIT)
+        answer(term)
+        assert term.wait_for_text(f"GOT {expected!r}", timeout=WAIT), term.content()
+        assert not term.has_pending_responses()
+    finally:
+        term.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_send_upload_data_reaches_a_waiting_child():
+    _upload(lambda t: t.send_upload_data(b"hi"), b"ok\naGk=\n\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
+def test_cancel_upload_reaches_a_waiting_child():
+    _upload(lambda t: t.cancel_upload(), b"\x03")
+
+
+def test_upload_answer_before_a_spawn_raises_like_write():
+    term = PtyTerminal(80, 24)
+    with pytest.raises(RuntimeError) as write_error:
+        term.write(b"x")
+    for call in (lambda: term.send_upload_data(b"hi"), term.cancel_upload):
+        with pytest.raises(type(write_error.value), match=str(write_error.value)):
+            call()
+    assert not term.has_pending_responses()

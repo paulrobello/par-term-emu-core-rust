@@ -776,8 +776,8 @@ General-purpose file transfer support via OSC 1337 `File=` protocol with `inline
 #### Control Methods
 
 - `cancel_file_transfer(transfer_id: int) -> bool`: Cancel an active transfer. Returns `True` if the transfer was found and cancelled.
-- `send_upload_data(data: bytes) -> None`: Send file data in response to an `upload_requested` event. Writes `ok\n` followed by base64-encoded data to the PTY.
-- `cancel_upload() -> None`: Cancel a pending upload request. Writes abort sequence to the PTY.
+- `send_upload_data(data: bytes) -> None`: Send file data in response to an `upload_requested` event: `ok\n`, the base64-encoded data and `\n\n`. `PtyTerminal` writes it to the PTY, as `write()` does, and raises like it before a spawn. `Terminal` puts it in `drain_responses()`.
+- `cancel_upload() -> None`: Cancel a pending upload request with the abort byte (0x03). `PtyTerminal` writes it to the PTY, `Terminal` puts it in `drain_responses()`.
 
 #### Configuration
 

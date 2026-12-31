@@ -2221,21 +2221,25 @@ macro_rules! impl_terminal_file_transfer {
 
             /// Send upload data in response to an UploadRequested event
             ///
+            /// A PtyTerminal writes the answer to the child, as write() does,
+            /// and raises like it before a spawn. A Terminal puts it in
+            /// drain_responses().
+            ///
             /// Args:
             ///     data: Raw file data bytes to upload
             #[pyo3(text_signature = "($self, data)")]
-            fn send_upload_data(& $($m)? self, data: &[u8]) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.send_upload_data(data);
-                Ok(())
+            fn send_upload_data(
+                & $($m)? self,
+                py: pyo3::Python<'_>,
+                data: &[u8],
+            ) -> pyo3::PyResult<()> {
+                self.answer_upload(py, &crate::terminal::file_transfer::upload_response(data))
             }
 
             /// Cancel an upload request
             #[pyo3(text_signature = "($self)")]
-            fn cancel_upload(& $($m)? self) -> pyo3::PyResult<()> {
-                let mut t = self.term_mut();
-                t.cancel_upload();
-                Ok(())
+            fn cancel_upload(& $($m)? self, py: pyo3::Python<'_>) -> pyo3::PyResult<()> {
+                self.answer_upload(py, &[crate::terminal::file_transfer::UPLOAD_CANCEL])
             }
 
             /// Set the maximum allowed file transfer size in bytes
