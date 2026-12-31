@@ -21,7 +21,8 @@ interface Core {
       scrollTop: number;
       scrollBottom: number;
       savedX: number;
-      lines: { get(row: number): { isWrapped: boolean } | undefined };
+      lines: { get(row: number): { isWrapped: boolean } | undefined; set(row: number, line: unknown): void };
+      getBlankLine(eraseAttr: unknown): unknown;
     };
   };
   coreService?: { decPrivateModes: { origin: boolean } };
@@ -44,6 +45,7 @@ interface Core {
     hPositionRelative(params: unknown): boolean;
     charPosAbsolute(params: unknown): boolean;
     _eraseAttrData(): unknown;
+    scrollDown(params: unknown): boolean;
     _curAttrData?: { bg: number };
     _parser?: { setExecuteHandler(flag: string, handler: () => boolean): void };
   };
@@ -78,6 +80,7 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
       input.hPositionRelative,
       input.charPosAbsolute,
       input._eraseAttrData,
+      input.scrollDown,
     ].some((method) => typeof method !== 'function')
   ) {
     return;
@@ -269,6 +272,16 @@ export function endPendingWrapLikeTheServer(term: Terminal): void {
     if (term.buffer.active.type === 'alternate' || service.buffer.scrollTop !== 0) return false;
     const lines = Math.min(count(params), service.buffer.scrollBottom + 1);
     for (let i = 0; i < lines; i++) service.scroll(input._eraseAttrData());
+    return true;
+  });
+  // SD: the new lines take the pen's background. xterm.js gives them the default.
+  term.parser.registerCsiHandler({ final: 'T' }, (params) => {
+    input.scrollDown(raw(params));
+    const { ybase, scrollTop, scrollBottom } = service.buffer;
+    const lines = Math.min(count(params), scrollBottom - scrollTop + 1);
+    for (let i = 0; i < lines; i++) {
+      service.buffer.lines.set(ybase + scrollTop + i, service.buffer.getBlankLine(input._eraseAttrData()));
+    }
     return true;
   });
 }

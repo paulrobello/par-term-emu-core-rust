@@ -345,3 +345,23 @@ describe('CSI S sends the top lines to the history', () => {
   });
 });
 
+
+describe('CSI T fills the new lines with the background of the pen', () => {
+  const lines = 'one\r\ntwo\r\nthree\r\nfour\r\nfive';
+
+  it.each([
+    ['the whole screen', '\x1b[2T', [4, 4, '-', '-', '-'], ['', '', 'one', 'two', 'three']],
+    ['margins 2-4', '\x1b[2;4r\x1b[T', ['-', 4, '-', '-', '-'], ['one', '', 'two', 'three', 'five']],
+    ['a count above the region', '\x1b[2;4r\x1b[9T', ['-', 4, 4, 4, '-'], ['one', '', '', '', 'five']],
+  ])('%s', async (_name, scroll, colours, text) => {
+    const term = await sized(`${lines}\x1b[44m\x1b[3;2H${scroll}`, 5);
+    expect(backgrounds(term)).toEqual(colours);
+    expect(rows(term)).toEqual(text);
+  });
+
+  it('gives each new row its own line', async () => {
+    const term = await sized('\x1b[44m\x1b[2T\x1b[HA', 4);
+    expect(rows(term).slice(0, 2)).toEqual(['A', '']);
+  });
+});
+
