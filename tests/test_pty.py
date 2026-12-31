@@ -1253,8 +1253,7 @@ def _split_output(tmp_path, split, act):
     )
     try:
         assert term.wait_for_text("READY", timeout=WAIT)
-        # The half follows READY in one write; let the reader take all of it.
-        wait_for(lambda: not term.has_updates_since(_settled(term)))
+        # READY and the half are one write, applied under one terminal lock.
         act(term)
         go.touch()
         term.write(b"END")
@@ -1267,12 +1266,6 @@ def _split_output(tmp_path, split, act):
         )
     finally:
         term.kill()
-
-
-def _settled(term):
-    generation = term.update_generation()
-    time.sleep(0.2)
-    return generation
 
 
 HOST_CALLS = {
@@ -1404,7 +1397,6 @@ def test_upload_answer_before_a_spawn_raises_like_write():
     assert not term.has_pending_responses()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Unix only test")
 @pytest.mark.parametrize(
     "change",
     [
@@ -1415,23 +1407,12 @@ def test_upload_answer_before_a_spawn_raises_like_write():
     ids=["resize", "resize_pixels", "clear_graphics"],
 )
 def test_host_content_changes_advance_the_update_generation(change):
+    # No child, so only the call under test can raise the counter.
     term = PtyTerminal(40, 6)
-    term.spawn(
-        "/bin/sh",
-        args=[
-            "-c",
-            "trap '' WINCH; printf '\\033Pq#0;2;99;0;0#0~~~~\\033\\\\READY'; exec sleep 30",
-        ],
-    )
-    try:
-        assert term.wait_for_text("READY", timeout=WAIT)
-        wait_for(lambda: not term.has_updates_since(_settled(term)))
-        before = term.update_generation()
-        change(term)
-        assert term.has_updates_since(before)
-        assert term.wait_for_update(before, timeout=WAIT) is not None
-    finally:
-        term.kill()
+    before = term.update_generation()
+    change(term)
+    assert term.has_updates_since(before)
+    assert term.wait_for_update(before, timeout=WAIT) is not None
 
 
 def test_pty_encode_key_follows_the_childs_modes():
