@@ -1348,6 +1348,46 @@ pub unsafe extern "C" fn ptec_terminal_set_default_colors(term: *mut Terminal, f
     });
 }
 
+/// The cursor colour as `0xRRGGBB`: the one a program set with `OSC 12`, else
+/// the host's. 0 for NULL `term`. A change raises no event and marks no row
+/// dirty, so read it with the cursor for each frame.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_cursor_color(term: *const Terminal) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let (r, g, b) = term_ref.resolve_color(&term_ref.cursor_color());
+        u32::from_be_bytes([0, r, g, b])
+    })
+}
+
+/// Set the host's cursor colour as `0xRRGGBB`, which answers `OSC 12` queries.
+/// A colour a program set with `OSC 12` stays in force, also across `ESC c`,
+/// until `OSC 112` returns to the host's. NULL `term` is a no-op.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_cursor_color(term: *mut Terminal, rgb: u32) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        term_ref.set_host_cursor_color(Color::Rgb(r, g, b));
+    });
+}
+
 /// Take the bytes of a completed file transfer, `id` as in the
 /// `file_transfer_completed` event, and return their count. When `out` is not
 /// NULL and `cap` holds them all, they are copied and the transfer is
@@ -4594,6 +4634,41 @@ mod host_state_tests {
                 1
             ));
             ptec_terminal_cancel_upload(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn a_programs_cursor_colour_holds_against_the_hosts() {
+        let mut term = Terminal::new(20, 4);
+        let term: *mut Terminal = &mut term;
+        let colour = || {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_cursor_color(term) }
+        };
+        let host = |rgb| {
+            // SAFETY: `term` is live.
+            unsafe { ptec_terminal_set_cursor_color(term, rgb) }
+        };
+        host(0x010203);
+        assert_eq!(colour(), 0x010203);
+        feed(term, b"\x1b]12;?\x07");
+        assert_eq!(drain(term), b"\x1b]12;rgb:0101/0202/0303\x1b\\");
+
+        feed(term, b"\x1b]12;#ff0000\x07");
+        assert_eq!(colour(), 0xff0000);
+        host(0x040506);
+        assert_eq!(colour(), 0xff0000, "the program's colour stays");
+        feed(term, b"\x1b]112\x07");
+        assert_eq!(colour(), 0x040506);
+        // RIS keeps a program's colour as the program's, as for OSC 10 and 11.
+        feed(term, b"\x1b]12;#ff0000\x07\x1bc");
+        assert_eq!(colour(), 0xff0000);
+        feed(term, b"\x1b]112\x07");
+        assert_eq!(colour(), 0x040506);
+        // SAFETY: NULL is a documented 0 or no-op.
+        unsafe {
+            assert_eq!(ptec_terminal_cursor_color(std::ptr::null()), 0);
+            ptec_terminal_set_cursor_color(std::ptr::null_mut(), 0);
         }
     }
 }

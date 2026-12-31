@@ -695,6 +695,26 @@ void ptec_terminal_set_pixel_size(Terminal *term, uint32_t width_px, uint32_t he
 void ptec_terminal_set_default_colors(Terminal *term, uint32_t fg, uint32_t bg);
 
 /**
+ * The cursor colour as `0xRRGGBB`: the one a program set with `OSC 12`, else
+ * the host's. 0 for NULL `term`. A change raises no event and marks no row
+ * dirty, so read it with the cursor for each frame.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+uint32_t ptec_terminal_cursor_color(const Terminal *term);
+
+/**
+ * Set the host's cursor colour as `0xRRGGBB`, which answers `OSC 12` queries.
+ * A colour a program set with `OSC 12` stays in force, also across `ESC c`,
+ * until `OSC 112` returns to the host's. NULL `term` is a no-op.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`, or NULL.
+ */
+void ptec_terminal_set_cursor_color(Terminal *term, uint32_t rgb);
+
+/**
  * Take the bytes of a completed file transfer, `id` as in the
  * `file_transfer_completed` event, and return their count. When `out` is not
  * NULL and `cap` holds them all, they are copied and the transfer is
