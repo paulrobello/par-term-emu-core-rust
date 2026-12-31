@@ -1068,6 +1068,20 @@ describe('TerminalConnection refused fixed pane', () => {
   );
 
   it.each([
+    ['ws://x/ws?session=bad%20id', 'invalid session id'],
+    ['ws://x/ws?session=pane-x', 'session id is not valid or out of range'],
+    ['ws://x/ws?session=workspace-99999999999999999999', 'session id is not valid or out of range'],
+  ])('stops dialing %s after "%s"', (url, message) => {
+    const { conn, cbs } = answeredWith(url, refusal(message));
+    expect(sockets).toHaveLength(1);
+    expect(cbs.onShutdown).toHaveBeenCalledWith(message, 'session-ended');
+    expect(cbs.onServerError).not.toHaveBeenCalled();
+    conn.dispose();
+  });
+
+  it.each([
+    ['ws://x/ws?preset=vim', 'unknown preset', 'session_refused'],
+    ['ws://x/ws?session=bad%20id', 'invalid session id', ''],
     ['ws://x/ws?session=workspace-active', 'mux pane does not exist', 'session_refused'],
     ['ws://x/ws', 'mux pane does not exist', 'session_refused'],
     ['ws://x/ws?session=pane-3', 'mux daemon unreachable', 'session_refused'],

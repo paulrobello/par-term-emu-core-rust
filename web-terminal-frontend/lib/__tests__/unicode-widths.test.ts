@@ -127,3 +127,43 @@ describe('REP', () => {
     expect((await screen('\x1b(0q\x1b[2b')).lines[0]).toBe('\u2500\u2500\u2500');
   });
 });
+
+// The server writes on the right half of a wide character without blanking it first.
+describe('the cursor on the right half of a wide character', () => {
+  const WIDE = '\u6f22';
+  const back = `${WIDE}\x1b[D`;
+  // From a wait to wrap, CSI D goes to the left half.
+  const lastColumn = `01234567${WIDE}\x1b[10G`;
+
+  it('a mark joins the wide character and the cursor stays', async () => {
+    const after = await screen(`${back}\u0301`);
+    expect([after.col, after.lines[0]]).toEqual([1, `${WIDE}\u0301`]);
+  });
+
+  it('the next character lands there and blanks it', async () => {
+    const after = await screen(`${back}\u0301X`);
+    expect([after.col, after.lines[0]]).toEqual([2, ' X']);
+  });
+
+  it('a mark in the last column stays on its row', async () => {
+    const after = await screen(`${lastColumn}\u0301`);
+    expect([after.row, after.col, after.lines[0]]).toEqual([0, 9, `01234567${WIDE}\u0301`]);
+  });
+
+  it.each([
+    ['', ''],
+    [' after a mark', '\u0301'],
+  ])('a wide character in the last column wraps first%s', async (_name, mark) => {
+    const after = await screen(`${lastColumn}${mark}\u5b57`);
+    expect(after.lines).toEqual([`01234567${WIDE}${mark}`, '\u5b57']);
+  });
+
+  it('a wide character in the last column is dropped with autowrap off', async () => {
+    const after = await screen(`\x1b[?7l${lastColumn}\u5b57`);
+    expect([after.col, after.lines]).toEqual([9, [`01234567${WIDE}`, '']]);
+  });
+
+  it('an ordinary character still blanks it', async () => {
+    expect((await screen(`${back}X`)).lines[0]).toBe(' X');
+  });
+});
