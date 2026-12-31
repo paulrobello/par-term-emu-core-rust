@@ -59,7 +59,7 @@ impl PyTerminal {
 
     // The per-type halves of the shared macros; `PyPtyTerminal` differs.
     fn push_host_reply(&mut self, reply: &[u8]) {
-        self.inner.push_response(reply);
+        self.inner.push_query_reply(reply);
     }
 
     fn take_responses(&mut self) -> Vec<u8> {

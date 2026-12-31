@@ -10,6 +10,15 @@ use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::replay_snapshot::SavedDecState;
 
 impl Terminal {
+    /// Queue the answer to a query the host made through the API, for
+    /// [`drain_responses`](Self::drain_responses). An answer that would take
+    /// the undrained replies past the parser's bound is dropped whole.
+    pub fn push_query_reply(&mut self, reply: &[u8]) {
+        if self.response_buffer.len() + reply.len() <= super::MAX_RESPONSE_BYTES {
+            self.response_buffer.extend_from_slice(reply);
+        }
+    }
+
     /// Set cursor style programmatically (bypasses DECSCUSR parsing)
     /// Use this when the terminal emulator's UI settings change the cursor style,
     /// rather than sending DECSCUSR escape sequences to the PTY.
