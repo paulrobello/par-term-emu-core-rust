@@ -1,7 +1,6 @@
 """TmuxNotification.exit_code for par-mux's %pane-exited (QA-190)."""
 
 import pytest
-
 from par_term_emu_core_rust import Terminal
 from par_term_emu_core_rust._native import TmuxNotification
 
