@@ -69,19 +69,20 @@
 
 /* Mouse tracking modes — SharedState.mouse_mode / TermModeState.mouse_mode
  * (MouseMode discriminants in mouse.rs). */
-/* ptec_terminal_read_cell_underline results. */
+#define TERM_MOUSE_MODE_OFF 0
+#define TERM_MOUSE_MODE_X10 1
+#define TERM_MOUSE_MODE_NORMAL 2
+#define TERM_MOUSE_MODE_BUTTON 3
+#define TERM_MOUSE_MODE_ANY 4
+
+/* ptec_terminal_read_cell_underline and
+ * ptec_terminal_read_scrollback_cell_underline results. */
 #define TERM_UNDERLINE_NONE 0
 #define TERM_UNDERLINE_STRAIGHT 1
 #define TERM_UNDERLINE_DOUBLE 2
 #define TERM_UNDERLINE_CURLY 3
 #define TERM_UNDERLINE_DOTTED 4
 #define TERM_UNDERLINE_DASHED 5
-
-#define TERM_MOUSE_MODE_OFF 0
-#define TERM_MOUSE_MODE_X10 1
-#define TERM_MOUSE_MODE_NORMAL 2
-#define TERM_MOUSE_MODE_BUTTON 3
-#define TERM_MOUSE_MODE_ANY 4
 
 /* Mouse report encodings — ptec_terminal_mouse_encoding (MouseEncoding
  * discriminants in mouse.rs). */
