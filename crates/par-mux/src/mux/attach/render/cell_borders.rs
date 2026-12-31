@@ -24,6 +24,7 @@ use par_term_emu_core::cell_borders::{
     BorderOutside, BorderSet, CellBorderFeatures,
 };
 use ratatui::buffer::Cell as RtCell;
+use ratatui::buffer::CellDiffOption;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier};
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthChar;
@@ -314,8 +315,11 @@ pub(super) fn encode_underlined_frame(
             cursor = Some((x + 1, y));
         }
         // Hosts can widen emoji-presentation clusters independently of
-        // their scalar widths. Address the next printed cell explicitly.
-        if cell.symbol().contains('\u{fe0f}') {
+        // their scalar widths, and a forced width is one the host may not
+        // share. Address the next printed cell explicitly.
+        if cell.symbol().contains('\u{fe0f}')
+            || matches!(cell.diff_option, CellDiffOption::ForcedWidth(_))
+        {
             cursor = None;
         }
         if border.is_some() {

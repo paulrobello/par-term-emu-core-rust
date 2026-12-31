@@ -664,6 +664,7 @@ impl TabStrip {
                 }
                 let buffer_cell = &mut self.buffer[(x, 0)];
                 buffer_cell.set_symbol(cluster);
+                force_width(buffer_cell, width);
                 buffer_cell.set_style(style);
                 // The diff would otherwise emit the second column of a
                 // U+FE0F emoji and blank its right half.

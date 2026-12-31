@@ -14,11 +14,12 @@
 //! which drops the cell's border: a cell the chrome owns never carries a
 //! pane's borders.
 
+use super::super::tabs::force_width;
 use super::super::text_input::cluster_width;
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
 use super::underline::Underline;
-use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption};
+use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption, CellWidth};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -258,11 +259,17 @@ impl FrameBuffers {
         self.underlines[index] = Underline::default();
         if x > 0 && self.buffer[(x, y)].diff_option == CellDiffOption::Skip {
             let left = &mut self.buffer[(x - 1, y)];
-            if cluster_width(left.symbol()) == 2 {
+            if left.cell_width() >= 2 {
                 left.set_symbol(" ");
+                left.set_diff_option(CellDiffOption::None);
             }
         }
-        &mut self.buffer[(x, y)]
+        let cell = &mut self.buffer[(x, y)];
+        // A pane cell's forced width says nothing about the chrome's glyph.
+        if matches!(cell.diff_option, CellDiffOption::ForcedWidth(_)) {
+            cell.set_diff_option(CellDiffOption::None);
+        }
+        cell
     }
 
     /// Paint chrome text from `(x, y)` up to column `end`, cluster by
@@ -301,6 +308,8 @@ impl FrameBuffers {
                 paint(cell, column, symbol);
                 if half > 0 {
                     cell.set_diff_option(CellDiffOption::Skip);
+                } else {
+                    force_width(cell, width as u16);
                 }
             }
             at += width;

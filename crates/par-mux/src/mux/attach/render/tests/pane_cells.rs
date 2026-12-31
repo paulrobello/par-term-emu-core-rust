@@ -500,3 +500,71 @@ fn a_wide_character_cut_at_the_edge_is_blank() {
     renderer.feed_output(1, b"\x1b[2J");
     renderer.render_frame();
 }
+
+/// r7-attach-10: the text behind a cluster reaches the host in its column.
+#[test]
+fn the_text_after_a_cluster_is_written() {
+    for cluster in CLUSTERS {
+        let mut renderer = one_pane();
+        let text = format!("A{cluster}BCDEF");
+        renderer.feed_output(1, text.as_bytes());
+        let mut popup = popup_with(text.as_bytes());
+        for (renderer, x, y) in [(&mut renderer, 0, 0), (&mut popup, 3, 2)] {
+            let mut host = par_term_emu_core::terminal::Terminal::new(20, 8);
+            host.process(encoded(renderer).as_bytes());
+            let mut want = par_term_emu_core::terminal::Terminal::new(20, 8);
+            want.process(text.as_bytes());
+            let shown: String = row_of(&host, y).chars().skip(x).collect();
+            assert!(
+                shown.starts_with(&row_of(&want, 0)),
+                "{cluster:?} at {x}: {shown:?}"
+            );
+        }
+    }
+}
+
+/// r7-attach-10: the same in a tab name.
+#[test]
+fn a_tab_name_keeps_the_text_after_a_cluster() {
+    for cluster in CLUSTERS {
+        let name = format!("{cluster}BCDEF");
+        let mut strip = crate::mux::attach::tabs::TabStrip::new(30);
+        strip.paint(&[("@0".to_string(), name.clone())], Some("@0"), None);
+        let out = super::super::cell_borders::encode_underlined_frame(&strip.diff(), &[], &[], &[]);
+        let mut host = par_term_emu_core::terminal::Terminal::new(30, 2);
+        host.process(out.as_bytes());
+        assert!(row_of(&host, 0).contains("BCDEF"), "{cluster:?}");
+    }
+}
+
+/// r7-attach-10: chrome over either half of a cluster blanks its left half.
+#[test]
+fn chrome_over_a_cluster_is_drawn_whole() {
+    for cluster in CLUSTERS {
+        for lead in ["", "x"] {
+            let mut renderer = one_pane();
+            let row = format!("{lead}{}", cluster.repeat(6));
+            renderer.feed_output(1, [row.as_str(); 6].join("\r\n").as_bytes());
+            renderer.set_popup(Some(PopupView {
+                outer: CellRect {
+                    x: 2,
+                    y: 1,
+                    width: 10,
+                    height: 4,
+                },
+                title: "p".to_string(),
+                emulator: None,
+                pane: None,
+            }));
+            renderer.render_frame();
+            for y in 1..5 {
+                let left = &renderer.frames.buffer[(1, y)];
+                assert!(left.cell_width() <= 1, "{cluster:?} {lead:?} row {y}");
+                assert_ne!(
+                    renderer.frames.buffer[(2, y)].diff_option,
+                    CellDiffOption::Skip
+                );
+            }
+        }
+    }
+}
