@@ -253,11 +253,11 @@ fn a_resume_session_report_may_replace_a_live_identity() {
 /// the nested-agent guard lets it re-key a live claim — the shape the agy
 /// hook sends ahead of its working and idle states. agy starts another
 /// conversation inside one process, and the SessionStart it fires for that
-/// reads as a nested fresh start, so the refresh is what keeps the pane's
-/// resume on the conversation it is actually on: a state report alone
-/// re-keys the id but leaves the stored argv naming the first conversation,
-/// and the stored argv is what the resume path runs (Paul, 2026-12-08:
-/// agy came back on its first conversation after every daemon restart).
+/// reads as a nested fresh start, so the refresh is what stores the new
+/// conversation's own argv. A state report alone re-keys the id and drops
+/// the argv that named the first conversation, which the resume path would
+/// otherwise run (Paul, 2026-12-08: agy came back on its first conversation
+/// after every daemon restart).
 #[test]
 fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
     use crate::mux::agent_resume::resume_invocation;

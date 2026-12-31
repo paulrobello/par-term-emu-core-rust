@@ -34,9 +34,11 @@ const HOOK_DEMOTE_RULES: &[&str] = &["conversation_interrupted"];
 /// factory tag), must not be hook- or self-authoritative
 /// (`agent_state_source` = `hook` or `self` — permanent once any hook or
 /// self state report is accepted), and must have patterns for its agent.
-/// Authoritative panes are still visited by the liveness sweep: a claim
-/// whose agent provably left the pane's process tree is cleared and
-/// released (see `foreground.rs`).
+/// The liveness sweep visits more panes than the scrape: an authoritative
+/// claim, and any other label whose agent the process table has matched in
+/// that pane before, is cleared and released once that agent provably left
+/// the pane's process tree (see `foreground.rs`). A label never matched is
+/// left alone.
 pub fn scrape_tick(tree: &Arc<Mutex<MuxTree>>, engine: &ScrapeEngine) -> Vec<TmuxNotification> {
     // The snapshot reads the whole OS process table; a tree with no panes
     // has nothing to classify, and in-process servers (tests, embedders)
@@ -195,10 +197,11 @@ pub(crate) fn scrape_tick_with(
         let authoritative = matches!(prior_source.as_deref(), Some("hook") | Some("self"));
         // A claim whose agent provably left the pane's process tree is
         // cleared here: a crashed agent's hook never sends
-        // `pane.release_agent`, and an agent without hooks sends none. See
-        // `foreground.rs` for why the sweep asks the descendant tree, not
-        // the foreground process. Without hook authority only a label the
-        // table has matched before is swept (`MuxPane::matched_agent`).
+        // `pane.release_agent`, and an agent without hooks sends none. That
+        // covers an authoritative claim, and any other label whose agent the
+        // table has matched here before (`MuxPane::matched_agent`). A label
+        // never matched is left alone. See `foreground.rs` for why the sweep
+        // asks the descendant tree, not the foreground process.
         if let (Some(table), Some(child_pid)) = (table, pane.child_pid()) {
             match table.agent_alive(child_pid, &agent) {
                 Liveness::Matches => {

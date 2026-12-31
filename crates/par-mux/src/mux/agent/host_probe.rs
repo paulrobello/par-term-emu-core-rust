@@ -1238,7 +1238,10 @@ mod tests {
                 Arc::new(move |dir: &Path| {
                     if dir == wedged {
                         checks.fetch_add(1, Ordering::SeqCst);
-                        if held.lock().recv_timeout(crate::mux::test_wait::CEILING)
+                        // Held until the test releases it. The limit, past
+                        // the test's own deadline, only ends a run in which
+                        // the sweep itself waits here.
+                        if held.lock().recv_timeout(crate::mux::test_wait::CEILING * 2)
                             == Err(RecvTimeoutError::Timeout)
                         {
                             gave_up.store(true, Ordering::SeqCst);
@@ -1250,18 +1253,25 @@ mod tests {
             ..ProbeState::default()
         };
         let shutdown = Arc::new(AtomicBool::new(false));
-        host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
-        for memo in state.timed_out.values_mut() {
-            memo.since = Instant::now() - MEMO_RETRY - Duration::from_secs(1);
+        // Real git runs race the production budgets, so a starved machine can
+        // miss a sweep: repeat until the other pane is sampled, and at least
+        // twice, with every memo expired.
+        let deadline = Instant::now() + crate::mux::test_wait::CEILING;
+        let mut sweeps = 0;
+        while sweeps < 2 || tree.lock().pane(other).unwrap().host_telemetry.is_none() {
+            assert!(Instant::now() < deadline, "the other pane is never sampled");
+            for memo in state.timed_out.values_mut() {
+                memo.since = Instant::now() - MEMO_RETRY - Duration::from_secs(1);
+            }
+            host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
+            sweeps += 1;
         }
-        host_probe_sweep(&tree, &shutdown, &mut state, &test_clients());
 
         assert!(
             !gave_up.load(Ordering::SeqCst),
             "the sweep waited for the check"
         );
         assert_eq!(checks.load(Ordering::SeqCst), 1, "one worker per directory");
-        assert!(tree.lock().pane(other).unwrap().host_telemetry.is_some());
         drop(release);
     }
 

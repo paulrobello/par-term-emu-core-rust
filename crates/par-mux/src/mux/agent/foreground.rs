@@ -1,11 +1,14 @@
-//! Liveness probing for hook-authoritative agent claims.
+//! Liveness probing for agent claims.
 //!
 //! `pane.release_agent` clears a claim only when the agent's hook SENDS it,
 //! so an agent that crashes or is killed would keep its roster entry and
-//! resume identity until a relabel or pane death. The scrape tick closes
-//! that gap (card 01a0da3afac47d12afeb521f6878c0ae): a hook claim is stale
-//! when no process descending from the pane's child matches the claimed
-//! agent's CLI.
+//! resume identity until a relabel or pane death, and an agent without hooks
+//! sends none. The scrape tick closes that gap (card
+//! 01a0da3afac47d12afeb521f6878c0ae): a claim is stale when no process
+//! descending from the pane's child matches the claimed agent's CLI. It
+//! sweeps hook- and self-authoritative claims, and every other label whose
+//! agent the process table has matched in that pane before. A label it never
+//! matched is left alone.
 //!
 //! Descendant scan rather than herdr's foreground-process check, because
 //! the foreground answer is wrong in both directions for our question: an
