@@ -699,8 +699,8 @@ mod tests {
                 "the state-report method"
             );
             assert!(
-                asset.contains("PAR_MUX_INTEGRATION_VERSION=5"),
-                "the version marker moved past the v5 identity stamp"
+                asset.contains("PAR_MUX_INTEGRATION_VERSION=6"),
+                "the version marker moved past the v6 program-word matcher"
             );
             assert!(
                 asset.contains("agent_pid"),

@@ -20,7 +20,7 @@
 # the claim's owner and so a state report re-establishes the resume
 # identity after any claim-losing event without waiting for a SessionStart.
 # PAR_MUX_INTEGRATION_ID=claude
-# PAR_MUX_INTEGRATION_VERSION=5
+# PAR_MUX_INTEGRATION_VERSION=6
 
 action="${1:-}"
 
@@ -45,16 +45,57 @@ action = os.environ.get("PAR_MUX_HOOK_ACTION", "")
 seq = time.time_ns()
 
 
+def claude_name(name):
+    return name == "claude" or name.startswith(("claude-", "claude_", "claude."))
+
+
+SHELLS = ("sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish")
+RUNTIMES = ("node", "nodejs", "bun", "deno")
+# Flags of those programs that take the next word as their value.
+SHELL_VALUE_FLAGS = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+RUNTIME_VALUE_FLAGS = ("-r", "--require", "--import", "--loader", "--title")
+
+
+def script_word(words, value_flags):
+    # The first word that is neither a flag nor the value of one.
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in value_flags:
+            skip = True
+        elif not word.startswith(("-", "+")):
+            return word
+    return ""
+
+
 def is_claude_command(command):
-    # The same toward-matching bias as the daemon argv matcher
-    # (foreground.rs argv_matches): the label may ride argv[0], a path
-    # component, or a package path an interpreter executes.
-    for token in command.split():
-        for component in token.split("/"):
-            if component == "claude" or component.startswith(
-                ("claude-", "claude_", "claude.")
+    # Only the program a process runs counts, never its arguments: a shell
+    # that holds claude in its -c text, or a claude-named path passed as an
+    # option, is not a second claude. Narrower on purpose than the daemon
+    # argv matcher, which looks for the claude of a pane and may lean
+    # toward a match.
+    words = command.split()
+    if not words:
+        return False
+    program = words[0].rsplit("/", 1)[-1].lstrip("-")
+    if claude_name(program):
+        return True
+    if program in SHELLS:
+        for word in words[1:]:
+            if word == "--command" or (
+                word.startswith("-") and not word.startswith("--") and "c" in word
             ):
-                return True
+                return False
+            if not word.startswith(("-", "+")):
+                break
+        return script_word(words[1:], SHELL_VALUE_FLAGS).rsplit("/", 1)[-1] == "claude"
+    if program in RUNTIMES:
+        rest = words[1:]
+        if program in ("bun", "deno") and rest[:1] == ["run"]:
+            rest = rest[1:]
+        script = script_word(rest, RUNTIME_VALUE_FLAGS)
+        return any(claude_name(component) for component in script.split("/"))
     return False
 
 

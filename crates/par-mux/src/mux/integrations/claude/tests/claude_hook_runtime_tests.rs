@@ -26,18 +26,23 @@ fn python3_or_skip() -> bool {
         .unwrap_or(false)
 }
 
-/// The claude-named wrapper chain: both wrappers live under a directory
-/// named `claude`, so each wrapper's ps command line matches the hook's
-/// component matcher (the daemon argv-matcher's rules).
+/// The claude wrapper chain: each stand-in is a shell script named exactly
+/// `claude`, records its pid beside itself, and stays above its command.
 fn write_claude_wrappers(root: &Path) {
-    let dir = root.join("claude");
-    fs::create_dir(&dir).expect("wrapper dir");
     for name in ["outer", "inner"] {
-        let path = dir.join(name);
-        fs::write(&path, "#!/bin/sh\n\"$@\"\n").expect("wrapper script");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("exec bit");
+        let dir = root.join(name);
+        fs::create_dir(&dir).expect("wrapper dir");
+        write_script(
+            &dir.join("claude"),
+            "#!/bin/sh\necho $$ > \"${0%/*}/pid\"\n\"$@\"\n:\n",
+        );
     }
+}
+
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).expect("script");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("exec bit");
 }
 
 /// Bind the fake control socket the hook reports through.
@@ -67,13 +72,19 @@ with open(payload_path, "rb") as stdin_file:
     if mode == "nested":
         base = os.path.dirname(hook)
         cmd = [
-            os.path.join(base, "claude", "outer"),
-            os.path.join(base, "claude", "inner"),
+            os.path.join(base, "outer", "claude"),
+            os.path.join(base, "inner", "claude"),
             "sh", hook, action,
         ]
-    else:
+        exe = cmd[0]
+    elif mode == "top":
         cmd = ["sh", hook, action]
-    proc = subprocess.run(cmd, stdin=stdin_file, env=env, capture_output=True, timeout=30)
+        exe = "/bin/sh"
+    else:
+        with open(mode) as spec_file:
+            spec = json.load(spec_file)
+        cmd, exe = spec["argv"], spec["exe"]
+    proc = subprocess.run(cmd, executable=exe, stdin=stdin_file, env=env, capture_output=True, timeout=30)
 tmp_path = result_path + ".part"
 with open(tmp_path, "w") as out:
     out.write(json.dumps({"code": proc.returncode, "err": proc.stderr.decode()}))
@@ -90,6 +101,26 @@ fn run_hook_detached(
     sock: &Path,
     nested: bool,
 ) -> JsonValue {
+    run_hook_mode(
+        root,
+        tag,
+        action,
+        payload,
+        sock,
+        if nested { "nested" } else { "top" },
+    )
+}
+
+/// [`run_hook_detached`] with the launcher mode spelled out: `top`,
+/// `nested`, or the path of a `{"exe", "argv"}` spec for the chain to run.
+fn run_hook_mode(
+    root: &Path,
+    tag: &str,
+    action: &str,
+    payload: &str,
+    sock: &Path,
+    mode: &str,
+) -> JsonValue {
     let payload_path = root.join(format!("{tag}.payload"));
     fs::write(&payload_path, payload).expect("payload");
     let result_path = root.join(format!("{tag}.result"));
@@ -101,7 +132,7 @@ fn run_hook_detached(
         .arg(action)
         .arg(&payload_path)
         .arg(sock)
-        .arg(if nested { "nested" } else { "top" })
+        .arg(mode)
         .arg(&result_path)
         .spawn()
         .expect("launcher spawns")
@@ -380,4 +411,132 @@ fn a_clear_reason_session_end_does_not_release_the_claim() {
         request["params"]["agent_session_id"], "s-parent",
         "{request}"
     );
+}
+
+/// Only a process whose PROGRAM is claude counts in the ancestry. A shell
+/// holding claude in its `-c` text (fish or sh as the login shell, a start
+/// command the shell stays above), a `claude-wrapper` script and a claude
+/// named in an argument are not a second claude, so the hook still reports
+/// and stamps the real claude's pid; a claude below a claude stays silent.
+#[cfg(unix)]
+#[test]
+fn only_a_claude_program_counts_as_a_claude_ancestor() {
+    if !python3_or_skip() {
+        eprintln!("skipping: python3 is not available");
+        return;
+    }
+    let root = temp_root();
+    let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+    let hook = at("par-mux-claude-session-hook.sh");
+    fs::write(&hook, claude_hook_asset()).expect("hook asset");
+    write_claude_wrappers(root.path());
+    write_script(&root.path().join("claude-wrapper"), "#!/bin/sh\n\"$@\"\n:\n");
+    write_script(&root.path().join("serve.js"), "\"$1\" sh \"$2\" \"$3\"\n:\n");
+    let (listener, sock) = bind_bench_socket(root.path());
+
+    let claude = at("outer/claude");
+    let inner = at("inner/claude");
+    let run = |tag: &str, argv: Vec<&str>| {
+        let spec = root.path().join(format!("{tag}.spec"));
+        // The shells are all played by /bin/sh under the argv[0] the case
+        // names: the hook reads nothing but the ps command line.
+        fs::write(
+            &spec,
+            serde_json::json!({"exe": "/bin/sh", "argv": argv}).to_string(),
+        )
+        .expect("spec");
+        let done = run_hook_mode(
+            root.path(),
+            tag,
+            "session",
+            r#"{"session_id":"s-parent","source":"startup"}"#,
+            &sock,
+            &spec.to_string_lossy(),
+        );
+        assert_eq!(done["code"], 0, "{tag}: {done}");
+    };
+
+    let through = r#""$0" sh "$1" "$2"; :"#;
+    let reporting: [(&str, Vec<&str>); 6] = [
+        ("fish-c", vec!["fish", "-c", through, &claude, &hook, "session"]),
+        ("login-sh-c", vec!["-sh", "-c", through, &claude, &hook, "session"]),
+        ("dash-ic", vec!["dash", "-ic", through, &claude, &hook, "session"]),
+        (
+            "bash-compound",
+            vec![
+                "bash",
+                "-c",
+                r#": claude --model opus; "$0" sh "$1" "$2"; :"#,
+                &claude,
+                &hook,
+                "session",
+            ],
+        ),
+        (
+            "claude-wrapper",
+            vec!["sh", "claude-wrapper", &claude, "sh", &hook, "session"],
+        ),
+        (
+            "claude-argument",
+            vec![
+                "node",
+                "serve.js",
+                &claude,
+                &hook,
+                "session",
+                "--settings",
+                "/x/claude-cfg/s.json",
+            ],
+        ),
+    ];
+    for (tag, mut argv) in reporting {
+        // Script operands are named relative to the temp root.
+        let script = at(argv[1]);
+        if matches!(tag, "claude-wrapper" | "claude-argument") {
+            argv[1] = &script;
+        }
+        run(tag, argv);
+        let requests = collect_requests(&listener, 1, crate::mux::test_wait::CEILING);
+        assert_eq!(requests.len(), 1, "{tag}: the hook reports: {requests:?}");
+        let request: JsonValue = serde_json::from_str(requests[0].trim()).expect("JSON line");
+        let pid: u64 = fs::read_to_string(root.path().join("outer/pid"))
+            .expect("claude pid")
+            .trim()
+            .parse()
+            .expect("pid");
+        assert_eq!(request["params"]["agent_pid"], pid, "{tag}: {request}");
+    }
+
+    let cli = at("node_modules/@anthropic-ai/claude-code/cli.js");
+    fs::create_dir_all(Path::new(&cli).parent().expect("parent")).expect("package dir");
+    fs::copy(root.path().join("serve.js"), &cli).expect("cli.js");
+    let node = at("node");
+    std::os::unix::fs::symlink("/bin/sh", &node).expect("node stand-in");
+    let shell_between = r#""$0" bash -c '"$0" sh "$1" "$2"; :' "$1" "$2" "$3"; :"#;
+    let node_between = r#""$0" "$1" "$2" "$3" "$4" "$5"; :"#;
+    let silent: [(&str, Vec<&str>); 2] = [
+        (
+            "claude-shell-claude",
+            vec!["sh", "-c", shell_between, &claude, &inner, &hook, "session"],
+        ),
+        (
+            "node-claude-below-claude",
+            vec![
+                "sh",
+                "-c",
+                node_between,
+                &node,
+                &cli,
+                &inner,
+                &hook,
+                "session",
+                "",
+            ],
+        ),
+    ];
+    for (tag, argv) in silent {
+        run(tag, argv);
+        let requests = collect_requests(&listener, 0, Duration::from_millis(800));
+        assert!(requests.is_empty(), "{tag}: nested: {requests:?}");
+    }
 }
