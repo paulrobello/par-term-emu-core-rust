@@ -46,6 +46,7 @@ impl MuxSessionFactory {
             selector,
             scrollback: 10_000,
             reply_timeout: MUX_REPLY_TIMEOUT,
+            connect_timeout: MUX_CONNECT_DEADLINE,
             sessions: RwLock::new(HashMap::new()),
             handshakes: Mutex::default(),
             pipes: RwLock::new(HashMap::new()),
@@ -65,6 +66,14 @@ impl MuxSessionFactory {
     #[cfg(test)]
     pub(super) fn with_reply_timeout(mut self, timeout: Duration) -> Self {
         self.reply_timeout = timeout;
+        self
+    }
+
+    /// A test's overall dial deadline in place of [`MUX_CONNECT_DEADLINE`],
+    /// for a test whose scripted daemon itself spends part of it.
+    #[cfg(test)]
+    pub(super) fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
         self
     }
 
@@ -348,7 +357,7 @@ impl SessionFactory for MuxSessionFactory {
         // One overall deadline (ARC-003) for the connect, the wait for
         // another dial of this id and every daemon round trip below: each
         // waits at most the remaining time.
-        let deadline = Instant::now() + MUX_CONNECT_DEADLINE;
+        let deadline = Instant::now() + self.connect_timeout;
         let stream = connect_local_stream_bounded(&self.socket, deadline)
             .map_err(|e| fail("cannot connect", e))?;
         // A simultaneous connect to the same new id re-checks below and

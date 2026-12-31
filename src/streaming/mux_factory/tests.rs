@@ -6006,7 +6006,13 @@ fn a_pane_refused_late_in_the_dial_is_still_retried() {
             answer_for(line)
         }
     });
-    let (factory, _server) = scripted_factory(&socket);
+    // The daemon spends RESOLVE_WINDOW of the dial's deadline on purpose; a
+    // busy host must not run out of the rest.
+    let factory = Arc::new(
+        MuxSessionFactory::new(&socket, MuxPaneSelector::FromSessionId)
+            .with_reply_timeout(CEILING)
+            .with_connect_timeout(CEILING),
+    );
     dial(&factory, ACTIVE_WORKSPACE_SESSION_ID).expect("the next pane");
     assert_eq!(
         factory.sessions.read()[ACTIVE_WORKSPACE_SESSION_ID].pane(),
