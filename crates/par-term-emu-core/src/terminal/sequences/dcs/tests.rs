@@ -1140,3 +1140,40 @@ fn test_sixel_color_definition_selects_the_color() {
     assert_eq!(graphics[0].get_pixel(0, 0), Some((255, 0, 0, 255)));
     assert_eq!(graphics[0].get_pixel(1, 0), Some((0, 255, 0, 255)));
 }
+
+#[test]
+fn test_decrqss_sgr_reply_recreates_the_pen() {
+    let pens = [
+        "4",
+        "4:2",
+        "4:3",
+        "4:4",
+        "4:5",
+        "53",
+        "4;53",
+        "4;58:5:9",
+        "4:3;58:2::10:20:30",
+        "31;104;4;58:5:200",
+        "38;5;67;48;2;1;2;3",
+        "1;2;3;4:3;5;7;8;9;53;38;2;4;5;6;48;5;7;58:2::7:8:9",
+    ];
+    for pen in pens {
+        let mut term = create_test_terminal();
+        term.process(format!("\x1b[{pen}m\x1bP$qm\x1b\\").as_bytes());
+        let reply = String::from_utf8(term.drain_responses()).unwrap();
+        let sgr = reply
+            .strip_prefix("\x1bP1$r")
+            .and_then(|r| r.strip_suffix("\x1b\\"))
+            .unwrap_or_else(|| panic!("unexpected reply {reply:?} for {pen}"));
+
+        let mut fresh = create_test_terminal();
+        fresh.process(format!("\x1b[{sgr}").as_bytes());
+        term.process(b"x");
+        fresh.process(b"x");
+        let (want, got) = (
+            term.active_grid().get(0, 0).unwrap(),
+            fresh.active_grid().get(0, 0).unwrap(),
+        );
+        assert_eq!(got, want, "pen {pen} reported as {sgr}");
+    }
+}

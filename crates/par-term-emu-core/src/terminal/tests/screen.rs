@@ -897,3 +897,21 @@ fn a_blank_row_belongs_to_no_paragraph() {
     assert_eq!(trimmed(1), "one\ntwo");
     assert_eq!(trimmed(5), "three\nfour");
 }
+
+#[test]
+fn test_hue_wraps_around_360_in_both_directions() {
+    let near = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+        a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1 && a.2.abs_diff(b.2) <= 1
+    };
+    for degrees in 0..=360 {
+        let h = degrees as f32;
+        let hsl = |h| hsl_to_rgb(ColorHSL { h, s: 0.6, l: 0.49 });
+        let hsv = |h| hsv_to_rgb(ColorHSV { h, s: 0.75, v: 0.8 });
+        for other in [h - 360.0, h + 360.0] {
+            let (a, b) = (hsl(h), hsl(other));
+            assert!(near(a, b), "HSL hue {h}: {a:?}, {other}: {b:?}");
+            let (a, b) = (hsv(h), hsv(other));
+            assert!(near(a, b), "HSV hue {h}: {a:?}, {other}: {b:?}");
+        }
+    }
+}

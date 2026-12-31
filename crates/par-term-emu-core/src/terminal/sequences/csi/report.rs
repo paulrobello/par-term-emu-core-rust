@@ -12,6 +12,7 @@ use super::window::RectArea;
 use crate::conformance_level::ConformanceLevel;
 use crate::cursor::Cursor;
 use crate::grid::Grid;
+use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::{MarginState, Terminal, TerminalModes};
 use vte::Params;
 
@@ -124,12 +125,13 @@ impl Terminal {
             25 => mode_status(self.cursor.visible),
             69 => mode_status(self.margins.use_lr_margins),
             1004 => mode_status(self.modes.focus_tracking),
-            1005 | 1006 | 1015 => {
-                mode_status(self.modes.mouse_encoding != crate::mouse::MouseEncoding::Default)
-            }
-            9 | 1000 | 1002 | 1003 => {
-                mode_status(self.modes.mouse_mode != crate::mouse::MouseMode::Off)
-            }
+            1005 => mode_status(self.modes.mouse_encoding == MouseEncoding::Utf8),
+            1006 => mode_status(self.modes.mouse_encoding == MouseEncoding::Sgr),
+            1015 => mode_status(self.modes.mouse_encoding == MouseEncoding::Urxvt),
+            9 => mode_status(self.modes.mouse_mode == MouseMode::X10),
+            1000 => mode_status(self.modes.mouse_mode == MouseMode::Normal),
+            1002 => mode_status(self.modes.mouse_mode == MouseMode::ButtonEvent),
+            1003 => mode_status(self.modes.mouse_mode == MouseMode::AnyEvent),
             47 | 1047 | 1049 => mode_status(self.alt_screen_active),
             // 1048 is a save/restore action, not a persistent mode;
             // report whether a saved cursor is pending restore

@@ -121,6 +121,9 @@ impl NamedColor {
 }
 
 /// Convert 256-color index to RGB
+/// Channel values of the six steps of xterm's 6x6x6 colour cube
+pub(crate) const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
 fn indexed_to_rgb(idx: u8) -> (u8, u8, u8) {
     match idx {
         // Standard colors (0-15)
@@ -128,10 +131,8 @@ fn indexed_to_rgb(idx: u8) -> (u8, u8, u8) {
         // 216 color cube (16-231)
         16..=231 => {
             let idx = idx - 16;
-            let r = (idx / 36) * 51;
-            let g = ((idx % 36) / 6) * 51;
-            let b = (idx % 6) * 51;
-            (r, g, b)
+            let level = |step: u8| CUBE_LEVELS[usize::from(step)];
+            (level(idx / 36), level(idx % 36 / 6), level(idx % 6))
         }
         // Grayscale (232-255)
         232..=255 => {
@@ -220,8 +221,8 @@ mod tests {
         // Test a mid-range color
         let color = Color::Indexed(123);
         let rgb = color.to_rgb();
-        // Color 123 = 16 + 107, where 107 = 2*36 + 5*6 + 5 = (2,5,5) -> (102,255,255)
-        assert_eq!(rgb, (102, 255, 255));
+        // Color 123 = 16 + 107, where 107 = 2*36 + 5*6 + 5 = (2,5,5) -> (135,255,255)
+        assert_eq!(rgb, (135, 255, 255));
 
         // Test a color with all non-zero components: 146 = 16 + 130, 130 = 3*36 + 3*6 + 4 = (3,3,4)
         let color = Color::Indexed(146);
@@ -229,6 +230,14 @@ mod tests {
         assert!(r > 0 && r < 255);
         assert!(g > 0 && g < 255);
         assert!(b > 0 && b < 255);
+    }
+
+    #[test]
+    fn test_color_cube_comes_back_through_to_ansi_256() {
+        for index in 16..=231u8 {
+            let (r, g, b) = Color::Indexed(index).to_rgb();
+            assert_eq!(Color::Rgb(r, g, b).to_ansi_256(), index, "({r}, {g}, {b})");
+        }
     }
 
     #[test]

@@ -413,3 +413,22 @@ fn test_graphics_disabled_offers_and_draws_no_graphics() {
     term.process(DA);
     assert_eq!(term.drain_responses(), b"\x1b[?62;1;4;6;9;15;22;52c");
 }
+
+#[test]
+fn test_decrqm_reports_only_the_mouse_mode_and_encoding_in_force() {
+    for group in [&[9u16, 1000, 1002, 1003][..], &[1005, 1006, 1015]] {
+        for &set in group {
+            let mut term = Terminal::new(80, 24);
+            term.process(format!("\x1b[?{set}h").as_bytes());
+            for &asked in group {
+                term.process(format!("\x1b[?{asked}$p").as_bytes());
+                let status = if asked == set { 1 } else { 2 };
+                assert_eq!(
+                    String::from_utf8_lossy(&term.drain_responses()),
+                    format!("\x1b[?{asked};{status}$y"),
+                    "with mode {set} set"
+                );
+            }
+        }
+    }
+}

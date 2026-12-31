@@ -192,11 +192,12 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> ColorHSV {
 
 /// Convert HSV to RGB
 pub fn hsv_to_rgb(hsv: ColorHSV) -> (u8, u8, u8) {
+    let h = hsv.h.rem_euclid(360.0);
     let c = hsv.v * hsv.s;
-    let x = c * (1.0 - ((hsv.h / 60.0) % 2.0 - 1.0).abs());
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
     let m = hsv.v - c;
 
-    let (r, g, b) = match hsv.h as u32 {
+    let (r, g, b) = match h as u32 {
         0..=59 => (c, x, 0.0),
         60..=119 => (x, c, 0.0),
         120..=179 => (0.0, c, x),

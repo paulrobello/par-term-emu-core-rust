@@ -190,7 +190,12 @@ pub fn select_semantic_region(
 
     // Try each delimiter pair
     for (open_delim, close_delim) in active_pairs {
-        let is_symmetric = open_delim == close_delim;
+        if open_delim == close_delim {
+            match quoted_text(&chars, char_idx, open_delim) {
+                Some(content) => return Some(content),
+                None => continue,
+            }
+        }
 
         // Search backward for opening delimiter
         let mut start_idx = None;
@@ -198,38 +203,23 @@ pub fn select_semantic_region(
 
         for idx in (0..char_idx).rev() {
             let c = chars[idx];
-            if is_symmetric {
-                // For symmetric delimiters like quotes, just find the previous one
-                if c == open_delim {
+            // Track nesting depth
+            if c == close_delim {
+                depth += 1;
+            } else if c == open_delim {
+                if depth == 0 {
                     start_idx = Some(idx);
                     break;
                 }
-            } else {
-                // For asymmetric delimiters, track nesting depth
-                if c == close_delim {
-                    depth += 1;
-                } else if c == open_delim {
-                    if depth == 0 {
-                        start_idx = Some(idx);
-                        break;
-                    }
-                    depth -= 1;
-                }
+                depth -= 1;
             }
         }
 
         if let Some(start) = start_idx {
             // Search forward for closing delimiter
             depth = 0;
-            for idx in (char_idx + 1)..chars.len() {
-                let c = chars[idx];
-                if is_symmetric {
-                    if c == close_delim {
-                        // Found closing delimiter - extract content
-                        let content: String = chars[(start + 1)..idx].iter().collect();
-                        return Some(content);
-                    }
-                } else if c == open_delim {
+            for (idx, &c) in chars.iter().enumerate().skip(char_idx + 1) {
+                if c == open_delim {
                     depth += 1;
                 } else if c == close_delim {
                     if depth == 0 {
@@ -244,6 +234,23 @@ pub fn select_semantic_region(
     }
 
     None
+}
+
+/// Text of the quoted string that strictly encloses `at`.
+///
+/// Quotes are paired from the left of the row. An apostrophe between two
+/// letters or digits belongs to its word and is no quote.
+fn quoted_text(chars: &[char], at: usize, quote: char) -> Option<String> {
+    let in_word = |i: usize| chars.get(i).is_some_and(|c| c.is_alphanumeric());
+    let quotes: Vec<usize> = (0..chars.len())
+        .filter(|&i| chars[i] == quote)
+        .filter(|&i| !(quote == '\'' && i > 0 && in_word(i - 1) && in_word(i + 1)))
+        .collect();
+    let (pairs, _unpaired) = quotes.as_chunks::<2>();
+    pairs
+        .iter()
+        .find(|pair| pair[0] < at && at < pair[1])
+        .map(|pair| chars[pair[0] + 1..pair[1]].iter().collect())
 }
 
 /// Current Unix timestamp in milliseconds since the epoch.
@@ -557,5 +564,42 @@ mod tests {
         let grid = Grid::new(80, 24, 0);
         assert!(select_semantic_region(&grid, 100, 0, "\"").is_none());
         assert!(select_semantic_region(&grid, 0, 100, "\"").is_none());
+    }
+
+    fn quoted_at(line: &str, col: usize, delimiter: &str) -> Option<String> {
+        let mut grid = Grid::new(80, 1, 0);
+        for (i, c) in line.chars().enumerate() {
+            grid.set(i, 0, crate::cell::Cell::new(c));
+        }
+        select_semantic_region(&grid, col, 0, delimiter)
+    }
+
+    #[test]
+    fn test_select_semantic_region_between_two_quoted_strings() {
+        let line = "say \"one\" mid \"two\" end";
+        for col in [4, 8, 9, 11, 14, 18] {
+            assert_eq!(quoted_at(line, col, "\""), None, "column {col}");
+        }
+        assert_eq!(quoted_at(line, 6, "\"").as_deref(), Some("one"));
+        assert_eq!(quoted_at(line, 16, "\"").as_deref(), Some("two"));
+        assert_eq!(quoted_at("'x' and 'y'", 5, "'"), None);
+        assert_eq!(quoted_at("`a` or `b`", 5, "`"), None);
+        assert_eq!(quoted_at("\"a\" \"b", 5, "\""), None);
+    }
+
+    #[test]
+    fn test_select_semantic_region_ignores_apostrophes_inside_words() {
+        let line = "don't say 'x'";
+        assert_eq!(quoted_at(line, 11, "'").as_deref(), Some("x"));
+        assert_eq!(quoted_at(line, 7, "'"), None);
+        assert_eq!(quoted_at("'it's'", 4, "'").as_deref(), Some("it's"));
+        assert_eq!(quoted_at("'it's'", 3, "'").as_deref(), Some("it's"));
+    }
+
+    #[test]
+    fn test_select_semantic_region_falls_through_to_the_next_delimiter() {
+        let line = "'a \"b\" c'";
+        assert_eq!(quoted_at(line, 3, "\"'").as_deref(), Some("a \"b\" c"));
+        assert_eq!(quoted_at(line, 4, "\"'").as_deref(), Some("b"));
     }
 }

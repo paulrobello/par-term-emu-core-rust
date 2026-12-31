@@ -1,6 +1,7 @@
 //! HTML export functionality for terminal content
 
 use crate::cell::Cell;
+use crate::cell::UnderlineStyle;
 use crate::color::Color;
 use crate::grid::Grid;
 
@@ -18,6 +19,7 @@ pub fn export_html(grid: &Grid, include_styles: bool) -> String {
         );
         html.push_str("font-size: 14px; line-height: 1.0; margin: 0; padding: 0; }\n");
         html.push_str(".term { display: inline; }\n");
+        html.push_str("@keyframes blink { 50% { opacity: 0; } }\n");
         html.push_str("</style>\n");
         html.push_str("</head>\n<body>\n<pre>\n");
     }
@@ -129,7 +131,8 @@ fn build_style_string(cell: &Cell) -> String {
         styles.push("font-style: italic".to_string());
     }
 
-    if cell.flags.underline() {
+    let underline = cell.flags.underline() || cell.flags.underline_style != UnderlineStyle::None;
+    if underline {
         decorations.push("underline");
     }
 
@@ -137,8 +140,28 @@ fn build_style_string(cell: &Cell) -> String {
         decorations.push("line-through");
     }
 
+    if cell.flags.overline() {
+        decorations.push("overline");
+    }
+
     if !decorations.is_empty() {
         styles.push(format!("text-decoration: {}", decorations.join(" ")));
+    }
+
+    // After the shorthand, which would reset both.
+    let line_style = match cell.flags.underline_style {
+        UnderlineStyle::Double => Some("double"),
+        UnderlineStyle::Curly => Some("wavy"),
+        UnderlineStyle::Dotted => Some("dotted"),
+        UnderlineStyle::Dashed => Some("dashed"),
+        _ => None,
+    };
+    if let Some(line_style) = line_style {
+        styles.push(format!("text-decoration-style: {line_style}"));
+    }
+    if let Some(color) = cell.underline_color().filter(|_| underline) {
+        let (r, g, b) = color.to_rgb();
+        styles.push(format!("text-decoration-color: rgb({r}, {g}, {b})"));
     }
 
     if cell.flags.blink() {
@@ -473,5 +496,41 @@ mod tests {
             assert_eq!(html.matches(text).count(), 2, "{html}");
             assert!(!html.contains("></span>"), "{html}");
         }
+    }
+
+    fn exported(sgr: &str) -> String {
+        let mut term = crate::terminal::Terminal::new(4, 1);
+        term.process(format!("\x1b[{sgr}mx").as_bytes());
+        export_html(term.grid(), false)
+    }
+
+    #[test]
+    fn test_underline_styles_render() {
+        for (sgr, style) in [
+            ("4:2", "double"),
+            ("4:3", "wavy"),
+            ("4:4", "dotted"),
+            ("4:5", "dashed"),
+        ] {
+            let html = exported(sgr);
+            let want = format!("text-decoration: underline; text-decoration-style: {style}");
+            assert!(html.contains(&want), "{sgr}: {html}");
+        }
+        assert!(!exported("4").contains("text-decoration-style"));
+    }
+
+    #[test]
+    fn test_underline_color_and_overline_render() {
+        let html = exported("4;53;58:2::10:20:30");
+        let want = "text-decoration: underline overline; text-decoration-color: rgb(10, 20, 30)";
+        assert!(html.contains(want), "{html}");
+        assert!(exported("53").contains("text-decoration: overline"));
+        assert!(!exported("58:2::10:20:30").contains("text-decoration"));
+    }
+
+    #[test]
+    fn test_blink_animation_is_defined() {
+        let grid = Grid::new(4, 1, 0);
+        assert!(export_html(&grid, true).contains("@keyframes blink { 50% { opacity: 0; } }"));
     }
 }
