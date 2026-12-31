@@ -348,9 +348,23 @@ impl WindowSession {
     }
 
     /// A count belongs to the command typed after it: once that command has
-    /// run, whether or not it takes one, the count is gone.
+    /// run, whether or not it takes one, the count is gone. So is a `g`, `m`
+    /// or `'` still waiting for its second key: any key that does not reach
+    /// [`Self::copy_mode_run`] ends the sequence.
     fn end_copy_count(&mut self) {
-        self.modals.with_copy_state(|s| s.count = None);
+        self.modals.with_copy_state(|s| {
+            s.count = None;
+            s.pending_g = false;
+            s.pending_mark_set = false;
+            s.pending_mark_goto = false;
+        });
+    }
+
+    /// Whether `m` or `'` waits for its mark name.
+    fn mark_pending(&mut self) -> bool {
+        self.modals
+            .with_copy_state(|s| s.pending_mark_set || s.pending_mark_goto)
+            == Some(true)
     }
 
     /// The search line's keys: Escape cancels, and every other key that
@@ -379,7 +393,8 @@ impl WindowSession {
                 return;
             }
             match byte {
-                b'q' => self.leave_copy_mode(),
+                // After `m` or `'`, `q` is the mark's name.
+                b'q' if !self.mark_pending() => self.leave_copy_mode(),
                 // Ctrl+B/D/F/U/V as a host without the kitty keyboard
                 // protocol sends them.
                 0x02 => self.copy_motion(CopyModeState::page_up),

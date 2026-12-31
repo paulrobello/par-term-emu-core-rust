@@ -1044,3 +1044,74 @@ fn a_command_that_takes_no_count_ends_it() {
     }
     assert_eq!(kept, Vec::<String>::new());
 }
+
+/// r7-attach-03: every key that is not the second one of `g`, `m` or `'`
+/// ends the sequence.
+#[test]
+fn a_functional_or_control_key_ends_a_two_key_sequence() {
+    use par_term_emu_core::keyboard::modifiers::CTRL;
+    let mut keys: Vec<TermKeyEvent> = [
+        TermKey::Up,
+        TermKey::Down,
+        TermKey::Left,
+        TermKey::Right,
+        TermKey::PageUp,
+        TermKey::PageDown,
+        TermKey::Home,
+        TermKey::End,
+        TermKey::Escape,
+    ]
+    .into_iter()
+    .map(|key| TermKeyEvent::functional(key, 0))
+    .collect();
+    keys.extend(['d', 'u', 'f', 'v'].map(|c| TermKeyEvent::char_(c, CTRL)));
+    let (_rx, mut conn, mut session) = two_pane_session("cm-pending", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.modals.copy_mode_auto_exit = false;
+    let mut kept = Vec::new();
+    for first in [b"g", b"m", b"'"] {
+        let pending = |session: &mut WindowSession| {
+            let s = session.copy_state();
+            s.pending_g || s.pending_mark_set || s.pending_mark_goto
+        };
+        for byte in (0u8..0x20).chain([0x7f]) {
+            session.route_plain(first, &mut conn);
+            assert!(pending(&mut session));
+            session.copy_mode_byte(byte);
+            if pending(&mut session) {
+                kept.push(format!("{first:?} byte {byte:#x}"));
+            }
+            session.modals.with_copy_state(|s| s.clear_visual());
+        }
+        for key in &keys {
+            // Escape ends a visual mode and stays in copy mode.
+            if key.key() == TermKey::Escape {
+                session.route_plain(b"v", &mut conn);
+            }
+            session.route_plain(first, &mut conn);
+            assert!(pending(&mut session));
+            session.route_key(&mut conn, key);
+            if pending(&mut session) {
+                kept.push(format!("{first:?} key {:?}", key.key()));
+            }
+            session.modals.with_copy_state(|s| s.clear_visual());
+        }
+    }
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+/// r7-attach-03: after `m` or `'`, `q` names the mark and does not leave.
+#[test]
+fn q_is_a_mark_name() {
+    let (_rx, mut conn, mut session) = two_pane_session("cm-mark-q", FakeScript::default());
+    copy_lines(&mut session, 60);
+    chord(&mut session, &mut conn, b'[');
+    session.route_plain(b"mq", &mut conn);
+    let marked = session.copy_state().cursor_absolute_line;
+    session.route_plain(b"kk'q", &mut conn);
+    assert!(session.is_copy());
+    assert_eq!(session.copy_state().cursor_absolute_line, marked);
+    session.route_plain(b"q", &mut conn);
+    assert!(!session.is_copy());
+}
