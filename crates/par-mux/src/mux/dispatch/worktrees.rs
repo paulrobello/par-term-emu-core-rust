@@ -444,8 +444,9 @@ fn remove_checkout(
     link: &WorktreeLink,
     force: bool,
 ) -> (Result<(), String>, Vec<WindowId>) {
+    let owned = worktree::owns(&link.repo, &link.checkout);
     (
-        worktree::remove(&link.repo, &link.checkout, force),
+        worktree::remove(&link.repo, &link.checkout, force, owned),
         Vec::new(),
     )
 }
@@ -460,15 +461,20 @@ fn remove_checkout(
     link: &WorktreeLink,
     force: bool,
 ) -> (Result<(), String>, Vec<WindowId>) {
-    let first = worktree::remove(&link.repo, &link.checkout, force);
-    if first.is_ok() {
+    // Read once: the first attempt can drop the registration and delete
+    // `.git`, and every retry still has to finish that removal.
+    let owned = worktree::owns(&link.repo, &link.checkout);
+    let first = worktree::remove(&link.repo, &link.checkout, force, owned);
+    // A directory that is not ours stays refused however often it is tried,
+    // so its workspace keeps its panes.
+    if first.is_ok() || !owned {
         return (first, Vec::new());
     }
     let killed = ctx.tree.lock().kill_workspace(id).unwrap_or_default();
     let mut last = first;
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(150));
-        last = worktree::remove(&link.repo, &link.checkout, force);
+        last = worktree::remove(&link.repo, &link.checkout, force, owned);
         if last.is_ok() {
             break;
         }
