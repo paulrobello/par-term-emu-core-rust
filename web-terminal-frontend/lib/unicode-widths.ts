@@ -117,10 +117,38 @@ function patchPrint(term: Terminal): (width: number) => void {
     return true;
   });
 
+  const onRightHalf = (): boolean => {
+    const buffer = term.buffer.active;
+    const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+    return line?.getCell(buffer.cursorX - 1)?.getWidth() === 2;
+  };
+
+  // With the cursor on the right half of a wide character, xterm.js blanks that
+  // character before it looks at what comes. The server attaches a mark to it
+  // and stays, and wraps before a wide character that does not fit. Returns
+  // where the rest of the text starts.
+  const printOnRightHalf = (data: Uint32Array, start: number, end: number): number => {
+    let rest = start;
+    while (rest < end && isMark(data[rest])) rest++;
+    if (rest > start) {
+      parser.precedingJoinState = stateBefore();
+      service.buffer.x++;
+      print(data, start, rest);
+      service.buffer.x--;
+      parser.precedingJoinState = 0;
+    }
+    if (rest < end && wcwidth(data[rest]) === 2 && service.buffer.x === service.cols - 1) {
+      if (term.modes.wraparoundMode) service.buffer.x = service.cols;
+      else rest++;
+    }
+    return rest;
+  };
+
   parser.setPrintHandler((data, start, end) => {
     if (end > start) last = data[end - 1];
     if (parser.precedingJoinState === 0 && data[start] >= 0x80) {
       if (service.buffer.x === 0) while (start < end && isMark(data[start])) start++;
+      else if (onRightHalf()) start = printOnRightHalf(data, start, end);
       else parser.precedingJoinState = stateBefore();
     }
     if (start < end) print(data, start, end);
