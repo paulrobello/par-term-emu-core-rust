@@ -81,6 +81,8 @@ Screen content and metadata changes:
 | `BadgeChanged` | Badge text changed via OSC 1337 |
 | `TriggerMatched` | Output pattern matched (from `Trigger`) |
 
+A full reset from the program (`ESC c`) raises, before `ScreenCleared`, one event for each thing it takes away: `ZoneClosed` (no exit code) for an open zone, `TitleChanged("")`, `PointerShapeChanged(None)`, `ProgressBarChanged` with `RemoveAll` for named progress bars, and `BadgeChanged` when a badge change was still unpolled. It raises no `ModeChanged`. A reset the host performs raises nothing.
+
 ### File Transfer Events
 
 File transfer lifecycle events:
@@ -404,6 +406,8 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
 ```
 
 `mode` is one of `alternate_screen`, `application_cursor`, `application_keypad`, `auto_wrap`, `bracketed_paste`, `cursor_visible`, `drop_target_reporting`, `focus_tracking`, `insert_mode`, `keyboard_protocol`, `line_feed_new_line_mode`, `lr_margins`, `modify_other_keys`, `mouse_any_event`, `mouse_button_event`, `mouse_normal`, `mouse_sgr`, `mouse_urxvt`, `mouse_utf8`, `mouse_x10`, `origin_mode`, `sixel_display_mode` or `synchronized_updates`.
+
+A sequence from the program raises `keyboard_protocol` or `modify_other_keys` only when it turns the protocol on or off, not for a change between two non-zero values.
 
 #### CWD Changed
 

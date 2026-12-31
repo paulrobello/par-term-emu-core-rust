@@ -4,6 +4,7 @@
 //! 934 progress bars are free functions over the notification state, the
 //! progress state, and the event broker, not `&mut Terminal`.
 
+use super::join_params;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
 use crate::debug;
@@ -35,7 +36,7 @@ pub(crate) fn handle_osc_notify(
                     handle_osc9_progress(progress, &params[2..]);
                 } else {
                     // The parser split the text at every `;`.
-                    if let Ok(text) = String::from_utf8(params[1..].join(&b';')) {
+                    if let Ok(text) = String::from_utf8(join_params(params, 1)) {
                         let notification =
                             Notification::new(String::new(), text.trim().to_string());
                         notifications.enqueue(notification);
@@ -48,7 +49,7 @@ pub(crate) fn handle_osc_notify(
                 if action == "notify" {
                     if let (Ok(title), Ok(message)) = (
                         std::str::from_utf8(params[2]),
-                        String::from_utf8(params[3..].join(&b';')),
+                        String::from_utf8(join_params(params, 3)),
                     ) {
                         let notification = Notification::new(title.to_string(), message);
                         notifications.enqueue(notification);
@@ -58,6 +59,10 @@ pub(crate) fn handle_osc_notify(
         }
         "934" => {
             handle_osc934(progress, events, params);
+        }
+        "99" if params.len() > 2 => {
+            let payload = join_params(params, 2);
+            handle_osc99(notifications, &[params[1], &payload]);
         }
         "99" => {
             handle_osc99(notifications, &params[1..]);
@@ -74,7 +79,8 @@ pub(crate) fn handle_osc_notify(
 ///
 /// Supported metadata keys: `i` (id, for grouping/updating), `d` (done:
 /// `0` = more chunks follow, `1` = last chunk, default `1`), `p` (payload
-/// type: `title` default or `body`), `e` (encoding: `0` raw default, `1`
+/// type: `title` default or `body`; `?`, `close` and `alive` are ignored
+/// whole, and the payload of any other type is dropped), `e` (encoding: `0` raw default, `1`
 /// base64), `u` (urgency: `0` low, `1` normal default, `2` critical), `a`
 /// (comma-separated actions, e.g. `focus,report`). Unknown keys are
 /// ignored for forward compatibility.
@@ -90,7 +96,7 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
 
     let mut id: Option<String> = None;
     let mut done = true;
-    let mut is_body = false;
+    let mut payload_type = "title";
     let mut base64_encoded = false;
     let mut urgency: Option<Urgency> = None;
     let mut actions: Option<Vec<String>> = None;
@@ -105,7 +111,7 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
         match key {
             "i" => id = Some(value.to_string()),
             "d" => done = value != "0",
-            "p" => is_body = value == "body",
+            "p" => payload_type = value,
             "e" => base64_encoded = value == "1",
             "u" => urgency = Some(Urgency::from_param(value)),
             "a" => {
@@ -123,6 +129,16 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
         }
     }
 
+    // A support query, a close and an alive poll say nothing about the text
+    // of a notification, pending or new.
+    if matches!(payload_type, "?" | "close" | "alive") {
+        return;
+    }
+    // Icons, buttons and unknown types are dropped undecoded. The rest of the
+    // message still applies, so its `d=1` finishes the notification.
+    let is_body = payload_type == "body";
+    let is_text = is_body || payload_type == "title";
+
     // Rejoin remaining params with ';' - a raw (non-base64) payload could
     // contain literal ';' bytes that VTE's OSC splitting breaks apart.
     let mut payload_bytes: Vec<u8> = Vec::new();
@@ -133,7 +149,9 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
         payload_bytes.extend_from_slice(part);
     }
 
-    let payload_text = if base64_encoded {
+    let payload_text = if !is_text {
+        String::new()
+    } else if base64_encoded {
         match BASE64.decode(&payload_bytes) {
             Ok(decoded) => String::from_utf8_lossy(&decoded).into_owned(),
             Err(_) => {
@@ -192,6 +210,9 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
 
     notifications.osc99_order.retain(|k| *k != key);
     if let Some(partial) = notifications.osc99_pending.remove(&key) {
+        if partial.title.is_empty() && partial.body.is_empty() {
+            return;
+        }
         // No explicit body chunk arrived: treat the accumulated title text
         // as the message, mirroring OSC 9/777's single-string semantics.
         let (title, message) = if partial.body.is_empty() {

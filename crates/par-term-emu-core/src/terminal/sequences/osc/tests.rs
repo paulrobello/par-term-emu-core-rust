@@ -2460,7 +2460,7 @@ fn osc133_c_keeps_a_command_with_many_semicolons() {
     let id = term.active_grid().get(0, 0).unwrap().flags.hyperlink_id;
     assert_eq!(
         term.get_hyperlink_url(id.unwrap().get()),
-        Some(format!("u{}", ";a".repeat(13)))
+        Some(format!("u{}", ";a".repeat(20)))
     );
 }
 
@@ -2976,4 +2976,106 @@ fn a_bad_entry_does_not_stop_the_others() {
     assert_eq!(term.drain_responses(), b"");
     term.process(b"\x1b]104;x;3;;200\x07");
     assert_eq!(term.program_color_sequences(), "");
+}
+
+/// vte splits an OSC at each `;` and keeps 16 parameters; a text with more
+/// arrives whole, also when it spans two reads.
+#[test]
+fn osc_text_keeps_every_semicolon() {
+    let text = (0..=20)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    let run = |sequence: String| {
+        let mut term = Terminal::new(80, 5);
+        term.set_accept_osc7(true);
+        let (first, second) = sequence.as_bytes().split_at(sequence.len() / 2 + 11);
+        term.process(first);
+        term.process(second);
+        term
+    };
+
+    for command in ["0", "2"] {
+        let term = run(format!("\x1b]{command};{text}\x07"));
+        assert_eq!(term.title(), text, "OSC {command}");
+    }
+    let mut term = run(format!("\x1b]21;{text}\x07"));
+    term.process(b"\x1b]23\x07");
+    assert_eq!(term.title(), text, "OSC 21");
+
+    let term = run(format!("\x1b]7;file:///tmp/{text}\x07"));
+    assert_eq!(
+        term.shell_integration().cwd(),
+        Some(&*format!("/tmp/{text}"))
+    );
+
+    let mut term = run(format!("\x1b]8;;http://e/{text}\x07"));
+    let url = term
+        .poll_events()
+        .into_iter()
+        .find_map(|event| match event {
+            crate::terminal::TerminalEvent::HyperlinkAdded { url, .. } => Some(url),
+            _ => None,
+        });
+    assert_eq!(url, Some(format!("http://e/{text}")), "OSC 8");
+
+    for sequence in [
+        format!("\x1b]9;{text}\x07"),
+        format!("\x1b]99;;{text}\x07"),
+        format!("\x1b]777;notify;t;{text}\x07"),
+    ] {
+        let term = run(sequence.clone());
+        let messages: Vec<&str> = term
+            .notifications()
+            .iter()
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(messages, [text.as_str()], "{sequence:?}");
+    }
+}
+
+/// (title, message) of every notification the sequences raise.
+fn osc99_notifications(sequences: &[&str]) -> Vec<(String, String)> {
+    let mut term = Terminal::new(80, 5);
+    for metadata_and_payload in sequences {
+        term.process(format!("\x1b]99;{metadata_and_payload}\x1b\\").as_bytes());
+    }
+    term.notifications()
+        .iter()
+        .map(|n| (n.title.clone(), n.message.clone()))
+        .collect()
+}
+
+/// Payload types other than `title` and `body` are not text to show.
+#[test]
+fn osc99_control_payloads_are_not_notifications() {
+    let done = || vec![(String::new(), "Build done".to_string())];
+    for control in ["?", "close", "alive", "icon", "buttons", "future"] {
+        let lone = format!("i=a:p={control};eA==");
+        assert_eq!(osc99_notifications(&[&lone]), [], "{control}");
+        // A later title still arrives, and only the title.
+        let got = osc99_notifications(&[&lone, "i=a;Build done"]);
+        assert_eq!(got, done(), "{control} before");
+    }
+    // `?`, `close` and `alive` leave a pending notification alone.
+    for control in ["?", "close", "alive"] {
+        let message = format!("i=a:p={control};x");
+        let got = osc99_notifications(&["i=a:d=0;Build ", &message, "i=a;done"]);
+        assert_eq!(got, done(), "{control}");
+        let got = osc99_notifications(&["i=a:d=0;Build done", &message]);
+        assert_eq!(got, [], "{control} finishes nothing");
+    }
+    // Icon data is dropped, but `d=1` on it finishes the notification.
+    for icon in ["i=a:p=icon:e=1;iVBORw0K", "i=a:p=icon:e=1;not base64!"] {
+        assert_eq!(osc99_notifications(&["i=a:d=0;Build done", icon]), done());
+        let first = icon.replace("p=icon", "d=0:p=icon");
+        assert_eq!(osc99_notifications(&[&first, "i=a;Build done"]), done());
+    }
+}
+
+#[test]
+fn osc99_empty_notification_is_ignored() {
+    for empty in [";", "i=a;", "i=a:p=body;", "i=a:d=1:p=icon;eA=="] {
+        assert_eq!(osc99_notifications(&[empty]), [], "{empty:?}");
+    }
 }

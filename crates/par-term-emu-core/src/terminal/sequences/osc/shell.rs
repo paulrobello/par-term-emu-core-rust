@@ -43,7 +43,7 @@ pub(super) fn handle_osc_shell(mut ctx: ShellCtx<'_>, command: &str, params: &[&
         "7"
             // Set current working directory (OSC 7)
             if ctx.accept_osc7 && params.len() >= 2 => {
-                if let Ok(cwd_url) = std::str::from_utf8(params[1]) {
+                if let Ok(cwd_url) = std::str::from_utf8(&super::join_params(params, 1)) {
                     handle_osc7(&mut ctx.cwd, cwd_url);
                 }
             }
@@ -391,17 +391,8 @@ fn handle_osc133(
                 // Shell scripts send: \033]133;C;<command>\007
                 // An empty text means the command is not to be named; a mark
                 // with no text field leaves what the host set.
-                // The OSC parser split the text at every `;`. It keeps 16
-                // parameters; the OSC guard folded the later `;` into the last.
                 if params.len() > 2 {
-                    let mut text = params[2..].join(&b';');
-                    if params.len() == 16 {
-                        for byte in &mut text {
-                            if *byte == crate::terminal::FOLDED_SEMICOLON {
-                                *byte = b';';
-                            }
-                        }
-                    }
+                    let text = super::join_params(params, 2);
                     match osc133_command(String::from_utf8_lossy(&text).trim()) {
                         Some(cmd) => shell_state.shell_integration.set_command(cmd),
                         None => shell_state.shell_integration.clear_command(),

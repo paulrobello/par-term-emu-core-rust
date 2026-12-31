@@ -227,6 +227,10 @@ const OSC133_C: &[u8] = b"133;C;";
 const OSC4: &[u8] = b"4;";
 const OSC104: &[u8] = b"104;";
 
+/// The starts of the commands whose text may hold any number of `;`: titles,
+/// the working directory, hyperlinks and notifications.
+const OSC_TEXT: [&[u8]; 8] = [b"0;", b"2;", b"7;", b"8;", b"9;", b"21;", b"99;", b"777;"];
+
 /// Stands for a `;` inside the last OSC parameter vte keeps: a byte UTF-8
 /// text never holds.
 pub(crate) const FOLDED_SEMICOLON: u8 = 0xFF;
@@ -1206,6 +1210,7 @@ impl Terminal {
                 self.advance_parser(&passthrough[prev_offset..offset]);
             }
             prev_offset = offset;
+            self.end_held_character();
             self.handle_kitty_apc_payload(&payload_bytes);
         }
 
@@ -1213,6 +1218,10 @@ impl Terminal {
         // (capacity-reused) buffer to the field for the next call.
         if prev_offset < passthrough.len() {
             self.advance_parser(&passthrough[prev_offset..]);
+        }
+        // What the filter holds back began with an ESC, after a held character.
+        if self.apc.filter != ApcFilterState::Outside {
+            self.end_held_character();
         }
         self.apc.passthrough = passthrough;
     }
@@ -1416,12 +1425,56 @@ impl Terminal {
                 return;
             }
             self.parse_buffers.utf8_tail_len = 0;
-            self.feed_parser(&tail[..held]);
+            self.feed_ended(&tail[..held]);
         }
         let (complete, cut) = bytes.split_at(bytes.len() - incomplete_utf8_len(bytes));
-        self.feed_parser(complete);
+        self.feed_ended(complete);
         self.parse_buffers.utf8_tail[..cut.len()].copy_from_slice(cut);
         self.parse_buffers.utf8_tail_len = cut.len() as u8;
+    }
+
+    /// Feed bytes that end where no later input can complete a character:
+    /// each one cut off at their end is broken. A snapshot does not see what
+    /// vte holds of one, so between sequences it gets the replacement
+    /// character now instead. Inside a sequence the bytes pass unchanged.
+    fn feed_ended(&mut self, bytes: &[u8]) {
+        let mut end = bytes.len();
+        let mut broken = 0;
+        loop {
+            let len = incomplete_utf8_len(&bytes[..end]);
+            if len == 0 {
+                break;
+            }
+            end -= len;
+            broken += 1;
+        }
+        self.feed_parser(&bytes[..end]);
+        if broken == 0 {
+            return;
+        }
+        if self.parse_buffers.unfinished.is_ground() {
+            self.feed_parser("\u{FFFD}".repeat(broken).as_bytes());
+        } else {
+            self.feed_parser(&bytes[end..]);
+        }
+    }
+
+    /// An ESC the Kitty pre-filter keeps from vte ends a held character, as
+    /// any other ESC does. A snapshot reports the held character after that
+    /// ESC, so vte takes it now: between sequences as the replacement
+    /// character, inside one as the bytes it is.
+    fn end_held_character(&mut self) {
+        let held = self.parse_buffers.utf8_tail_len as usize;
+        if held == 0 {
+            return;
+        }
+        self.parse_buffers.utf8_tail_len = 0;
+        if self.parse_buffers.unfinished.is_ground() {
+            self.feed_parser("\u{FFFD}".as_bytes());
+        } else {
+            let tail = self.parse_buffers.utf8_tail;
+            self.feed_parser(&tail[..held]);
+        }
     }
 
     /// Feed bytes to the vte parser. `vte::Parser::advance` needs `&mut self`
@@ -1622,8 +1675,9 @@ impl Terminal {
 
     /// Whether the `;` the guard just passed has to reach vte as
     /// [`FOLDED_SEMICOLON`]. vte keeps 16 OSC parameters and drops the text
-    /// after the last one; the command of a `133;C` mark may hold any number
-    /// of `;`, and OSC 4 and 104 take any number of operands, so for these
+    /// after the last one; the command of a `133;C` mark and the text of the
+    /// [`OSC_TEXT`] commands may hold any number of `;`, and OSC 4 and 104
+    /// take any number of operands, so for these
     /// the `;` from the 16th on stay inside that parameter.
     fn osc_folds_semicolon(&self) -> bool {
         let s = &self.security_state;
@@ -1631,6 +1685,7 @@ impl Terminal {
             && s.osc_semicolons >= 16
             && [OSC133_C, OSC4, OSC104]
                 .iter()
+                .chain(&OSC_TEXT)
                 .any(|start| s.osc_prefix.starts_with(start))
     }
 

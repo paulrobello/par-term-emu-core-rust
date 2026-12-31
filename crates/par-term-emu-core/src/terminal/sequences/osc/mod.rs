@@ -9,7 +9,9 @@ mod shell;
 mod title;
 
 use crate::debug;
-use crate::terminal::{EventBroker, HyperlinkState, SecurityFlagsState, Terminal};
+use crate::terminal::{
+    EventBroker, HyperlinkState, SecurityFlagsState, Terminal, FOLDED_SEMICOLON,
+};
 use std::num::NonZeroU32;
 
 impl Terminal {
@@ -139,6 +141,23 @@ impl Terminal {
     }
 }
 
+/// `params[from..]` as the text it was before vte split it at every `;`.
+///
+/// vte keeps 16 parameters. For the commands `osc_folds_semicolon` names, the
+/// OSC guard carries the later `;` inside the last one as
+/// [`FOLDED_SEMICOLON`], which is turned back here.
+fn join_params(params: &[&[u8]], from: usize) -> Vec<u8> {
+    let mut text = params[from..].join(&b';');
+    if params.len() == 16 {
+        for byte in &mut text {
+            if *byte == FOLDED_SEMICOLON {
+                *byte = b';';
+            }
+        }
+    }
+    text
+}
+
 /// cap: Seconds between sweeps of dead OSC 8 links.
 const HYPERLINK_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -149,7 +168,7 @@ impl Terminal {
         if params.len() < 3 {
             return false;
         }
-        let url = params[2..].join(&b';');
+        let url = join_params(params, 2);
         let Ok(url) = std::str::from_utf8(&url) else {
             return false;
         };
@@ -201,7 +220,7 @@ pub(crate) fn handle_osc_hyperlink(
     if params.len() >= 3 {
         // The URI is everything after the second `;`. vte splits the OSC at
         // every `;`, so a URI that contains one arrives in several pieces.
-        let url = params[2..].join(&b';');
+        let url = join_params(params, 2);
         if let Ok(url) = std::str::from_utf8(&url) {
             let url = url.trim();
 

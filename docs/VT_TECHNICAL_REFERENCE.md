@@ -558,7 +558,7 @@ All other mode numbers return state `0` (not recognized).
 - Each screen has its own flags and stack. The alternate screen starts with flags 0 and an empty stack; leaving it drops them and brings back the main screen's
 - A stack holds 4096 entries; a further push drops the oldest
 - Flags control event reporting and key disambiguation
-- Pop with no saved state leaves flags unchanged
+- A pop that finds no saved state resets all flags to 0
 
 **Implementation:** `csi_dispatch_impl()` in `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs`
 
