@@ -791,7 +791,7 @@ impl Terminal {
                 ImageSizeUnit::Auto => return None,
                 ImageSizeUnit::Cells => requested.value * cell,
                 ImageSizeUnit::Pixels => requested.value,
-                ImageSizeUnit::Percent => requested.value / 100.0 * grid as f64 * cell,
+                ImageSizeUnit::Percent => requested.value * grid as f64 * cell / 100.0,
             };
             (pixels > 0.0).then(|| pixels.min(MAX_IMAGE_DIMENSION as f64 * cell))
         };
@@ -804,10 +804,14 @@ impl Terminal {
         if let (Some(w), Some(h)) = (width, height) {
             if graphic.placement.preserve_aspect_ratio {
                 let (src_w, src_h) = (graphic.width.max(1) as f64, graphic.height.max(1) as f64);
-                let scale = (w / src_w).min(h / src_h);
-                // The box bounds the fit: rounding error must not add a cell.
-                columns = columns.map(|c| c.min(cells(src_w * scale, cell_w)));
-                rows = rows.map(|r| r.min(cells(src_h * scale, cell_h)));
+                // The bound side keeps the box's cells. The other is
+                // multiplied before it is divided: a rounded scale factor
+                // could add a cell.
+                if w * src_h <= h * src_w {
+                    rows = Some(cells(w * src_h / src_w, cell_h));
+                } else {
+                    columns = Some(cells(h * src_w / src_h, cell_w));
+                }
             }
         }
         graphic.placement.columns = columns;
