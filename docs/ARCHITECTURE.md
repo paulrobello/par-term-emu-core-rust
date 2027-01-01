@@ -2,7 +2,7 @@
 
 Comprehensive internal architecture documentation for par-term-emu-core-rust, a high-performance terminal emulator library written in Rust with Python bindings.
 
-> **Last verified against v0.105.0 (2026-12-27).** That pass covered the crate layout, the module lists, the dependency lists, the struct layouts, and the CI summary, starting from what changed since v0.104.0 (no `Cargo.toml` file and no CI workflow did). The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
+> **Last verified against v0.106.0 (2026-12-31).** That pass covered the crate layout, the module lists, the dependency lists, the struct layouts, and the CI summary, starting from what changed since v0.105.0 (no dependency did; `ci.yml` gained the push trigger). The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
 
 ## Table of Contents
 
@@ -333,6 +333,8 @@ The main terminal emulator that ties everything together, organized into submodu
   - `allocator.rs` - the daemon's glibc allocator settings
   - `background.rs` - the alarm clock the idle background workers sleep on
   - `subprocess.rs` - piped subprocess reads that end when the child exits
+  - `dir_check.rs` - directory checks that give up on a mount that does not answer
+  - `config/write.rs` and `toml_comments.rs` - the atomic, locked write of config.toml, and the comments kept when a table is removed
   - `json_strict.rs` - duplicate-key-rejecting JSON parsing for hook frames
   - `fd_reserve.rs` - the file-descriptor reserve that keeps the accept loop alive under a low `RLIMIT_NOFILE`
   - `host_reset.rs` - what par-mux writes to a terminal to take back the modes a pane turned on there
@@ -492,7 +494,7 @@ pub struct Terminal {
     selection: Option<Selection>,
 
     // One field per feature sub-struct (ARC-001)
-    saved_state: SavedCursorState,       // DECSC/DECRC saved cursor + SGR colors/flags + saved border pen id
+    saved_state: [SavedCursorState; 2],  // Per screen: DECSC/DECRC saved cursor + SGR colors/flags + saved border pen id
     title_state: TitleState,             // Title, title stack, answerback string
     pointer_state: PointerShapeState,    // OSC 22 pointer-shape request
     sync_state: SyncState,               // Synchronized updates (DEC 2026)
@@ -718,6 +720,7 @@ grep -c 'm.add_function' src/lib.rs      # registered free functions
 #[pyclass(name = "Terminal")]
 pub struct PyTerminal {
     pub(crate) inner: crate::terminal::Terminal,
+    observer_callbacks: Vec<(u64, CallbackSlot)>, // For the garbage collector
 }
 ```
 
@@ -1250,7 +1253,7 @@ graph TD
 
 ### CI/CD Pipeline
 
-The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; this is a summary. It triggers on `pull_request` and `workflow_dispatch`. Pull requests run a reduced matrix (Ubuntu, Python 3.14), and a manual dispatch runs the full matrix (Ubuntu, macOS, Windows, Python 3.12 to 3.14) unless its `os-scope` input names one platform. Every job depends on Version Check, which runs first.
+The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; this is a summary. It triggers on `pull_request`, `workflow_dispatch` and pushes to `main`. A push to `main` runs only Version Check and the Linux mux job. The self-hosted runner takes the Linux mux job only for pushes to and dispatches on the protected `main`; pull requests and other branches use GitHub-hosted runners. Pull requests run a reduced matrix (Ubuntu, Python 3.14), and a manual dispatch runs the full matrix (Ubuntu, macOS, Windows, Python 3.12 to 3.14) unless its `os-scope` input names one platform. Every job depends on Version Check, which runs first.
 
 #### Version Check Job
 - **Platform:** Ubuntu only
@@ -1282,7 +1285,7 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
 #### Other Jobs
 - **Feature matrix (`features`)**: `make check-features` through cargo-hack builds the library across feature combinations (dispatch only)
 - **Agent-state wire-test harness (`integrations-test`)**: runs the vitest suite for the agent-state extensions under `crates/par-mux/integrations/` (`bun install --frozen-lockfile`, `bun run test`; local equivalent `make test-integrations`, part of `checkall`) on every pull request and on `'all'`/default dispatches
-- **FFI header + surface drift (`ffi-drift`)**: regenerates `include/terminal_core.h` with a pinned cbindgen and fails when the committed header, the exported surface, or its FFI_GUIDE.md coverage drifts (runs on every trigger)
+- **FFI header + surface drift (`ffi-drift`)**: regenerates `include/terminal_core.h` with a pinned cbindgen and fails when the committed header, the exported surface, or its FFI_GUIDE.md coverage drifts (runs on every trigger except a push)
 - **iOS xcframework (`xcframework`)**: builds the C FFI staticlib for iOS with a header smoke-compile and link probe (dispatch only; the shipping artifact is produced by `deployment.yml`)
 
 ### Running Checks Locally

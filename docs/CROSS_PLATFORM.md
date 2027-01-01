@@ -549,7 +549,7 @@ fn test_windows_conpty() {
 - Windows-only compile and PTY checks can run on a local Parallels Windows 11 VM; the step-by-step playbook lives in the repository `CLAUDE.md` ("Local Windows VM (compile checks)")
 
 **CI/CD Testing:**
-- CI runs on every pull request (Linux-only test and mux legs, lint, FFI drift) and on manual `workflow_dispatch` (full Linux, macOS, and Windows matrix)
+- CI runs on every pull request (Linux-only test and mux legs, lint, FFI drift), on pushes to `main` (version check and Linux mux tests only) and on manual `workflow_dispatch` (full Linux, macOS, and Windows matrix)
 - Check CI results before merging
 - Fix any platform-specific failures
 
@@ -583,7 +583,7 @@ let pty_system = portable_pty::native_pty_system();
 
 The project uses comprehensive cross-platform CI via GitHub Actions (`.github/workflows/ci.yml`).
 
-**Trigger**: `pull_request` runs version check, lint, FFI drift, and the test and mux jobs on `ubuntu-latest` with Python 3.14. `workflow_dispatch` (manual) runs the full matrix below plus wheels, the feature matrix, `web_term/` drift, and the iOS xcframework.
+**Trigger**: `pull_request` runs version check, lint, FFI drift, and the test and mux jobs on `ubuntu-latest` with Python 3.14. A push to `main` runs only Version Check and the Linux mux job. `workflow_dispatch` (manual) runs the full matrix below plus wheels, the feature matrix, `web_term/` drift, and the iOS xcframework.
 
 **Test Matrix:**
 ```yaml
@@ -603,7 +603,7 @@ A full manual dispatch (`workflow_dispatch` with the default `os-scope: all`) cr
 - Resolves the runner scope for the test and mux matrices
 
 **1. Test Job**
-- On `pull_request`: `ubuntu-latest` with Python 3.14 only; on manual dispatch: the full platform/Python matrix (see Test Matrix above)
+- Not run on a push. On `pull_request`: `ubuntu-latest` with Python 3.14 only; on manual dispatch: the full platform/Python matrix (see Test Matrix above)
 - 30-minute timeout per job (Windows legs run 15-25 minutes cold)
 - Executes:
   - Rust library tests across the root crate (with `ffi`, `streaming`, and `python-test` feature sets) and the `par-term-emu-core` member
