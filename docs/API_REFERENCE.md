@@ -2543,6 +2543,7 @@ Complete capture of terminal state at a point in time. Defined in `crates/par-te
 - `cols` / `rows` (`usize`): Terminal dimensions
 - `grid` / `alt_grid` (`GridSnapshot`): Primary and alternate screen grid snapshots
 - `alt_screen_active` (`bool`): Whether the alternate screen is active
+- `sealed_zone` (`Option<SealedZone>`): The primary zone `CSI 2 J` cut back to the history, as its `id` and whether it is `finished` (takes no further `OSC 133;D` result). Omitted from serialization when `None`, and a file without it reads as no cut zone. A restore ignores an id that names no primary zone. A struct literal of `TerminalSnapshot` must set the field
 - `cursor` / `alt_cursor` / `saved_cursor` (`Cursor`): Cursor states
 - `fg` / `bg` / `underline_color`: Current drawing colors
 - `flags` (`CellFlags`): Current cell attribute flags

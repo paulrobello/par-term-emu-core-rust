@@ -219,6 +219,15 @@ impl Grid {
         }
     }
 
+    /// The id of the zone ED 2 sealed.
+    pub(crate) fn sealed_zone(&self) -> Option<usize> {
+        self.sealed_zone
+    }
+
+    pub(crate) fn set_sealed_zone(&mut self, id: Option<usize>) {
+        self.sealed_zone = id;
+    }
+
     /// The end of the newest zone, if ED 2 sealed it.
     pub(crate) fn sealed_end(&self) -> Option<usize> {
         let zone = self.zones.last()?;

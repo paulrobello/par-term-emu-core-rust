@@ -878,3 +878,94 @@ fn a_command_redraw_after_ed2_leaves_the_cut_prompt_alone() {
     assert_eq!(t.get_zones().len(), 2);
     assert_eq!(t.get_zones()[0], prompt);
 }
+
+/// A fresh terminal holding `t`'s snapshot, capped to `cells` when given.
+fn restored(t: &Terminal, cells: Option<usize>) -> Terminal {
+    let snap = match cells {
+        Some(cells) => t.try_capture_snapshot_capped(cells).unwrap(),
+        None => t.capture_snapshot(),
+    };
+    let mut fresh = Terminal::with_scrollback(20, 4, 100);
+    fresh.restore_from_snapshot(snap);
+    fresh
+}
+
+#[test]
+fn a_zone_cut_by_ed2_stays_cut_after_a_restore() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[H\x1b[2J");
+    let cut = t.get_zones()[0].clone();
+    for cells in [None, Some(20)] {
+        let mut r = restored(&t, cells);
+        let cut = r.get_zones()[0].clone();
+        assert_eq!(r.open_zone().unwrap().abs_row_end, cut.abs_row_end);
+        r.process(b"g\r\nh\r\n\x1b]133;A\x07");
+        assert_eq!(r.get_zones()[0], cut, "{cells:?}");
+        assert_ne!(r.get_zones()[1].id, cut.id, "{cells:?}");
+    }
+    // Still running, so it takes its result after the restore.
+    let mut r = restored(&t, None);
+    r.process(b"g\r\n\x1b]133;D;3\x07");
+    assert_eq!(r.get_zones()[0].exit_code, Some(3));
+    assert_eq!(r.get_zones()[0].abs_row_end, cut.abs_row_end);
+    // A cap that keeps no history keeps no zone and no cut.
+    let mut r = restored(&t, Some(0));
+    assert!(r.get_zones().is_empty());
+    r.process(b"\x1b]133;C\x07x\r\ny\x1b]133;D;1\x07");
+    assert_eq!(r.get_zones()[0].exit_code, Some(1));
+    assert!(r.get_zones()[0].abs_row_end > r.get_zones()[0].abs_row_start);
+}
+
+#[test]
+fn a_finished_zone_cut_by_ed2_takes_no_result_after_a_restore() {
+    let mut done_by_d = Terminal::with_scrollback(20, 4, 100);
+    done_by_d.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[H\x1b[2J\x1b]133;D\x07");
+    let mut replaced = Terminal::with_scrollback(20, 4, 100);
+    replaced.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\n\x1b]133;A\x07$ \x1b[2J");
+    for t in [done_by_d, replaced] {
+        let mut r = restored(&t, None);
+        let cut = r.get_zones()[0].clone();
+        r.poll_events();
+        assert!(r.open_zone().is_none());
+        r.process(b"\x1b]133;D;5\x07");
+        assert_eq!(r.get_zones(), std::slice::from_ref(&cut));
+    }
+}
+
+#[test]
+fn a_redraw_after_a_restore_leaves_the_cut_prompt_alone() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b]133;A\x07a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[2J\x1b]133;B\x07");
+    let mut r = restored(&t, None);
+    let prompt = r.get_zones()[0].clone();
+    r.process(b"\r\n\r\n\r\n\x1b]133;A\x07\x1b]133;B\x07\x1b]133;B\x07");
+    assert_eq!(r.get_zones()[0], prompt);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_cut_is_saved_and_older_snapshots_still_decode() {
+    use crate::terminal::replay_snapshot::TerminalSnapshot;
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\nf");
+    let mut plain = serde_json::to_value(t.capture_snapshot()).unwrap();
+    assert!(plain.get("sealed_zone").is_none());
+
+    t.process(b"\x1b[H\x1b[2J");
+    let mut value = serde_json::to_value(t.capture_snapshot()).unwrap();
+    let read = |value: &serde_json::Value| {
+        serde_json::from_value::<TerminalSnapshot>(value.clone()).unwrap()
+    };
+    assert_eq!(read(&value).sealed_zone, t.capture_snapshot().sealed_zone);
+    assert!(read(&value).sealed_zone.is_some());
+
+    // A file without the field, and one that names no retained zone.
+    value.as_object_mut().unwrap().remove("sealed_zone");
+    assert_eq!(read(&value).sealed_zone, None);
+    plain["sealed_zone"] = serde_json::json!({"id": 99, "finished": true});
+    let mut r = Terminal::with_scrollback(20, 4, 100);
+    r.restore_from_snapshot(read(&plain));
+    assert_eq!(r.capture_snapshot().sealed_zone, None);
+    r.process(b"\x1b]133;D;4\x07");
+    assert_eq!(r.get_zones()[0].exit_code, Some(4));
+}

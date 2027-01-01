@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- Rust: `TerminalSnapshot` has a new public field, `sealed_zone`, so a struct
+  literal of it must set it (`None` for none). Snapshots written without it
+  still decode.
+
 ### Added
 - Rust: `Grid::oldest_row()` is public. It is the absolute row of the oldest
   retained line, including the lines that scrolled off without being kept, so
@@ -49,7 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ED 2 (`CSI 2 J`) on the primary screen erases the zones of the screen and
   keeps those of the history, which it used to erase too. A zone that crosses
   into the screen ends on the newest history line, and no later OSC 133 mark
-  moves its end. `Grid::clear`, reset and DECSED 2 are unchanged.
+  moves its end, also after a snapshot restore. `Grid::clear`, reset and
+  DECSED 2 are unchanged.
+- A restored terminal gives new zones ids above the restored ones. It used to
+  start again at the ids of its own count, which could repeat a restored zone's.
 - `OSC 133;D` with no `C` records the exit code on the command zone. A `D` with
   no running command or output zone, such as a duplicate, now changes no zone
   and sends no `zone_closed`.

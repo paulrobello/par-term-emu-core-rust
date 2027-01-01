@@ -147,6 +147,13 @@ impl EventBroker {
     }
 
     /// Allocate the next semantic-zone ID.
+    /// Allocate ids above `used`. An id too large to count past is ignored.
+    pub(crate) fn reserve_zone_ids(&mut self, used: usize) {
+        if used < usize::MAX / 2 {
+            self.next_zone_id = self.next_zone_id.max(used + 1);
+        }
+    }
+
     pub(crate) fn alloc_zone_id(&mut self) -> usize {
         let id = self.next_zone_id;
         self.next_zone_id += 1;

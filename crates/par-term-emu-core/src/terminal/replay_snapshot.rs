@@ -92,6 +92,16 @@ impl SavedDecState {
     }
 }
 
+/// The zone ED 2 cut back to the history, whose end no later mark moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SealedZone {
+    /// Id of a zone of the primary grid. A restore ignores an id that names none.
+    pub id: usize,
+    /// The zone takes no further result from `OSC 133;D`.
+    pub finished: bool,
+}
+
 /// Snapshot of terminal state at a point in time.
 ///
 /// Images (the graphics store) are not captured: a restored terminal shows
@@ -114,6 +124,13 @@ pub struct TerminalSnapshot {
     pub alt_grid: GridSnapshot,
     /// Whether the alternate screen is currently active
     pub alt_screen_active: bool,
+    /// The primary zone ED 2 cut. Absent when there is none, and in files
+    /// written before it was recorded.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub sealed_zone: Option<SealedZone>,
 
     // --- Cursors ---
     /// Primary cursor state
@@ -387,7 +404,18 @@ impl Terminal {
         let mut unfinished_input = self.unfinished_sequence();
         unfinished_input.extend_from_slice(self.unfinished_character());
 
+        // A capped capture may have dropped the zone.
+        let sealed_zone = self
+            .grid
+            .sealed_zone()
+            .filter(|id| grid.zones.iter().any(|zone| zone.id == *id))
+            .map(|id| SealedZone {
+                id,
+                finished: self.shell_state.closed_zone_id == Some(id),
+            });
+
         let mut snap = TerminalSnapshot {
+            sealed_zone,
             timestamp: crate::text_utils::unix_millis(),
             cols,
             rows,
@@ -548,6 +576,7 @@ impl Terminal {
         // The rows of the commands run here number the replaced buffer.
         self.command_history_state.forget_output_rows();
         self.alt_grid.restore_from_snapshot(&snap.alt_grid);
+        self.restore_zone_state(snap.sealed_zone);
         self.alt_screen_active = snap.alt_screen_active;
         let screen = self.placement_buffer();
         self.graphics.graphics_store.set_active_buffer(screen);
@@ -618,6 +647,19 @@ impl Terminal {
         // (QA-150), and the snapshot's alt-screen flag may have made the
         // lower-generation grid visible (ARC-092).
         self.invalidate_visible_screen();
+    }
+
+    /// New zones must not take the id of a restored one, which would also
+    /// move the cut to them. The ids and `sealed` come from an untrusted file.
+    fn restore_zone_state(&mut self, sealed: Option<SealedZone>) {
+        let zones = self.grid.zones().iter().chain(self.alt_grid.zones());
+        if let Some(newest) = zones.map(|zone| zone.id).max() {
+            self.events.reserve_zone_ids(newest);
+        }
+        let sealed = sealed.filter(|s| self.grid.zones().iter().any(|z| z.id == s.id));
+        self.grid.set_sealed_zone(sealed.map(|s| s.id));
+        // The id of the replaced state's closed zone means nothing here.
+        self.shell_state.closed_zone_id = sealed.filter(|s| s.finished).map(|s| s.id);
     }
 
     /// Margins come from an untrusted state file: an inverted or off-screen
@@ -746,6 +788,7 @@ mod tests {
             rows,
             grid,
             alt_grid,
+            sealed_zone: None,
             alt_screen_active: false,
             cursor: Cursor::default(),
             alt_cursor: Cursor::default(),
