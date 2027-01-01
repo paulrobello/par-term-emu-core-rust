@@ -806,7 +806,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   past the 32nd (see the retention limit under Changed).
 - Python: the keyboard flag calls, `set_cursor_style` and the colour queries of
   `PtyTerminal` no longer feed bytes into the child's output, where they broke a
-  half-read sequence, and their answers come from `drain_responses()`.
+  half-read sequence, and their answers come from `drain_responses()`, which
+  keeps at most 64 KiB of them (an answer that does not fit is dropped).
   `resize`, `resize_pixels` and `clear_graphics` raise `update_generation()`,
   and `get_semantic_snapshot` and `add_async_observer` no longer make a
   concurrent `process()` raise "Already borrowed".
