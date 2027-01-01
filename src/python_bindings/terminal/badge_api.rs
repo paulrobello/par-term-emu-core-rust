@@ -60,7 +60,7 @@ impl PyTerminal {
     /// - abs_row_start: int - Absolute row where zone starts
     /// - abs_row_end: int - Absolute row where zone ends (inclusive)
     /// - command: str | None - Command text (for command/output zones)
-    /// - exit_code: int | None - Exit code (for output zones after command finishes)
+    /// - exit_code: int | None - Exit code (output zone, or command zone with no C)
     /// - timestamp: int | None - Unix milliseconds when zone was created
     ///
     /// Returns:

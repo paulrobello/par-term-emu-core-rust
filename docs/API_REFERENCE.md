@@ -617,7 +617,7 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
   - `abs_row_start` (int): Absolute row where zone starts
   - `abs_row_end` (int): Absolute row where zone ends (inclusive)
   - `command` (str | None): Command text (present for command and output zones)
-  - `exit_code` (int | None): Exit code (present for output zones after command finishes)
+  - `exit_code` (int | None): Exit code (present after the command finishes, on its output zone, or on its command zone when no `OSC 133;C` opened one)
   - `timestamp` (int | None): Unix milliseconds when zone was created
 
 - `get_zone_at(abs_row: int) -> dict | None`: Returns the zone containing the given absolute row, or `None` if no zone covers that row. The returned dict has the same fields as `get_zones()`.
@@ -626,6 +626,8 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
 
 **Notes:**
 - Absolute rows of zones, `zone_opened`/`zone_closed`/`zone_scrolled_out` events and `CommandExecution.output_start_row`/`output_end_row` count the lines since the start. The screen's first row is the number of lines scrolled so far, and the oldest stored line is that number minus `scrollback_len()`. Once the history has dropped a line, a row is no longer a buffer index: subtract the oldest stored row to get one. Clearing the scrollback (`CSI 3 J`) starts the count again at the screen's first row: zones and command output rows above it are dropped, and those on the screen are renumbered. `cursor_line` of shell integration events stays a buffer index (`scrollback_len + cursor_row`).
+- `CSI 2 J` removes the zones of the screen and keeps those of the history. A zone that crosses into the screen ends on the newest history line.
+- Rust hosts map a zone row to a retained line with `Grid::oldest_row()`: index `abs_row - oldest_row()` counts the history first (`Grid::scrollback_line`), then the screen (`Grid::row`). It also holds with no scrollback, where `total_lines_scrolled()` stays 0.
 - Zones are only created on the primary screen buffer; alternate screen (e.g., vim, less) does not generate zones.
 - Zones are automatically evicted when their rows scroll out of the scrollback buffer.
 - A prompt redrawn on the same row keeps its Prompt and Command zone and sends no new zone events.

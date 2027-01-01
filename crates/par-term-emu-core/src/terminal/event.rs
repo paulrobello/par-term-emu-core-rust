@@ -154,7 +154,7 @@ pub enum TerminalEvent {
         abs_row_start: usize,
         /// Absolute row where zone ends
         abs_row_end: usize,
-        /// Exit code (for output zones only)
+        /// Exit code (output zones, or a command zone that saw no `C`)
         exit_code: Option<i32>,
     },
     /// A zone left the scrollback, or a program deleted all of its lines

@@ -733,3 +733,148 @@ fn the_open_zone_and_running_command_restart_at_the_top_of_a_cleared_region() {
         assert_eq!(zone_and_output(&t), (want.clone(), want), "{what}");
     }
 }
+
+/// Every zone as `(type, text)`, read through the retained-index origin.
+fn retained_rows(t: &Terminal) -> Vec<(usize, usize)> {
+    let oldest = t.grid().oldest_row();
+    t.get_zones()
+        .iter()
+        .map(|z| (z.abs_row_start - oldest, z.abs_row_end - oldest))
+        .collect()
+}
+
+/// The text of the retained line at `index`: the history first, then the screen.
+fn retained_line(t: &Terminal, index: usize) -> String {
+    let grid = t.grid();
+    let cells = match index.checked_sub(grid.scrollback_len()) {
+        None => grid.scrollback_line(index),
+        Some(row) => grid.row(row),
+    };
+    crate::text_utils::cells_to_plain_text(cells.unwrap())
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn oldest_row_maps_zone_rows_to_retained_lines_after_a_trim() {
+    let mut t = Terminal::with_scrollback(20, 4, 3);
+    t.process(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n\x1b]133;C\x07mark");
+    assert_eq!(t.grid().oldest_row(), 3, "9 lines, 3 + 4 retained");
+    let (start, _) = retained_rows(&t)[0];
+    assert_eq!(retained_line(&t, start), "mark");
+}
+
+#[test]
+fn oldest_row_counts_lines_scrolled_without_history() {
+    let mut t = Terminal::with_scrollback(20, 4, 0);
+    t.process(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n\x1b]133;C\x07mark");
+    assert_eq!(t.grid().total_lines_scrolled(), 0);
+    assert_eq!(t.grid().oldest_row(), 3);
+    let (start, _) = retained_rows(&t)[0];
+    assert_eq!(retained_line(&t, start), "mark");
+}
+
+#[test]
+fn ed2_erases_screen_zones_and_keeps_history_zones() {
+    use crate::zone::ZoneType;
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    cycle(&mut t, 0);
+    // An output that starts in the history and is still running.
+    t.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\nf");
+    let top = t.grid().scrollback_len();
+    let before = t.get_zones().to_vec();
+    t.process(b"\x1b[H\x1b[2J");
+
+    let after = t.get_zones().to_vec();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[..3], before[..3], "closed history zones");
+    assert_eq!(after[3].abs_row_end, top - 1, "cut at the screen's top");
+    assert_eq!(t.get_zone_text(after[3].abs_row_start).unwrap(), "a\nb");
+    assert_eq!(t.open_zone().unwrap().abs_row_end, top - 1);
+
+    // A zone wholly on the screen goes.
+    t.process(b"x\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(t.get_zones().len(), 6);
+    assert_eq!(t.get_zones()[3].abs_row_end, top - 1, "prompt mark");
+    t.process(b"\x1b[2J");
+    assert_eq!(t.get_zones().len(), 4);
+    assert_eq!(t.get_zones()[3].zone_type, ZoneType::Output);
+
+    // No later mark closes the history zone again.
+    t.process(b"\r\n\r\n\x1b]133;D;7\x07\x1b]133;A\x07");
+    assert_eq!(t.get_zones()[3].abs_row_end, top - 1);
+    assert_eq!(t.get_zones()[3].exit_code, None);
+    assert_eq!(t.get_zones().len(), 5);
+}
+
+#[test]
+fn ed2_keeps_the_exit_code_of_a_cut_output_zone() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\nf");
+    t.process(b"\x1b[H\x1b[2J");
+    let end = t.get_zones()[0].abs_row_end;
+    t.poll_events();
+    t.process(b"g\r\nh\x1b]133;D;3\x07");
+    assert_eq!(t.get_zones()[0].exit_code, Some(3));
+    assert_eq!(t.get_zones()[0].abs_row_end, end);
+    let closed = t.poll_events().into_iter().find_map(|e| match e {
+        TerminalEvent::ZoneClosed { abs_row_end, .. } => Some(abs_row_end),
+        _ => None,
+    });
+    assert_eq!(closed, Some(end));
+}
+
+#[test]
+fn d_without_c_records_the_exit_code_on_the_command_zone() {
+    let mut t = Terminal::with_scrollback(20, 6, 10);
+    t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07oops\r\n\x1b]133;D;2\x07");
+    assert_eq!(t.get_zones()[1].exit_code, Some(2));
+    assert_eq!(t.get_zones()[0].exit_code, None);
+    let done = t.get_zones().to_vec();
+
+    // A duplicate completion leaves the completed zone alone.
+    t.poll_events();
+    t.process(b"\r\n\x1b]133;D;9\x07");
+    assert_eq!(t.get_zones(), done);
+    // One that arrives on a new prompt leaves the prompt open.
+    t.process(b"\x1b]133;A\x07$ ");
+    let prompt = t.get_zones().to_vec();
+    t.process(b"\r\n\x1b]133;D;9\x07");
+    assert_eq!(t.get_zones(), prompt);
+    assert!(t.open_zone().is_some());
+    let closes = t
+        .poll_events()
+        .into_iter()
+        .filter(|e| matches!(e, TerminalEvent::ZoneClosed { .. }))
+        .count();
+    assert_eq!(closes, 0);
+}
+
+#[test]
+fn ed2_leaves_the_zone_before_a_dropped_one_closed() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    // An output ended by the next prompt, with no `D`.
+    t.process(b"\x1b]133;C\x07a\r\nb\r\nc\r\nd\r\ne\r\n\x1b]133;A\x07$ \x1b[2J");
+    let kept = t.get_zones().to_vec();
+    assert_eq!(kept.len(), 1);
+    assert!(t.open_zone().is_none());
+    t.poll_events();
+    t.process(b"\x1b]133;D;5\x07\x1b]133;B\x07");
+    assert_eq!(t.get_zones()[0], kept[0]);
+    assert_eq!(t.get_zones().len(), 2);
+    let closed = t
+        .poll_events()
+        .into_iter()
+        .any(|e| matches!(e, TerminalEvent::ZoneClosed { .. }));
+    assert!(!closed);
+}
+
+#[test]
+fn a_command_redraw_after_ed2_leaves_the_cut_prompt_alone() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b]133;A\x07a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[2J");
+    let prompt = t.get_zones()[0].clone();
+    t.process(b"\x1b]133;B\x07\x1b]133;B\x07");
+    assert_eq!(t.get_zones().len(), 2);
+    assert_eq!(t.get_zones()[0], prompt);
+}

@@ -46,8 +46,43 @@ impl Grid {
         self.end_wrap_into(0);
         self.row_used.fill(if blank { 0 } else { self.cols });
         self.zones.clear();
+        self.sealed_zone = None;
         // Every cell changed, not just moved (ENH-038).
         self.mark_rows_content(0, self.rows.saturating_sub(1));
+    }
+
+    /// ED 2: [`Grid::clear_with_pen`] for the screen, keeping the zones of
+    /// the history. A zone that crosses into the screen ends on the newest
+    /// history line, and the newest zone left is sealed: no later mark moves
+    /// its end. `closed_zone` names the zone `OSC 133;D` closed, and takes
+    /// the newest zone left when the erase removed the ones after it.
+    pub(crate) fn erase_screen_with_pen(
+        &mut self,
+        bg: Color,
+        border_id: u32,
+        closed_zone: &mut Option<usize>,
+    ) {
+        let top = self.screen_top_row();
+        let newest = self.zones.last().map(|z| z.id);
+        let mut zones = std::mem::take(&mut self.zones);
+        self.clear_with_pen(bg, border_id);
+        if self.oldest_row() == top {
+            return;
+        }
+        zones.retain(|z| z.abs_row_start < top);
+        for zone in &mut zones {
+            // A running zone's end row is not set yet.
+            zone.abs_row_end = if newest == Some(zone.id) && *closed_zone != newest {
+                top - 1
+            } else {
+                zone.abs_row_end.min(top - 1)
+            };
+        }
+        self.sealed_zone = zones.last().map(|z| z.id);
+        if self.sealed_zone.is_some() && self.sealed_zone != newest {
+            *closed_zone = self.sealed_zone;
+        }
+        self.zones = zones;
     }
 
     /// Clear the entire grid with default background

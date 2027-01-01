@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Rust: `Grid::oldest_row()` is public. It is the absolute row of the oldest
+  retained line, including the lines that scrolled off without being kept, so
+  `zone.abs_row_start - oldest_row()` is the zone's index in the history
+  followed by the screen. There is no Python or C binding.
 - `ScreenCleared` says what a scrollback clear dropped: `lines_dropped` (the
   scrollback length that is gone) and `screen_top_row` (the absolute row of the
   screen's first row before the clear). A host can renumber its line marks even
@@ -42,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - par-mux's graphics replay reports an unset badge explicitly, so a mirror that
   missed the clear does not keep showing old text.
+- ED 2 (`CSI 2 J`) on the primary screen erases the zones of the screen and
+  keeps those of the history, which it used to erase too. A zone that crosses
+  into the screen ends on the newest history line, and no later OSC 133 mark
+  moves its end. `Grid::clear`, reset and DECSED 2 are unchanged.
+- `OSC 133;D` with no `C` records the exit code on the command zone. A `D` with
+  no running command or output zone, such as a duplicate, now changes no zone
+  and sends no `zone_closed`.
 - par-mux on macOS: the LaunchAgent template sets `ProcessType` to
   `Interactive`. Without it launchd throttled the daemon and every program in
   its panes: a 16.7 ms timer took about 150 ms, and a headless browser drew 10

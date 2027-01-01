@@ -171,7 +171,8 @@ impl Grid {
         let Some(mut zone) = self.zones.pop() else {
             return;
         };
-        if let Some(previous) = self.zones.last_mut() {
+        let sealed = self.sealed_zone;
+        if let Some(previous) = self.zones.last_mut().filter(|z| sealed != Some(z.id)) {
             previous.close(abs_row.saturating_sub(1));
         }
         zone.abs_row_start = abs_row;
@@ -216,6 +217,12 @@ impl Grid {
         if excess > 0 {
             self.evicted_zones.drain(..excess);
         }
+    }
+
+    /// The end of the newest zone, if ED 2 sealed it.
+    pub(crate) fn sealed_end(&self) -> Option<usize> {
+        let zone = self.zones.last()?;
+        (self.sealed_zone == Some(zone.id)).then_some(zone.abs_row_end)
     }
 
     /// Close the current zone at the given row

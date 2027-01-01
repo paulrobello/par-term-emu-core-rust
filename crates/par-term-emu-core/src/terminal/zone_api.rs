@@ -37,6 +37,7 @@ impl Terminal {
     /// closed it. Its `abs_row_end` is where a close would put it: the
     /// absolute row of the primary screen's cursor, or for an output zone with
     /// the cursor at column 0 the row above (never before its start).
+    /// A zone ED 2 cut back to the history keeps that end.
     pub fn open_zone(&self) -> Option<crate::zone::Zone> {
         let zone = self.grid.zones().last()?;
         if self.shell_state.closed_zone_id == Some(zone.id) {
@@ -51,7 +52,11 @@ impl Terminal {
         };
         let mut zone = zone.clone();
         let row = self.grid.screen_top_row() + cursor.row;
-        zone.close(close_row(&zone, row, cursor.col));
+        let end = self
+            .grid
+            .sealed_end()
+            .unwrap_or_else(|| close_row(&zone, row, cursor.col));
+        zone.close(end);
         Some(zone)
     }
 

@@ -104,6 +104,8 @@ pub struct Grid {
     /// not scrollback entries, so `total_lines_scrolled` leaves them out, but
     /// absolute rows count them.
     pub(in crate::grid) unkept_lines: usize,
+    /// The newest zone ED 2 left in the history: no mark moves its end.
+    pub(in crate::grid) sealed_zone: Option<usize>,
     /// Per-row damage generations over `rows` (ENH-025). Mutators stamp the
     /// rows they change with the grid's monotonic counter so the damage
     /// contract cannot be forgotten at a call site; `get_mut`/`row_mut`
@@ -170,6 +172,7 @@ impl Grid {
             evicted_zones: Vec::new(),
             total_lines_scrolled: 0,
             unkept_lines: 0,
+            sealed_zone: None,
             row_gen: vec![0u64; rows],
             all_rows_gen: 0,
             row_content_gen: vec![0u64; rows],
@@ -614,8 +617,14 @@ impl Grid {
         self.total_lines_scrolled + self.unkept_lines
     }
 
-    /// The absolute row of the oldest line still stored.
-    pub(crate) fn oldest_row(&self) -> usize {
+    /// The absolute row of the oldest line still stored: the origin of the
+    /// retained lines. A zone row `abs` that is at least this is line
+    /// `abs - oldest_row()` of the history followed by the screen, so it is
+    /// [`Grid::scrollback_line`] of that index below
+    /// [`Grid::scrollback_len`], and [`Grid::row`] of the remainder from there
+    /// on. It counts the lines that scrolled off without being kept, which
+    /// [`Grid::total_lines_scrolled`] leaves out.
+    pub fn oldest_row(&self) -> usize {
         self.screen_top_row().saturating_sub(self.scrollback_lines)
     }
 
@@ -783,6 +792,7 @@ impl Grid {
         }
         self.restore_zones(&zones);
         self.evicted_zones.clear();
+        self.sealed_zone = None;
         self.total_lines_scrolled = snap
             .total_lines_scrolled
             .max(self.scrollback_lines)

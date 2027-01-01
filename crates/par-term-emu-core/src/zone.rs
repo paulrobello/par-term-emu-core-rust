@@ -49,7 +49,8 @@ pub struct Zone {
     pub abs_row_end: usize,
     /// Command text (from OSC 133;B parameter), set on Command and Output zones
     pub command: Option<String>,
-    /// Exit code (from OSC 133;D parameter), set on Output zones when command finishes
+    /// Exit code (from OSC 133;D parameter), set when the command finishes on its Output zone,
+    /// or on its Command zone if no `C` opened one
     pub exit_code: Option<i32>,
     /// Timestamp in Unix milliseconds when this zone was created
     pub timestamp: Option<u64>,

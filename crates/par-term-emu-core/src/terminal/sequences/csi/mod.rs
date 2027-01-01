@@ -135,6 +135,7 @@ impl Terminal {
                         cursor: &self.cursor,
                         pending_wrap: &mut self.pending_wrap,
                         alternate: self.alt_screen_active,
+                        closed_zone: &mut self.shell_state.closed_zone_id,
                         command_history: (!self.alt_screen_active)
                             .then_some(&mut self.command_history_state),
                     },
@@ -428,6 +429,8 @@ struct EraseDispatchCtx<'a> {
     pending_wrap: &'a mut bool,
     /// `grid` is the alternate screen's.
     alternate: bool,
+    /// The zone `OSC 133;D` closed.
+    closed_zone: &'a mut Option<usize>,
     /// The command rows of the primary screen; `None` on the alternate one,
     /// whose erases leave them alone.
     command_history: Option<&'a mut crate::terminal::CommandHistoryState>,
@@ -451,6 +454,7 @@ fn handle_csi_erase_dispatch(
         cursor,
         pending_wrap,
         alternate,
+        closed_zone,
         command_history,
     } = ctx;
     let (bg, border_id) = (attrs.bg, attrs.border_id);
@@ -475,6 +479,7 @@ fn handle_csi_erase_dispatch(
             border_id,
             (cursor.col, cursor.row),
             alternate,
+            closed_zone,
             action,
             params,
         );

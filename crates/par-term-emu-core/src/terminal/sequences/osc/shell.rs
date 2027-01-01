@@ -204,6 +204,7 @@ fn close_open_zone(
         return;
     }
     let (zone_id, zone_type, abs_row_start) = (zone.id, zone.zone_type, zone.abs_row_start);
+    let close_row = grid.sealed_end().unwrap_or(close_row);
     grid.close_current_zone(close_row);
     events.push(crate::terminal::TerminalEvent::ZoneClosed {
         zone_id,
@@ -222,7 +223,7 @@ fn waiting_prompt<'a>(
 ) -> Option<(&'a Zone, Option<&'a Zone>)> {
     let zones = grid.zones();
     let last = zones.last()?;
-    if shell_state.closed_zone_id == Some(last.id) {
+    if shell_state.closed_zone_id == Some(last.id) || grid.sealed_end().is_some() {
         return None;
     }
     match last.zone_type {
@@ -466,29 +467,30 @@ fn handle_osc133(
                     timestamp: Some(ts),
                     cursor_line: Some(cursor_line),
                 });
-                if !alt_screen_active {
-                    let closed_info = grid.zones().last().map(|z| {
-                        let end = close_row(z, abs_line, col);
-                        (z.id, z.zone_type, z.abs_row_start, end)
-                    });
-                    shell_state.closed_zone_id = closed_info.map(|(id, ..)| id);
-                    if let Some((.., end)) = closed_info {
-                        grid.close_current_zone(end);
-                    }
+                // Only a command still running takes the result: a Command
+                // zone that saw no `C`, or an Output zone.
+                let running = grid.zones().last().filter(|z| {
+                    z.zone_type != crate::zone::ZoneType::Prompt
+                        && z.exit_code.is_none()
+                        && shell_state.closed_zone_id != Some(z.id)
+                });
+                if let Some(zone) = running.filter(|_| !alt_screen_active) {
+                    let (id, zt, start) = (zone.id, zone.zone_type, zone.abs_row_start);
+                    let end = grid
+                        .sealed_end()
+                        .unwrap_or_else(|| close_row(zone, abs_line, col));
+                    shell_state.closed_zone_id = Some(id);
+                    grid.close_current_zone(end);
                     if let Some(zone) = grid.last_zone_mut() {
-                        if zone.zone_type == crate::zone::ZoneType::Output {
-                            zone.exit_code = parsed_code;
-                        }
+                        zone.exit_code = parsed_code;
                     }
-                    if let Some((id, zt, start, end)) = closed_info {
-                        events.push(crate::terminal::TerminalEvent::ZoneClosed {
-                            zone_id: id,
-                            zone_type: zt,
-                            abs_row_start: start,
-                            abs_row_end: end,
-                            exit_code: parsed_code,
-                        });
-                    }
+                    events.push(crate::terminal::TerminalEvent::ZoneClosed {
+                        zone_id: id,
+                        zone_type: zt,
+                        abs_row_start: start,
+                        abs_row_end: end,
+                        exit_code: parsed_code,
+                    });
                 }
                 shell_state.in_command_output = false;
                 if shell_state.shell_depth > 1 {

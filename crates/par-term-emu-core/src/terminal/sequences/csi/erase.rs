@@ -15,6 +15,7 @@ use vte::Params;
 /// ED (`CSI J`), EL (`CSI K`), and ECH (`CSI X`); `cursor` is `(col, row)`.
 /// Erased cells take `bg` and `border_id`.
 /// `alternate` says that `grid` is the alternate screen's.
+/// `closed_zone` is the zone `OSC 133;D` closed, for ED 2.
 // The capability boundary hands each collaborator in separately (ARC-002).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_csi_erase(
@@ -25,6 +26,7 @@ pub(crate) fn handle_csi_erase(
     border_id: u32,
     cursor: (usize, usize),
     alternate: bool,
+    closed_zone: &mut Option<usize>,
     action: char,
     params: &Params,
 ) {
@@ -48,7 +50,7 @@ pub(crate) fn handle_csi_erase(
                     erase_graphics_in_range(grid, graphics_store, cursor, n);
                 }
                 2 => {
-                    grid.clear_with_pen(bg, border_id);
+                    grid.erase_screen_with_pen(bg, border_id, closed_zone);
                     erase_screen_graphics(graphics_store);
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
                         include_scrollback: false,
@@ -186,6 +188,7 @@ pub(crate) fn handle_csi_selective_erase(
             border_id,
             cursor,
             alternate,
+            &mut None,
             'J',
             params,
         ),
