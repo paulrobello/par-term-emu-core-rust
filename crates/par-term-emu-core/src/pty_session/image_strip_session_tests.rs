@@ -57,3 +57,16 @@ fn a_split_image_keeps_its_chunks_in_order_and_out_of_a_seed() {
     assert_eq!(stamps.len(), 3, "a chunk emptied is still announced");
     assert!(stamps.is_sorted());
 }
+
+#[test]
+fn a_header_open_across_a_mode_change_is_withheld_then_sent_whole() {
+    let (session, applier, sent) = rig();
+    session.terminal.write().set_graphics_enabled(false);
+    applier.apply(Input::Chunk(b"\x1b]1337;File=name=YQ==;"));
+    assert!(session.terminal.read().forward_withholds_sequence());
+    assert!(bytes(&sent).is_empty());
+    session.terminal.write().set_graphics_enabled(true);
+    applier.apply(Input::Chunk(b"inline=1:AAAA\x07"));
+    assert!(!session.terminal.read().forward_withholds_sequence());
+    assert_eq!(bytes(&sent), b"\x1b]1337;File=name=YQ==;inline=1:AAAA\x07");
+}

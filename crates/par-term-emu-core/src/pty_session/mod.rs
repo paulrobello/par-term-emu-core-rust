@@ -55,9 +55,27 @@ mod inject_tests;
 mod reader;
 pub use reader::OutputInjector;
 
-/// `data`, read on its own, without its inline image data when `strip`.
-pub fn strip_images(data: &[u8], strip: bool) -> std::borrow::Cow<'_, [u8]> {
-    image_strip::ImageStrip::default().feed(data, strip)
+/// `data`, read on its own, without its inline image data when `strip`. An
+/// image `data` ends inside stays when `open_was_sent`: the output callbacks
+/// have its start and are given its rest.
+pub fn strip_images(
+    data: &[u8],
+    strip: bool,
+    max_osc: usize,
+    open_was_sent: bool,
+) -> std::borrow::Cow<'_, [u8]> {
+    let mut filter = image_strip::ImageStrip::default();
+    let kept = filter.feed(data, strip, max_osc);
+    if !(open_was_sent && filter.withholds()) {
+        return kept;
+    }
+    // Payload holds no ESC, so the open sequence starts at the last one, or
+    // the one before when that ESC may end it.
+    let body = data.strip_suffix(b"\x1b").unwrap_or(data);
+    let start = body.iter().rposition(|&byte| byte == 0x1b).unwrap_or(0);
+    let mut kept = kept.into_owned();
+    kept.extend_from_slice(&data[start..]);
+    kept.into()
 }
 mod sync_timer;
 

@@ -602,7 +602,11 @@ impl Applier {
             // and a screen seed sees what is withheld from them.
             if self.strip_images.load(Ordering::SeqCst) {
                 let strip = !term.graphics_enabled();
-                if let Cow::Owned(kept) = delivery.images.feed(&forward, strip) {
+                if let Cow::Owned(kept) =
+                    delivery
+                        .images
+                        .feed(&forward, strip, term.max_osc_data_length())
+                {
                     stripped = Some(kept);
                 }
                 term.set_forward_withheld(delivery.images.withholds());

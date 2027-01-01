@@ -1703,7 +1703,7 @@ sections; the numbers live here.
 | `MAX_VIRTUAL_PLACEMENTS` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:78` | Distinct kitty virtual placements retained from escape payloads. |
 | `MAX_EVICTED_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:11` | Evicted zones buffered per grid before they become events. |
 | `MAX_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:14` | Command zones kept per screen; the oldest tenth is dropped at the cap. |
-| `MAX_HELD_HEADER_BYTES` | 8 KiB | `crates/par-term-emu-core/src/pty_session/image_strip.rs:11` | Bytes of a sequence header held back until it names the sequence. |
+| `MAX_HELD_HEADER_BYTES` | 8 KiB | `crates/par-term-emu-core/src/pty_session/image_strip.rs:14` | Bytes of a DCS introducer held back until its final byte. A longer |
 | `MAX_COMMAND_BYTES` | 4 KiB | `crates/par-term-emu-core/src/shell_integration.rs:14` | Bytes of the command text kept for shell integration marks and zones. |
 | `SIXEL_HARD_MAX_WIDTH` | 4 KiB | `crates/par-term-emu-core/src/sixel.rs:25` | Hard ceiling on sixel raster width from payload geometry or user config. |
 | `SIXEL_HARD_MAX_HEIGHT` | 4 KiB | `crates/par-term-emu-core/src/sixel.rs:28` | Hard ceiling on sixel raster height from payload geometry or user config. |

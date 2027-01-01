@@ -393,18 +393,27 @@ pub(super) fn seed_tail(terminal: &par_term_emu_core::terminal::Terminal) -> Vec
         return Vec::new();
     }
     // What the sinks were not given is not theirs to complete.
-    let mut tail = if terminal.forward_withholds_sequence() {
-        Vec::new()
-    } else {
-        terminal.unfinished_sequence()
-    };
-    // A cut character was held before the update began buffering raw bytes.
-    tail.extend_from_slice(terminal.unfinished_character());
+    let mut tail = Vec::new();
+    if !terminal.forward_withholds_sequence() {
+        tail = terminal.unfinished_sequence();
+        // A cut character was held before the update began buffering raw bytes.
+        tail.extend_from_slice(terminal.unfinished_character());
+    }
     if terminal.synchronized_updates() {
         tail.splice(..0, *b"\x1b[?2026h");
+        // The sequence the sinks are not given starts at the last ESC, or
+        // the one before when that ESC may end it.
+        let mut given = update;
+        if terminal.forward_withholds_sequence() {
+            let body = update.strip_suffix(b"\x1b").unwrap_or(update);
+            let at = body.iter().rposition(|&byte| byte == 0x1b);
+            given = &update[..at.unwrap_or(0)];
+        }
         tail.extend_from_slice(&par_term_emu_core::pty_session::strip_images(
-            update,
+            given,
             !terminal.graphics_enabled(),
+            terminal.max_osc_data_length(),
+            !terminal.forward_withholds_sequence(),
         ));
     }
     tail
@@ -463,7 +472,17 @@ pub(crate) fn pane_output_sink(
         } else {
             String::new()
         };
-        let line = output(bytes.to_vec()) + &damage;
+        // A header held back by the reader arrives at once, and can be longer
+        // than a reader takes in one line.
+        let lines = |data: &[u8]| -> String {
+            if data.is_empty() {
+                return output(Vec::new());
+            }
+            data.chunks(MAX_OUTPUT_LINE_DATA_BYTES)
+                .map(|chunk| output(chunk.to_vec()))
+                .collect()
+        };
+        let line = lines(bytes) + &damage;
         fan_out_each(
             &sinks,
             None,
@@ -472,12 +491,7 @@ pub(crate) fn pane_output_sink(
             |client| {
                 let mut data = epoch.take_tail(client, pane_id, stamp)?;
                 data.extend_from_slice(bytes);
-                // Readers cap a line's length, so a long tail takes several.
-                let lines: String = data
-                    .chunks(MAX_OUTPUT_LINE_DATA_BYTES)
-                    .map(|chunk| output(chunk.to_vec()))
-                    .collect();
-                Some(lines + &damage)
+                Some(lines(&data) + &damage)
             },
         );
     }
@@ -770,5 +784,33 @@ mod seed_tail_tests {
             .any(|part| part == b"\x1bP"));
         term.set_graphics_enabled(false);
         assert_eq!(super::seed_tail(&term), b"\x1b[?2026hab");
+    }
+
+    /// Graphics came back while an image the sinks are not given was open.
+    #[test]
+    fn a_seed_repeats_nothing_of_an_image_still_withheld() {
+        let mut session = par_term_emu_core::pty_session::PtySession::new(20, 5, 100);
+        session.set_output_callback(std::sync::Arc::new(|_: &[u8]| {}));
+        session.set_strip_undisplayed_images(true);
+        session.with_terminal_mut(|term| term.set_graphics_enabled(false));
+        session
+            .output_injector()
+            .inject(b"\x1b[?2026ha\x1bPq#0;2;100;0;0");
+        session.with_terminal_mut(|term| term.set_graphics_enabled(true));
+        let terminal = session.terminal();
+        assert_eq!(super::seed_tail(&terminal.read()), b"\x1b[?2026ha");
+    }
+
+    /// Graphics went off while an image the sinks were given was open.
+    #[test]
+    fn a_seed_keeps_the_start_of_an_image_the_sinks_were_given() {
+        const OPEN: &[u8] = b"\x1b[?2026ha\x1bPq#0;2;100;0;0";
+        let mut session = par_term_emu_core::pty_session::PtySession::new(20, 5, 100);
+        session.set_output_callback(std::sync::Arc::new(|_: &[u8]| {}));
+        session.set_strip_undisplayed_images(true);
+        session.output_injector().inject(OPEN);
+        session.with_terminal_mut(|term| term.set_graphics_enabled(false));
+        let terminal = session.terminal();
+        assert_eq!(super::seed_tail(&terminal.read()), OPEN);
     }
 }
