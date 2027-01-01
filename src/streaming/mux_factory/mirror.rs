@@ -766,13 +766,17 @@ fn pushed_flags(stack: &[u16], flags: u16) -> String {
     }
 }
 
-/// The entries `kbdstack=` names, at most 16; none when it is malformed.
+/// The entries `kbdstack=` names, 1 to 16 digit strings that fit u16; none
+/// when it is malformed. `par_mux`'s `Reply` reads the same grammar.
 fn seed_keyboard_stack(closing: &str) -> Vec<u16> {
     closing
         .split_whitespace()
         .find_map(|token| token.strip_prefix("kbdstack="))
         .and_then(|list| {
-            let entries = list.split(',').take(17).map(|n| n.parse().ok());
+            let entries = list.split(',').take(17).map(|n| {
+                let digits = n.bytes().all(|b| b.is_ascii_digit());
+                digits.then(|| n.parse().ok()).flatten()
+            });
             entries.collect::<Option<Vec<u16>>>()
         })
         .filter(|stack| stack.len() <= 16)
@@ -2777,6 +2781,58 @@ mod retarget_tests {
         for bad in ["kbdmain=", "kbdmain=1,", "kbdmain=65536", over.as_str()] {
             assert_eq!(read(bad), None, "{bad:?}");
         }
+    }
+
+    /// One closing line gives the mirror and a `par_mux::MuxClient` the same
+    /// keyboard flag stack.
+    #[test]
+    fn the_mirror_and_a_mux_client_read_the_same_keyboard_stack() {
+        use std::io::{BufRead as _, Write as _};
+        let sixteen = vec!["1"; 16].join(",");
+        let cases: Vec<(String, Vec<u16>)> = vec![
+            ("kbdstack=3,1,8 kbd=5".into(), vec![3, 1, 8]),
+            (format!("kbdstack={sixteen}"), vec![1; 16]),
+            ("kbd=5".into(), vec![]),
+            ("kbdstack=".into(), vec![]),
+            ("kbdstack=x".into(), vec![]),
+            ("kbdstack=1,,2".into(), vec![]),
+            (format!("kbdstack={sixteen},1"), vec![]),
+            (format!("kbdstack={sixteen},1,x"), vec![]),
+            ("kbdstack=65536".into(), vec![]),
+            ("kbdstack=+1".into(), vec![]),
+            ("kbdstack=1,+2".into(), vec![]),
+        ];
+        let dir = tempfile::Builder::new()
+            .prefix("par-kbd-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let closings: Vec<String> = cases
+            .iter()
+            .enumerate()
+            .map(|(n, (flags, _))| format!("%end 1 {n} 1 {flags}"))
+            .collect();
+        let served = closings.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
+            let mut writer = stream.try_clone().expect("clone");
+            let mut lines = std::io::BufReader::new(stream).lines();
+            for (n, closing) in served.iter().enumerate() {
+                lines.next().unwrap().unwrap();
+                write!(writer, "%begin 1 {n} 1\nscreen\n{closing}\n").unwrap();
+            }
+            // Held open until the client hangs up.
+            let _ = lines.next();
+        });
+        let mut client = crate::mux::MuxClient::connect(&socket).expect("connect");
+        for ((_, want), closing) in cases.iter().zip(&closings) {
+            let reply = client.send_checked("refresh-client -t %1").expect("reply");
+            assert_eq!(&reply.keyboard_stack, want, "client: {closing}");
+            assert_eq!(&Seed::parse(&[], closing).stack, want, "mirror: {closing}");
+        }
+        drop(client);
+        server.join().expect("server thread");
     }
 
     /// The messages queued on `link`, each as its `Debug` text, and `reset`

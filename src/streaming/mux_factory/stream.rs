@@ -2167,6 +2167,50 @@ pub(super) mod tests {
     /// generation, damage ranges.
     type PinnedChunk = (String, Option<u64>, Vec<(u32, u32)>);
 
+    /// `(include_scrollback, alternate)` of the clears viewers are told of
+    /// and of those a `Terminal` reports, for one byte stream.
+    #[test]
+    fn the_mirror_names_the_cleared_screen_as_a_terminal_does() {
+        let bytes = "\x1bc\x1b[2J\x1b[?1049h\x1b[2J\x1b[?2J\x1b[3J\x1b[?1049l\x1b[2J\x1b[3J";
+        let mut terminal = Terminal::with_scrollback(80, 24, 100);
+        terminal.process(bytes.as_bytes());
+        let want: Vec<(bool, bool)> = terminal
+            .poll_screen_clears()
+            .iter()
+            .map(|clear| (clear.include_scrollback, clear.alternate))
+            .collect();
+
+        let mut h = DrainHarness::start();
+        h.run(&[&format!("%output %1 {}", bytes.replace('\x1b', "\\033"))]);
+        let Sink::Buffering(chunks) = &*h.link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let told: Vec<(bool, bool)> = chunks
+            .iter()
+            .filter_map(|chunk| match chunk.event.as_deref() {
+                Some(ServerMessage::ScreenCleared {
+                    include_scrollback,
+                    alternate,
+                    ..
+                }) => Some((*include_scrollback, *alternate)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(told, want);
+        assert_eq!(
+            want,
+            [
+                (true, false),
+                (false, false),
+                (false, true),
+                (false, true),
+                (false, false),
+                (true, false),
+            ]
+        );
+    }
+
     #[test]
     fn drain_emits_chunks_in_order_stamping_paired_damage_only() {
         let mut h = DrainHarness::start();

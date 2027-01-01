@@ -1548,6 +1548,7 @@ mod tests {
             keyboard: None,
             colors: None,
             hidden_keyboard: None,
+            keyboard_stack: Vec::new(),
         };
         got.apply_snapshot_reply(&reply, 1).expect("applies");
         assert_eq!(got.restored_age, Some(7));

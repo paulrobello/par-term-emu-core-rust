@@ -112,6 +112,11 @@ impl Terminal {
             | 'Z' | 'g' => {
                 self.handle_csi_cursor(action, params, intermediates);
             }
+            'J' if !self.alt_screen_active
+                && params.iter().next().and_then(|p| p.first()) == Some(&3) =>
+            {
+                self.erase_primary_saved_lines();
+            }
             'J' | 'K' | 'X' => {
                 // Inlined grid selection: `active_grid_mut()` would borrow
                 // all of `self`, and this arm splits borrows with
@@ -129,6 +134,7 @@ impl Terminal {
                         attrs: &self.attrs,
                         cursor: &self.cursor,
                         pending_wrap: &mut self.pending_wrap,
+                        alternate: self.alt_screen_active,
                         command_history: (!self.alt_screen_active)
                             .then_some(&mut self.command_history_state),
                     },
@@ -136,14 +142,6 @@ impl Terminal {
                     params,
                     intermediates,
                 );
-                // Bookmarks on the saved lines leave with them.
-                if action == 'J'
-                    && !self.alt_screen_active
-                    && params.iter().next().and_then(|p| p.first()) == Some(&3)
-                {
-                    self.triggers
-                        .drop_saved_bookmarks(&mut self.bookmarks_state, 0);
-                }
             }
             'S' | 'T' => {
                 let ctx = crate::terminal::damage::row_operation_ctx(self);
@@ -428,6 +426,8 @@ struct EraseDispatchCtx<'a> {
     attrs: &'a TextAttributes,
     cursor: &'a Cursor,
     pending_wrap: &'a mut bool,
+    /// `grid` is the alternate screen's.
+    alternate: bool,
     /// The command rows of the primary screen; `None` on the alternate one,
     /// whose erases leave them alone.
     command_history: Option<&'a mut crate::terminal::CommandHistoryState>,
@@ -450,11 +450,10 @@ fn handle_csi_erase_dispatch(
         attrs,
         cursor,
         pending_wrap,
+        alternate,
         command_history,
     } = ctx;
     let (bg, border_id) = (attrs.bg, attrs.border_id);
-    // Read first: ED 3 restarts the row numbers.
-    let top = grid.screen_top_row();
     if intermediates == b"?" && matches!(action, 'J' | 'K') {
         erase::handle_csi_selective_erase(
             grid,
@@ -463,6 +462,7 @@ fn handle_csi_erase_dispatch(
             bg,
             border_id,
             (cursor.col, cursor.row),
+            alternate,
             action,
             params,
         );
@@ -474,6 +474,7 @@ fn handle_csi_erase_dispatch(
             bg,
             border_id,
             (cursor.col, cursor.row),
+            alternate,
             action,
             params,
         );
@@ -493,7 +494,6 @@ fn handle_csi_erase_dispatch(
                 history.forget_output_rows_from(grid.screen_top_row(), true)
             }
             2 => history.forget_output_rows_from(grid.screen_top_row(), false),
-            3 => history.drop_output_rows_above(top),
             _ => {}
         }
     }

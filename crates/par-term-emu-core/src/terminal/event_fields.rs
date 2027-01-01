@@ -318,8 +318,16 @@ pub fn event_fields(event: &TerminalEvent) -> Vec<(String, EventField)> {
         TerminalEvent::UploadRequested { format } => {
             put!("format", EventField::Str(format.clone()));
         }
-        TerminalEvent::ScreenCleared { include_scrollback } => {
+        TerminalEvent::ScreenCleared {
+            include_scrollback,
+            lines_dropped,
+            screen_top_row,
+            alternate,
+        } => {
             put!("include_scrollback", EventField::Bool(*include_scrollback));
+            put!("lines_dropped", EventField::Int(*lines_dropped as i64));
+            put!("screen_top_row", EventField::Int(*screen_top_row as i64));
+            put!("alternate", EventField::Bool(*alternate));
         }
         TerminalEvent::InlineImageDropped { reason } => {
             put!("reason", EventField::Str(reason.clone()));

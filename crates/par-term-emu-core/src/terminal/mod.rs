@@ -71,7 +71,7 @@ pub use clipboard::{
 };
 pub use colors::ResolvedCellColors;
 pub use compliance::{ComplianceLevel, ComplianceReport, ComplianceTest};
-pub use event::{BellEvent, CwdChange, ShellEvent, TerminalEvent, TerminalEventKind};
+pub use event::{BellEvent, CwdChange, ScreenClear, ShellEvent, TerminalEvent, TerminalEventKind};
 pub(crate) use event_broker::EventBroker;
 pub use event_broker::ObserverDispatchBatch;
 #[cfg(test)]

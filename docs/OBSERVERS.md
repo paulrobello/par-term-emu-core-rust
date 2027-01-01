@@ -74,7 +74,7 @@ Screen content and metadata changes:
 | `GraphicsAdded` | Graphics image added |
 | `HyperlinkAdded` | Hyperlink detected |
 | `DirtyRegion` | Reserved. Never emitted; use the damage APIs |
-| `ScreenCleared` | Screen cleared via ED 2 (ESC[2J), scrollback cleared with the screen kept (ESC[3J), or both by a full reset (ESC c) |
+| `ScreenCleared` | Screen cleared via ED 2 (ESC[2J), scrollback cleared with the screen kept (ESC[3J), or both by a full reset (ESC c). `lines_dropped` and `screen_top_row` give the scrollback length and the screen's first absolute row from before a scrollback clear, and are 0 otherwise. `alternate` is true when the alternate screen was erased, false for the main screen and for every scrollback clear |
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
 | `UserVarChanged` | User variable set or changed, by `OSC 1337 SetUserVar` or a trigger's `set_variable` action |
 | `ProgressBarChanged` | Progress bar updated via OSC 934 |

@@ -710,6 +710,15 @@ pub enum ServerMessage {
     ScreenCleared {
         /// Whether scrollback was also cleared (ED 3J vs ED 2J)
         include_scrollback: bool,
+        /// Saved lines that were stored and are gone
+        #[serde(default)]
+        lines_dropped: u64,
+        /// Absolute row of the screen's first row before the clear
+        #[serde(default)]
+        screen_top_row: u64,
+        /// The alternate screen was erased, not the main screen
+        #[serde(default)]
+        alternate: bool,
     },
 
     /// Full par-mux agent roster snapshot (pane-id ascending). Sent once per
@@ -1807,8 +1816,18 @@ impl ServerMessage {
     }
 
     /// Create a screen cleared message
-    pub fn screen_cleared(include_scrollback: bool) -> Self {
-        Self::ScreenCleared { include_scrollback }
+    pub fn screen_cleared(
+        include_scrollback: bool,
+        lines_dropped: u64,
+        screen_top_row: u64,
+        alternate: bool,
+    ) -> Self {
+        Self::ScreenCleared {
+            include_scrollback,
+            lines_dropped,
+            screen_top_row,
+            alternate,
+        }
     }
 
     /// Create a progress bar changed message from terminal event data

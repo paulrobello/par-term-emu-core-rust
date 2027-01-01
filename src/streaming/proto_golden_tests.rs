@@ -443,6 +443,9 @@ fn server_fixtures() -> Vec<AppServerMessage> {
         },
         S::ScreenCleared {
             include_scrollback: true,
+            lines_dropped: 40,
+            screen_top_row: 41,
+            alternate: true,
         },
         S::AgentRoster {
             agents: vec![agent(0), agent(7), agent_stats()],

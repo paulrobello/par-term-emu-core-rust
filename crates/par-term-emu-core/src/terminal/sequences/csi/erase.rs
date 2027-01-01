@@ -8,13 +8,13 @@ use super::window::RectArea;
 use crate::color::Color;
 use crate::debug;
 use crate::graphics::GraphicsStore;
-use crate::graphics::PlacementBuffer;
 use crate::grid::Grid;
 use crate::terminal::{EventBroker, TerminalModes};
 use vte::Params;
 
 /// ED (`CSI J`), EL (`CSI K`), and ECH (`CSI X`); `cursor` is `(col, row)`.
 /// Erased cells take `bg` and `border_id`.
+/// `alternate` says that `grid` is the alternate screen's.
 // The capability boundary hands each collaborator in separately (ARC-002).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_csi_erase(
@@ -24,6 +24,7 @@ pub(crate) fn handle_csi_erase(
     bg: Color,
     border_id: u32,
     cursor: (usize, usize),
+    alternate: bool,
     action: char,
     params: &Params,
 ) {
@@ -51,6 +52,9 @@ pub(crate) fn handle_csi_erase(
                     erase_screen_graphics(graphics_store);
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
                         include_scrollback: false,
+                        lines_dropped: 0,
+                        screen_top_row: 0,
+                        alternate,
                     });
                     debug::log(
                         debug::DebugLevel::Debug,
@@ -58,23 +62,11 @@ pub(crate) fn handle_csi_erase(
                         "Cleared screen and graphics (ED 2)",
                     );
                 }
-                3 => {
-                    // The saved lines and their images only, as in xterm and
-                    // tmux. The alternate screen has none, and the primary's
-                    // are not its to erase.
-                    grid.clear_scrollback();
-                    if graphics_store.active_buffer() == PlacementBuffer::Primary {
-                        graphics_store.clear_scrollback_graphics();
-                        events.push(crate::terminal::TerminalEvent::ScreenCleared {
-                            include_scrollback: true,
-                        });
-                    }
-                    debug::log(
-                        debug::DebugLevel::Debug,
-                        "CLEAR",
-                        "Cleared scrollback and its graphics (ED 3)",
-                    );
-                }
+                // ED 3 on the primary screen is
+                // `Terminal::erase_primary_saved_lines`, so this is the
+                // alternate screen's: it has no saved lines, and the primary's
+                // are not its to erase.
+                3 => grid.clear_scrollback(),
                 _ => {}
             }
         }
@@ -150,6 +142,7 @@ pub(crate) fn handle_csi_selective_erase(
     bg: Color,
     border_id: u32,
     cursor: (usize, usize),
+    alternate: bool,
     action: char,
     params: &Params,
 ) {
@@ -174,6 +167,9 @@ pub(crate) fn handle_csi_selective_erase(
             erase_screen_graphics(graphics_store);
             events.push(crate::terminal::TerminalEvent::ScreenCleared {
                 include_scrollback: false,
+                lines_dropped: 0,
+                screen_top_row: 0,
+                alternate,
             });
             debug::log(
                 debug::DebugLevel::Debug,
@@ -189,6 +185,7 @@ pub(crate) fn handle_csi_selective_erase(
             bg,
             border_id,
             cursor,
+            alternate,
             'J',
             params,
         ),

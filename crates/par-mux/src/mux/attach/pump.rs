@@ -29,12 +29,7 @@ fn main_screen_keys(
     if held {
         return format!("\x1b[={flags}u");
     }
-    let pushes = par_term_emu_core::terminal::keyboard_push_sequences(stack, flags);
-    // A bottom entry of 0 stands for what the host already has.
-    match pushes.strip_prefix("\x1b[=0u") {
-        Some(rest) => rest.to_string(),
-        None => pushes,
-    }
+    String::from_utf8_lossy(&reporting::pushed_keys(stack, flags)).into_owned()
 }
 
 impl Session {
@@ -139,15 +134,18 @@ impl Session {
                 old.terminal().keyboard_flags(),
                 old.terminal().modify_other_keys_mode(),
             );
-            let mut keys = if had.0 == 0 {
-                reporting::pushed_flags(flags)
+            let stack = &reply.keyboard_stack;
+            let held =
+                had.0 != 0 || !(stack.is_empty() || old.terminal().keyboard_stack().is_empty());
+            let mut keys = if !held {
+                reporting::pushed_keys(stack, flags)
             } else {
                 format!("\x1b[={flags};1u").into_bytes()
             };
             if modify_other_keys != 0 || had.1 != 0 {
                 keys.extend_from_slice(format!("\x1b[>4;{modify_other_keys}m").as_bytes());
             }
-            self.emulator.feed(&reporting::pushed_flags(flags));
+            self.emulator.feed(&reporting::pushed_keys(stack, flags));
             self.emulator
                 .terminal_mut()
                 .set_modify_other_keys_mode(modify_other_keys);

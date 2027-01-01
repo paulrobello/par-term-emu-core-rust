@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ScreenCleared` says what a scrollback clear dropped: `lines_dropped` (the
+  scrollback length that is gone) and `screen_top_row` (the absolute row of the
+  screen's first row before the clear). A host can renumber its line marks even
+  when the clear and new output arrive together. Both are in the Python event
+  dicts, the C FFI event payload and the streaming message, and are 0 when the
+  history was kept. Rust hosts also have `Terminal::poll_screen_clears()`.
+  `alternate` says which screen was erased: true for the alternate screen,
+  false for the main screen. ED 2 and DECSED 2 name the screen in use when
+  they run, so the clears of one batch keep their order around a screen
+  switch. A clear of the saved lines names the main screen, also while the
+  alternate screen is shown, and so does `ESC c`.
+- Rust: `Terminal::clear_primary_scrollback()` lets a host drop the primary
+  screen's history and its images while the alternate screen is shown. It does
+  what `CSI 3 J` does on the primary screen and leaves the alternate screen
+  alone. A program's own `CSI 3 J` on the alternate screen is unchanged. There
+  is no Python or C binding.
+- Rust, par-mux: `mux::client::Reply` has `keyboard_stack`, the Kitty keyboard
+  flag stack that `kbdstack=` names on a replay's closing line, oldest first. It
+  is empty when the line names none or the token is malformed. The streaming
+  mirror reads the same grammar, so it no longer takes an entry with a leading
+  `+`.
+
+### Changed
+- Rust: `TerminalEvent::ScreenCleared` and the streaming
+  `ServerMessage::ScreenCleared` have the new fields `lines_dropped`,
+  `screen_top_row` and `alternate`, and `ServerMessage::screen_cleared` takes them as arguments.
+  This breaks exhaustive patterns and constructors in code outside this
+  repository.
+- Rust, par-mux: the public struct `Reply` has a new field, `keyboard_stack`.
+  This breaks struct literals without `..` in code outside this repository.
+
 ### Fixed
 - par-mux on macOS: the LaunchAgent template sets `ProcessType` to
   `Interactive`. Without it launchd throttled the daemon and every program in
@@ -14,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to 16 frames per second instead of 60. An installed job keeps the limit until
   its plist is changed and loaded again, see "Slow timers in panes" in
   docs/MUX.md.
+- `par-mux attach` keeps the keyboard flag stack a replay names, in tiled
+  panes, popups and passthrough. It took the flags as the only entry, so a
+  program's `CSI < u` after a reattach or redraw turned the keyboard flags off
+  instead of returning to the entry beneath.
 
 ## [0.106.0] - 2026-12-31
 

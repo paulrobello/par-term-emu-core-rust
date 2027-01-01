@@ -34,6 +34,22 @@ pub struct CwdChange {
     pub timestamp: u64,
 }
 
+/// One [`TerminalEvent::ScreenCleared`], as
+/// [`Terminal::poll_screen_clears`](crate::terminal::Terminal::poll_screen_clears)
+/// returns it. The fields are those of the variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenClear {
+    /// Whether the scrollback buffer was cleared (ESC[3J or ESC c).
+    pub include_scrollback: bool,
+    /// Saved lines that were stored and are gone.
+    pub lines_dropped: usize,
+    /// The absolute row of the screen's first row before the clear.
+    pub screen_top_row: usize,
+    /// The erased cells or saved lines were the alternate screen's, not the
+    /// main screen's.
+    pub alternate: bool,
+}
+
 /// Terminal change event
 ///
 /// ARC-012: this enum is under a variant-count ratchet (`make
@@ -221,9 +237,25 @@ pub enum TerminalEvent {
     ///
     /// `include_scrollback` is true when the saved lines were cleared. After
     /// ESC[3J the screen keeps its contents; only ESC c clears both.
+    ///
+    /// The two counts are those from just before the clear, of the primary
+    /// screen, and both are 0 when the history was kept. They differ once the
+    /// history has dropped lines at its capacity.
+    ///
+    /// `alternate` names the screen in use when ED 2 or DECSED 2 erased it.
+    /// A clear of the saved lines is the main screen's, also while the
+    /// alternate screen is shown, and so is ESC c, which erases both screens.
     ScreenCleared {
         /// Whether the scrollback buffer was cleared (ESC[3J or ESC c).
         include_scrollback: bool,
+        /// Saved lines that were stored and are gone: the scrollback length.
+        lines_dropped: usize,
+        /// The absolute row of the screen's first row, by which rows counted
+        /// since the start (zones) are renumbered.
+        screen_top_row: usize,
+        /// The erased cells or saved lines were the alternate screen's, not
+        /// the main screen's.
+        alternate: bool,
     },
     /// An OSC 1337 `File=`/`MultipartFile=`/`FilePart=` sequence was dropped:
     /// malformed input, a limit rejection, or a decode failure. No graphic or

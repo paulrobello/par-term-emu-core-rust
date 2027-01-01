@@ -1,6 +1,8 @@
 //! Observer registry and event polling/subscription (ARC-003).
 
-use super::{BellEvent, CwdChange, ShellEvent, Terminal, TerminalEvent, TerminalEventKind};
+use super::{
+    BellEvent, CwdChange, ScreenClear, ShellEvent, Terminal, TerminalEvent, TerminalEventKind,
+};
 use std::collections::HashSet;
 
 impl Terminal {
@@ -110,9 +112,34 @@ impl Terminal {
     /// `true` means the scrollback was cleared (ESC[3J, which keeps the
     /// screen, or ESC c, which clears both), `false` means only the visible
     /// screen was cleared (ESC[2J).
+    ///
+    /// Drains the same queue as [`Terminal::poll_screen_clears`]: an event one
+    /// of them returns is gone for the other.
     pub fn poll_screen_cleared_events(&mut self) -> Vec<bool> {
+        self.poll_screen_clears()
+            .into_iter()
+            .map(|clear| clear.include_scrollback)
+            .collect()
+    }
+
+    /// Drain any pending `ScreenCleared` events with their line counts, oldest
+    /// first.
+    ///
+    /// Drains the same queue as [`Terminal::poll_screen_cleared_events`]: an
+    /// event one of them returns is gone for the other.
+    pub fn poll_screen_clears(&mut self) -> Vec<ScreenClear> {
         self.events.extract(|event| match event {
-            TerminalEvent::ScreenCleared { include_scrollback } => Ok(include_scrollback),
+            TerminalEvent::ScreenCleared {
+                include_scrollback,
+                lines_dropped,
+                screen_top_row,
+                alternate,
+            } => Ok(ScreenClear {
+                include_scrollback,
+                lines_dropped,
+                screen_top_row,
+                alternate,
+            }),
             other => Err(other),
         })
     }

@@ -774,9 +774,14 @@ impl PaneRenderer {
     }
 
     /// The keyboard state `pane`'s replay reply named.
-    pub(crate) fn set_pane_replay_keyboard(&mut self, pane: u32, keyboard: Option<(u16, u8)>) {
+    pub(crate) fn set_pane_replay_keyboard(
+        &mut self,
+        pane: u32,
+        keyboard: Option<(u16, u8)>,
+        stack: Vec<u16>,
+    ) {
         if let Some(emulator) = self.emulators.get_mut(&pane) {
-            emulator.set_replay_keyboard(keyboard);
+            emulator.set_replay_keyboard(keyboard, stack);
         }
     }
 

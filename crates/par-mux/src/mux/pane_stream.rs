@@ -14,7 +14,9 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
-use crate::mux::client::{closing_flags, colors_token, hidden_keyboard_token};
+use crate::mux::client::{
+    closing_flags, colors_token, hidden_keyboard_token, keyboard_stack_token,
+};
 use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream_bounded, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
@@ -102,6 +104,11 @@ pub(crate) struct ReplayFlags {
     pub(crate) reflow: bool,
     /// Its Kitty keyboard flags and modifyOtherKeys level.
     pub(crate) keyboard: Option<(u16, u8)>,
+    /// The flag stack under those flags (`kbdstack=`), oldest first; empty
+    /// when the line names none.
+    // Read by the attach popup, which not every build has.
+    #[cfg_attr(not(feature = "attach"), allow(dead_code))]
+    pub(crate) keyboard_stack: Vec<u16>,
     /// Its program colours, see [`StreamDecoder::colors`].
     pub(crate) colors: Option<String>,
     /// The main screen's keyboard state, see
@@ -222,6 +229,7 @@ impl StreamDecoder {
                         self.replay = Some(ReplayFlags {
                             reflow,
                             keyboard,
+                            keyboard_stack: keyboard_stack_token(line.split_whitespace().skip(3)),
                             colors,
                             hidden_keyboard: hidden_keyboard_token(line.split_whitespace().skip(3)),
                         });
@@ -1165,6 +1173,7 @@ mod tests {
             Some(ReplayFlags {
                 reflow: true,
                 keyboard: None,
+                keyboard_stack: Vec::new(),
                 colors: None,
                 hidden_keyboard: None
             })
@@ -1210,6 +1219,11 @@ mod tests {
         feed(&mut decoder, &["%begin 1 2 1", "screen", close]);
         let replay = decoder.replay_flags().expect("a replay");
         assert_eq!(replay.hidden_keyboard, Some((vec![], 3)));
+        assert_eq!(replay.keyboard_stack, Vec::<u16>::new(), "none named");
+        let close = "%end 1 3 1 gen=8 kbdstack=3,1 kbd=1 mok=0";
+        feed(&mut decoder, &["%begin 1 3 1", "screen", close]);
+        let replay = decoder.replay_flags().expect("a replay");
+        assert_eq!(replay.keyboard_stack, [3, 1]);
         let close = "%end 1 3 1 gen=8 kbdmain=x kbd=1 mok=0";
         feed(&mut decoder, &["%begin 1 3 1", "screen", close]);
         let replay = decoder.replay_flags().expect("a replay");

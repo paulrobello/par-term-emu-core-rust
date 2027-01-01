@@ -964,6 +964,35 @@ fn keyboard_across_redraws(tag: &str, flags: &str, seen: &[u8]) {
     assert_eq!(host.keyboard_flags(), 0, "the program's pop");
 }
 
+/// Two redraws of a pane whose closing line names a flag stack: the host and
+/// the shadow hold it once, and the program's pop leaves the entry beneath.
+#[test]
+fn a_redraw_gives_the_host_the_named_keyboard_stack_once() {
+    for (tag, line, stack, flags) in [
+        ("kbd-stack", "kbdstack=0,1 kbd=5 mok=0", &[0u16, 1][..], 5),
+        ("kbd-stack0", "kbdstack=1 kbd=0 mok=0", &[1][..], 0),
+    ] {
+        let reply = format!("screen\0{line}");
+        let (_rx, mut session) =
+            scripted_passthrough(tag, &[("refresh-client -t %0", reply.as_str())]);
+        let _ = HOST_BYTES.take();
+        let mut host = par_term_emu_core::terminal::Terminal::new(80, 24);
+        for _ in 0..2 {
+            session.redraw_at_grid((80, 24), true);
+        }
+        host.process(&HOST_BYTES.take());
+        for term in [&host, session.emulator.terminal()] {
+            assert_eq!(term.keyboard_flags(), flags, "{line}");
+            assert_eq!(term.keyboard_stack(), stack, "{line}: pushed once");
+        }
+        pane_output(&mut session, b"\x1b[<u");
+        host.process(&HOST_BYTES.take());
+        for term in [&host, session.emulator.terminal()] {
+            assert_eq!(term.keyboard_flags(), 1, "{line}: the entry beneath");
+        }
+    }
+}
+
 #[test]
 fn a_redraw_gives_the_host_the_main_screens_keyboard_state_once() {
     keyboard_across_redraws("kbd-first", "kbd=0 mok=0 kbdmain=0,5", b"");

@@ -39,6 +39,7 @@ fn apply_and_draw(session: &mut WindowSession, body: Vec<String>) {
         keyboard: None,
         colors: None,
         hidden_keyboard: None,
+        keyboard_stack: Vec::new(),
     };
     session
         .status

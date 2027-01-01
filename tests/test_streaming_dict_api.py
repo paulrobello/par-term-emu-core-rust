@@ -467,8 +467,31 @@ SERVER_CASES = [
         {"upload_id": 7, "path": "/tmp/f.bin", "error": None},
     ),
     ("upload_finished", {}, {"upload_id": 0, "path": None, "error": None}),
-    ("screen_cleared", {"include_scrollback": True}, {"include_scrollback": True}),
-    ("screen_cleared", {}, {"include_scrollback": False}),
+    (
+        "screen_cleared",
+        {
+            "include_scrollback": True,
+            "lines_dropped": 5,
+            "screen_top_row": 17,
+            "alternate": True,
+        },
+        {
+            "include_scrollback": True,
+            "lines_dropped": 5,
+            "screen_top_row": 17,
+            "alternate": True,
+        },
+    ),
+    (
+        "screen_cleared",
+        {},
+        {
+            "include_scrollback": False,
+            "lines_dropped": 0,
+            "screen_top_row": 0,
+            "alternate": False,
+        },
+    ),
     # Pane creation (opt-in server-side; the reply echoes the client's
     # correlation id so a late reply can be matched).
     (

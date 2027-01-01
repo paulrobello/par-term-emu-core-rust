@@ -517,7 +517,7 @@ impl WindowSession {
                     let emulator = self.renderer.popup_mut().and_then(|v| v.emulator.as_mut());
                     if let (Some(emulator), Some(flags)) = (emulator, replay) {
                         emulator.set_xterm_resize(flags.reflow);
-                        emulator.set_replay_keyboard(flags.keyboard);
+                        emulator.set_replay_keyboard(flags.keyboard, flags.keyboard_stack);
                         emulator.set_replay_hidden_keyboard(flags.hidden_keyboard);
                         emulator.set_replay_colors(flags.colors);
                         // The lines join back exactly, as for a tiled pane.

@@ -601,6 +601,11 @@ pub struct Reply {
     /// line's flags). `None` when there is none, from an older daemon, and
     /// for a malformed token.
     pub hidden_keyboard: Option<(Vec<u16>, u16)>,
+    /// The replayed pane's Kitty keyboard flag stack, oldest first: the
+    /// entries `kbdstack=` names on a replay's closing line. Empty when the
+    /// token is missing (every other reply, an older daemon, an empty stack),
+    /// malformed or longer than 16 entries.
+    pub keyboard_stack: Vec<u16>,
 }
 
 /// The daemon's flag space on a reply's closing line (`%end <command-number>
@@ -646,6 +651,31 @@ pub(crate) fn hidden_keyboard_token<'a>(
     }
     let flags = numbers.pop()?;
     Some((numbers, flags))
+}
+
+/// The most entries a `kbdstack=` token holds.
+const MAX_KEYBOARD_STACK_ENTRIES: usize = 16;
+
+/// The `kbdstack=<stack entries>` token among `tokens`, on the closing line of
+/// a replay; empty when it is missing or not valid. The streaming mirror
+/// (`seed_keyboard_stack`) reads the same grammar.
+pub(crate) fn keyboard_stack_token<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Vec<u16> {
+    let Some(list) = tokens.find_map(|token| token.strip_prefix("kbdstack=")) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for digits in list.split(',') {
+        if entries.len() == MAX_KEYBOARD_STACK_ENTRIES
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Vec::new();
+        }
+        let Ok(entry) = digits.parse() else {
+            return Vec::new();
+        };
+        entries.push(entry);
+    }
+    entries
 }
 
 /// The longest colour token read: all 256 palette entries and the three
@@ -952,6 +982,7 @@ fn reader_loop(
                     keyboard,
                     colors: colors_token(line.split_whitespace().skip(3)),
                     hidden_keyboard: hidden_keyboard_token(line.split_whitespace().skip(3)),
+                    keyboard_stack: keyboard_stack_token(line.split_whitespace().skip(3)),
                 };
                 if reply_tx.send(reply).is_err() {
                     break;
@@ -1630,6 +1661,7 @@ mod tests {
                 keyboard: None,
                 colors: None,
                 hidden_keyboard: None,
+                keyboard_stack: Vec::new(),
             },
             "mismatched framing numbers are content"
         );
@@ -1656,6 +1688,7 @@ mod tests {
                 keyboard: None,
                 colors: None,
                 hidden_keyboard: None,
+                keyboard_stack: Vec::new(),
             }
         );
 
@@ -2354,6 +2387,54 @@ mod tests {
         ] {
             assert_eq!(read(bad), None, "{bad:?}");
         }
+    }
+
+    /// `kbdstack=` reaches `Reply` through the reader; anything but 1 to 16
+    /// u16 digit strings reads as no stack.
+    #[test]
+    fn a_reply_carries_the_keyboard_stack_its_closing_line_names() {
+        use std::io::{BufRead as _, Write as _};
+        let sixteen: Vec<u16> = (1..=16).collect();
+        let listed = |stack: &[u16]| {
+            let entries: Vec<String> = stack.iter().map(u16::to_string).collect();
+            format!("kbdstack={}", entries.join(","))
+        };
+        let cases: Vec<(String, Vec<u16>)> = vec![
+            ("kbdstack=3,1,8 kbd=5 mok=0".into(), vec![3, 1, 8]),
+            ("kbdstack=0,65535".into(), vec![0, 65535]),
+            (listed(&sixteen), sixteen.clone()),
+            ("kbd=5 mok=0".into(), vec![]),
+            ("kbdstack=".into(), vec![]),
+            ("kbdstack=x".into(), vec![]),
+            ("kbdstack=1,,2".into(), vec![]),
+            ("kbdstack=1,".into(), vec![]),
+            (format!("{},17", listed(&sixteen)), vec![]),
+            ("kbdstack=1,65536".into(), vec![]),
+            ("kbdstack=+1".into(), vec![]),
+            ("kbdstack=1,-2".into(), vec![]),
+        ];
+        let (dir, socket) = temp_socket("kbdstack.sock");
+        let listener = bind_local_listener(&socket).expect("bind");
+        let closings: Vec<String> = cases.iter().map(|(flags, _)| flags.clone()).collect();
+        let server = std::thread::spawn(move || {
+            let stream = listener.accept().expect("accept");
+            let mut writer = stream.try_clone().expect("clone");
+            let mut lines = std::io::BufReader::new(stream).lines();
+            for (n, flags) in closings.iter().enumerate() {
+                lines.next().unwrap().unwrap();
+                write!(writer, "%begin 1 {n} 1\nscreen\n%end 1 {n} 1 {flags}\n").unwrap();
+            }
+            // Held open until the client hangs up.
+            let _ = lines.next();
+        });
+        let mut client = MuxClient::connect(&socket).expect("connect");
+        for (flags, want) in &cases {
+            let reply = client.send_checked("refresh-client -t %1").expect("reply");
+            assert_eq!(&reply.keyboard_stack, want, "{flags:?}");
+        }
+        drop(client);
+        server.join().expect("server thread");
+        drop(dir);
     }
 
     /// The closing line's flag space carries the replay fence and the

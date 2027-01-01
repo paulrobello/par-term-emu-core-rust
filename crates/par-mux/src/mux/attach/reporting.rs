@@ -354,6 +354,15 @@ pub(super) fn pushed_flags(flags: u16) -> Vec<u8> {
     format!("\x1b[>{flags}u").into_bytes()
 }
 
+/// `flags` over `stack` as pushes, so that each later pop returns to the entry
+/// beneath. A bottom entry of 0 stands for what the screen already has, and
+/// without a stack the flags are one push, as [`pushed_flags`].
+pub(super) fn pushed_keys(stack: &[u16], flags: u16) -> Vec<u8> {
+    let pushes = par_term_emu_core::terminal::keyboard_push_sequences(stack, flags);
+    let pushes = pushes.strip_prefix("\x1b[=0u").unwrap_or(&pushes);
+    pushes.as_bytes().to_vec()
+}
+
 impl Session {
     /// The shown pane changes to `next`: take the host's reporting back from
     /// the one being left and keep its shadow for the return.

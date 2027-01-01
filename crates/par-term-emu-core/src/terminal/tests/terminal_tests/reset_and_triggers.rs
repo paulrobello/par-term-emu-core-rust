@@ -591,7 +591,9 @@ fn ris_events(before: &str, same_feed: bool) -> Vec<String> {
             Event::PointerShapeChanged(shape) => format!("pointer {shape:?}"),
             Event::ProgressBarChanged { action, .. } => format!("bars {action:?}"),
             Event::BadgeChanged(badge) => format!("badge {badge:?}"),
-            Event::ScreenCleared { include_scrollback } => format!("cleared {include_scrollback}"),
+            Event::ScreenCleared {
+                include_scrollback, ..
+            } => format!("cleared {include_scrollback}"),
             other => format!("{other:?}"),
         })
         .collect()

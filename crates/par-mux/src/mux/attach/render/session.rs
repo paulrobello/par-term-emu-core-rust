@@ -1261,7 +1261,11 @@ impl WindowSession {
                         // same way, so a refit that replays nothing leaves
                         // it on the daemon's base (card 01a22d75).
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
-                        self.renderer.set_pane_replay_keyboard(id, reply.keyboard);
+                        self.renderer.set_pane_replay_keyboard(
+                            id,
+                            reply.keyboard,
+                            reply.keyboard_stack,
+                        );
                         self.renderer
                             .set_pane_replay_hidden_keyboard(id, reply.hidden_keyboard);
                         self.renderer.set_pane_replay_colors(id, reply.colors);

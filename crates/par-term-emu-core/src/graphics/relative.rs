@@ -101,6 +101,38 @@ impl GraphicsStore {
         Ok(())
     }
 
+    /// Cut the alternate screen's children loose from a parent that is only in
+    /// the history, so that clearing the history leaves them where they are.
+    pub(crate) fn detach_alternate_children_of_history(&mut self) {
+        let loose: HashSet<u64> = self
+            .placements
+            .iter()
+            .filter(|child| child.placement.buffer == PlacementBuffer::Alternate)
+            .filter(|child| {
+                parent_key(child).is_some_and(|(image, placement)| {
+                    let is_parent = |g: &TerminalGraphic| named(g, image, Some(placement));
+                    self.scrollback.iter().any(is_parent)
+                        && !self
+                            .placements
+                            .iter()
+                            .filter(|g| g.placement.buffer == PlacementBuffer::Alternate)
+                            .chain(self.virtual_placements.values())
+                            .any(is_parent)
+                })
+            })
+            .map(|child| child.id)
+            .collect();
+        if loose.is_empty() {
+            return;
+        }
+        for graphic in self.placements.recorded() {
+            if loose.contains(&graphic.id) {
+                graphic.parent_image_id = None;
+                graphic.parent_placement_id = None;
+            }
+        }
+    }
+
     /// Whether a placement of either screen names `parent`.
     pub(super) fn has_child(&self, parent: &TerminalGraphic) -> bool {
         self.placements.iter().any(|child| {

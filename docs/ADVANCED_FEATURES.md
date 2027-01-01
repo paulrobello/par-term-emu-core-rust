@@ -2754,7 +2754,7 @@ Where `flag` is `0x01` for zlib-compressed payloads or `0x00` for uncompressed p
 - `ZoneOpened`: Semantic zone opened (prompt, command, output)
 - `ZoneClosed`: Semantic zone closed
 - `ZoneScrolledOut`: A zone left the scrollback, or a program deleted all of its lines
-- `ScreenCleared`: Screen cleared (ED 2J), scrollback cleared with the screen kept (ED 3J), or both (`ESC c`). `include_scrollback` is true for the last two. ED 3J on the alternate screen clears nothing and raises no event
+- `ScreenCleared`: Screen cleared (ED 2J), scrollback cleared with the screen kept (ED 3J), or both (`ESC c`). `include_scrollback` is true for the last two. ED 3J on the alternate screen clears nothing and raises no event. `lines_dropped` is the number of saved lines that were stored and are gone, and `screen_top_row` is the absolute row of the screen's first row before the clear, by which zones and other absolute rows are renumbered. The two differ once the history has dropped lines at its capacity. Both are 0 when the history was kept, and after `ESC c` they are the values of the primary screen before the reset. `alternate` is true when ED 2J erased the alternate screen, and false for the main screen, for ED 3J and for `ESC c`
 - `AgentRoster`: Agent roster updated (par-mux agent integrations)
 - `AgentStateChanged`: Agent state changed (par-mux agent integrations)
 - `PointerShapeChanged`: Pointer shape requested by OSC 22

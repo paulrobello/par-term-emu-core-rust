@@ -144,9 +144,17 @@ pub fn terminal_event_to_server_message(event: TerminalEvent) -> Option<ServerMe
             ServerMessage::file_transfer_failed(id, reason)
         }
         TerminalEvent::UploadRequested { format } => ServerMessage::upload_requested(format),
-        TerminalEvent::ScreenCleared { include_scrollback } => {
-            ServerMessage::screen_cleared(include_scrollback)
-        }
+        TerminalEvent::ScreenCleared {
+            include_scrollback,
+            lines_dropped,
+            screen_top_row,
+            alternate,
+        } => ServerMessage::screen_cleared(
+            include_scrollback,
+            lines_dropped as u64,
+            screen_top_row as u64,
+            alternate,
+        ),
         TerminalEvent::InlineImageDropped { .. } => {
             // Diagnostic-only event (OSC 1337 drop signal), not part of the
             // streaming wire protocol; Python consumers read it via

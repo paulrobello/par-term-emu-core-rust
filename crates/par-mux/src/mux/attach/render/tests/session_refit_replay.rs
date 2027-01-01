@@ -391,6 +391,25 @@ fn the_panes_keyboard_reporting_survives_a_refit_replay() {
     assert_eq!(mirror.modify_other_keys_mode(), 0);
 }
 
+/// The stack a replay's closing line names reaches the pane's mirror, so the
+/// program's pop leaves the entry beneath.
+#[test]
+fn a_tiled_panes_replay_keeps_the_keyboard_stack_it_names() {
+    let mut script = FakeScript::default();
+    script.flag_replies.insert(
+        "refresh-client -t %1".to_string(),
+        (
+            "screen".to_string(),
+            "1 gen=10 kbdstack=1 kbd=5 mok=0".to_string(),
+        ),
+    );
+    let (_rx, mut conn, mut session) = two_pane_session("replay-stack", script);
+    session.replay_panes(&mut conn, &[1]);
+    session.handle_event(output(b"\x1b[<u", CROSSING + 1));
+    let mirror = session.renderer.emulators[&1].terminal();
+    assert_eq!(mirror.keyboard_flags(), 1);
+}
+
 /// r3-mirror-08: a daemon that takes a history limit is asked for no more
 /// lines than the pane's mirror keeps, on the size report and the re-seed.
 #[test]

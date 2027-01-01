@@ -191,6 +191,9 @@ impl Terminal {
         let announced = self.badge_state.announced.clone();
         let zone = self.open_zone();
 
+        let (lines_dropped, screen_top_row) =
+            (self.grid.scrollback_len(), self.grid.screen_top_row());
+
         self.reset_from_stream();
 
         if let Some(zone) = zone {
@@ -225,6 +228,10 @@ impl Terminal {
         }
         self.events.push(Event::ScreenCleared {
             include_scrollback: true,
+            lines_dropped,
+            screen_top_row,
+            // Both screens are blanked; the history is the main one's.
+            alternate: false,
         });
     }
 }

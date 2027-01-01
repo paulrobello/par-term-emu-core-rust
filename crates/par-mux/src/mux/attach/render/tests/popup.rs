@@ -881,7 +881,7 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
             3,
             "\x1b[H\x1b[2JREPLAYED",
             true,
-            "1 gen=10 reflow=1 kbd=5 mok=2",
+            "1 gen=10 reflow=1 kbdstack=3 kbd=5 mok=2",
         );
         stream.write_all(replay.as_bytes()).expect("replay");
         stream
@@ -916,6 +916,7 @@ fn a_popup_resize_replays_the_pane_and_fences_its_output() {
         (term.keyboard_flags(), term.modify_other_keys_mode()),
         (5, 2)
     );
+    assert_eq!(term.keyboard_stack(), [3], "kbdstack=");
     session.close_popup(&mut conn);
     drop(session);
     drop(read_all);

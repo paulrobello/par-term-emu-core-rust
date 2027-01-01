@@ -233,9 +233,55 @@ pub fn hsl_to_rgb(hsl: ColorHSL) -> (u8, u8, u8) {
     crate::color::Color::from_hsl(hsl.h, hsl.s * 100.0, hsl.l * 100.0).to_rgb()
 }
 
-use crate::terminal::Terminal;
+use crate::debug;
+use crate::terminal::{Terminal, TerminalEvent};
 
 impl Terminal {
+    /// Drop the primary screen's saved lines, whichever screen is shown: what
+    /// `CSI 3 J` does on the primary screen. Their images, bookmarks and
+    /// command output rows go with them, zones and command rows are renumbered
+    /// from the screen's first row, and a `ScreenCleared` event with
+    /// `include_scrollback` is raised, also when there were no saved lines.
+    /// The screens' contents and the cursor stay. Observers are called before
+    /// this returns.
+    ///
+    /// This is the host's clear. A program's `CSI 3 J` on the alternate screen
+    /// still leaves the primary's history alone, where tmux drops it.
+    pub fn clear_primary_scrollback(&mut self) {
+        self.graphics
+            .graphics_store
+            .detach_alternate_children_of_history();
+        self.erase_primary_saved_lines();
+        // The clear stamps the primary grid only; the alternate one must not
+        // fall behind a generation a consumer already holds.
+        self.sync_damage_generations();
+        self.finish_applied_actions();
+    }
+
+    /// The one place the primary screen's saved lines are erased.
+    pub(in crate::terminal) fn erase_primary_saved_lines(&mut self) {
+        // Read first: the clear restarts the row numbers.
+        let lines_dropped = self.grid.scrollback_len();
+        let screen_top_row = self.grid.screen_top_row();
+        self.grid.clear_scrollback();
+        self.graphics.graphics_store.clear_scrollback_graphics();
+        self.command_history_state
+            .drop_output_rows_above(screen_top_row);
+        self.triggers
+            .drop_saved_bookmarks(&mut self.bookmarks_state, 0);
+        self.events.push(TerminalEvent::ScreenCleared {
+            include_scrollback: true,
+            lines_dropped,
+            screen_top_row,
+            alternate: false,
+        });
+        debug::log(
+            debug::DebugLevel::Debug,
+            "CLEAR",
+            "Cleared scrollback and its graphics",
+        );
+    }
+
     // === Feature 9: Line Wrapping Utilities ===
 
     /// Join wrapped lines starting from a given row

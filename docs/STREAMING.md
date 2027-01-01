@@ -921,7 +921,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `error` | `message: string`, `code?: string` | Error occurred. Not always fatal: after `input_dropped`, `payload_too_large` or `read_only` the connection stays open |
 | `shutdown` | `reason: string` | Server shutting down |
 | `pong` | (none) | Keepalive response |
-| `screen_cleared` | `include_scrollback: bool` | Screen cleared (ED 2J), or scrollback cleared with the screen kept (ED 3J, `include_scrollback` true) |
+| `screen_cleared` | `include_scrollback: bool`, `lines_dropped: u64`, `screen_top_row: u64`, `alternate: bool` | Screen cleared (ED 2J), or scrollback cleared with the screen kept (ED 3J, `include_scrollback` true). The counts are the scrollback length and the screen's first absolute row before a scrollback clear; both are 0 when the history was kept, or from a server that does not send them. `alternate` is true when the alternate screen was erased; it is false for the main screen, for a scrollback clear, and from a server that does not send it |
 | `agent_roster` | `agents: AgentEntry[]` | Full agent roster snapshot (pane-id ascending), pushed once per client connect in mux-backed sessions |
 | `agent_state_changed` | `agent?: AgentEntry`, `released: bool` | Roster delta: upsert `agent`, or remove it when `released` is `true` |
 | `mux_tree_snapshot` | `workspaces: MuxTreeWorkspace[]` | Full par-mux tree snapshot (every workspace, session, window and pane). Pushed on connect and after every structural change in mux-backed servers; also the reply to `mux_tree_request`. See [Mux tree metadata](#mux-tree-metadata) |

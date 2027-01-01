@@ -87,7 +87,7 @@
       "flags": [
         "-t"
       ],
-      "synopsis": "-t <pane> (drops the pane's scrollback and the images in it, and keeps the visible screen; on the alternate screen the primary screen's history stays, where tmux drops it)"
+      "synopsis": "-t <pane> (drops the pane's scrollback and the images in it, and keeps the visible screen; on the alternate screen the primary screen's history stays, where tmux drops it; the core library's Rust method Terminal::clear_primary_scrollback() does drop it there, and clear-history does not use it)"
     },
     {
       "name": "client-snapshot",

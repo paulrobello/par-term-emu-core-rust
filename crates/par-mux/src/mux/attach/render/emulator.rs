@@ -190,6 +190,8 @@ pub struct PaneEmulator {
     /// The keyboard state the next replay's reply names, over the one this
     /// mirror tracked.
     replay_keyboard: Option<(u16, u8)>,
+    /// The flag stack under `replay_keyboard`'s flags.
+    replay_keyboard_stack: Vec<u16>,
     /// The main screen's keyboard stack and flags the next replay's reply
     /// names, for a pane on its alternate screen.
     replay_hidden_keyboard: Option<(Vec<u16>, u16)>,
@@ -217,6 +219,7 @@ impl PaneEmulator {
             reflow: None,
             history_dropped: false,
             replay_keyboard: None,
+            replay_keyboard_stack: Vec::new(),
             replay_colors: None,
             replay_hidden_keyboard: None,
             retain_temp_files: false,
@@ -434,7 +437,8 @@ impl PaneEmulator {
             matches!(
                 event,
                 TerminalEvent::ScreenCleared {
-                    include_scrollback: true
+                    include_scrollback: true,
+                    ..
                 }
             )
         });
@@ -526,10 +530,11 @@ impl PaneEmulator {
         // pane's own terminal. The flags go back as a push, so that the
         // application's pop still ends at none.
         let named = self.replay_keyboard.take();
+        let stack = std::mem::take(&mut self.replay_keyboard_stack);
         if named.is_some() || !was_alt || self.term.is_alt_screen_active() {
             let (flags, modify_other_keys) = named.unwrap_or(keys);
             self.term
-                .process(&crate::mux::attach::reporting::pushed_flags(flags));
+                .process(&crate::mux::attach::reporting::pushed_keys(&stack, flags));
             self.term.set_modify_other_keys_mode(modify_other_keys);
         }
         // The main screen's pair, which leaving the alternate screen brings
@@ -600,8 +605,9 @@ impl PaneEmulator {
     }
 
     /// The keyboard state the replay about to be fed came with.
-    pub(crate) fn set_replay_keyboard(&mut self, keyboard: Option<(u16, u8)>) {
+    pub(crate) fn set_replay_keyboard(&mut self, keyboard: Option<(u16, u8)>, stack: Vec<u16>) {
         self.replay_keyboard = keyboard;
+        self.replay_keyboard_stack = stack;
     }
 
     /// The main screen's keyboard state the replay about to be fed came with.
@@ -705,7 +711,7 @@ mod tests {
 
     fn replayed(hidden: Option<(Vec<u16>, u16)>) -> PaneEmulator {
         let mut emulator = PaneEmulator::new(20, 4);
-        emulator.set_replay_keyboard(Some((0, 0)));
+        emulator.set_replay_keyboard(Some((0, 0)), Vec::new());
         emulator.set_replay_hidden_keyboard(hidden);
         emulator.replay(ALT_REPLAY);
         emulator
@@ -724,7 +730,7 @@ mod tests {
 
         for again in [named("kbdmain=0,5"), None, named("kbdmain=x")] {
             let mut emulator = replayed(named("kbdmain=0,5"));
-            emulator.set_replay_keyboard(Some((0, 0)));
+            emulator.set_replay_keyboard(Some((0, 0)), Vec::new());
             emulator.set_replay_hidden_keyboard(again);
             emulator.replay(ALT_REPLAY);
             assert_eq!(flags_after_leaving(&mut emulator), 5);
@@ -733,6 +739,20 @@ mod tests {
 
         for absent in [None, named("kbdmain=x")] {
             assert_eq!(flags_after_leaving(&mut replayed(absent)), 0);
+        }
+    }
+
+    /// A program's pop after a replay leaves the entry the closing line's
+    /// `kbdstack=` names beneath its flags; without one, none.
+    #[test]
+    fn a_replayed_keyboard_stack_is_what_the_programs_pop_returns_to() {
+        for (stack, beneath) in [(vec![3, 1], 1), (vec![], 0)] {
+            let mut emulator = PaneEmulator::new(20, 4);
+            emulator.set_replay_keyboard(Some((5, 0)), stack.clone());
+            emulator.replay(b"screen");
+            assert_eq!(emulator.terminal().keyboard_flags(), 5, "{stack:?}");
+            emulator.feed(b"\x1b[<u");
+            assert_eq!(emulator.terminal().keyboard_flags(), beneath, "{stack:?}");
         }
     }
 

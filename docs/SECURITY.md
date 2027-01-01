@@ -1664,8 +1664,8 @@ sections; the numbers live here.
 | `MAX_HELD` | 128 | `crates/par-mux/src/mux/host_stream.rs:21` | Bytes of one undecided sequence the pane output filter holds back. |
 | `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:358` | Nested splits one window layout may hold. |
 | `DEFAULT_SCROLLBACK_BUDGET_CELLS` | 0 | `crates/par-mux/src/mux/pane/lifecycle.rs:19` | Scrollback cells the daemon reserves across all live panes before new panes shrink (0 = no budget). |
-| `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:32` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
-| `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:37` | Stdin bytes a control-pane client forwards per send-keys line. |
+| `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:34` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
+| `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:39` | Stdin bytes a control-pane client forwards per send-keys line. |
 | `MAX_PERSISTED_SCROLLBACK_CELLS` | 100,000 | `crates/par-mux/src/mux/persist/format.rs:51` | Scrollback cells restored per pane from an untrusted on-disk state file. |
 | `MAX_RESTORED_COLS` | 1,000 | `crates/par-mux/src/mux/persist/format.rs:61` | Columns one restored window may claim from an untrusted state file. |
 | `MAX_RESTORED_ROWS` | 500 | `crates/par-mux/src/mux/persist/format.rs:63` | Rows one restored window may claim from an untrusted state file. |

@@ -1242,7 +1242,8 @@ fn decsed_erases_exactly_the_unprotected_cells_in_range() {
     assert!(term.poll_events().iter().any(|e| matches!(
         e,
         TerminalEvent::ScreenCleared {
-            include_scrollback: false
+            include_scrollback: false,
+            ..
         }
     )));
 }

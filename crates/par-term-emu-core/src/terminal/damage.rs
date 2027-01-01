@@ -307,7 +307,8 @@ impl Terminal {
     /// are per grid, but consumers remember one number; syncing before any
     /// wholesale mark keeps both grids' stamps comparable (ENH-025).
     ///
-    /// Callers: `invalidate_visible_screen` and `resize` only. `resize` syncs
+    /// Callers: `invalidate_visible_screen`, `resize` and
+    /// `clear_primary_scrollback` only. `resize` syncs
     /// before the regrid because `Grid::resize` marks every row itself.
     pub(super) fn sync_damage_generations(&mut self) {
         let gen = self.grid.generation().max(self.alt_grid.generation());

@@ -1113,6 +1113,11 @@ message UploadRequested {
 // Screen cleared (ED 2J or ED 3J)
 message ScreenCleared {
   bool include_scrollback = 1;    // True if scrollback was also cleared (ED 3J)
+  // Both counts are 0 when the history was kept, and from a peer that does not
+  // send them.
+  uint64 lines_dropped = 2;       // Saved lines that were stored and are gone
+  uint64 screen_top_row = 3;      // Absolute row of the screen's first row before the clear
+  bool alternate = 4;             // The alternate screen was erased, not the main one
 }
 
 // One agent's roster entry, verbatim from par-mux (list-agents).

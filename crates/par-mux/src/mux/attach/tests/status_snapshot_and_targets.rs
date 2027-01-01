@@ -223,6 +223,7 @@ fn two_session_query(
             keyboard: None,
             colors: None,
             hidden_keyboard: None,
+            keyboard_stack: Vec::new(),
         })
     }
 }
@@ -319,6 +320,7 @@ fn picked_target_stays_out_of_the_way() {
             keyboard: None,
             colors: None,
             hidden_keyboard: None,
+            keyboard_stack: Vec::new(),
         })
     };
     assert_eq!(
@@ -348,6 +350,7 @@ fn prefer_default_workspace_picks_the_default_workspaces_session() {
                 keyboard: None,
                 colors: None,
                 hidden_keyboard: None,
+                keyboard_stack: Vec::new(),
             })
         },
         None,
@@ -382,6 +385,7 @@ fn prefer_default_workspace_falls_back_to_the_first_workspace() {
                 keyboard: None,
                 colors: None,
                 hidden_keyboard: None,
+                keyboard_stack: Vec::new(),
             })
         },
         None,
@@ -414,6 +418,7 @@ fn prefer_default_workspace_keeps_the_single_workspace_rule() {
                     keyboard: None,
                     colors: None,
                     hidden_keyboard: None,
+                    keyboard_stack: Vec::new(),
                 })
             },
             None,

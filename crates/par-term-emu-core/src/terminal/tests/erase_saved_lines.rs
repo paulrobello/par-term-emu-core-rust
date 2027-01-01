@@ -209,7 +209,8 @@ fn ed3_reports_cleared_history_only_on_the_primary_screen() {
             matches!(
                 event,
                 crate::terminal::TerminalEvent::ScreenCleared {
-                    include_scrollback: true
+                    include_scrollback: true,
+                    ..
                 }
             )
         })
@@ -241,5 +242,297 @@ fn ed2_keeps_the_images_in_the_history() {
         assert_eq!(counts(&t), (0, 1), "{what}");
         t.process(b"\x1b[3J");
         assert_eq!(counts(&t), (0, 0), "{what}");
+    }
+}
+
+fn clears(t: &mut Terminal) -> Vec<(bool, usize, usize)> {
+    t.poll_screen_clears()
+        .iter()
+        .map(|c| (c.include_scrollback, c.lines_dropped, c.screen_top_row))
+        .collect()
+}
+
+/// `n` lines, each ending in a line feed: on a 4 row screen `n - 3` leave it.
+fn lines(n: usize) -> Vec<u8> {
+    b"line\r\n".repeat(n)
+}
+
+#[test]
+fn ed3_counts_the_lines_of_output_in_the_same_call() {
+    for erase in ERASES {
+        let mut t = Terminal::with_scrollback(20, 4, 100);
+        t.process(&[&lines(10), erase].concat());
+        assert_eq!(clears(&mut t), [(true, 7, 7)]);
+    }
+}
+
+#[test]
+fn each_ed3_of_one_call_has_its_own_counts() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(&[&lines(10)[..], b"\x1b[3J", &lines(5), b"\x1b[3J\x1b[3J"].concat());
+    assert_eq!(clears(&mut t), [(true, 7, 7), (true, 5, 5), (true, 0, 0)]);
+}
+
+#[test]
+fn ed3_counts_differ_once_the_history_is_capped() {
+    let mut t = Terminal::with_scrollback(20, 4, 5);
+    t.process(&[&lines(20)[..], b"\x1b[3J"].concat());
+    assert_eq!(clears(&mut t), [(true, 5, 17)]);
+    let mut t = Terminal::with_scrollback(20, 4, 0);
+    t.process(&[&lines(20)[..], b"\x1b[3J"].concat());
+    assert_eq!(clears(&mut t), [(true, 0, 17)]);
+}
+
+#[test]
+fn full_reset_counts_the_primary_history() {
+    for before in [&b""[..], b"\x1b[?1049h\n\n\n\n\n\n"] {
+        let mut t = Terminal::with_scrollback(20, 4, 5);
+        t.process(&[&lines(20)[..], before, b"\x1bc"].concat());
+        assert_eq!(clears(&mut t), [(true, 5, 17)], "{}", before.escape_ascii());
+    }
+}
+
+#[test]
+fn clears_that_keep_the_history_count_nothing() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(&[&lines(10)[..], b"\x1b[2J\x1b[?2J"].concat());
+    assert_eq!(clears(&mut t), [(false, 0, 0), (false, 0, 0)]);
+}
+
+#[test]
+fn both_screen_clear_polls_drain_one_queue() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b[3J");
+    assert_eq!(t.poll_screen_cleared_events(), [true]);
+    assert_eq!(t.poll_screen_clears(), []);
+    t.process(b"\x1b[2J");
+    assert_eq!(clears(&mut t), [(false, 0, 0)]);
+    assert!(t.poll_screen_cleared_events().is_empty());
+}
+
+/// A 20x4 primary screen with zones, commands, bookmarks and an image both on
+/// the screen and in the history.
+fn primary_with_history() -> Terminal {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(&image(1));
+    for i in 0..6 {
+        cycle(&mut t, i);
+    }
+    t.process(&image(2));
+    t.add_bookmark(-1, None);
+    t.add_bookmark(1, None);
+    assert_eq!(t.scrollback_graphics_count(), 1);
+    t
+}
+
+fn placements(t: &Terminal) -> Vec<(u32, (usize, usize))> {
+    t.all_graphics()
+        .iter()
+        .map(|g| (g.kitty_image_id.unwrap(), g.position))
+        .collect()
+}
+
+/// Everything of the primary screen a clear of its history may touch or must
+/// keep.
+fn primary_state(t: &Terminal) -> impl PartialEq + std::fmt::Debug {
+    (
+        (t.content(), t.cursor().col, t.cursor().row),
+        (t.grid().scrollback_len(), t.scrollback_graphics_count()),
+        placements(t),
+        zone_texts(t, 0),
+        outputs(t),
+        t.get_bookmarks().iter().map(|b| b.row).collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn host_clear_on_the_primary_screen_is_ed3() {
+    let (mut by_program, mut by_host) = (primary_with_history(), primary_with_history());
+    by_program.poll_events();
+    by_host.poll_events();
+    by_program.process(b"\x1b[3J");
+    by_host.clear_primary_scrollback();
+    assert_eq!(primary_state(&by_host), primary_state(&by_program));
+    assert_eq!(by_host.poll_events(), by_program.poll_events());
+}
+
+#[test]
+fn host_clear_reaches_the_primary_behind_the_alternate_screen() {
+    let mut t = primary_with_history();
+    let mut want = primary_with_history();
+    want.process(b"\x1b[3J");
+    let counts = (
+        true,
+        t.grid().scrollback_len(),
+        t.grid().total_lines_scrolled(),
+    );
+    assert!(counts.1 > 0);
+
+    t.process(b"\x1b[?1049h\x1b[HALT\r\n");
+    t.process(&image(3));
+    let alternate = |t: &Terminal| (t.content(), t.cursor().col, t.cursor().row, placements(t));
+    let shown = alternate(&t);
+    t.poll_events();
+    let generation = t.damage_generation();
+
+    t.clear_primary_scrollback();
+
+    assert_eq!(alternate(&t), shown);
+    assert_eq!(t.dirty_rows_since(generation).count(), 0);
+    let events = t.poll_events();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, crate::terminal::TerminalEvent::ZoneScrolledOut { .. })));
+    let cleared: Vec<_> = events
+        .iter()
+        .filter_map(|e| match *e {
+            crate::terminal::TerminalEvent::ScreenCleared {
+                include_scrollback,
+                lines_dropped,
+                screen_top_row,
+                ..
+            } => Some((include_scrollback, lines_dropped, screen_top_row)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cleared, [counts]);
+
+    t.process(b"\x1b[?1049l");
+    assert_eq!(primary_state(&t), primary_state(&want));
+}
+
+#[test]
+fn host_clear_without_history_still_reports() {
+    for enter in [&b""[..], b"\x1b[?1049h"] {
+        let mut t = Terminal::with_scrollback(20, 4, 100);
+        t.process(enter);
+        t.poll_events();
+        t.clear_primary_scrollback();
+        assert_eq!(clears(&mut t), [(true, 0, 0)], "{}", enter.escape_ascii());
+    }
+}
+
+/// An alternate screen image placed relative to one in the primary history,
+/// cleared with either screen shown. Mode 47 keeps the alternate screen.
+#[test]
+fn host_clear_keeps_an_alternate_image_hung_from_the_history() {
+    for leave in [&b""[..], b"\x1b[?47l"] {
+        let what = leave.escape_ascii().to_string();
+        let mut t = Terminal::with_scrollback(20, 4, 100);
+        t.process(&image(1));
+        t.process(b"\x1b[4;1H\n\n\x1b[?47h\x1b[2;3H");
+        t.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=2,P=1,q=2,C=1;/wAA/w==\x1b\\");
+        assert_eq!(t.scrollback_graphics_count(), 1, "{what}");
+        let shown = placements(&t);
+        assert_eq!(shown.len(), 1, "{what}");
+        t.process(leave);
+        t.clear_primary_scrollback();
+        t.process(b"\x1b[?47h");
+        assert_eq!(placements(&t), shown, "{what}");
+        assert_eq!(t.scrollback_graphics_count(), 0, "{what}");
+    }
+}
+
+#[test]
+fn host_clear_calls_observers_before_it_returns() {
+    #[derive(Default)]
+    struct Clears(std::sync::atomic::AtomicUsize);
+    impl crate::observer::TerminalObserver for Clears {
+        fn on_event(&self, event: &crate::terminal::TerminalEvent) {
+            if matches!(event, crate::terminal::TerminalEvent::ScreenCleared { .. }) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+    let seen = std::sync::Arc::new(Clears::default());
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.add_observer(seen.clone());
+    t.clear_primary_scrollback();
+    assert_eq!(seen.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// An alternate screen not written since the switch has the older generation
+/// counter, which the clear of the primary grid must not pass.
+#[test]
+fn host_clear_leaves_later_alternate_writes_as_damage() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b[?1049h");
+    t.clear_primary_scrollback();
+    let generation = t.damage_generation();
+    t.process(b"x");
+    assert_eq!(t.dirty_rows_since(generation).count(), 1);
+}
+
+/// `(include_scrollback, alternate)` of each pending `ScreenCleared`.
+fn cleared_screens(t: &mut Terminal) -> Vec<(bool, bool)> {
+    t.poll_screen_clears()
+        .iter()
+        .map(|c| (c.include_scrollback, c.alternate))
+        .collect()
+}
+
+/// The sequences that show the main and the alternate screen first.
+const SCREENS: [(&[u8], bool); 2] = [(b"", false), (b"\x1b[?1049h", true)];
+
+#[test]
+fn a_screen_erase_names_the_screen_in_use() {
+    for (enter, alternate) in SCREENS {
+        for erase in [&b"\x1b[2J"[..], b"\x1b[?2J"] {
+            let mut t = Terminal::with_scrollback(20, 4, 100);
+            t.process(enter);
+            t.process(erase);
+            let what = [enter, erase].concat().escape_ascii().to_string();
+            assert_eq!(cleared_screens(&mut t), [(false, alternate)], "{what}");
+        }
+    }
+}
+
+/// ED 3 on the alternate screen raises nothing; the other clears of the saved
+/// lines are the main screen's whichever screen is shown.
+#[test]
+fn a_scrollback_clear_names_the_main_screen() {
+    for (enter, alternate) in SCREENS {
+        let what = enter.escape_ascii().to_string();
+        let terminal = || {
+            let mut t = Terminal::with_scrollback(20, 4, 100);
+            t.process(&[&lines(10)[..], enter].concat());
+            t
+        };
+        for erase in ERASES {
+            let mut t = terminal();
+            t.process(erase);
+            let want: &[(bool, bool)] = if alternate { &[] } else { &[(true, false)] };
+            assert_eq!(cleared_screens(&mut t), want, "{what}");
+        }
+        let mut t = terminal();
+        t.clear_primary_scrollback();
+        assert_eq!(cleared_screens(&mut t), [(true, false)], "{what}");
+        let mut t = terminal();
+        t.process(b"\x1bc");
+        assert_eq!(cleared_screens(&mut t), [(true, false)], "{what}");
+    }
+}
+
+#[test]
+fn one_call_orders_the_clears_around_entering_the_alternate_screen() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b[2J\x1b[?1049h\x1b[2J");
+    assert_eq!(cleared_screens(&mut t), [(false, false), (false, true)]);
+}
+
+#[test]
+fn one_call_orders_the_clears_around_leaving_the_alternate_screen() {
+    let mut t = Terminal::with_scrollback(20, 4, 100);
+    t.process(b"\x1b[?1049h");
+    t.process(b"\x1b[2J\x1b[?1049l\x1b[2J");
+    assert_eq!(cleared_screens(&mut t), [(false, true), (false, false)]);
+}
+
+#[test]
+fn switching_screens_raises_no_screen_clear() {
+    for mode in [47, 1047, 1049] {
+        let mut t = Terminal::with_scrollback(20, 4, 100);
+        t.process(format!("x\x1b[?{mode}hy\x1b[?{mode}h\x1b[?{mode}l").as_bytes());
+        assert_eq!(cleared_screens(&mut t), [], "{mode}");
     }
 }

@@ -548,7 +548,7 @@ void observer_example(void) {
 | `on_event` | catch-all: every event, in addition to its category callback |
 | `on_event_v2` | every event, as a structured `TermEvent` (see [Structured events](#structured-events-on_event_v2)) |
 
-`ScreenCleared` with `include_scrollback: true` also reports a program's full reset (`ESC c`), which empties the history and restarts the scrollback counters. A host that mirrors the history re-reads it then. Events the same feed raised before the reset are discarded by it. A reset the host performs itself raises no event.
+`ScreenCleared` with `include_scrollback: true` also reports a program's full reset (`ESC c`), which empties the history and restarts the scrollback counters. A host that mirrors the history re-reads it then. The payload's `lines_dropped` and `screen_top_row` are the scrollback length and the screen's first absolute row from before a scrollback clear, and 0 when the history was kept. Its `alternate` is true when the alternate screen was erased, and false for the main screen, which every scrollback clear names. Events the same feed raised before the reset are discarded by it. A reset the host performs itself raises no event.
 
 Desktop notifications (OSC 9, 99, 777) and OSC 52 clipboard writes reach `on_screen_event`, `on_event` and `on_event_v2`, after the other events of the same feed:
 
