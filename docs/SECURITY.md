@@ -1703,6 +1703,7 @@ sections; the numbers live here.
 | `MAX_VIRTUAL_PLACEMENTS` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:78` | Distinct kitty virtual placements retained from escape payloads. |
 | `MAX_EVICTED_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:11` | Evicted zones buffered per grid before they become events. |
 | `MAX_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:14` | Command zones kept per screen; the oldest tenth is dropped at the cap. |
+| `MAX_HELD_HEADER_BYTES` | 8 KiB | `crates/par-term-emu-core/src/pty_session/image_strip.rs:11` | Bytes of a sequence header held back until it names the sequence. |
 | `MAX_COMMAND_BYTES` | 4 KiB | `crates/par-term-emu-core/src/shell_integration.rs:14` | Bytes of the command text kept for shell integration marks and zones. |
 | `SIXEL_HARD_MAX_WIDTH` | 4 KiB | `crates/par-term-emu-core/src/sixel.rs:25` | Hard ceiling on sixel raster width from payload geometry or user config. |
 | `SIXEL_HARD_MAX_HEIGHT` | 4 KiB | `crates/par-term-emu-core/src/sixel.rs:28` | Hard ceiling on sixel raster height from payload geometry or user config. |
@@ -1741,9 +1742,9 @@ sections; the numbers live here.
 | `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:643` | Total bytes of the kept OSC 8 URLs. |
 | `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1457` | Named progress bars kept at once; the oldest is removed. |
 | `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1460` | Bytes of a progress bar id or label; longer bars are ignored. |
-| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1648` | Payload bytes accepted for one OSC sequence from terminal output. |
-| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1668` | Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept. |
-| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1671` | Total bytes of user variable names and values. |
+| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1650` | Payload bytes accepted for one OSC sequence from terminal output. |
+| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1670` | Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept. |
+| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1673` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
 | `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:99` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_UNENDED_LINE` | 16,777,216 | `crates/par-term-emu-core/src/tmux_control/parser.rs:11` | Bytes of an unended control mode line kept between reads; a longer line is dropped. |

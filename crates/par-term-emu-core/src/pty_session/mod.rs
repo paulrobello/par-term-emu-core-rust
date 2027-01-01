@@ -47,10 +47,18 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+mod image_strip;
+#[cfg(test)]
+mod image_strip_session_tests;
 #[cfg(test)]
 mod inject_tests;
 mod reader;
 pub use reader::OutputInjector;
+
+/// `data`, read on its own, without its inline image data when `strip`.
+pub fn strip_images(data: &[u8], strip: bool) -> std::borrow::Cow<'_, [u8]> {
+    image_strip::ImageStrip::default().feed(data, strip)
+}
 mod sync_timer;
 
 /// Keeps a reader thread that was given up on away from what the next child
@@ -81,6 +89,8 @@ struct Delivery {
     injection_owed: Option<&'static [u8]>,
     /// No more output is coming.
     ended: bool,
+    /// What of the output the callbacks are not given.
+    images: image_strip::ImageStrip,
 }
 
 /// Spawn a named PTY worker thread (input writer, reader). A spawn failure
@@ -385,6 +395,8 @@ pub struct PtySession {
     output_listeners: Arc<Mutex<OutputListeners>>,
     /// See [`AppliedOutputCallback`].
     applied_output_callback: Arc<Mutex<AppliedHooks>>,
+    /// Set by [`PtySession::set_strip_undisplayed_images`].
+    strip_images: Arc<AtomicBool>,
     /// Optional callback for the child's exit (see [`ExitCallback`]).
     /// Shared with the reader thread, which is usually the first to see it.
     exit_callback: Arc<Mutex<Option<ExitCallback>>>,
@@ -552,6 +564,7 @@ impl PtySession {
             output_damage_callback: Arc::new(Mutex::new(None)),
             output_listeners: Arc::default(),
             applied_output_callback: Arc::default(),
+            strip_images: Arc::default(),
             exit_callback: Arc::new(Mutex::new(None)),
             coprocess_manager: Arc::new(Mutex::new(CoprocessManager::new())),
             child_pid: None,

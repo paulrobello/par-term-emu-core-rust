@@ -3923,6 +3923,36 @@ fn graphics_off() -> (MuxTree, SessionId, WindowId, PaneId) {
 }
 
 #[test]
+fn graphics_off_keeps_image_data_out_of_the_panes_output() {
+    const OUTPUT: &[u8] = b"GFX<\x1bPq#0;2;100;0;0#0!6~\x1b\\\x1b_Ga=T,f=24,s=1,v=1;/wAA\x1b\\\x1b]1337;File=inline=1:iVBORw0KGgo=\x07>XFG";
+    let (mut tree, session, _window, pane) = graphics_off();
+    let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    tree.pane_mut(pane)
+        .unwrap()
+        .on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
+    let forwarded = |tree: &MuxTree| {
+        seen.lock().clear();
+        // Returns once the sink has run, or leaves the bytes owed.
+        tree.pane(pane).unwrap().output_injector().inject(OUTPUT);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let bytes: Vec<u8> = seen.lock().clone();
+            if bytes.windows(4).any(|part| part == b">XFG") {
+                return String::from_utf8_lossy(&bytes).into_owned();
+            }
+            assert!(std::time::Instant::now() < deadline, "nothing forwarded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let off = forwarded(&tree);
+    assert!(off.contains("GFX<>XFG"), "{off:?}");
+    tree.set_client_graphics(1, Some((session, true)));
+    let on = forwarded(&tree);
+    assert!(on.contains(std::str::from_utf8(OUTPUT).unwrap()), "{on:?}");
+}
+
+#[test]
 fn graphics_off_removes_sixel_and_discards_images_until_a_keeper_attaches() {
     let (mut tree, _session, window, pane) = graphics_off();
     assert!(!advertises_sixel(&tree, pane));

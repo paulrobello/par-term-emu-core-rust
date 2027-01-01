@@ -392,12 +392,20 @@ pub(super) fn seed_tail(terminal: &par_term_emu_core::terminal::Terminal) -> Vec
     if terminal.synchronized_updates() && update.len() > MAX_SEED_TAIL_UPDATE_BYTES {
         return Vec::new();
     }
-    let mut tail = terminal.unfinished_sequence();
+    // What the sinks were not given is not theirs to complete.
+    let mut tail = if terminal.forward_withholds_sequence() {
+        Vec::new()
+    } else {
+        terminal.unfinished_sequence()
+    };
     // A cut character was held before the update began buffering raw bytes.
     tail.extend_from_slice(terminal.unfinished_character());
     if terminal.synchronized_updates() {
         tail.splice(..0, *b"\x1b[?2026h");
-        tail.extend_from_slice(update);
+        tail.extend_from_slice(&par_term_emu_core::pty_session::strip_images(
+            update,
+            !terminal.graphics_enabled(),
+        ));
     }
     tail
 }
@@ -748,5 +756,19 @@ mod aggregate_bound_tests {
         assert_eq!(evicted, [false, false, true, false, false]);
         assert!(!entries[0].0.is_empty(), "the pane's own mirror is sent it");
         assert!(entries[1].0.is_empty(), "a mirror of another pane is not");
+    }
+}
+
+#[cfg(test)]
+mod seed_tail_tests {
+    #[test]
+    fn a_held_update_repeats_no_image_to_a_pane_with_graphics_off() {
+        let mut term = par_term_emu_core::terminal::Terminal::new(20, 5);
+        term.process(b"\x1b[?2026ha\x1bPq#0;2;100;0;0#0!6~\x1b\\b");
+        assert!(super::seed_tail(&term)
+            .windows(2)
+            .any(|part| part == b"\x1bP"));
+        term.set_graphics_enabled(false);
+        assert_eq!(super::seed_tail(&term), b"\x1b[?2026hab");
     }
 }

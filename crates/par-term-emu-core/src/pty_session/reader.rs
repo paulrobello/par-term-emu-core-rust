@@ -153,6 +153,7 @@ pub(super) struct Applier {
     output_damage_callback: Arc<Mutex<Option<super::OutputDamageCallback>>>,
     output_listeners: Arc<Mutex<super::OutputListeners>>,
     applied_output: Arc<Mutex<super::AppliedHooks>>,
+    strip_images: Arc<AtomicBool>,
     input_queue: Option<Arc<super::io::InputWriterQueue>>,
     pub(super) gate: Arc<super::ReaderGate>,
     #[cfg(unix)]
@@ -192,6 +193,14 @@ impl OutputInjector {
 }
 
 impl PtySession {
+    /// While graphics are off ([`crate::terminal::Terminal::set_graphics_enabled`]), give the
+    /// output callbacks and listeners the output without its inline image
+    /// data. Off by default; a multiplexer forwarding to its viewers turns
+    /// it on. The terminal and the applied-output hooks get every byte.
+    pub fn set_strip_undisplayed_images(&self, strip: bool) {
+        self.strip_images.store(strip, Ordering::SeqCst);
+    }
+
     /// A handle for [`OutputInjector::inject`] that borrows nothing from the
     /// session.
     pub fn output_injector(&self) -> OutputInjector {
@@ -215,6 +224,7 @@ impl PtySession {
             output_damage_callback: Arc::clone(&self.output_damage_callback),
             output_listeners: Arc::clone(&self.output_listeners),
             applied_output: Arc::clone(&self.applied_output_callback),
+            strip_images: Arc::clone(&self.strip_images),
             input_queue: self.input_queue.clone(),
             gate,
             #[cfg(unix)]
@@ -257,6 +267,7 @@ impl Applier {
             if self.gate.retired.load(Ordering::SeqCst) {
                 return;
             }
+            term.set_forward_withheld(false);
             // Copies of this terminal hold the same unfinished input and are
             // told to end it too. Looked at before it is cleared; an open
             // sequence may also sit in the output an update holds.
@@ -357,6 +368,8 @@ impl Applier {
         // Assigned inside the write guard below; the output
         // callback dispatch after it reads the pair.
         let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
+        // Set when `forward` holds image data the callbacks are not given.
+        let mut stripped: Option<Vec<u8>> = None;
         let mut injected_batch = None;
         let dispatch_batch = {
             let mut term = self.terminal.write();
@@ -585,6 +598,15 @@ impl Applier {
             if !forward.is_empty() {
                 delivery.damage_gen = damage_gen;
             }
+            // Under the guard: the graphics mode is the one these bytes met,
+            // and a screen seed sees what is withheld from them.
+            if self.strip_images.load(Ordering::SeqCst) {
+                let strip = !term.graphics_enabled();
+                if let Cow::Owned(kept) = delivery.images.feed(&forward, strip) {
+                    stripped = Some(kept);
+                }
+                term.set_forward_withheld(delivery.images.withholds());
+            }
 
             batch
         }; // write guard (`term`) dropped here
@@ -626,7 +648,8 @@ impl Applier {
             return false;
         }
         if !forward.is_empty() || matches!(input, Input::Chunk(_)) {
-            self.send_output(&forward, damage_gen, stamp_gen, &damage_ranges);
+            let sent = stripped.as_deref().unwrap_or(&forward);
+            self.send_output(sent, damage_gen, stamp_gen, &damage_ranges);
         }
 
         // ARC-001: deliver observer callbacks now that the write

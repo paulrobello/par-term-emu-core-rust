@@ -1559,6 +1559,8 @@ pub(crate) struct ParseBuffers {
     pub(crate) utf8_tail_len: u8,
     /// The escape sequence received in part, for screen snapshots.
     pub(crate) unfinished: super::unfinished::Unfinished,
+    /// See [`Terminal::forward_withholds_sequence`].
+    pub(crate) forward_withheld: bool,
 }
 
 /// Kitty TGP APC pre-filter state (ARC-001 sub-struct). vte 0.15 does not

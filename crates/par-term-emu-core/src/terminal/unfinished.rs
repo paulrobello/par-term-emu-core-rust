@@ -335,6 +335,19 @@ impl Terminal {
         bytes
     }
 
+    /// Whether the output callbacks have not been given the start of
+    /// [`unfinished_sequence`](Self::unfinished_sequence): it is an image
+    /// they are not sent, or they get it with the rest. A copy of this
+    /// terminal fed from them must not be given it.
+    pub fn forward_withholds_sequence(&self) -> bool {
+        self.parse_buffers.forward_withheld
+    }
+
+    #[cfg(feature = "pty_session")]
+    pub(crate) fn set_forward_withheld(&mut self, withheld: bool) {
+        self.parse_buffers.forward_withheld = withheld;
+    }
+
     /// The start of a UTF-8 character the last read cut off, empty otherwise.
     /// It follows [`unfinished_sequence`](Self::unfinished_sequence).
     pub fn unfinished_character(&self) -> &[u8] {

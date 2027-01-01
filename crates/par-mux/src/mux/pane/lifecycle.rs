@@ -531,6 +531,8 @@ impl ShellPaneFactory {
         if let Some(bin) = &self.bin_path {
             session.set_env("PAR_MUX_BIN", bin);
         }
+        // Viewers of a pane with graphics off are not sent image data.
+        session.set_strip_undisplayed_images(true);
         // Before the spawn: the reader thread reads this slot from its
         // first read(), so no output can precede the sink.
         if let Some(OutputSink(sink)) = context.output {
