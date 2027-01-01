@@ -370,6 +370,65 @@ fn killing_a_hup_ignoring_pane_reaps_it_and_returns_promptly() {
     }
 }
 
+/// r7-gate-2: [`PtySession::kill`] bounds its wait for the exit, so a kill
+/// stays counted until the exit is observed.
+#[test]
+fn a_kill_counts_as_running_until_the_exit_is_seen() {
+    use crate::mux::test_wait::CEILING;
+    let mut tree = tree();
+    let session = tree.new_session("main", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let first = tree.window(window).unwrap().panes()[0];
+    let doomed = tree
+        .split_pane(first, SplitDirection::Vertical, 0.5, None)
+        .unwrap();
+    let kills = std::sync::Arc::clone(&tree.kills);
+    let (began_tx, began) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    crate::mux::tree::kill::HOLD_EXIT.set(Some((began_tx, held)));
+    tree.kill_pane(doomed).expect("kill succeeds");
+    began
+        .recv_timeout(CEILING)
+        .expect("the kill waits for the exit");
+    kills.wait(std::time::Duration::from_millis(50));
+    assert_eq!(kills.running(), 1, "the exit is not seen yet");
+    drop(release);
+    kills.wait(CEILING);
+    assert_eq!(kills.running(), 0);
+}
+
+/// r7-gate-2: the same for a kill on the caller's thread (`respawn-pane -k`).
+#[test]
+fn a_held_kill_returns_only_once_the_exit_is_seen() {
+    use crate::mux::test_wait::CEILING;
+    let kills = std::sync::Arc::new(crate::mux::tree::Kills::default());
+    let mut pane = crate::mux::pane::ShellPaneFactory::default()
+        .create_pane(
+            PaneId(0),
+            80,
+            24,
+            None,
+            &crate::mux::pane::SpawnContext::default(),
+        )
+        .expect("pane spawns");
+    let (began_tx, began) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let kill = scope.spawn(|| {
+            crate::mux::tree::kill::HOLD_EXIT.set(Some((began_tx, held)));
+            kills.kill_held(&mut pane, CEILING);
+        });
+        began
+            .recv_timeout(CEILING)
+            .expect("the kill waits for the exit");
+        assert_eq!(kills.running(), 1);
+        assert!(!kill.is_finished());
+        drop(release);
+    });
+    assert_eq!(kills.running(), 0);
+    assert!(!pane.exit_unseen());
+}
+
 #[test]
 fn killing_the_last_pane_closes_its_window() {
     let mut tree = tree();

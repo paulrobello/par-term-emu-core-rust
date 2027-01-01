@@ -806,6 +806,8 @@ fn respawn_k_frees_a_lock_for_the_new_program() {
     )
     .unwrap();
     let tree = tree_running(&script, &log);
+    // The order is under test, not the limit on a hung program.
+    super::panes::HELD_EXIT_WAIT_OVERRIDE.set(Some(crate::mux::test_wait::CEILING));
     let reply = run_on(&tree, "respawn-pane -k -t %0");
     assert!(!reply.contains("%error"), "{reply}");
     assert_eq!(wait_for_lines(&log, 2), ["locked", "locked"]);
@@ -4301,7 +4303,14 @@ fn pane_info_m_reads_no_process_table() {
         let window = guard.session(session).unwrap().windows[0];
         guard.window(window).unwrap().panes()[0]
     };
-    let plain = run(&format!("pane-info -t {pane}"));
+    // A child still in `exec` has no command to report yet.
+    let info = || run(&format!("pane-info -t {pane}"));
+    let plain = crate::mux::test_wait::until(
+        "the pane reports its command",
+        crate::mux::test_wait::CEILING,
+        || Some(info()).filter(|plain| plain.contains(" cmd=")),
+        info,
+    );
     for token in [" cmd=", " cpu_ms=", " cwd=", " viewer_count=", " cell="] {
         assert!(plain.contains(token), "plain form has {token}: {plain}");
     }

@@ -300,7 +300,11 @@ fn a_load_ends_the_old_programs_before_the_new_ones_run() {
     fixture.ok("save-layout served");
     std::fs::remove_file(&go).expect("close the gate");
     std::thread::scope(|scope| {
-        let load = scope.spawn(|| fixture.ok("load-layout -f served"));
+        let load = scope.spawn(|| {
+            // The order is under test, not the limit on a hung program.
+            REPLACED_EXIT_WAIT_OVERRIDE.set(Some(CEILING));
+            fixture.ok("load-layout -f served")
+        });
         let replaced = || {
             let tree = fixture.tree.lock();
             let now = tree.pane(served).and_then(MuxPane::child_pid);
@@ -363,4 +367,66 @@ fn a_load_fits_the_viewed_windows_to_their_clients() {
     tree.clear_client_view(2);
     drop(tree);
     assert_eq!(extent().0, stored);
+}
+
+/// Runs `pane`'s program under a hold, undoes the stop as macOS can for a
+/// program in `exec`, waits for the hold to stop it again, ends the hold with
+/// `end` and waits for the program to run on.
+fn a_hold_outlasts_an_undone_stop(end: fn(HeldPrograms)) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (go, ran) = (dir.path().join("go"), dir.path().join("ran"));
+    let _open = OpenOnExit(go.clone());
+    let command = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; echo > {}; exec sleep 120",
+        go.display(),
+        ran.display()
+    );
+    let mut pane = ShellPaneFactory::default()
+        .create_pane(PaneId(0), 80, 24, Some(&command), &SpawnContext::default())
+        .expect("pane spawns");
+    let pid = pane.child_pid().expect("child pid");
+    let state = || {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps runs");
+        String::from_utf8_lossy(&ps.stdout).trim().to_string()
+    };
+    let held = HeldPrograms::default();
+    held.hold(&pane);
+    assert!(signal_group(pid, Held::Run), "the stop is undone");
+    until(
+        "the program is stopped again",
+        CEILING,
+        || state().starts_with('T').then_some(()),
+        state,
+    );
+    let list = Arc::clone(&(held.0).0);
+    end(held);
+    // A forgotten program stays stopped until its caller ends it.
+    signal_group(pid, Held::Run);
+    std::fs::write(&go, "").expect("open the gate");
+    until(
+        "the program runs on",
+        CEILING,
+        || ran.exists().then_some(()),
+        state,
+    );
+    until(
+        "the repeating thread has ended",
+        CEILING,
+        || (Arc::strong_count(&list) == 1).then_some(()),
+        || Arc::strong_count(&list).to_string(),
+    );
+    let _ = pane.kill();
+}
+
+#[test]
+fn a_held_program_is_stopped_again_until_released() {
+    a_hold_outlasts_an_undone_stop(drop);
+}
+
+#[test]
+fn a_forgotten_hold_stops_nothing() {
+    a_hold_outlasts_an_undone_stop(|held| held.forget());
 }

@@ -201,7 +201,12 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     kill_replaced(&kills, old);
     // Windows cannot hold a program, so there the two overlap.
     #[cfg(unix)]
-    kills.wait(REPLACED_EXIT_WAIT);
+    {
+        let limit = REPLACED_EXIT_WAIT;
+        #[cfg(test)]
+        let limit = REPLACED_EXIT_WAIT_OVERRIDE.get().unwrap_or(limit);
+        kills.wait(limit);
+    }
     drop(held);
     // Read after the wait: another client's change has gone out by now, and
     // an older layout must not follow it.
@@ -266,20 +271,32 @@ fn kill_replaced(kills: &Arc<crate::mux::tree::Kills>, mut tree: MuxTree) {
 #[cfg(unix)]
 const REPLACED_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Replaces [`REPLACED_EXIT_WAIT`] for this thread's loads.
+    static REPLACED_EXIT_WAIT_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The process groups a load has started and stopped. Dropping it lets them
 /// run, on every path out of the load.
 #[derive(Clone, Default)]
 struct HeldPrograms(Arc<HeldGroups>);
 
 #[derive(Default)]
-struct HeldGroups(parking_lot::Mutex<Vec<u32>>);
+struct HeldGroups(Arc<parking_lot::Mutex<Vec<u32>>>);
 
 impl HeldPrograms {
     /// Stop `pane`'s program. The pane's child leads its process group.
     fn hold(&self, pane: &crate::mux::pane::MuxPane) {
         if let Some(group) = pane.child_pid() {
             if signal_group(group, Held::Stop) {
-                (self.0).0.lock().push(group);
+                let mut groups = (self.0).0.lock();
+                groups.push(group);
+                #[cfg(unix)]
+                if groups.len() == 1 {
+                    keep_stopped(Arc::clone(&(self.0).0));
+                }
             }
         }
     }
@@ -295,6 +312,33 @@ impl Drop for HeldGroups {
         for group in self.0.lock().drain(..) {
             signal_group(group, Held::Run);
         }
+    }
+}
+
+/// Repeat the stop until the list is emptied, which [`HeldPrograms::forget`]
+/// and the release do. macOS can undo a stop that lands while the program is
+/// in `exec`: the process stops, then runs again a few milliseconds later.
+/// The list's lock orders each repeat before the release's `SIGCONT`.
+#[cfg(unix)]
+fn keep_stopped(groups: Arc<parking_lot::Mutex<Vec<u32>>>) {
+    let spawned = std::thread::Builder::new()
+        .name("par-mux-load-hold".into())
+        .spawn(move || loop {
+            {
+                let mut groups = groups.lock();
+                // A group that is gone is dropped: its id can be reused.
+                groups.retain(|&group| {
+                    signal_group(group, Held::Stop)
+                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+                });
+                if groups.is_empty() {
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+    if let Err(err) = spawned {
+        log::warn!("par-mux: load-layout: a held program may run early: {err}");
     }
 }
 
