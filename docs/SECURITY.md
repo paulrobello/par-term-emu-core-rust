@@ -1657,7 +1657,7 @@ sections; the numbers live here.
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:111` | Scrollback lines one pane may be configured to keep. |
 | `MAX_SEEDED_KEYBOARD_ENTRIES` | 16 | `crates/par-mux/src/mux/dispatch/client.rs:314` | Kitty keyboard stack entries a pane replay names. |
 | `SEED_USER_VAR_MAX_BYTES` | 64 KiB | `crates/par-mux/src/mux/dispatch/client.rs:355` | Bytes of user variable names and values a pane replay sends for the badge. |
-| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:671` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
+| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:663` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:217` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:219` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |

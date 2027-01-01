@@ -468,8 +468,8 @@ fn replay_reply_names_keyboard_badge_and_pointer() {
     use base64::Engine as _;
     let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
     assert!(
-        !replay_reply_body(&terminal, true).contains("%graphics-begin"),
-        "a pane with none of them stays as it was"
+        replay_reply_body(&terminal, true).ends_with("%graphics-begin\n%badge \n%graphics-end"),
+        "an authoritative replay distinguishes an unset badge from an omitted record"
     );
     terminal.process(b"\x1b[>5u\x1b[>4;2m\x1b]22;wait\x1b\\");
     terminal.set_badge_format(Some("hello".to_string()));
@@ -483,6 +483,12 @@ fn replay_reply_names_keyboard_badge_and_pointer() {
     );
     let body = replay_reply_body(&terminal, true);
     assert!(body.ends_with(&section), "{body:?}");
+    terminal.clear_badge_format();
+    let cleared = replay_reply_body(&terminal, true);
+    assert!(
+        cleared.ends_with("%graphics-begin\n%badge \n%pointer d2FpdA==\n%graphics-end"),
+        "{cleared:?}"
+    );
     assert!(!replay_reply_body(&terminal, false).contains("%badge"));
 }
 

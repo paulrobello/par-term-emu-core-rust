@@ -400,12 +400,10 @@ fn modes_line(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String
 }
 
 /// The seed's `%graphics` section: `%modes` (see [`modes_line`]),
-/// `%badge <base64>` and `%pointer <base64>`
-/// when the pane has them set, the badge after its user variables
-/// (`%uservar`), then its graphics placements, newest
-/// first, bounded like the streaming connect replay (frame count,
-/// aggregate bytes, per-frame payload), `None` when there is none of these
-/// so such a pane seeds byte-identical to before.
+/// `%badge <base64>` after its user variables (`%uservar`), with an
+/// empty value when the badge is unset, and `%pointer <base64>` when set.
+/// Graphics placements follow, newest first, bounded like the streaming
+/// connect replay (frame count, aggregate bytes, per-frame payload).
 /// One line per placement: `%gfx <id> <col> <row> <width> <height>
 /// <base64-rgba>` — the shape `apply_inline_image` ingests, so a mirror
 /// reconstructs every placement without re-decoding an image format. A
@@ -426,10 +424,8 @@ pub(crate) fn replay_reply_body_with_history(
 ) -> String {
     let mut seed = terminal.export_screen_restore_sequence_with_history(history);
     if graphics {
-        if let Some(section) = graphics_seed_section(terminal) {
-            seed.push('\n');
-            seed.push_str(&section);
-        }
+        seed.push('\n');
+        seed.push_str(&graphics_seed_section(terminal));
     }
     seed
 }
@@ -443,21 +439,20 @@ pub(crate) fn replay_reply_body(
     replay_reply_body_with_history(terminal, None, graphics)
 }
 
-fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
+fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> String {
     use base64::Engine as _;
     use par_term_emu_core::graphics::GraphicProtocol;
     let store = terminal.all_graphics();
     let mut lines: Vec<String> = modes_line(terminal).into_iter().collect();
     lines.extend(badge_user_vars(terminal));
     // Values a program chooses, so encoded: a line break would end the line.
-    for (name, value) in [
-        ("%badge", terminal.badge_format()),
-        ("%pointer", terminal.pointer_shape()),
-    ] {
-        if let Some(value) = value {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(value);
-            lines.push(format!("{name} {encoded}"));
-        }
+    let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
+    lines.push(format!(
+        "%badge {}",
+        encode(terminal.badge_format().unwrap_or_default())
+    ));
+    if let Some(value) = terminal.pointer_shape() {
+        lines.push(format!("%pointer {}", encode(value)));
     }
     let mut images = 0usize;
     let mut aggregate = 0usize;
@@ -551,9 +546,6 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
             base64::engine::general_purpose::STANDARD.encode(pixels.as_slice()),
         ));
     }
-    if lines.is_empty() {
-        return None;
-    }
     let mut section = String::from(GRAPHICS_SEED_BEGIN);
     for line in lines {
         section.push('\n');
@@ -561,7 +553,7 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     }
     section.push('\n');
     section.push_str(GRAPHICS_SEED_END);
-    Some(section)
+    section
 }
 
 fn id_or_dash(id: Option<u32>) -> String {
@@ -1059,8 +1051,13 @@ mod graphics_seed_tests {
         terminal.process(format!("\x1b_Ga=T,f=32,s=10,v=60;{data}\x1b\\").as_bytes());
         terminal.process(b"\x1b[4;1H\n");
 
-        let section = graphics_seed_section(&terminal).expect("an image");
-        let line: Vec<&str> = section.lines().nth(1).expect("%gfx").split(' ').collect();
+        let section = graphics_seed_section(&terminal);
+        let line: Vec<&str> = section
+            .lines()
+            .find(|line| line.starts_with("%gfx "))
+            .expect("%gfx")
+            .split(' ')
+            .collect();
         assert_eq!(&line[3..6], ["0", "10", "40"], "row, width, height");
         let sent = base64::engine::general_purpose::STANDARD
             .decode(line[6])
@@ -1085,7 +1082,7 @@ mod graphics_seed_tests {
                 .map(|l| l.splitn(3, ' ').nth(2).unwrap().to_string())
                 .collect()
         };
-        let section = graphics_seed_section(&terminal).expect("images");
+        let section = graphics_seed_section(&terminal);
         assert_eq!(
             children(&section),
             ["6 3 0 6 2 -1 2", "6 2 0 5 1 4 1"],
@@ -1095,7 +1092,7 @@ mod graphics_seed_tests {
             terminal.process(b"\x1b_Ga=T,f=24,s=1,v=1,C=1;AAAA\x1b\\");
         }
         // The newest frames fill the cap: one child is in, its parent is not.
-        let section = graphics_seed_section(&terminal).expect("images");
+        let section = graphics_seed_section(&terminal);
         assert_eq!(children(&section), Vec::<String>::new(), "{section}");
     }
 
@@ -1134,14 +1131,14 @@ mod graphics_seed_tests {
         terminal.set_badge_format(Some(
             "on \\(session.zed) \\(branch) \\(branch) \\(unset)".into(),
         ));
-        let section = graphics_seed_section(&terminal).expect("a badge");
+        let section = graphics_seed_section(&terminal);
         assert_eq!(names(&section), ["zed", "branch", "abc", "other"]);
         assert!(section.lines().any(|line| line.starts_with("%badge ")));
 
         // One that does not fit is left out, and the next ones still go.
         terminal.set_user_var("zed".into(), "v".repeat(SEED_USER_VAR_MAX_BYTES));
         terminal.set_user_var("abc".into(), "v".repeat(SEED_USER_VAR_MAX_BYTES - 20));
-        let section = graphics_seed_section(&terminal).expect("a badge");
+        let section = graphics_seed_section(&terminal);
         assert_eq!(names(&section), ["branch", "abc"]);
     }
 
@@ -1151,7 +1148,7 @@ mod graphics_seed_tests {
     fn a_mirror_given_the_badge_after_its_seed_fills_it_in() {
         let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
         terminal.set_user_var("branch".into(), "main".into());
-        let section = graphics_seed_section(&terminal).expect("a variable");
+        let section = graphics_seed_section(&terminal);
         let mut mirror = par_term_emu_core::terminal::Terminal::new(20, 4);
         for (name, value) in user_vars(&section) {
             mirror.set_user_var(name, value);
@@ -1165,14 +1162,17 @@ mod graphics_seed_tests {
     #[test]
     fn a_seed_names_sixel_display_and_attribute_extent() {
         let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
-        assert_eq!(graphics_seed_section(&terminal), None);
+        assert_eq!(
+            graphics_seed_section(&terminal),
+            "%graphics-begin\n%badge \n%graphics-end"
+        );
         for (keys, want) in [
             (&b"\x1b[?80h"[..], "%modes sdm=1"),
             (b"\x1b[1*x", "%modes sdm=1 sace=1"),
             (b"\x1b[?80l", "%modes sace=1"),
         ] {
             terminal.process(keys);
-            let section = graphics_seed_section(&terminal).expect("a mode");
+            let section = graphics_seed_section(&terminal);
             assert_eq!(section.lines().nth(1), Some(want), "{section}");
         }
     }
@@ -1188,8 +1188,13 @@ mod graphics_seed_tests {
         let data = base64::engine::general_purpose::STANDARD.encode(&pixels);
         terminal.process(format!("\x1b_Ga=T,f=32,s=4,v=2,x=1,y=1,w=2,h=1;{data}\x1b\\").as_bytes());
 
-        let section = graphics_seed_section(&terminal).expect("an image");
-        let line: Vec<&str> = section.lines().nth(1).expect("%gfx").split(' ').collect();
+        let section = graphics_seed_section(&terminal);
+        let line: Vec<&str> = section
+            .lines()
+            .find(|line| line.starts_with("%gfx "))
+            .expect("%gfx")
+            .split(' ')
+            .collect();
         assert_eq!(&line[4..6], ["2", "1"], "width, height");
         let sent = base64::engine::general_purpose::STANDARD
             .decode(line[6])
@@ -1224,22 +1229,32 @@ mod seed_cell_tests {
     fn a_sized_image_is_seeded_with_its_visible_cells() {
         for (keys, cells) in [(",c=10,r=8", ["10", "8"]), (",c=10", ["10", "5"])] {
             let terminal = pane(keys);
-            let section = graphics_seed_section(&terminal).expect("an image");
+            let section = graphics_seed_section(&terminal);
             assert_eq!(cell_lines(&section), [cells], "{keys}: {section}");
             let lines: Vec<&str> = section.lines().collect();
-            assert_eq!(lines[1].split(' ').count(), 7, "{keys}");
-            assert!(lines[2].starts_with("%gfxcells "), "{keys}");
-            assert_eq!(lines[1].split(' ').nth(1), lines[2].split(' ').nth(1));
+            let cells_at = lines
+                .iter()
+                .position(|line| line.starts_with("%gfxcells "))
+                .expect("a %gfxcells line");
+            let gfx = lines[cells_at - 1];
+            let cells_line = lines[cells_at];
+            assert!(gfx.starts_with("%gfx "), "{keys}");
+            assert_eq!(gfx.split(' ').count(), 7, "{keys}");
+            assert_eq!(
+                gfx.split(' ').nth(1),
+                cells_line.split(' ').nth(1),
+                "{keys}: the span names its placement"
+            );
         }
         let mut scrolled = pane(",c=10,r=8");
         scrolled.process(b"\x1b[12;1H\n\n\n");
-        let section = graphics_seed_section(&scrolled).expect("an image");
+        let section = graphics_seed_section(&scrolled);
         assert_eq!(cell_lines(&section), [["10", "5"]], "{section}");
     }
 
     #[test]
     fn an_image_without_a_display_size_is_seeded_as_before() {
-        let section = graphics_seed_section(&pane("")).expect("an image");
+        let section = graphics_seed_section(&pane(""));
         assert!(cell_lines(&section).is_empty());
     }
 
@@ -1250,13 +1265,18 @@ mod seed_cell_tests {
         let mut terminal = pane(",i=5,p=3,z=-2");
         let data = base64::engine::general_purpose::STANDARD.encode([9u8; 4]);
         terminal.process(format!("\x1b_Ga=t,f=32,s=1,v=1,i=6;{data}\x1b\\").as_bytes());
-        let section = graphics_seed_section(&terminal).expect("images");
-        let lines: Vec<Vec<&str>> = section.lines().map(|l| l.split(' ').collect()).collect();
-        let id = lines[1][1];
-        assert_eq!(lines[2], ["%gfxkitty", id, "5", "3", "-2"]);
-        assert_eq!(lines[3], ["%gfximage", "6", "1", "1", data.as_str()]);
-        assert_eq!(&lines[4][..4], ["%gfximage", "5", "30", "30"]);
-        assert_eq!(lines.len(), 6, "{section}");
+        let section = graphics_seed_section(&terminal);
+        // The state records come first; the placement lines keep their order.
+        let lines: Vec<Vec<&str>> = section
+            .lines()
+            .skip_while(|line| !line.starts_with("%gfx "))
+            .map(|l| l.split(' ').collect())
+            .collect();
+        let id = lines[0][1];
+        assert_eq!(lines[1], ["%gfxkitty", id, "5", "3", "-2"]);
+        assert_eq!(lines[2], ["%gfximage", "6", "1", "1", data.as_str()]);
+        assert_eq!(&lines[3][..4], ["%gfximage", "5", "30", "30"]);
+        assert_eq!(lines.len(), 5, "{section}");
     }
 
     /// The span lines do not count towards the frame cap.
@@ -1266,7 +1286,7 @@ mod seed_cell_tests {
         for _ in 0..SEED_GRAPHICS_MAX_FRAMES + 3 {
             terminal.process(b"\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1;AAAA\x1b\\");
         }
-        let section = graphics_seed_section(&terminal).expect("images");
+        let section = graphics_seed_section(&terminal);
         assert_eq!(cell_lines(&section).len(), SEED_GRAPHICS_MAX_FRAMES);
     }
 }

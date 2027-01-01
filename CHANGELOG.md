@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This breaks struct literals without `..` in code outside this repository.
 
 ### Fixed
+- par-mux's graphics replay reports an unset badge explicitly, so a mirror that
+  missed the clear does not keep showing old text.
 - par-mux on macOS: the LaunchAgent template sets `ProcessType` to
   `Interactive`. Without it launchd throttled the daemon and every program in
   its panes: a 16.7 ms timer took about 150 ms, and a headless browser drew 10

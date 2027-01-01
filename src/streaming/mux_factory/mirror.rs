@@ -3428,6 +3428,36 @@ mod retarget_tests {
         }
     }
 
+    #[test]
+    fn a_reseed_distinguishes_a_cleared_badge_from_an_omitted_record() {
+        let prior = b"\x1b]1337;SetBadgeFormat=aGk=\x07";
+        for (before, explicit, want) in [
+            (&prior[..], true, None),
+            (&prior[..], false, Some("hi")),
+            (&b""[..], true, None),
+            (&b""[..], false, None),
+        ] {
+            let link = buffering_link();
+            link.terminal.write().process(before);
+            let section = [
+                GRAPHICS_SEED_BEGIN.into(),
+                "%badge ".into(),
+                GRAPHICS_SEED_END.into(),
+            ];
+            let reply = same_screen_reply(&link, if explicit { &section } else { &[] });
+            apply_resize_seed(&link, &reply, "%end 0 1 1 gen=2");
+            let (viewer, events) = viewer_after(&link, before);
+            assert_eq!(link.terminal.read().badge_format(), want);
+            assert_eq!(viewer.badge_format(), want);
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, ServerMessage::BadgeChanged { badge: None })),
+                explicit && !before.is_empty(),
+            );
+        }
+    }
+
     /// A replay that draws another screen clears what its closing line says is
     /// off, and keeps what it does not name.
     #[test]
