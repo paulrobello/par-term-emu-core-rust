@@ -4,8 +4,11 @@ name: CI
 # drift) and single-OS Rust/Python test + mux legs. The web_term/ drift gate
 # also runs on PRs (ARC-007). The full OS x Python matrix, Windows mux,
 # wheels, feature matrix, and the xcframework stay manual
-# (workflow_dispatch) for runner cost.
+# (workflow_dispatch) for runner cost. Protected main pushes run the
+# Linux mux gate only (plus its prerequisite version check).
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -86,7 +89,7 @@ jobs:
             ubuntu-latest|macos-latest|windows-latest)
               MATRIX="[$(jq -Rn --arg s "$SCOPE" '$s')]" ;;
             "")
-              if [ "${{ github.event_name }}" = "pull_request" ]; then
+              if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
                 MATRIX='["ubuntu-latest"]'
               else
                 MATRIX='["ubuntu-latest", "macos-latest", "windows-latest"]'
@@ -101,6 +104,7 @@ jobs:
           echo "os-matrix=$MATRIX"
 
   test:
+    if: github.event_name != 'push'
     name: Test
     runs-on: ${{ matrix.os }}
     # windows-latest legs exceed 15m: uv sync + maturin build + 3 cargo-test
@@ -214,7 +218,9 @@ jobs:
     # tests per run on hosted 2-vCPU shared runners (agent_arc 90s
     # timeouts, run 44324333732); windows stays hosted (its failures are
     # ConPTY/shell-shaped, not load).
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted", "Linux", "X64", "lenny6"]') || matrix.os }}
+    # PR and non-main dispatch code always run on GitHub-hosted runners.
+    # Repository-wide external fork approval is a separate safeguard.
+    runs-on: ${{ github.repository == 'paulrobello/par-term-emu-core-rust' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted", "Linux", "X64", "lenny6"]') || matrix.os }}
     timeout-minutes: 20
     needs: [version-check]
     strategy:
@@ -332,6 +338,7 @@ jobs:
       run: cargo nextest run --profile ci --locked --retries 2 --lib --no-default-features --features rust-only,streaming,mux,serde streaming::mux_factory streaming::session streaming::roster_watcher streaming::tree_watcher streaming::watcher_common
 
   lint:
+    if: github.event_name != 'push'
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -535,6 +542,7 @@ jobs:
   # exactly what cbindgen generates from src/ffi.rs, and every exported fn
   # must appear in the header and docs/FFI_GUIDE.md.
   ffi-drift:
+    if: github.event_name != 'push'
     name: FFI header + surface drift
     runs-on: ubuntu-latest
     timeout-minutes: 15
