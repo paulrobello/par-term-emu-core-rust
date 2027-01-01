@@ -525,13 +525,12 @@ fn the_observe_and_control_subcommands_stream_raw_bytes() {
     assert_eq!(status.code(), Some(0), "{status:?}");
 }
 
-/// Every stdin byte reaches the pane before `par-mux control` exits 0 at
-/// EOF. The client used to return the moment stdin ended, dropping the
-/// connection while `send-keys` lines were still queued, so the tail of a
-/// large input was lost with exit 0.
+/// Exiting `par-mux control` at EOF does not drop any stdin bytes. The
+/// client used to close the connection while `send-keys` lines were still
+/// queued on it, losing the tail of a large input with exit 0.
 #[ignore = "load-sensitive: moves 1 MiB through a PTY; run via make test-rust-sensitive or checkall-ci"]
 #[test]
-fn a_large_piped_input_reaches_the_pane_whole_before_control_exits() {
+fn a_large_piped_input_reaches_the_pane_whole_at_control_eof() {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
     let fixture = MuxFixture::new("cli-tail");
@@ -597,14 +596,24 @@ fn a_large_piped_input_reaches_the_pane_whole_before_control_exits() {
         "control exits 0 at EOF; stderr: {report}"
     );
 
-    // At the client's exit every byte is already in the file.
-    let got = std::fs::read(&received).unwrap_or_default();
-    assert_eq!(
-        got.len(),
-        input.len(),
-        "the pane received the whole input before control exited; stderr: {report}"
+    // The daemon acknowledges enqueueing, not the pane process's file write.
+    let received_len = || std::fs::metadata(&received).map(|meta| meta.len());
+    common::test_wait::until(
+        "the pane writes the whole input after control EOF",
+        common::CEILING,
+        || (received_len().ok()? >= total as u64).then_some(()),
+        || {
+            format!(
+                "received {:?} of {total} bytes; stderr: {report}",
+                received_len()
+            )
+        },
     );
-    assert_eq!(got, input, "byte for byte");
+    assert_eq!(
+        std::fs::read(&received).expect("read the received file"),
+        input,
+        "byte for byte"
+    );
 }
 
 #[test]
