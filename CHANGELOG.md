@@ -56,7 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `respawn-pane -k` ends the old process before it starts the new one,
   so a port or lock it held is free. If the new one cannot start, the pane is
   held dead with its screen (`%pane-exited`) for a plain `respawn-pane` to
-  retry; the old program no longer keeps running. (`87494970`, `1e641012`)
+  retry; the old program no longer keeps running. The wait for the old
+  process's exit, after the kill, is at most 2 s. (`87494970`, `1e641012`,
+  `749d5830`)
 - Rust, par-mux: `MuxCommand::NewWindow` has the new field `transient`, and the
   saved pane record has `resumed_agent`, `Reply` has `colors` and `PaneInfoRow`
   has `label`. Update struct literals and exhaustive patterns. (`fdb8f524`,
@@ -529,8 +531,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: closing a window or session that stands before the selected one no
   longer moves the selection to the next one.
 - par-mux: `load-layout` ends the running programs before the stored ones run,
-  so a server can take its port back (not on Windows), and fits the windows of
-  attached clients to their sizes.
+  so a server can take its port back (not on Windows; it waits at most 2 s for
+  them), and fits the windows of attached clients to their sizes.
 - par-mux: `respawn-pane -k` of a pane that is moved to another window meanwhile
   starts its new program.
 - par-mux: an agent's session identity is saved when it is reported, so a logout
