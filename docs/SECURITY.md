@@ -1716,9 +1716,11 @@ sections; the numbers live here.
 | `MAX_TERMINAL_EVENTS` | 10,000 | `crates/par-term-emu-core/src/terminal/event_broker.rs:20` | Unpolled terminal events retained from processed output. |
 | `MAX_TERMINAL_EVENT_BYTES` | 16 MiB | `crates/par-term-emu-core/src/terminal/event_broker.rs:25` | Unpolled terminal event text bytes retained from processed output. |
 | `MAX_BELL_EVENTS` | 1,024 | `crates/par-term-emu-core/src/terminal/event_broker.rs:87` | Undrained bell events retained from processed output. |
-| `DEFAULT_MAX_TRANSFER_SIZE` | 50 MiB | `crates/par-term-emu-core/src/terminal/file_transfer.rs:160` | Bytes accepted for one file-transfer payload. |
-| `DEFAULT_MAX_COMPLETED` | 32 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:164` | Completed transfers retained from client file-transfer requests. |
-| `DEFAULT_MAX_ACTIVE_TRANSFERS` | 8 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:168` | Concurrent in-progress downloads from client file-transfer requests. |
+| `DEFAULT_MAX_TRANSFER_SIZE` | 50 MiB | `crates/par-term-emu-core/src/terminal/file_transfer.rs:175` | Bytes accepted for one file-transfer payload. |
+| `DEFAULT_MIN_COMPLETED` | 32 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:179` | Newest completed transfers kept whatever their size. |
+| `MAX_COMPLETED` | 2,048 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:184` | Completed transfers retained from client file-transfer requests. |
+| `MAX_COMPLETED_BYTES` | 16 MiB | `crates/par-term-emu-core/src/terminal/file_transfer.rs:188` | Bytes of completed transfers retained beyond the newest 32. |
+| `DEFAULT_MAX_ACTIVE_TRANSFERS` | 8 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:198` | Concurrent in-progress downloads from client file-transfer requests. |
 | `MAX_RESPONSE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/mod.rs:106` | Undrained device-query response bytes retained from processed output. |
 | `MAX_CLIPBOARD_CONTENT_SIZE` | 10 MiB | `crates/par-term-emu-core/src/terminal/mod.rs:176` | Clipboard content bytes accepted from an OSC 52 sequence. |
 | `MAX_BOOKMARKS` | 1,000 | `crates/par-term-emu-core/src/terminal/semantic_snapshot.rs:195` | Bookmark entries retained for one terminal session. |
@@ -1729,26 +1731,28 @@ sections; the numbers live here.
 | `MAX_NOTIFICATION_KEY_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/sequences/osc/notify.rs:18` | Bytes of an OSC 99 id, or of one chunk's action list. |
 | `MAX_PENDING_NOTIFICATION_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/sequences/osc/notify.rs:21` | Title or body bytes collected for one unfinished OSC 99 notification. |
 | `DEFAULT_MAX_MEMORY_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/snapshot_manager.rs:15` | Memory held by snapshots retained from processed terminal output. |
-| `DEFAULT_MAX_NOTIFICATIONS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:89` | Terminal notifications queued from processed escape-sequence output. |
-| `DEFAULT_MAX_CLIPBOARD_SYNC_EVENTS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:91` | Clipboard sync events queued from processed escape-sequence output. |
-| `DEFAULT_MAX_CLIPBOARD_EVENT_BYTES` | 4 KiB | `crates/par-term-emu-core/src/terminal/state.rs:93` | Bytes retained for one queued clipboard sync event. |
-| `MAX_KEYBOARD_STACK` | 4,096 | `crates/par-term-emu-core/src/terminal/state.rs:299` | Entries of the Kitty keyboard flag stack of one screen; a push past it drops the oldest. |
-| `MAX_TITLE_STACK` | 10 | `crates/par-term-emu-core/src/terminal/state.rs:302` | Titles held by the window title stack; a push past it drops the oldest. |
-| `MAX_SYNC_UPDATE_BYTES` | 2 MiB | `crates/par-term-emu-core/src/terminal/state.rs:364` | Bytes of one synchronized update buffered before it is shown anyway. |
-| `MAX_HYPERLINKS` | 16,384 | `crates/par-term-emu-core/src/terminal/state.rs:626` | Distinct OSC 8 links kept while cells still use them. |
-| `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:629` | Total bytes of the kept OSC 8 URLs. |
-| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1443` | Named progress bars kept at once; the oldest is removed. |
-| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1446` | Bytes of a progress bar id or label; longer bars are ignored. |
-| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1634` | Payload bytes accepted for one OSC sequence from terminal output. |
-| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1647` | Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept. |
-| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1650` | Total bytes of user variable names and values. |
+| `DEFAULT_MAX_NOTIFICATIONS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:98` | Terminal notifications queued from processed escape-sequence output. |
+| `DEFAULT_MAX_CLIPBOARD_SYNC_EVENTS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:100` | Clipboard sync events queued from processed escape-sequence output. |
+| `DEFAULT_MAX_CLIPBOARD_EVENT_BYTES` | 4 KiB | `crates/par-term-emu-core/src/terminal/state.rs:102` | Bytes retained for one queued clipboard sync event. |
+| `MAX_KEYBOARD_STACK` | 4,096 | `crates/par-term-emu-core/src/terminal/state.rs:308` | Entries of the Kitty keyboard flag stack of one screen; a push past it drops the oldest. |
+| `MAX_TITLE_STACK` | 10 | `crates/par-term-emu-core/src/terminal/state.rs:311` | Titles held by the window title stack; a push past it drops the oldest. |
+| `MAX_SYNC_UPDATE_BYTES` | 2 MiB | `crates/par-term-emu-core/src/terminal/state.rs:373` | Bytes of one synchronized update buffered before it is shown anyway. |
+| `MAX_HYPERLINKS` | 16,384 | `crates/par-term-emu-core/src/terminal/state.rs:640` | Distinct OSC 8 links kept while cells still use them. |
+| `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:643` | Total bytes of the kept OSC 8 URLs. |
+| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1457` | Named progress bars kept at once; the oldest is removed. |
+| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1460` | Bytes of a progress bar id or label; longer bars are ignored. |
+| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1648` | Payload bytes accepted for one OSC sequence from terminal output. |
+| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1668` | Distinct user variables (OSC 1337 SetUserVar and trigger set_variable actions) kept. |
+| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1671` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
 | `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:99` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_UNENDED_LINE` | 16,777,216 | `crates/par-term-emu-core/src/tmux_control/parser.rs:11` | Bytes of an unended control mode line kept between reads; a longer line is dropped. |
 | `MAX_ARCHIVE_BYTES` | 50 MiB | `src/bin/streaming_server/frontend_download.rs:35` | Bytes accepted from a downloaded web-frontend archive response. |
 | `MAX_SIDECAR_BYTES` | 1 KiB | `src/bin/streaming_server/frontend_download.rs:72` | Bytes accepted from a `.sha256` checksum sidecar response (SEC-203). |
 | `MAX_SIGNATURE_BYTES` | 4 KiB | `src/bin/streaming_server/frontend_download.rs:167` | Bytes accepted from a `.minisig` detached-signature sidecar (SEC-001). |
-| `MAX_DECOMPRESSED_SIZE` | 9 MiB | `src/streaming/proto.rs:45` | Decompressed bytes accepted from one zlib-compressed streaming frame. |
+| `HOST_REPLIES_MAX` | 65,536 | `src/python_bindings/pty.rs:64` | Answers to a PtyTerminal host's own queries kept until drain_responses() |
+| `MAX_DECOMPRESSED_SIZE` | 9 MiB | `src/streaming/proto.rs:45` | Decompressed bytes accepted from one zlib-compressed client frame. |
+| `MAX_SERVER_DECOMPRESSED_SIZE` | 64 MiB | `src/streaming/proto.rs:51` | Decompressed bytes accepted from one zlib-compressed server frame by a client. |
 | `MAX_INLINE_IMAGE_BYTES` | 8 MiB | `src/streaming/protocol/common.rs:174` | Image bytes accepted in one InlineImage streaming frame. |
 | `MAX_UPLOAD_CHUNK_BYTES` | 64 KiB | `src/streaming/protocol/common.rs:183` | Bytes accepted in one UploadChunk message payload from a streaming client. |
 | `MAX_SOURCES` | 4,096 | `src/streaming/server/http.rs:267` | Auth-failure sources tracked before the oldest is evicted. |

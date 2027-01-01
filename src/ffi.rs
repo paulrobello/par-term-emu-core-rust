@@ -1325,8 +1325,8 @@ pub unsafe extern "C" fn ptec_terminal_set_pixel_size(
 
 /// Tell the terminal the host's default foreground and background, each
 /// `0xRRGGBB`, which answer `OSC 10`/`OSC 11` queries and color default
-/// cells. A color the program set with `OSC 10`/`11` stays in force, and
-/// `OSC 110`/`111` and `ESC c` return to the host's colors. Default cells
+/// cells. A color the program set with `OSC 10`/`11` stays in force, also
+/// across `ESC c`; `OSC 110`/`111` return to the host's colors. Default cells
 /// already written, in the screen and in the history, read back with the new
 /// colors. No row is marked dirty, so after a change read the whole window
 /// again, and any copy of the history the host keeps. Cells written while a

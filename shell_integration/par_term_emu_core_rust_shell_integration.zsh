@@ -155,7 +155,7 @@ if [[ -o interactive ]]; then
     #    * par_term_emu_restore_ps1 is invoked, ahead of other precmd hooks
     #    * par_term_emu_precmd is invoked
     #      * par_term_emu_before_cmd_executes is called
-    #      * PS1 already has escape sequences
+    #      * PS1 gets our escape sequences added to it
     #
     # 3) A new shell is born:
     #    * PS1 has initial value

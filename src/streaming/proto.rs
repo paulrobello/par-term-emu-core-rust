@@ -42,7 +42,7 @@ const COMPRESSION_THRESHOLD: usize = 256;
 /// The bound stays hard; 9 MiB leaves headroom for the largest legitimate
 /// frame, an 8 MiB [`MAX_INLINE_IMAGE_BYTES`] inline image plus protobuf
 /// framing overhead.
-/// cap: Decompressed bytes accepted from one zlib-compressed streaming frame.
+/// cap: Decompressed bytes accepted from one zlib-compressed client frame.
 pub(crate) const MAX_DECOMPRESSED_SIZE: usize = 9 * 1024 * 1024;
 
 /// A screen is sent whole, so this holds the largest accepted pane (1000x500)
