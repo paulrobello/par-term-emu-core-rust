@@ -653,22 +653,23 @@ def test_bash_blesh_empty_line_is_not_a_command(
 # r3-embed-01. Only bash 5.2 ends the shell; the others pin the same behaviour.
 @pytest.mark.parametrize("bash", ALL_BASHES)
 @pytest.mark.parametrize(
-    "setup,signum",
+    "setup,signame",
     [
-        ("trap 'x=1' USR1", signal.SIGUSR1),
-        ("set -o posix\ntrap 'x=1' USR1", signal.SIGUSR1),
-        ("set -b\ntrap 'x=1' CHLD", signal.SIGCHLD),
+        # Names, because Windows collects this file and has neither signal.
+        ("trap 'x=1' USR1", "SIGUSR1"),
+        ("set -o posix\ntrap 'x=1' USR1", "SIGUSR1"),
+        ("set -b\ntrap 'x=1' CHLD", "SIGCHLD"),
     ],
     ids=["usr1", "posix", "chld"],
 )
 def test_bash_due_signal_trap_does_not_end_the_shell(
-    bash: str, setup: str, signum: int, tmp_path: Path
+    bash: str, setup: str, signame: str, tmp_path: Path
 ) -> None:
     sh = Shell(bash, tmp_path, _bash_rc(setup))
     try:
         sh.read_until(PROMPT_END)
         for i in range(3):
-            os.kill(sh.pid, signum)
+            os.kill(sh.pid, signal.Signals[signame])
             out = sh.run(f"echo word{i}")
             # The signal can make readline redraw the prompt it is at, ahead
             # of the typed line.
