@@ -120,10 +120,10 @@ impl NamedColor {
     }
 }
 
-/// Convert 256-color index to RGB
 /// Channel values of the six steps of xterm's 6x6x6 colour cube
 pub(crate) const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
+/// Convert 256-color index to RGB
 fn indexed_to_rgb(idx: u8) -> (u8, u8, u8) {
     match idx {
         // Standard colors (0-15)

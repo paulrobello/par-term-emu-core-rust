@@ -256,9 +256,9 @@ fn a_resume_session_report_may_replace_a_live_identity() {
 /// and idle states. agy starts another conversation inside one process, and
 /// where the daemon finds no agy process to tell that from a nested agent
 /// (this fixture's pane runs only a shell) the SessionStart it fires is
-/// dropped, so the refresh is what stores the new conversation's own argv. A state report alone re-keys the id and drops
-/// the argv that named the first conversation, which the resume path would
-/// otherwise run (Paul, 2026-12-08: agy came back on its first conversation
+/// dropped, so the refresh is what stores the new conversation's own argv. A
+/// state report alone re-keys the id and drops the argv that named the first
+/// conversation, which the resume path would otherwise run (Paul, 2026-12-08: agy came back on its first conversation
 /// after every daemon restart).
 #[test]
 fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {

@@ -495,6 +495,10 @@ class Graphic:
     ) -> Any:
         """Sample for half-block rendering at cell (col, row)
         Returns ((top_r, top_g, top_b, top_a), (bottom_r, bottom_g, bottom_b, bottom_a))
+
+        Rows scrolled off above the screen (scroll_offset_rows) are skipped.
+        The image's own pixels are sampled at the cell size passed, without
+        the c=/r= scaling or the source crop of its placement.
         """
     @property
     def scroll_offset_rows(self) -> Any:
@@ -1389,10 +1393,10 @@ class PtyTerminal:
             True if focus tracking is enabled
         """
     def force_set_keyboard_flags(self, flags: Any) -> Any:
-        """Force set keyboard protocol flags directly (bypasses protocol sequences)
+        """Force set keyboard protocol flags directly
 
-        Unlike set_keyboard_flags() which sends CSI sequences to the application,
-        this method directly modifies the terminal's internal keyboard_flags state.
+        Sets the flags on the terminal, with the same effect as
+        set_keyboard_flags(flags).
         Useful for resetting stuck keyboard protocol when applications fail to
         properly disable it on exit.
 
@@ -2025,7 +2029,8 @@ class PtyTerminal:
         Args:
             count: Number of flags to pop from stack (default: 1)
 
-        Sends: CSI < count u
+        Has the effect of CSI < count u: 0 pops one entry, and a pop
+        that finds no entry resets the flags.
         """
     def progress_bar(self) -> Any:
         """Get the current progress bar state
@@ -2058,31 +2063,31 @@ class PtyTerminal:
         Args:
             flags: New flags to set
 
-        Sends: CSI > flags u
+        Has the effect of CSI > flags u.
         """
     def query_cursor_color(self) -> Any:
         """Query cursor color (OSC 12)
 
-        Sends OSC 12 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 12 ; ? ST query would, in drain_responses().
         Response format: ESC ] 12 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_default_bg(self) -> Any:
         """Query default background color (OSC 11)
 
-        Sends OSC 11 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 11 ; ? ST query would, in drain_responses().
         Response format: ESC ] 11 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_default_fg(self) -> Any:
         """Query default foreground color (OSC 10)
 
-        Sends OSC 10 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 10 ; ? ST query would, in drain_responses().
         Response format: ESC ] 10 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_keyboard_flags(self) -> Any:
         """Query current keyboard flags (Kitty keyboard protocol)
 
         Returns:
-            Query sequence sent to terminal (response will be in drain_responses())
+            None. The answer (CSI ? flags u) is returned by drain_responses()
         """
     def read_coprocess_errors(self, coprocess_id: Any) -> list[str]:
         """Read buffered stderr output from a coprocess (drains the buffer)
@@ -2277,8 +2282,8 @@ class PtyTerminal:
             System emoji/CJK fonts are automatically used as fallback when available.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -2299,8 +2304,8 @@ class PtyTerminal:
             scrollback_offset: Lines to scroll back from current position.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -2360,8 +2365,8 @@ class PtyTerminal:
             System emoji/CJK fonts are automatically used as fallback when available.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -2374,8 +2379,8 @@ class PtyTerminal:
         """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -2441,6 +2446,10 @@ class PtyTerminal:
         """
     def send_upload_data(self, data: Any) -> Any:
         """Send upload data in response to an UploadRequested event
+
+        A PtyTerminal writes the answer to the child, as write() does,
+        and raises like it before a spawn. A Terminal puts it in
+        drain_responses().
 
         Args:
             data: Raw file data bytes to upload
@@ -2607,7 +2616,7 @@ class PtyTerminal:
     def set_cursor_style(self, style: Any) -> Any:
         """Set cursor style (DECSCUSR)
 
-        This is equivalent to sending CSI <n> SP q escape sequence.
+        Has the effect of the CSI <n> SP q escape sequence.
 
         Args:
             style: CursorStyle enum value (e.g., CursorStyle.BlinkingBlock)
@@ -2667,7 +2676,8 @@ class PtyTerminal:
                 them without changing; any other value replaces (default: 1).
                 Pass flags=0 to disable.
 
-        Sends: CSI = flags ; mode u
+        Has the effect of CSI = flags ; mode u. The report of mode 3 is
+        returned by drain_responses().
         """
     def set_link_color(self, r: Any, g: Any, b: Any) -> Any:
         """Set link/hyperlink color
@@ -3038,6 +3048,12 @@ class PtyTerminal:
 
         This number is incremented every time the terminal content changes.
         Useful for detecting when to redraw in event loops.
+
+        It rises when output of the child is applied and when resize(),
+        resize_pixels(), clear_graphics() or a flush of held synchronized
+        output changes the content. It also rises once when the child's output
+        ends, so a poller sees the exit. Colour setters and other host settings
+        do not raise it: redraw after those yourself.
 
         Returns:
             The current generation number
@@ -7352,7 +7368,8 @@ class Terminal:
         Args:
             count: Number of flags to pop from stack (default: 1)
 
-        Sends: CSI < count u
+        Has the effect of CSI < count u: 0 pops one entry, and a pop
+        that finds no entry resets the flags.
         """
     def prev_regex_match(self, from_row: Any, from_col: Any) -> RegexMatch | None:
         """Find previous regex match from a position
@@ -7430,31 +7447,31 @@ class Terminal:
         Args:
             flags: New flags to set
 
-        Sends: CSI > flags u
+        Has the effect of CSI > flags u.
         """
     def query_cursor_color(self) -> Any:
         """Query cursor color (OSC 12)
 
-        Sends OSC 12 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 12 ; ? ST query would, in drain_responses().
         Response format: ESC ] 12 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_default_bg(self) -> Any:
         """Query default background color (OSC 11)
 
-        Sends OSC 11 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 11 ; ? ST query would, in drain_responses().
         Response format: ESC ] 11 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_default_fg(self) -> Any:
         """Query default foreground color (OSC 10)
 
-        Sends OSC 10 ; ? ST query and returns response in drain_responses().
+        Answers as an OSC 10 ; ? ST query would, in drain_responses().
         Response format: ESC ] 10 ; rgb:rrrr/gggg/bbbb ESC \\
         """
     def query_keyboard_flags(self) -> Any:
         """Query current keyboard flags (Kitty keyboard protocol)
 
         Returns:
-            Query sequence sent to terminal (response will be in drain_responses())
+            None. The answer (CSI ? flags u) is returned by drain_responses()
         """
     def record_allocation(self, bytes: Any) -> Any:
         """Record memory allocation
@@ -7923,8 +7940,8 @@ class Terminal:
             System emoji/CJK fonts are automatically used as fallback when available.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -7945,8 +7962,8 @@ class Terminal:
             scrollback_offset: Lines to scroll back from current position.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -8006,8 +8023,8 @@ class Terminal:
             System emoji/CJK fonts are automatically used as fallback when available.
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -8020,8 +8037,8 @@ class Terminal:
         """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
 
         Raises:
-            ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, 100 million
+            ValueError: If a setting is out of range (font_size 1-512,
+                padding up to 4096, 100 million
                 pixels for raster formats and for SVG with include_scrollback,
                 and 65,535 pixels per side for JPEG) or a name is not
                 recognized
@@ -8216,6 +8233,10 @@ class Terminal:
         """
     def send_upload_data(self, data: Any) -> Any:
         """Send upload data in response to an UploadRequested event
+
+        A PtyTerminal writes the answer to the child, as write() does,
+        and raises like it before a spawn. A Terminal puts it in
+        drain_responses().
 
         Args:
             data: Raw file data bytes to upload
@@ -8428,7 +8449,7 @@ class Terminal:
     def set_cursor_style(self, style: Any) -> Any:
         """Set cursor style (DECSCUSR)
 
-        This is equivalent to sending CSI <n> SP q escape sequence.
+        Has the effect of the CSI <n> SP q escape sequence.
 
         Args:
             style: CursorStyle enum value (e.g., CursorStyle.BlinkingBlock)
@@ -8513,7 +8534,8 @@ class Terminal:
                 them without changing; any other value replaces (default: 1).
                 Pass flags=0 to disable.
 
-        Sends: CSI = flags ; mode u
+        Has the effect of CSI = flags ; mode u. The report of mode 3 is
+        returned by drain_responses().
         """
     def set_link_color(self, r: Any, g: Any, b: Any) -> Any:
         """Set link/hyperlink color
@@ -8845,6 +8867,10 @@ class Terminal:
         Note: Auto-detection is automatically enabled when
         `set_tmux_control_mode(True)` is called.
 
+        With auto-detection on, control mode ends at tmux's `%exit` line outside
+        a reply block: what follows is printed to the screen again, and a later
+        `tmux -CC` switches the mode back on.
+
         Args:
             enabled: True to enable auto-detection, False to disable
 
@@ -8862,6 +8888,11 @@ class Terminal:
         When enabled, incoming data is parsed for tmux control protocol messages
         instead of being processed as raw terminal output. This allows the terminal
         to act as a tmux control mode client.
+
+        Enabling also turns auto-detection on. With auto-detection on, control
+        mode ends at tmux's `%exit` line outside a reply block: what follows is
+        printed to the screen again, and a later `tmux -CC` switches the mode
+        back on.
 
         Args:
             enabled: True to enable control mode, False to disable
@@ -9422,8 +9453,9 @@ class TmuxNotification:
         """Delay in milliseconds (for extended-output notifications)"""
     @property
     def exit_code(self) -> Any:
-        """Exit code of the pane's process (for `pane-exited`); None on signal
-        death, when unreadable, and for every other notification type
+        """Exit code of the pane's process (for `pane-exited`); a child killed by
+        a signal reports the negated signal number. None only when no exit
+        status could be read, and for every other notification type
         """
     @property
     def flags(self) -> Any:
@@ -9432,7 +9464,8 @@ class TmuxNotification:
     def message(self) -> Any:
         """The agent state's message (the blocked reason, for
         `agent-state-changed`; the `notification` type's body rides here
-        too). None when the daemon sent no `msg=` token or empty body
+        too), and the reason of `exit`. None when the daemon sent no `msg=`
+        token or empty body, and for a bare `%exit`
         """
     @property
     def name(self) -> Any:
@@ -10055,6 +10088,41 @@ def perceived_brightness_rgb(r: int, g: int, b: int) -> float:
         >>> brightness = perceived_brightness_rgb(128, 128, 128)
         >>> print(f"Gray brightness: {brightness:.2f}")
         Gray brightness: 0.50
+    """
+
+def pty_encode_key(
+    terminal: Any,
+    key: Any,
+    modifiers: Any,
+    codepoint: Any = 0,
+    left_option: Any = 2,
+    right_option: Any = 2,
+) -> bytes:
+    """Encode a key event for the program a `PtyTerminal` runs: the bytes of
+    `Terminal.encode_key` under this terminal's negotiated input modes.
+
+    Nothing is written to the PTY; pass the result to `write()`.
+
+    Args:
+        terminal: The terminal whose modes apply.
+        key: TERM_KEY_* value, as for `Terminal.encode_key`.
+        modifiers: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64.
+        codepoint: The typed or base character for character keys.
+        left_option: 0 normal, 1 meta, 2 esc.
+        right_option: 0 normal, 1 meta, 2 esc.
+
+    Returns:
+        bytes: Empty when the key has no encoding.
+    """
+
+def pty_mouse_encoding(terminal: Any) -> MouseEncoding:
+    """The mouse report encoding the program of a `PtyTerminal` selected.
+
+    Args:
+        terminal: The terminal to read.
+
+    Returns:
+        MouseEncoding: Default, Utf8, Sgr or Urxvt.
     """
 
 def rgb_to_ansi_256(rgb: tuple) -> int:

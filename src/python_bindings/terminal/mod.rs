@@ -1005,6 +1005,11 @@ impl PyTerminal {
     /// instead of being processed as raw terminal output. This allows the terminal
     /// to act as a tmux control mode client.
     ///
+    /// Enabling also turns auto-detection on. With auto-detection on, control
+    /// mode ends at tmux's `%exit` line outside a reply block: what follows is
+    /// printed to the screen again, and a later `tmux -CC` switches the mode
+    /// back on.
+    ///
     /// Args:
     ///     enabled: True to enable control mode, False to disable
     ///
@@ -1036,6 +1041,10 @@ impl PyTerminal {
     ///
     /// Note: Auto-detection is automatically enabled when
     /// `set_tmux_control_mode(True)` is called.
+    ///
+    /// With auto-detection on, control mode ends at tmux's `%exit` line outside
+    /// a reply block: what follows is printed to the screen again, and a later
+    /// `tmux -CC` switches the mode back on.
     ///
     /// Args:
     ///     enabled: True to enable auto-detection, False to disable

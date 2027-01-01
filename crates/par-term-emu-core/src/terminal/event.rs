@@ -141,7 +141,7 @@ pub enum TerminalEvent {
         /// Exit code (for output zones only)
         exit_code: Option<i32>,
     },
-    /// A zone was evicted from scrollback
+    /// A zone left the scrollback, or a program deleted all of its lines
     ZoneScrolledOut {
         /// Unique zone identifier
         zone_id: usize,
