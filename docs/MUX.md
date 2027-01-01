@@ -1964,6 +1964,26 @@ sed "s|__HOME__|$HOME|g" crates/par-mux/app/par-mux-daemon.plist.template \
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.paulrobello.par-mux.plist
 ```
 
+**Slow timers in panes.** launchd throttles a job that has no `ProcessType`, and every process in the daemon's panes inherits that. Measured on an M4 Max: a 16.7 ms sleep took about 150 ms, and a blank headless Chromium page drew 10 to 16 frames per second instead of 60. CPU speed is not affected. The template sets `ProcessType` to `Interactive`, which removes the limit. Templates up to 0.106.0 did not, so check an installed job:
+
+```bash
+launchctl print gui/$(id -u)/com.paulrobello.par-mux | grep 'spawn type'   # interactive (4) is right, daemon (3) is throttled
+ps -o pri= -p $$                                                           # in an idle pane: 31 is right, 20 is throttled
+```
+
+To correct an installed job, add the key and load the job again. **This ends every program that runs in a pane**; the daemon saves the session tree and restores it. Run it from a terminal outside par-mux:
+
+```bash
+JOB=gui/$(id -u)/com.paulrobello.par-mux
+PLIST=~/Library/LaunchAgents/com.paulrobello.par-mux.plist
+plutil -replace ProcessType -string Interactive "$PLIST"
+launchctl bootout "$JOB"
+while launchctl print "$JOB" >/dev/null 2>&1; do sleep 0.5; done
+launchctl bootstrap gui/$(id -u) "$PLIST"
+```
+
+The loop matters: `bootstrap` fails with `5: Input/output error` while the old job is still ending, and then no daemon runs. Run `bootstrap` again if that happens. `launchctl kickstart -k` is not enough, because launchd reads the file only when the job is loaded. A program in a throttled pane cannot lift the limit for itself: `taskpolicy -a`, `-l 0` and `-t 0` change nothing. For a timing-sensitive run that must not disturb the shared daemon, load a second job under another label with `ProcessType` `Interactive`, whose arguments are the par-mux binary with `--foreground --keep-alive --socket <path> --state-dir <dir>`, and start the run there with `par-mux --socket <path> --cmd "new-session -d -- <command>"`. A daemon started from a throttled pane is throttled too.
+
 If a daemon started outside the bundle is already running, stop it first (`par-mux stop` — it saves the tree, and the bundle-started daemon restores it), then `launchctl kickstart gui/$(id -u)/com.paulrobello.par-mux`.
 
 Grants bind to the bundle, not the process, so every daemon started through the bundle keeps them — launchd boot, `KeepAlive` crash restart, reboot. A plain `par-mux restart` (or bare `par-mux`) from a terminal spawns the fresh daemon from the *terminal's* process tree: the grants still exist, but pane children lose bundle attribution until the next bundle start. Restart through the bundle instead:

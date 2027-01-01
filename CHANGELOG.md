@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux on macOS: the LaunchAgent template sets `ProcessType` to
+  `Interactive`. Without it launchd throttled the daemon and every program in
+  its panes: a 16.7 ms timer took about 150 ms, and a headless browser drew 10
+  to 16 frames per second instead of 60. An installed job keeps the limit until
+  its plist is changed and loaded again, see "Slow timers in panes" in
+  docs/MUX.md.
+
 ## [0.106.0] - 2026-12-31
 
 ### Breaking
