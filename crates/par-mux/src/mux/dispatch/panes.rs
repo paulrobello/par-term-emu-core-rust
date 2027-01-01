@@ -894,6 +894,17 @@ pub(super) fn cmd_join_pane(
     }
 }
 
+/// How long `respawn-pane -k` waits, past the kill itself, for the old
+/// program to have ended before it starts the new one.
+const HELD_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(test)]
+thread_local! {
+    /// Replaces [`HELD_EXIT_WAIT`] for this thread's respawns.
+    pub(super) static HELD_EXIT_WAIT_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// `respawn-pane -t %N [-k] [-c dir] [command]`: restart the pane's
 /// process in place — same pane id, window, and layout; a fresh
 /// terminal. Two-phase (ARC-022): resolve and refuse a live pane without
@@ -967,7 +978,10 @@ pub(super) fn cmd_respawn_pane(
     let command = plan.command.clone();
     // Off the tree lock: the kill waits for the process to end.
     if let Some(old) = old.as_mut() {
-        kills.kill_held(old);
+        let limit = HELD_EXIT_WAIT;
+        #[cfg(test)]
+        let limit = HELD_EXIT_WAIT_OVERRIDE.get().unwrap_or(limit);
+        kills.kill_held(old, limit);
     }
     // Phases 2 and 3: spawn the replacement off the tree lock with its sink
     // live, then swap it in.

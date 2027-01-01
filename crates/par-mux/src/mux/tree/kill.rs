@@ -3,7 +3,7 @@
 use crate::mux::pane::MuxPane;
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {
@@ -13,7 +13,15 @@ thread_local! {
     /// Holds this thread's next pane kill until the sender fires or drops.
     pub(crate) static HOLD_KILL: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> =
         const { std::cell::Cell::new(None) };
+    /// Stands for an exit not yet seen after this thread's next pane kill:
+    /// the first sender reports that the wait for it began, and the wait lasts
+    /// until the receiver's sender fires or drops.
+    pub(crate) static HOLD_EXIT: std::cell::Cell<Option<ExitHold>> =
+        const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+pub(crate) type ExitHold = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 /// One daemon's pane kills. Shared by every tree that replaces another.
 #[derive(Default)]
@@ -22,7 +30,7 @@ pub(crate) struct Kills {
     /// lock, and dropping a pane joins threads that can be waiting for it,
     /// so a later kill thread drops them.
     parked: Mutex<Vec<MuxPane>>,
-    /// Kills handed over and not yet through [`MuxPane::kill`].
+    /// Kills handed over whose child's exit has not been observed.
     running: Mutex<usize>,
     finished: Condvar,
 }
@@ -58,7 +66,12 @@ impl Kills {
             spawn_kill_thread(move || {
                 let taken = slot.lock().take();
                 if let Some((mut pane, running)) = taken {
-                    let _ = pane.kill();
+                    // A child that could not be signalled runs on for as
+                    // long as it likes, so only an Ok kill is waited for.
+                    // No limit: [`Self::wait`] callers have their own.
+                    if pane.kill().is_ok() {
+                        await_exit(&mut pane, None);
+                    }
                     // Before the pane drops, which can take seconds.
                     drop(running);
                 }
@@ -79,10 +92,18 @@ impl Kills {
     /// Kill a pane the caller holds outside the tree, on this thread and
     /// with no tree lock held. Counted, so a stop waits for it. The caller
     /// still owns the pane and hands it to [`Self::kill`] to drop it.
-    pub(crate) fn kill_held(self: &Arc<Self>, pane: &mut MuxPane) {
+    /// Waits at most `limit` past the kill for the child's exit.
+    pub(crate) fn kill_held(self: &Arc<Self>, pane: &mut MuxPane, limit: Duration) {
         *self.running.lock() += 1;
         let _running = Running(Arc::clone(self));
-        let _ = pane.kill();
+        if pane.kill().is_ok() {
+            await_exit(pane, Some(limit));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> usize {
+        *self.running.lock()
     }
 
     /// Wait, at most `limit`, for every kill handed over to end.
@@ -90,6 +111,20 @@ impl Kills {
         let mut running = self.running.lock();
         self.finished
             .wait_while_for(&mut running, |running| *running > 0, limit);
+    }
+}
+
+/// Poll until the killed pane's child has an observed exit, or cannot be
+/// asked, or `limit` has passed.
+fn await_exit(pane: &mut MuxPane, limit: Option<Duration>) {
+    #[cfg(test)]
+    if let Some((began, held)) = HOLD_EXIT.take() {
+        let _ = began.send(());
+        let _ = held.recv();
+    }
+    let started = Instant::now();
+    while pane.exit_unseen() && !limit.is_some_and(|limit| started.elapsed() >= limit) {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -101,7 +136,9 @@ fn spawn_kill_thread(body: impl FnOnce() + Send + 'static) -> std::io::Result<()
     #[cfg(test)]
     let body = {
         let held = HOLD_KILL.take();
+        let exit = HOLD_EXIT.take();
         move || {
+            HOLD_EXIT.set(exit);
             if let Some(held) = held {
                 let _ = held.recv();
             }

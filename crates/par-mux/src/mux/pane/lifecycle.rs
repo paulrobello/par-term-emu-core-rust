@@ -226,6 +226,12 @@ impl MuxPane {
         self.session.child_pid()
     }
 
+    /// Whether the child still has no exit to observe. [`Self::kill`] bounds
+    /// its own wait, so it can return with the child not yet reaped.
+    pub(crate) fn exit_unseen(&mut self) -> bool {
+        matches!(self.session.try_wait(), Ok(None))
+    }
+
     /// Terminate the pane's child process. Its output stops forwarding
     /// first, so a SIGHUP handler's parting bytes never reach the sink.
     pub fn kill(&mut self) -> Result<(), MuxError> {
