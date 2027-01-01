@@ -3868,3 +3868,196 @@ fn a_create_is_refused_when_a_loaded_layout_took_its_name() {
     assert_eq!(named.count(), 1);
     assert!(loaded.pane(pane_id).is_none());
 }
+
+const SIXEL: &[u8] = b"\x1bPq#0;2;100;0;0#0!6~\x1b\\";
+const KITTY: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1;/wAA\x1b\\";
+const ITERM: &[u8] = b"\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91Jpz\
+AAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==\x07";
+
+/// Whether `pane`'s primary device attributes name Sixel.
+fn advertises_sixel(tree: &MuxTree, pane: PaneId) -> bool {
+    tree.pane(pane).unwrap().with_terminal_mut(|term| {
+        term.drain_responses();
+        term.process(b"\x1b[c");
+        let reply = String::from_utf8(term.drain_responses()).unwrap();
+        assert!(reply.starts_with("\x1b[?"), "{reply:?}");
+        reply.contains(";4;")
+    })
+}
+
+/// How many images `pane` stores after `image` arrives on a cleared store.
+fn stored_after(tree: &MuxTree, pane: PaneId, image: &[u8]) -> usize {
+    tree.pane(pane).unwrap().with_terminal_mut(|term| {
+        term.graphics_store_mut().clear();
+        term.process(image);
+        term.graphics_count() + term.scrollback_graphics_count()
+    })
+}
+
+/// Whether `pane` answers a Kitty graphics query.
+fn answers_kitty_query(tree: &MuxTree, pane: PaneId) -> bool {
+    tree.pane(pane).unwrap().with_terminal_mut(|term| {
+        term.drain_responses();
+        term.process(b"\x1b_Gi=31,a=q,f=24,s=1,v=1;/wAA\x1b\\");
+        !term.drain_responses().is_empty()
+    })
+}
+
+fn first_pane(tree: &MuxTree, session: SessionId) -> (WindowId, PaneId) {
+    let window = tree.session(session).unwrap().windows[0];
+    (window, tree.window(window).unwrap().panes()[0])
+}
+
+fn view(tree: &mut MuxTree, client: u64, window: WindowId) {
+    tree.set_client_view(client, window, 80, 24, Default::default());
+}
+
+/// A tree with one session that client 1 views and reports graphics off for.
+fn graphics_off() -> (MuxTree, SessionId, WindowId, PaneId) {
+    let mut tree = tree();
+    let session = tree.new_session("gfx", 80, 24).unwrap();
+    let (window, pane) = first_pane(&tree, session);
+    view(&mut tree, 1, window);
+    tree.set_client_graphics(1, Some((session, false)));
+    (tree, session, window, pane)
+}
+
+#[test]
+fn graphics_off_removes_sixel_and_discards_images_until_a_keeper_attaches() {
+    let (mut tree, _session, window, pane) = graphics_off();
+    assert!(!advertises_sixel(&tree, pane));
+    assert!(!answers_kitty_query(&tree, pane));
+    for image in [SIXEL, KITTY, ITERM] {
+        assert_eq!(stored_after(&tree, pane, image), 0, "{image:?}");
+    }
+
+    view(&mut tree, 2, window);
+    assert!(advertises_sixel(&tree, pane));
+    assert!(answers_kitty_query(&tree, pane));
+    for image in [SIXEL, KITTY, ITERM] {
+        assert_eq!(stored_after(&tree, pane, image), 1, "{image:?}");
+    }
+
+    tree.clear_client_view(2);
+    assert!(!advertises_sixel(&tree, pane), "the keeper left");
+}
+
+#[test]
+fn graphics_are_restored_by_on_withdrawal_and_disconnect() {
+    let (mut tree, session, window, pane) = graphics_off();
+    for restore in [Some((session, true)), None] {
+        tree.set_client_graphics(1, restore);
+        assert!(advertises_sixel(&tree, pane), "{restore:?}");
+        assert_eq!(stored_after(&tree, pane, SIXEL), 1);
+        tree.set_client_graphics(1, Some((session, false)));
+        assert!(!advertises_sixel(&tree, pane));
+    }
+    tree.clear_client_view(1);
+    assert!(advertises_sixel(&tree, pane), "nobody is attached");
+    view(&mut tree, 1, window);
+    assert!(
+        advertises_sixel(&tree, pane),
+        "the ended connection's report is gone"
+    );
+}
+
+#[test]
+fn a_graphics_report_counts_only_with_an_attached_connection() {
+    let mut tree = tree();
+    let session = tree.new_session("gfx", 80, 24).unwrap();
+    let (window, pane) = first_pane(&tree, session);
+    tree.set_client_graphics(9, Some((session, false)));
+    assert!(advertises_sixel(&tree, pane), "no view and no mirror");
+    tree.clear_client_view(9);
+    view(&mut tree, 2, window);
+    assert!(advertises_sixel(&tree, pane));
+
+    // The report may come before the view that makes it count.
+    tree.clear_client_view(2);
+    tree.set_client_graphics(1, Some((session, false)));
+    view(&mut tree, 1, window);
+    assert!(!advertises_sixel(&tree, pane));
+}
+
+#[test]
+fn panes_entering_a_session_take_its_graphics_state() {
+    let (mut tree, session, _window, pane) = graphics_off();
+    let split = tree
+        .split_pane(pane, SplitDirection::Vertical, 0.5, None)
+        .unwrap();
+    let window = tree.new_window(session, "later", 80, 24).unwrap();
+    let later = tree.window(window).unwrap().panes()[0];
+    assert!(!advertises_sixel(&tree, split));
+    assert!(!advertises_sixel(&tree, later));
+
+    let other = tree.new_session("other", 80, 24).unwrap();
+    let (_, other_pane) = first_pane(&tree, other);
+    assert!(advertises_sixel(&tree, other_pane));
+    tree.join_pane(split, other_pane, SplitDirection::Vertical, 0.5)
+        .unwrap();
+    assert!(advertises_sixel(&tree, split), "the destination is on");
+    tree.join_pane(split, later, SplitDirection::Vertical, 0.5)
+        .unwrap();
+    assert!(!advertises_sixel(&tree, split));
+}
+
+#[test]
+fn a_view_moving_to_another_session_restores_the_one_it_left() {
+    let (mut tree, _session, _window, pane) = graphics_off();
+    let other = tree.new_session("other", 80, 24).unwrap();
+    let (other_window, other_pane) = first_pane(&tree, other);
+    view(&mut tree, 1, other_window);
+    assert!(advertises_sixel(&tree, pane));
+    assert!(
+        advertises_sixel(&tree, other_pane),
+        "the report names the first session only"
+    );
+}
+
+#[test]
+fn a_streaming_mirror_keeps_graphics_on_until_it_leaves() {
+    let (mut tree, _session, _window, pane) = graphics_off();
+    tree.attach_streaming_mirror(2, pane);
+    assert!(advertises_sixel(&tree, pane));
+    let other = tree.new_session("other", 80, 24).unwrap();
+    let (_, other_pane) = first_pane(&tree, other);
+    tree.attach_streaming_mirror(2, other_pane);
+    assert!(!advertises_sixel(&tree, pane), "the mirror moved away");
+
+    // The mirrored pane itself leaves the session, and the mirror with it.
+    let split = tree
+        .split_pane(pane, SplitDirection::Vertical, 0.5, None)
+        .unwrap();
+    tree.attach_streaming_mirror(2, split);
+    assert!(advertises_sixel(&tree, pane));
+    tree.join_pane(split, other_pane, SplitDirection::Vertical, 0.5)
+        .unwrap();
+    assert!(!advertises_sixel(&tree, pane), "the mirrored pane left");
+    assert!(advertises_sixel(&tree, split));
+}
+
+/// A view of a removed window names no session until its client reports
+/// again.
+#[test]
+fn removing_the_keepers_window_turns_graphics_off_until_it_reports_again() {
+    let (mut tree, session, window, pane) = graphics_off();
+    let second = tree.new_window(session, "second", 80, 24).unwrap();
+    view(&mut tree, 2, second);
+    assert!(advertises_sixel(&tree, pane));
+    tree.kill_window(second).unwrap();
+    assert!(!advertises_sixel(&tree, pane));
+    view(&mut tree, 2, window);
+    assert!(advertises_sixel(&tree, pane));
+}
+
+#[test]
+fn a_loaded_tree_keeps_the_graphics_reports() {
+    let (mut old, _session, _window, _pane) = graphics_off();
+    let mut loaded = tree();
+    let session = loaded.new_session("gfx", 80, 24).unwrap();
+    let (_, pane) = first_pane(&loaded, session);
+    assert!(advertises_sixel(&loaded, pane));
+    // Both trees gave their one session the same id.
+    loaded.inherit_daemon_state(&mut old);
+    assert!(!advertises_sixel(&loaded, pane));
+}

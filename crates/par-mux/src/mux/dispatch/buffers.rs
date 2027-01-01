@@ -1,6 +1,6 @@
 //! Buffer, capture, environment, and daemon-info handlers: capture-pane,
-//! set/show/paste-buffer, set-client-colors, set-environment, version,
-//! reload-config, list-commands.
+//! set/show/paste-buffer, set-client-colors, set-client-graphics,
+//! set-environment, version, reload-config, list-commands.
 
 use super::*;
 use crate::mux::command::{OutputPattern, COMMAND_SCHEMA_JSON, WAIT_OUTPUT_DEFAULT_HISTORY};
@@ -45,6 +45,28 @@ pub(super) fn route_buffer_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             };
             tree.set_client_cell_borders(id, scoped);
             Outcome::ok(ctx, "")
+        }
+        MuxCommand::SetClientGraphics { report } => {
+            let Some(id) = ctx.client_id else {
+                return Outcome::err(ctx, "set-client-graphics requires a control connection");
+            };
+            let known = crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                let scoped = match report {
+                    Some((pane, enabled)) => {
+                        let session = tree
+                            .window_of_pane(pane)
+                            .and_then(|window| tree.session_of_window(window))?;
+                        Some((session, enabled))
+                    }
+                    None => None,
+                };
+                tree.set_client_graphics(id, scoped);
+                Some(())
+            });
+            match known {
+                Some(()) => Outcome::ok(ctx, ""),
+                None => Outcome::err(ctx, "set-client-graphics: no such pane"),
+            }
         }
         MuxCommand::SetEnvironment {
             session,

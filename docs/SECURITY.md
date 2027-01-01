@@ -1649,11 +1649,11 @@ sections; the numbers live here.
 | `CLIENT_NOTIFICATION_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/client.rs:48` | Bytes of parsed daemon notifications queued for a client's consumer before the reader closes the connection. |
 | `MIN_NOTIFICATION_BYTES` | 16 | `crates/par-mux/src/mux/client.rs:56` | Smallest per-item size credited by the client notification queue's byte ledger (daemon `MIN_BROADCAST_LINE_BYTES` parity). |
 | `CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS` | `CLIENT_NOTIFICATION_QUEUE_BYTES / MIN_NOTIFICATION_BYTES` | `crates/par-mux/src/mux/client.rs:68` | Parsed notification items queued per client before the reader closes the connection (backstop to the CLIENT_NOTIFICATION_QUEUE_BYTES budget). |
-| `NOTIFICATION_TITLE_MAX` | 80 | `crates/par-mux/src/mux/command/buffers.rs:253` | Characters of a `show-notification` title (herdr's 80); longer is truncated. |
-| `NOTIFICATION_BODY_MAX` | 240 | `crates/par-mux/src/mux/command/buffers.rs:256` | Characters of a `show-notification` body (herdr's 240); longer is truncated. |
-| `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1072` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
-| `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1074` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
-| `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1076` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
+| `NOTIFICATION_TITLE_MAX` | 80 | `crates/par-mux/src/mux/command/buffers.rs:269` | Characters of a `show-notification` title (herdr's 80); longer is truncated. |
+| `NOTIFICATION_BODY_MAX` | 240 | `crates/par-mux/src/mux/command/buffers.rs:272` | Characters of a `show-notification` body (herdr's 240); longer is truncated. |
+| `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1080` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
+| `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1082` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
+| `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1084` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:111` | Scrollback lines one pane may be configured to keep. |
 | `MAX_SEEDED_KEYBOARD_ENTRIES` | 16 | `crates/par-mux/src/mux/dispatch/client.rs:314` | Kitty keyboard stack entries a pane replay names. |
 | `SEED_USER_VAR_MAX_BYTES` | 64 KiB | `crates/par-mux/src/mux/dispatch/client.rs:355` | Bytes of user variable names and values a pane replay sends for the badge. |

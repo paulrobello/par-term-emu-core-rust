@@ -523,6 +523,12 @@ pub struct MuxTree {
             par_term_emu_core::cell_borders::CellBorderFeatures,
         ),
     >,
+    /// Control connections that reported inline graphics off
+    /// (`set-client-graphics`), each for one session. Never persisted.
+    client_graphics_off: HashMap<u64, SessionId>,
+    /// The sessions whose panes have inline graphics off now, as
+    /// [`Self::refresh_client_graphics`] last applied it.
+    graphics_off_sessions: std::collections::HashSet<SessionId>,
     /// Reverse index pane → window (ARC-096), so [`Self::window_of_pane`]
     /// is a map lookup instead of a scan of every window's layout under
     /// the tree lock. Maintained where a window's pane set changes: in
@@ -625,6 +631,8 @@ impl MuxTree {
             client_fg: None,
             client_bg: None,
             client_cell_borders: HashMap::new(),
+            client_graphics_off: HashMap::new(),
+            graphics_off_sessions: Default::default(),
             pane_window: HashMap::new(),
             window_session: HashMap::new(),
             session_workspace: HashMap::new(),
@@ -686,6 +694,8 @@ impl MuxTree {
         for (client_id, report) in std::mem::take(&mut old.client_cell_borders) {
             self.set_client_cell_borders(client_id, Some(report));
         }
+        self.client_graphics_off = std::mem::take(&mut old.client_graphics_off);
+        self.refresh_client_graphics();
     }
 
     /// Seconds since this tree was rebuilt from persisted state at boot,
@@ -730,7 +740,7 @@ impl MuxTree {
         for pane in window.panes() {
             self.pane_window.insert(pane, window_id);
             if let Some(pane) = self.panes.get(&pane) {
-                self.configure_pane_borders(pane, Some(session_id));
+                self.configure_pane_client_state(pane, Some(session_id));
             }
         }
         self.windows.insert(window_id, window);
@@ -751,6 +761,8 @@ impl MuxTree {
             }
         }
         self.unlink_window(window_id);
+        // A view of the window no longer attaches its client to the session.
+        self.refresh_client_graphics();
         window
     }
 

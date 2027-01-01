@@ -337,6 +337,7 @@ fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>
         | MuxCommand::SetBuffer { .. }
         | MuxCommand::SetClientColors { .. }
         | MuxCommand::SetClientCellBorders { .. }
+        | MuxCommand::SetClientGraphics { .. }
         | MuxCommand::SetEnvironment { .. }
         | MuxCommand::ShowBuffer
         | MuxCommand::PasteBuffer { .. }

@@ -356,7 +356,7 @@ impl MuxTree {
             return Err(MuxError::DuplicateSessionName(name));
         }
         let window_name = window_name.unwrap_or_else(|| name.clone());
-        self.configure_pane_borders(&pane, Some(session_id));
+        self.configure_pane_client_state(&pane, Some(session_id));
         self.panes.insert(pane_id, pane);
         self.apply_cell_pixels(pane_id, cols, rows);
         self.sessions.insert(
@@ -492,7 +492,7 @@ impl MuxTree {
             self.kills.kill(pane);
             return Err(MuxError::NoSuchSession(session_id));
         }
-        self.configure_pane_borders(&pane, Some(session_id));
+        self.configure_pane_client_state(&pane, Some(session_id));
         self.panes.insert(pane_id, pane);
         self.apply_cell_pixels(pane_id, cols, rows);
         self.insert_window(
@@ -682,7 +682,7 @@ impl MuxTree {
             self.kills.kill(pane);
             return Err(MuxError::NoSuchPane(plan.pane_id));
         };
-        self.configure_pane_borders(&pane, self.session_of_window(window_id));
+        self.configure_pane_client_state(&pane, self.session_of_window(window_id));
         let user_title = plan.user_title.clone();
         let old = self
             .panes

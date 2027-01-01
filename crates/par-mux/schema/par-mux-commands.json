@@ -552,6 +552,15 @@
       "synopsis": "-f rrggbb and/or -b rrggbb"
     },
     {
+      "name": "set-client-graphics",
+      "features": [],
+      "flags": [
+        "-c",
+        "-t"
+      ],
+      "synopsis": "-t %PANE off, -t %PANE on or -c"
+    },
+    {
       "name": "set-environment",
       "features": [],
       "flags": [

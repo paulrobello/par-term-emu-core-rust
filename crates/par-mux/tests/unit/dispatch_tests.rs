@@ -5642,3 +5642,42 @@ fn title_and_name_notifications_carry_the_stored_text() {
         "{expected:?}: {told:?}"
     );
 }
+
+#[test]
+fn set_client_graphics_changes_what_the_pane_answers() {
+    let h = Harness::new();
+    h.run("new-session -s s");
+    let sixel = || {
+        let tree = h.tree.lock();
+        let pane = tree.pane(PaneId(0)).expect("pane");
+        pane.with_terminal_mut(|term| {
+            term.drain_responses();
+            term.process(b"\x1b[c");
+            String::from_utf8(term.drain_responses())
+                .unwrap()
+                .contains(";4;")
+        })
+    };
+    let ok = |client, line: &str| {
+        let reply = h.run_as(Some(client), line);
+        assert!(!reply.contains("%error"), "{line}: {reply}");
+    };
+
+    assert!(h.run("list-commands").contains("\nset-client-graphics\n"));
+    assert!(h
+        .run("set-client-graphics -t %0 off")
+        .contains("requires a control connection"));
+    assert!(h
+        .run_as(Some(1), "set-client-graphics -t %9 off")
+        .contains("no such pane"));
+
+    ok(1, "refresh-client -t %0 -C 80x24");
+    ok(1, "set-client-graphics -t %0 off");
+    assert!(!sixel());
+    ok(2, "pane-info -t %0 -M");
+    assert!(sixel(), "the mirror keeps graphics on");
+    h.tree.lock().clear_client_view(2);
+    assert!(!sixel());
+    ok(1, "set-client-graphics -c");
+    assert!(sixel());
+}

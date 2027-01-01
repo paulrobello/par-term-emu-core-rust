@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is empty when the line names none or the token is malformed. The streaming
   mirror reads the same grammar, so it no longer takes an entry with a leading
   `+`.
+- par-mux: `set-client-graphics` lets a client state that it shows no inline
+  images. While every client attached to a session says so, its panes answer
+  device-attributes queries without Sixel, discard Sixel, Kitty and OSC 1337
+  inline image data, and leave that data out of `%output`.
 
 ### Changed
 - Rust: `TerminalEvent::ScreenCleared` and the streaming

@@ -630,6 +630,13 @@ pub enum MuxCommand {
         /// The host feature list, or `None` to withdraw it.
         report: Option<(PaneId, par_term_emu_core::cell_borders::CellBorderFeatures)>,
     },
+    /// State the issuing control connection's inline-graphics preference
+    /// for one session.
+    SetClientGraphics {
+        /// A pane of the session and whether graphics are on, or `None` to
+        /// withdraw the report.
+        report: Option<(PaneId, bool)>,
+    },
     /// Retrieve the paste buffer's content.
     ShowBuffer,
     /// Write the paste buffer's content to a pane, as `send-keys` would.
@@ -976,6 +983,7 @@ impl MuxCommand {
             | MuxCommand::PasteBuffer { .. }
             | MuxCommand::SetClientColors { .. }
             | MuxCommand::SetClientCellBorders { .. }
+            | MuxCommand::SetClientGraphics { .. }
             | MuxCommand::ShowNotification { .. }
             // Reload-config mutates the daemon's in-memory settings
             // copies, but nothing the persistence format carries — the
@@ -1875,6 +1883,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
         &["features"],
     ),
     ("set-client-colors", parse_set_client_colors, &[]),
+    ("set-client-graphics", parse_set_client_graphics, &[]),
     ("set-environment", parse_set_environment, &[]),
     ("show-buffer", parse_show_buffer, &[]),
     ("paste-buffer", parse_paste_buffer, &[]),

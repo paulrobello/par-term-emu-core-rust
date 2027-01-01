@@ -932,10 +932,13 @@ impl MuxTree {
     /// the window may grow to the remaining viewers' minimum.
     pub fn clear_client_view(&mut self, client_id: u64) -> Vec<WindowId> {
         self.set_client_cell_borders(client_id, None);
+        self.client_graphics_off.remove(&client_id);
         self.client_focus.remove(&client_id);
         self.streaming_mirrors.remove(&client_id);
         self.attach_tuis.remove(&client_id);
-        let Some(removed) = self.client_views.remove(&client_id) else {
+        let removed = self.client_views.remove(&client_id);
+        self.refresh_client_graphics();
+        let Some(removed) = removed else {
             return Vec::new();
         };
         self.refit_reported_windows(&[removed.window])
@@ -1020,6 +1023,18 @@ impl MuxTree {
         self.refit_reported_windows(&candidates)
     }
 
+    /// Record that `client_id` is a streaming mirror of `pane` and move its
+    /// size report there ([`Self::move_mirror_view`]).
+    pub(crate) fn attach_streaming_mirror(
+        &mut self,
+        client_id: u64,
+        pane: PaneId,
+    ) -> Vec<WindowId> {
+        self.streaming_mirrors.insert(client_id, pane);
+        self.refresh_client_graphics();
+        self.move_mirror_view(client_id, pane)
+    }
+
     /// Move a streaming mirror's size report to the window of `pane`, the
     /// pane it names, keeping its size. Returns the windows whose extent
     /// changed. A connection with no report, or one already on that window,
@@ -1091,6 +1106,8 @@ impl MuxTree {
     /// change (a border toggle at an unchanged host size) re-fits too: the
     /// pane PTYs shrink or grow by the ring.
     fn refit_reported_windows(&mut self, candidates: &[WindowId]) -> Vec<WindowId> {
+        // Every caller got here by adding, moving or dropping a client view.
+        self.refresh_client_graphics();
         let mut resized = Vec::new();
         for window_id in candidates {
             let mut cols: Option<u16> = None;
@@ -1215,8 +1232,67 @@ impl MuxTree {
         }
     }
 
-    pub(super) fn configure_pane_borders(&self, pane: &MuxPane, session: Option<SessionId>) {
+    /// Record `client_id`'s inline-graphics preference for one session, or
+    /// withdraw it (`None`). Only `off` is stored: a connection that reports
+    /// `on` counts the same as one that reports nothing.
+    pub(crate) fn set_client_graphics(
+        &mut self,
+        client_id: u64,
+        report: Option<(SessionId, bool)>,
+    ) {
+        match report {
+            Some((session, false)) => self.client_graphics_off.insert(client_id, session),
+            _ => self.client_graphics_off.remove(&client_id),
+        };
+        self.refresh_client_graphics();
+    }
+
+    /// Re-derive which sessions have inline graphics off and switch the pane
+    /// terminals of those that changed. A session is off when at least one
+    /// connection is attached to it (a view of one of its windows, or a
+    /// mirror of one of its panes) and every attached connection reported
+    /// `off` for it.
+    pub(super) fn refresh_client_graphics(&mut self) {
+        if self.client_graphics_off.is_empty() && self.graphics_off_sessions.is_empty() {
+            return;
+        }
+        let viewed = self
+            .client_views
+            .iter()
+            .filter_map(|(id, view)| Some((*id, self.session_of_window(view.window)?)));
+        let mirrored = self.streaming_mirrors.iter().filter_map(|(id, pane)| {
+            Some((*id, self.session_of_window(self.window_of_pane(*pane)?)?))
+        });
+        let attached: Vec<(u64, SessionId)> = viewed.chain(mirrored).collect();
+        let mut off: std::collections::HashSet<SessionId> =
+            attached.iter().map(|&(_, session)| session).collect();
+        for (client_id, session) in &attached {
+            if self.client_graphics_off.get(client_id) != Some(session) {
+                off.remove(session);
+            }
+        }
+        for session_id in off.symmetric_difference(&self.graphics_off_sessions) {
+            let enabled = !off.contains(session_id);
+            if let Some(session) = self.sessions.get(session_id) {
+                for pane in session
+                    .windows
+                    .iter()
+                    .filter_map(|id| self.windows.get(id))
+                    .flat_map(MuxWindow::panes)
+                    .filter_map(|id| self.panes.get(&id))
+                {
+                    pane.with_terminal_mut(|term| term.set_graphics_enabled(enabled));
+                }
+            }
+        }
+        self.graphics_off_sessions = off;
+    }
+
+    /// Give a pane entering `session` the client state that session holds.
+    pub(super) fn configure_pane_client_state(&self, pane: &MuxPane, session: Option<SessionId>) {
+        let graphics = !session.is_some_and(|id| self.graphics_off_sessions.contains(&id));
         pane.with_terminal_mut(|term| {
+            term.set_graphics_enabled(graphics);
             term.set_cell_borders(true);
             term.set_cell_border_features(session.and_then(|id| self.cell_border_features(id)));
         });
@@ -1294,7 +1370,7 @@ impl MuxTree {
         for pane in after {
             if self.pane_window.insert(*pane, window_id) != Some(window_id) {
                 if let Some(pane) = self.panes.get(pane) {
-                    self.configure_pane_borders(pane, session);
+                    self.configure_pane_client_state(pane, session);
                 }
             }
         }
@@ -1307,6 +1383,8 @@ impl MuxTree {
             window.zoomed = None;
         }
         self.sync_pane_sizes(window_id);
+        // A mirrored pane may have left its session with this edit.
+        self.refresh_client_graphics();
     }
 
     /// Resize every pane terminal (and PTY) in `window_id` to the window's

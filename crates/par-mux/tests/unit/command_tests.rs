@@ -1970,6 +1970,31 @@ fn parses_set_buffer_show_buffer_and_paste_buffer() {
 }
 
 #[test]
+fn parses_set_client_graphics() {
+    for (line, report) in [
+        ("set-client-graphics -c", None),
+        ("set-client-graphics -t %3 off", Some((PaneId(3), false))),
+        ("set-client-graphics -t %3 on", Some((PaneId(3), true))),
+    ] {
+        assert_eq!(
+            parse_command(line).unwrap(),
+            MuxCommand::SetClientGraphics { report },
+            "{line}"
+        );
+    }
+    for line in [
+        "set-client-graphics",
+        "set-client-graphics off",
+        "set-client-graphics -t %3",
+        "set-client-graphics -t 3 off",
+        "set-client-graphics -t %3 maybe",
+        "set-client-graphics -c -t %3 off",
+    ] {
+        assert!(parse_command(line).is_err(), "{line}");
+    }
+}
+
+#[test]
 fn parses_set_client_colors() {
     assert_eq!(
         parse_command("set-client-colors -f c0c0c0 -b 1e1e2e").unwrap(),
@@ -4585,6 +4610,7 @@ fn every_verb_refuses_surplus_words_and_unknown_flags() {
         "adopt-pane" => "-t %0 claude",
         "set-client-cell-borders" => "-c",
         "set-client-colors" => "-f 000000",
+        "set-client-graphics" => "-c",
         "set-environment" => "-t $0 A 1",
         "set-option" => "exit-empty on",
         "worktree-create" => "-c /src -b x",

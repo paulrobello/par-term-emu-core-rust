@@ -196,6 +196,22 @@ pub(super) fn parse_set_client_cell_borders(a: &Args<'_>) -> Result<MuxCommand, 
     Ok(MuxCommand::SetClientCellBorders { report })
 }
 
+pub(super) fn parse_set_client_graphics(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let report = match a.args {
+        ["-c"] => None,
+        ["-t", pane, state @ ("on" | "off")] => {
+            let id = pane
+                .strip_prefix('%')
+                .and_then(|id| id.parse().ok())
+                .map(PaneId)
+                .ok_or("expected %PANE")?;
+            Some((id, *state == "on"))
+        }
+        _ => return Err("usage: set-client-graphics -t %PANE on|off or -c".into()),
+    };
+    Ok(MuxCommand::SetClientGraphics { report })
+}
+
 pub(super) fn parse_set_client_colors(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-f", "-b"]);
     reject_leftovers(&a, &[])?;
