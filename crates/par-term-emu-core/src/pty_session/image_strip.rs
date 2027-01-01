@@ -48,6 +48,14 @@ pub(crate) struct ImageStrip {
 }
 
 impl ImageStrip {
+    /// `multipart`: the parts of an image not to forward are arriving.
+    pub(crate) fn new(multipart: bool) -> Self {
+        Self {
+            multipart,
+            ..Self::default()
+        }
+    }
+
     /// Whether the last sequence fed is, so far, not forwarded.
     pub(crate) fn withholds(&self) -> bool {
         !matches!(self.state, State::Pass | State::DcsSent)

@@ -70,3 +70,31 @@ fn a_header_open_across_a_mode_change_is_withheld_then_sent_whole() {
     assert!(!session.terminal.read().forward_withholds_sequence());
     assert_eq!(bytes(&sent), b"\x1b]1337;File=name=YQ==;inline=1:AAAA\x07");
 }
+
+/// Graphics go off between an image's start and its end. The viewers have the
+/// start, so they are sent the rest, whether or not the terminal keeps it.
+#[test]
+fn an_image_started_with_graphics_on_is_forwarded_whole() {
+    let cases: [(&[u8], &[u8], usize); 4] = [
+        (b"\x1b]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAA",
+         b"EElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==\x07", 0),
+        (b"\x1b]1337;MultipartFile=inline=1\x07\x1b]1337;FilePart=iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAA\x07",
+         b"\x1b]1337;FilePart=EElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==\x07\x1b]1337;FileEnd\x07", 0),
+        (b"\x1b_Ga=T,f=24,s=1,v=1;/w", b"AA\x1b\\", 0),
+        // Sixel is decided at its introducer: the terminal keeps this one.
+        (b"\x1bPq#0;2;100;0;0", b"#0!6~\x1b\\", 1),
+    ];
+    for (head, tail, stored) in cases {
+        let (session, applier, sent) = rig();
+        applier.apply(Input::Chunk(head));
+        session.terminal.write().set_graphics_enabled(false);
+        applier.apply(Input::Chunk(tail));
+        let term = session.terminal.read();
+        assert_eq!(
+            term.graphics_count() + term.scrollback_graphics_count(),
+            stored,
+            "{head:?}"
+        );
+        assert_eq!(bytes(&sent), [head, tail].concat(), "{head:?}");
+    }
+}

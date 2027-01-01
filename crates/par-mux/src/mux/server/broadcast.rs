@@ -401,19 +401,8 @@ pub(super) fn seed_tail(terminal: &par_term_emu_core::terminal::Terminal) -> Vec
     }
     if terminal.synchronized_updates() {
         tail.splice(..0, *b"\x1b[?2026h");
-        // The sequence the sinks are not given starts at the last ESC, or
-        // the one before when that ESC may end it.
-        let mut given = update;
-        if terminal.forward_withholds_sequence() {
-            let body = update.strip_suffix(b"\x1b").unwrap_or(update);
-            let at = body.iter().rposition(|&byte| byte == 0x1b);
-            given = &update[..at.unwrap_or(0)];
-        }
-        tail.extend_from_slice(&par_term_emu_core::pty_session::strip_images(
-            given,
-            !terminal.graphics_enabled(),
-            terminal.max_osc_data_length(),
-            !terminal.forward_withholds_sequence(),
+        tail.extend_from_slice(&par_term_emu_core::pty_session::strip_held_images(
+            terminal, update,
         ));
     }
     tail
@@ -812,5 +801,54 @@ mod seed_tail_tests {
         session.with_terminal_mut(|term| term.set_graphics_enabled(false));
         let terminal = session.terminal();
         assert_eq!(super::seed_tail(&terminal.read()), OPEN);
+    }
+
+    /// The opener was parsed before the update; its parts are held in it.
+    #[test]
+    fn a_seed_repeats_no_part_of_an_image_opened_before_the_update() {
+        let mut term = par_term_emu_core::terminal::Terminal::new(20, 5);
+        term.set_graphics_enabled(false);
+        term.process(b"\x1b]1337;MultipartFile=inline=1\x07");
+        term.process(b"\x1b[?2026ha\x1b]1337;FilePart=iVBORw0K\x07\x1b]1337;FileEnd\x07b");
+        assert_eq!(super::seed_tail(&term), b"\x1b[?2026hab");
+        // Opened while graphics were on: the same once they are off.
+        let mut term = par_term_emu_core::terminal::Terminal::new(20, 5);
+        term.process(b"\x1b]1337;MultipartFile=inline=1\x07");
+        const HELD: &[u8] = b"\x1b[?2026ha\x1b]1337;FilePart=iVBORw0K\x07b";
+        term.process(HELD);
+        assert_eq!(super::seed_tail(&term), HELD);
+        term.set_graphics_enabled(false);
+        assert_eq!(super::seed_tail(&term), b"\x1b[?2026hab");
+    }
+
+    #[test]
+    fn a_seed_keeps_the_parts_of_a_download_opened_before_the_update() {
+        const HELD: &[u8] = b"\x1b[?2026ha\x1b]1337;FilePart=aGk=\x07\x1b]1337;FileEnd\x07b";
+        let mut term = par_term_emu_core::terminal::Terminal::new(20, 5);
+        term.set_graphics_enabled(false);
+        term.process(b"\x1b]1337;MultipartFile=name=YQ==\x07");
+        term.process(HELD);
+        assert_eq!(super::seed_tail(&term), HELD);
+    }
+
+    #[test]
+    fn a_seed_repeats_no_image_opened_inside_the_update() {
+        const IMAGES: &[&[u8]] = &[
+            b"\x1b]1337;File=inline=1:iVBORw0K\x07",
+            b"\x1b]1337;MultipartFile=inline=1\x07\x1b]1337;FilePart=iVBORw0K\x07\x1b]1337;FileEnd\x07",
+            b"\x1b_Ga=T,f=24,s=1,v=1;/wAA\x1b\\",
+            // The first chunk came before the update, so the viewer missed it.
+            b"\x1b_Gm=0;/wAA\x1b\\",
+            b"\x1bPq#0;2;100;0;0#0!6~\x1b\\",
+        ];
+        for image in IMAGES {
+            let mut term = par_term_emu_core::terminal::Terminal::new(20, 5);
+            term.process(b"\x1b_Ga=T,f=24,s=1,v=2,m=1;/wAA\x1b\\");
+            term.process(&[&b"\x1b[?2026ha"[..], image, b"b"].concat());
+            let kept = super::seed_tail(&term);
+            assert_eq!(kept, [&b"\x1b[?2026ha"[..], image, b"b"].concat());
+            term.set_graphics_enabled(false);
+            assert_eq!(super::seed_tail(&term), b"\x1b[?2026hab", "{image:?}");
+        }
     }
 }
