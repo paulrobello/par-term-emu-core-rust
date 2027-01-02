@@ -7,16 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.107.0] - 2027-01-01
+
 ### Breaking
 - Rust: `TerminalSnapshot` has a new public field, `sealed_zone`, so a struct
   literal of it must set it (`None` for none). Snapshots written without it
-  still decode.
+  still decode. (`15bc5736`)
 
 ### Added
 - Rust: `Grid::oldest_row()` is public. It is the absolute row of the oldest
   retained line, including the lines that scrolled off without being kept, so
   `zone.abs_row_start - oldest_row()` is the zone's index in the history
-  followed by the screen. There is no Python or C binding.
+  followed by the screen. There is no Python or C binding. (`228205cf`)
 - `ScreenCleared` says what a scrollback clear dropped: `lines_dropped` (the
   scrollback length that is gone) and `screen_top_row` (the absolute row of the
   screen's first row before the clear). A host can renumber its line marks even
@@ -27,54 +29,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   false for the main screen. ED 2 and DECSED 2 name the screen in use when
   they run, so the clears of one batch keep their order around a screen
   switch. A clear of the saved lines names the main screen, also while the
-  alternate screen is shown, and so does `ESC c`.
+  alternate screen is shown, and so does `ESC c`. (`24e1f249`)
 - Rust: `Terminal::clear_primary_scrollback()` lets a host drop the primary
   screen's history and its images while the alternate screen is shown. It does
   what `CSI 3 J` does on the primary screen and leaves the alternate screen
   alone. A program's own `CSI 3 J` on the alternate screen is unchanged. There
-  is no Python or C binding.
+  is no Python or C binding. (`24e1f249`)
 - Rust, par-mux: `mux::client::Reply` has `keyboard_stack`, the Kitty keyboard
   flag stack that `kbdstack=` names on a replay's closing line, oldest first. It
   is empty when the line names none or the token is malformed. The streaming
   mirror reads the same grammar, so it no longer takes an entry with a leading
-  `+`.
+  `+`. (`24e1f249`)
 - par-mux: `set-client-graphics` lets a client state that it shows no inline
   images. While every client attached to a session says so, its panes answer
   device-attributes queries without Sixel, discard Sixel, Kitty and OSC 1337
-  inline image data, and leave that data out of `%output`.
+  inline image data, and leave that data out of `%output`. (`976e1726`,
+  `718c69a9`)
 
 ### Changed
 - Rust: `TerminalEvent::ScreenCleared` and the streaming
   `ServerMessage::ScreenCleared` have the new fields `lines_dropped`,
   `screen_top_row` and `alternate`, and `ServerMessage::screen_cleared` takes them as arguments.
   This breaks exhaustive patterns and constructors in code outside this
-  repository.
+  repository. (`24e1f249`)
 - Rust, par-mux: the public struct `Reply` has a new field, `keyboard_stack`.
   This breaks struct literals without `..` in code outside this repository.
+  (`24e1f249`)
 
 ### Fixed
 - par-mux's graphics replay reports an unset badge explicitly, so a mirror that
-  missed the clear does not keep showing old text.
+  missed the clear does not keep showing old text. (`857dc619`)
 - ED 2 (`CSI 2 J`) on the primary screen erases the zones of the screen and
   keeps those of the history, which it used to erase too. A zone that crosses
   into the screen ends on the newest history line, and no later OSC 133 mark
   moves its end, also after a snapshot restore. `Grid::clear`, reset and
-  DECSED 2 are unchanged.
+  DECSED 2 are unchanged. (`228205cf`, `15bc5736`)
 - A restored terminal gives new zones ids above the restored ones. It used to
   start again at the ids of its own count, which could repeat a restored zone's.
+  (`15bc5736`)
 - `OSC 133;D` with no `C` records the exit code on the command zone. A `D` with
   no running command or output zone, such as a duplicate, now changes no zone
-  and sends no `zone_closed`.
+  and sends no `zone_closed`. (`228205cf`)
+- par-mux: an OSC 1337 `File` header is held up to the pane's OSC length limit,
+  not 8 KiB, so an inline image with long metadata is left out of `%output`
+  and a long download passes unchanged. Parameters past the parser's last one
+  are ignored, as the terminal ignores them. A Sixel with an over-long
+  introducer is cancelled. A seed's tail follows what the sinks were given
+  when the graphics setting changes inside a sequence, and held output is sent
+  in lines of one read. (`7ce9ffba`)
+- par-mux: a seed's tail filtered a synchronized update with a fresh filter,
+  so the `FilePart` and `FileEnd` lines of an inline image opened before the
+  update passed while graphics were off. The filter now starts from the
+  transfer the terminal has open. (`0bd1b3fe`)
 - par-mux on macOS: the LaunchAgent template sets `ProcessType` to
   `Interactive`. Without it launchd throttled the daemon and every program in
   its panes: a 16.7 ms timer took about 150 ms, and a headless browser drew 10
   to 16 frames per second instead of 60. An installed job keeps the limit until
   its plist is changed and loaded again, see "Slow timers in panes" in
-  docs/MUX.md.
+  docs/MUX.md. (`b8b89061`)
 - `par-mux attach` keeps the keyboard flag stack a replay names, in tiled
   panes, popups and passthrough. It took the flags as the only entry, so a
   program's `CSI < u` after a reattach or redraw turned the keyboard flags off
-  instead of returning to the entry beneath.
+  instead of returning to the entry beneath. (`24e1f249`)
 
 ## [0.106.0] - 2026-12-31
 
@@ -6308,7 +6324,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.106.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.107.0...HEAD
+[0.107.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.106.0...v0.107.0
 [0.106.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.105.0...v0.106.0
 [0.105.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.104.0...v0.105.0
 [0.104.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.103.0...v0.104.0
